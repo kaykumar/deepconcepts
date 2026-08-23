@@ -3,10 +3,12 @@ name: discover-topics
 description: Find engineering concepts people repeatedly get wrong, capture the specific misconception and evidence of difficulty, and file them as classified concept records. Use when adding new topics to the DeepConcepts corpus or refreshing the write queue.
 ---
 
+> Paths below assume the **engineering** corpus. The engine is corpus-parameterized: `CORPUS=<id>` selects `corpora/<id>/` (subjects and site identity in its `corpus.json`). For another corpus, substitute its directory — and use that subject's evidence standard, not this one's.
+
 # Discover topics
 
 Find concepts that engineers **repeatedly get wrong**, and file each as a concept
-record in `content/concepts/`. You are not looking for topics that are hard to
+record in `corpora/engineering/concepts/`. You are not looking for topics that are hard to
 learn. You are looking for topics people believe they already understand and
 don't.
 
@@ -15,12 +17,12 @@ named misconception and real evidence. Writing the lesson is a separate skill.
 
 ## Before you search
 
-Run `npm run content:build` and read `content/.index/queue.json`. Concepts that
+Run `npm run content:build` and read `corpora/engineering/.index/queue.json`. Concepts that
 are already queued with high `demand` were requested by published lessons — they
 are better candidates than anything you will find by searching, because the
 corpus itself is asking for them. Handle those first, then go looking.
 
-Read every existing `content/concepts/*.json` slug, title and alias list. A
+Read every existing `corpora/engineering/concepts/*.json` slug, title and alias list. A
 concept that already exists must be **updated**, never duplicated.
 
 ## Where to look, and what actually works here
@@ -122,7 +124,7 @@ unique: a config key (`spark.sql.shuffle.partitions`), an exception class
 
 ## Writing the record
 
-One file per concept at `content/concepts/<slug>.json`. Slug is kebab-case and
+One file per concept at `corpora/engineering/concepts/<slug>.json`. Slug is kebab-case and
 permanent — it is the URL. The full field reference is `lib/content/schema.ts`;
 read it rather than copying an older record's shape from memory.
 

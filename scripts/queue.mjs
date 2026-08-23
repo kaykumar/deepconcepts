@@ -8,7 +8,8 @@
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
-const file = join(process.cwd(), "content", ".index", "queue.json");
+const { CORPUS_ROOT } = await import("../lib/corpus.ts");
+const file = join(CORPUS_ROOT, ".index", "queue.json");
 if (!existsSync(file)) {
   console.error("No index yet. Run: npm run content:build");
   process.exit(1);

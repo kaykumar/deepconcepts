@@ -15,8 +15,8 @@ scheduled service to deploy. The site's job is to serve the corpus behind a
 membership.
 
 ```
-.claude/skills/discover-topics  →  content/concepts/*.json   (classified records)
-.claude/skills/write-lesson     →  content/lessons/*.html    (interactive lessons)
+.claude/skills/discover-topics  →  corpora/engineering/concepts/*.json   (classified records)
+.claude/skills/write-lesson     →  corpora/engineering/lessons/*.html    (interactive lessons)
 .claude/skills/review-lesson    →  status: published         (quality gate)
         ↓
 npm run content:build           →  validates, stubs dangling links, ranks the queue
@@ -59,7 +59,7 @@ work on them. That is documented in the skill.
 
 ## The corpus
 
-**`content/concepts/<slug>.json`** — the classification record and graph node.
+**`corpora/engineering/concepts/<slug>.json`** — the classification record and graph node.
 Technology, subsystem path, difficulty 1–5, read time, tier, typed edges
 (`prerequisite`, `next`, `contrasts-with`, `part-of`, `mentions`), and the
 evidence that engineers actually struggle with it. Schema and validation live in
@@ -72,7 +72,7 @@ Two fields carry the product:
 - **`evidence`** — real URLs with real vote and view counts, shown on the page
   as the justification for the topic existing. Never fabricate a number here.
 
-**`content/lessons/<slug>.html`** — an HTML fragment with prose and inline
+**`corpora/engineering/lessons/<slug>.html`** — an HTML fragment with prose and inline
 simulations. Authoring rules are in `.claude/skills/write-lesson/SKILL.md`; the
 build enforces the mechanical ones.
 
@@ -160,12 +160,13 @@ is legible before it is read.
 ```
 app/                  Next.js App Router — pages and the search route
 components/           Hero simulation, lesson runtime, concept cards
+lib/corpus.ts         Corpus selection: CORPUS=<id> picks corpora/<id> (default engineering)
 lib/content/          Schema, [[link]] markup, corpus loader, graph and search
 lib/site.ts           Site name, author and profile links
 lib/auth.ts           Sign in with Google / LinkedIn (optional)
 lib/db.ts             Postgres: users, progress, bookmarks (optional)
 instrumentation.ts    Warms the search index before the first request
-content/              The corpus — concepts and lessons
+corpora/              One directory per corpus (engineering, physics): corpus.json + concepts + lessons
 scripts/              Content build, queue, replay harness, smoke test
 .claude/skills/       The pipeline agents
 ```

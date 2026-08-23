@@ -4,6 +4,8 @@ import HeroSim from "@/components/HeroSim.tsx";
 import SearchBox from "@/components/SearchBox.tsx";
 import ConceptCard from "@/components/ConceptCard.tsx";
 import { getCorpus, type ConceptIndexEntry } from "@/lib/content/store.ts";
+import { CORPUS } from "@/lib/corpus.ts";
+import { SITE } from "@/lib/site.ts";
 
 /**
  * The layout default covers the title, but the homepage needs its own
@@ -13,34 +15,13 @@ export const metadata: Metadata = {
   alternates: { canonical: "/" },
 };
 
-/** Queries a reader is likely to arrive with. Each one resolves to a real lesson. */
-const TRY = [
-  "job stuck at 99%",
-  "table not shrinking after delete",
-  "throttled at low cpu usage",
-  "is this MCP server safe to add",
-  "consumers keep rebalancing",
-  "retriever returns the wrong chunk",
-];
+/** Example queries under the search box; each resolves to a real lesson. */
+const TRY = CORPUS.try;
 
-/**
- * One line per system, in the reader's words rather than the product's. The
- * counts come from the corpus; only the phrasing is hand-written.
- */
-const BLURB: Record<string, string> = {
-  "Agentic Security": "What an agent can be tricked into, and where the only real enforcement points are.",
-  Security: "TLS, auth, browsers and the transport underneath — the parts people assume are simpler than they are.",
-  "LLM internals": "Attention, KV cache, batching, quantisation. Why inference costs what it costs.",
-  RAG: "Chunking, ranking, fusion, reranking. Why the retriever returns the wrong thing.",
-  "Graph RAG": "Indexing and querying knowledge graphs for retrieval, and where the fan-out explodes.",
-  Postgres: "MVCC, vacuum, locking, indexes. Why the table does not shrink and the query does not use the index.",
-  Kafka: "Consumer groups, rebalancing, lag. Why the cluster is healthy and you are still behind.",
-  Kubernetes: "Scheduling, cgroups, limits, eviction. Why the pod is throttled at 30% CPU.",
-  Spark: "Shuffle, skew, AQE, the optimizer. Why the job sits at 99% for an hour.",
-  Databricks: "Delta Lake internals — the transaction log, file layout, clustering, deletion vectors.",
-  Networking: "TCP, congestion control, windows, buffers. Why a fast link is slow.",
-  "Linux kernel": "eBPF and the kernel surfaces that agent enforcement is built on.",
-};
+/** One line per subject, in the reader's words, from the corpus config. */
+const BLURB: Record<string, string> = Object.fromEntries(
+  CORPUS.subjects.filter((s) => s.blurb).map((s) => [s.name, s.blurb as string]),
+);
 
 interface Topic {
   name: string;
@@ -72,8 +53,13 @@ function topicsOf(all: ConceptIndexEntry[]): Topic[] {
 
 export default function Home() {
   const corpus = getCorpus();
-  // A system with nothing published yet is a dead end, not a facet.
-  const topics = topicsOf(corpus.all).filter((t) => t.published > 0);
+  // A subject with nothing published is a dead end, not a facet — except in a
+  // brand-new corpus where nothing is published yet; then the queued tiles ARE
+  // the site, and hiding them would render a blank page.
+  const anyPublished = corpus.published.length > 0;
+  const topics = topicsOf(corpus.all).filter((t) =>
+    anyPublished ? t.published > 0 : t.total > 0,
+  );
   const published = corpus.published.length;
   // corpus.published is alphabetical; newest first needs the date.
   const recent = [...corpus.published]
@@ -83,7 +69,7 @@ export default function Home() {
   return (
     <div className="shell">
       <section className="landing-hero">
-        <p className="eyebrow">Interactive simulations of engineering internals</p>
+        <p className="eyebrow">{CORPUS.site.heroEyebrow}</p>
         <h1>Understand the mechanism. Then hand it to AI.</h1>
         <p className="landing-lede">
           AI is a sword: decisive in a ninja&rsquo;s hands, a danger to an
@@ -194,6 +180,7 @@ export default function Home() {
         </div>
       </section>
 
+      {CORPUS.demoLesson === "spark-shuffle" ? (
       <section style={{ marginTop: "5rem" }}>
         <p className="eyebrow">
           Try one now · Spark / execution / shuffle · move the control
@@ -224,7 +211,9 @@ export default function Home() {
           </div>
         </div>
       </section>
+      ) : null}
 
+      {recent.length > 0 ? (
       <section style={{ marginTop: "5rem", marginBottom: "2rem" }}>
         <div
           style={{
@@ -256,6 +245,7 @@ export default function Home() {
           ))}
         </div>
       </section>
+      ) : null}
     </div>
   );
 }

@@ -18,10 +18,11 @@ import {
   slugToTitle,
 } from "../lib/content/markup.ts";
 
-const ROOT = process.cwd();
-const CONCEPTS = join(ROOT, "content", "concepts");
-const LESSONS = join(ROOT, "content", "lessons");
-const INDEX = join(ROOT, "content", ".index");
+const { CORPUS_ROOT, CORPUS_ID } = await import("../lib/corpus.ts");
+const REL = `corpora/${CORPUS_ID}`;
+const CONCEPTS = join(CORPUS_ROOT, "concepts");
+const LESSONS = join(CORPUS_ROOT, "lessons");
+const INDEX = join(CORPUS_ROOT, ".index");
 const CHECK_ONLY = process.argv.includes("--check");
 
 const problems = [];
@@ -34,7 +35,7 @@ mkdirSync(LESSONS, { recursive: true });
 
 const concepts = new Map();
 for (const f of readdirSync(CONCEPTS).filter((f) => f.endsWith(".json")).sort()) {
-  const file = `content/concepts/${f}`;
+  const file = `${REL}/concepts/${f}`;
   let raw;
   try {
     raw = JSON.parse(readFileSync(join(CONCEPTS, f), "utf8"));
@@ -61,7 +62,7 @@ for (const c of concepts.values()) {
     const owner = aliasOwner.get(key);
     if (owner && owner !== c.slug) {
       note(
-        `content/concepts/${c.slug}.json`,
+        `${REL}/concepts/${c.slug}.json`,
         "error",
         `alias "${alias}" is already claimed by ${owner}`,
       );
@@ -76,7 +77,7 @@ for (const c of concepts.values()) {
 const lessonRefs = new Map();
 for (const f of readdirSync(LESSONS).filter((f) => f.endsWith(".html")).sort()) {
   const slug = f.replace(/\.html$/, "");
-  const file = `content/lessons/${f}`;
+  const file = `${REL}/lessons/${f}`;
   const html = readFileSync(join(LESSONS, f), "utf8");
   const concept = concepts.get(slug);
 
@@ -100,7 +101,7 @@ for (const f of readdirSync(LESSONS).filter((f) => f.endsWith(".html")).sort()) 
 for (const c of concepts.values()) {
   if (c.status === "published" && !existsSync(join(LESSONS, `${c.slug}.html`))) {
     note(
-      `content/concepts/${c.slug}.json`,
+      `${REL}/concepts/${c.slug}.json`,
       "error",
       "status is published but there is no lesson file",
     );
@@ -112,7 +113,7 @@ for (const c of concepts.values()) {
   // state for a moment at hand-off.
   if (c.status === "review" && !existsSync(join(LESSONS, `${c.slug}.html`))) {
     note(
-      `content/concepts/${c.slug}.json`,
+      `${REL}/concepts/${c.slug}.json`,
       "warn",
       "status is review but there is no lesson file — the writer never finished, " +
         "or flipped status early. Nothing for the gate to review.",

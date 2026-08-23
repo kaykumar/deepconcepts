@@ -3,9 +3,11 @@ name: write-lesson
 description: Write an interactive DeepConcepts lesson — a manipulable simulation of a mechanism plus the prose around it — for a concept already in the corpus. Use when turning a queued concept into a published lesson.
 ---
 
+> Paths below assume the **engineering** corpus. **For CORPUS=physics, read PHYSICS.md in this directory before writing anything** — the evidence and verification standards differ. The engine is corpus-parameterized: `CORPUS=<id>` selects `corpora/<id>/` (subjects and site identity in its `corpus.json`). For another corpus, substitute its directory — and use that subject's evidence standard, not this one's.
+
 # Write a lesson
 
-Produce `content/lessons/<slug>.html`: an HTML fragment containing prose and at
+Produce `corpora/engineering/lessons/<slug>.html`: an HTML fragment containing prose and at
 least one working simulation the reader operates.
 
 The bar is not "explains the concept well." The bar is: **a reader who thinks
@@ -48,7 +50,7 @@ produced it is in `CASE-LAW.md` — read the case, not the whole document.
 
 ## Start from the record, not the topic
 
-Read `content/concepts/<slug>.json`. The `misconception` field is the spine of
+Read `corpora/engineering/concepts/<slug>.json`. The `misconception` field is the spine of
 the lesson — everything in the file exists to break that specific belief. If the
 record's misconception is vague, fix the record first.
 

@@ -23,7 +23,7 @@ gets noticed, an unticked-then-never-reticked box is invisible.
 ```js
 import { open } from "../scripts/replay.mjs";
 
-const s = open("content/lessons/<slug>.html", "dc-<simid>");
+const s = open("corpora/engineering/lessons/<slug>.html", "dc-<simid>");
 
 // One step per instruction the prose gives, in DOCUMENT ORDER.
 // Mutate ONLY the controls that paragraph names — everything else persists,

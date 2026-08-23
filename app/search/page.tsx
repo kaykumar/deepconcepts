@@ -9,15 +9,10 @@ export const metadata: Metadata = {
   description: "Find a concept by the symptom, not by its name.",
 };
 
-/** Queries a reader is likely to arrive with, drawn from what the corpus covers. */
-const EXAMPLES = [
-  "job stuck at 99%",
-  "table not shrinking after delete",
-  "throttled at low cpu usage",
-  "consumers keep rebalancing",
-  "retriever returns the wrong chunk",
-  "out of memory at high batch size",
-];
+import { CORPUS } from "@/lib/corpus.ts";
+
+/** Example queries, from the corpus config. */
+const EXAMPLES = CORPUS.try;
 
 export default async function SearchPage({
   searchParams,

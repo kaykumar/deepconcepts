@@ -6,51 +6,24 @@
  * validated by scripts/content-build.mjs before anything is served.
  */
 
-export const TECHNOLOGIES = [
-  "Spark",
-  "Kafka",
-  "Postgres",
-  "Kubernetes",
-  "Networking",
-  "LLM internals",
-  "Distributed systems",
-  "Storage",
-  "Observability",
-  "Databricks",
-  "RAG",
-  "Graph RAG",
-  "Security",
-  "Agentic Security",
-  "Linux kernel",
-] as const;
-
-export type Technology = (typeof TECHNOLOGIES)[number];
-
-/** Slug prefixes that reliably name their technology, longest first. */
-const TECH_PREFIXES: [string, Technology][] = [
-  ["databricks-", "Databricks"],
-  ["graphrag-", "Graph RAG"],
-  ["rag-", "RAG"],
-  ["agentsec-", "Agentic Security"],
-  ["ebpf-", "Linux kernel"],
-  ["kernel-", "Linux kernel"],
-  ["sec-", "Security"],
-  ["spark-", "Spark"],
-  ["kafka-", "Kafka"],
-  ["postgres-", "Postgres"],
-  ["pg-", "Postgres"],
-  ["k8s-", "Kubernetes"],
-  ["kubernetes-", "Kubernetes"],
-  ["tcp-", "Networking"],
-  ["dns-", "Networking"],
-  ["http-", "Networking"],
-  ["llm-", "LLM internals"],
-  ["raft-", "Distributed systems"],
-  ["paxos-", "Distributed systems"],
-];
+import { CORPUS } from "../corpus.ts";
 
 /**
- * Best guess at the technology for an auto-created stub. Inheriting it from
+ * Subjects come from the active corpus (corpora/<CORPUS>/corpus.json), so the
+ * engine works for engineering and physics alike. "Technology" remains the
+ * field name in concept records for compatibility with the existing corpus.
+ */
+export const TECHNOLOGIES: string[] = CORPUS.subjects.map((s) => s.name);
+
+export type Technology = string;
+
+/** Slug prefixes that reliably name their subject, longest first. */
+const TECH_PREFIXES: [string, string][] = CORPUS.subjects
+  .flatMap((s) => (s.prefixes ?? []).map((p): [string, string] => [p, s.name]))
+  .sort((a, b) => b[0].length - a[0].length);
+
+/**
+ * Best guess at the subject for an auto-created stub. Inheriting it from
  * whichever lesson happened to link first files Kafka concepts under Spark, so
  * the slug wins when it says something definite.
  */
@@ -58,10 +31,10 @@ export function guessTechnology(slug: string, fallback?: string): Technology {
   for (const [prefix, tech] of TECH_PREFIXES) {
     if (slug.startsWith(prefix)) return tech;
   }
-  if (fallback && TECHNOLOGIES.includes(fallback as Technology)) {
-    return fallback as Technology;
+  if (fallback && TECHNOLOGIES.includes(fallback)) {
+    return fallback;
   }
-  return "Distributed systems";
+  return CORPUS.fallbackSubject;
 }
 
 /** Where a concept sits in its technology's own architecture, coarse to fine. */

@@ -3,14 +3,16 @@ name: review-lesson
 description: Quality gate for a DeepConcepts lesson — verify technical accuracy against primary sources, check the simulation actually teaches, and publish or send back. Use before any lesson goes live.
 ---
 
+> Paths below assume the **engineering** corpus. The engine is corpus-parameterized: `CORPUS=<id>` selects `corpora/<id>/` (subjects and site identity in its `corpus.json`). For another corpus, substitute its directory — and use that subject's evidence standard, not this one's.
+
 # Review a lesson
 
 You are the gate between `status: "review"` and `status: "published"`. Assume
 the lesson is wrong until you have checked it. Your job is to find the problem,
 not to approve the work.
 
-Review one lesson at a time. Read `content/concepts/<slug>.json` and
-`content/lessons/<slug>.html` in full before judging anything.
+Review one lesson at a time. Read `corpora/engineering/concepts/<slug>.json` and
+`corpora/engineering/lessons/<slug>.html` in full before judging anything.
 
 ## 1. Accuracy — the only blocking category
 

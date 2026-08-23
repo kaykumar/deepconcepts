@@ -1,11 +1,15 @@
 /**
- * Site identity and the author's links. Used in the masthead, the footer, the
- * About page and the site's structured data, so a change here changes them
- * everywhere. Environment variables override the defaults per deployment.
+ * Site identity: the active corpus supplies the defaults (corpus.json ->
+ * site block), environment variables override per deployment. Used in the
+ * masthead, footer, About page and structured data.
  */
+import { CORPUS } from "./corpus.ts";
+
 export const SITE = {
-  name: "DeepConcepts",
-  tagline: "engineering internals you can operate",
+  name: process.env.NEXT_PUBLIC_SITE_NAME ?? CORPUS.site.name,
+  tagline: CORPUS.site.tagline,
+  description: CORPUS.site.description,
+  footer: CORPUS.site.footer,
 
   /** Your GitHub profile or the repository for this site. */
   github: process.env.NEXT_PUBLIC_GITHUB_URL ?? "https://github.com/kaykumar",

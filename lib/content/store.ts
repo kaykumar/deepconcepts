@@ -15,9 +15,10 @@ import { buildSearchIndex, search as runSearch, type SearchIndex } from "./searc
 
 export type { Concept, ConceptIndexEntry, Edge } from "./schema.ts";
 
-const ROOT = process.cwd();
-const CONCEPT_DIR = join(ROOT, "content", "concepts");
-const LESSON_DIR = join(ROOT, "content", "lessons");
+import { CORPUS_ROOT } from "../corpus.ts";
+
+const CONCEPT_DIR = join(CORPUS_ROOT, "concepts");
+const LESSON_DIR = join(CORPUS_ROOT, "lessons");
 
 export interface Corpus {
   bySlug: Map<string, ConceptIndexEntry>;

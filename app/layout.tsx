@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { SITE } from "@/lib/site.ts";
+import { CORPUS } from "@/lib/corpus.ts";
 import { Newsreader, IBM_Plex_Mono } from "next/font/google";
 import Link from "next/link";
 import Script from "next/script";
@@ -35,31 +36,31 @@ export const SITE_URL =
   process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000";
 
 /** Google Analytics measurement id. Empty string disables the tag entirely. */
-const GA_ID = process.env.NEXT_PUBLIC_GA_ID ?? "G-MRMD027BDD";
+const GA_ID = process.env.NEXT_PUBLIC_GA_ID ?? CORPUS.site.gaId ?? "";
 
-const DESCRIPTION =
-  "AI amplifies whatever understanding you bring to it. Interactive simulations of the mechanisms engineers get wrong in production — Spark shuffle, Kafka rebalancing, Postgres MVCC, agent security — so what you bring is deep. Free to read.";
+const DESCRIPTION = SITE.description;
+const TITLE = `${SITE.name} — ${SITE.tagline}`;
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: {
-    default: "DeepConcepts — engineering internals you can operate",
-    template: "%s — DeepConcepts",
+    default: TITLE,
+    template: `%s — ${SITE.name}`,
   },
   description: DESCRIPTION,
-  applicationName: "DeepConcepts",
+  applicationName: SITE.name,
   alternates: { canonical: "/" },
   openGraph: {
     type: "website",
-    siteName: "DeepConcepts",
-    title: "DeepConcepts — engineering internals you can operate",
+    siteName: SITE.name,
+    title: TITLE,
     description: DESCRIPTION,
     url: "/",
     locale: "en",
   },
   twitter: {
     card: "summary_large_image",
-    title: "DeepConcepts — engineering internals you can operate",
+    title: TITLE,
     description: DESCRIPTION,
   },
   robots: {
@@ -96,7 +97,7 @@ export default function RootLayout({
 
         <footer className="footer shell">
           <span>
-            {SITE.name} — mechanisms, not metaphors. Free to read, all of it.
+            {SITE.name} — {SITE.footer}
             Made by{" "}
             <a href={SITE.authorUrl} rel="me noopener" target="_blank">
               {SITE.author}
