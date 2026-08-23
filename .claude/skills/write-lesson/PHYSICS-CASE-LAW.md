@@ -33,3 +33,37 @@ any readout check.
 handovers included — not only on qualitative state changes. And every "watch
 the log say X" claim in prose or quiz feedback gets a substring assert in
 replay.
+
+## mech-force-and-motion — whole-run words in per-phase surfaces (review round 1)
+
+Two defects with one root, found by the reviewer's 4,480-state sweep after
+the writer's 2,688-state sweep passed (the writer's grid never combined a
+sub-static push with a moving after-force):
+
+1. The "net force while pushing" readout was computed from a whole-run flag
+   (`everMoved || push > fricMax`), so a run moved only by the after-force
+   showed a negative net for a phase in which the block stood still —
+   push=0 N, after=0.5 N read "−0.49 N" where the truth is 0.00 N.
+2. The static-hold log line ended "the block never moves" — a whole-run
+   claim emitted per-phase, false in every run where the after-force later
+   moved it.
+
+**Rule:** a readout or log line scoped to one phase must be computed from
+that phase's state alone, and its words may only claim that phase ("the
+block stays put"), never the run ("never moves") — whole-run words belong
+to the verdict. And a sweep grid must include the cross terms the prose
+never visits; the defect lived exactly in push≤μmg × after>μmg.
+
+## mech-force-and-motion — the orbit example asserted force-acting-yet-velocity-constant
+
+Prose explained the floating wrench as "with nothing pushing back, the
+wrench simply keeps the velocity it has" — in a sentence that itself
+admitted gravity still acts. Velocity in orbit changes direction
+continuously; the wrench floats because astronaut and wrench share the same
+free-fall acceleration. The broken sentence would have planted the exact
+gravity-in-orbit confusion the FCI probes, on the page meant to remove it.
+
+**Rule:** every real-world example in a physics lesson gets the same
+force-inventory treatment as the sim: list the forces on each body, then
+say what follows. An example that contradicts the law being taught is a
+defect of the same severity as a wrong readout.
