@@ -1,0 +1,1227 @@
+<section>
+  <p class="dc-lede">
+    A rebalance is not a hiccup the client library absorbs. Under the assignor
+    Kafka still selects by default, every consumer in the group hands back every
+    partition it owns and then waits — and what it waits for is the slowest
+    member's return from <em>your</em> processing code.
+  </p>
+
+  <p>
+    The group coordinator is a broker that owns one partition of
+    <code>__consumer_offsets</code> and, with it, the membership of your
+    [[kafka-consumer-groups|consumer group]]. It knows nothing about how fast you
+    process records. It knows four states — <code>Empty</code>,
+    <code>PreparingRebalance</code>, <code>CompletingRebalance</code>,
+    <code>Stable</code> — and two clocks: the session timeout, driven by a
+    background heartbeat thread, and the rebalance timeout, which for a consumer
+    <em>is</em> <code>max.poll.interval.ms</code>.
+  </p>
+
+  <p>
+    That second identity is the whole lesson. The panel below runs ten minutes of
+    a real group: one topic, twelve [[kafka-partitions|partitions]], four
+    consumers named c0–c3, and one scripted deploy that adds a fifth at 2:00 and
+    removes it at 6:00. Every rebalance you see is caused by something in the
+    model, and the log says which.
+  </p>
+
+  <div class="dc-sim" id="dc-rebal">
+    <div class="dc-controls">
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">partition.assignment.strategy</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-rebal-proto" value="eager" checked> <span>RangeAssignor — eager</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-rebal-proto" value="coop"> <span>CooperativeStickyAssignor</span></label>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="static"> <span>group.instance.id set</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="scale" checked> <span>deploy at 2:00 and 6:00</span></label>
+        </div>
+      </fieldset>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">ms per record — c1<b data-out="slow">8 ms</b></span>
+          <input type="range" min="2" max="1600" value="8" step="2" data-in="slow">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">ms per record — others<b data-out="base">8 ms</b></span>
+          <input type="range" min="2" max="200" value="8" step="2" data-in="base">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">max.poll.records<b data-out="records">500</b></span>
+          <input type="range" min="50" max="1000" value="500" step="50" data-in="records">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">max.poll.interval.ms<b data-out="maxpoll">5 min</b></span>
+          <input type="range" min="10000" max="900000" value="300000" step="10000" data-in="maxpoll">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">session.timeout.ms<b data-out="session">45 s</b></span>
+          <input type="range" min="6000" max="120000" value="45000" step="3000" data-in="session">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">heartbeat.interval.ms<b data-out="hb">3 s</b></span>
+          <input type="range" min="1000" max="15000" value="3000" step="500" data-in="hb">
+        </label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      Each consumer runs the ordinary loop: <code>poll()</code> returns up to
+      <code>max.poll.records</code> records, your code spends
+      <em>ms per record</em> on each one, then <code>poll()</code> is called
+      again. Nothing else drives the simulation — every rebalance below is a
+      consequence of those two numbers meeting the two timeouts.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="rebalances">—</b><span>rebalances in 10 min</span></div>
+      <div class="dc-readout"><b data-out="worst">—</b><span>longest outage</span></div>
+      <div class="dc-readout"><b data-out="idle">—</b><span>partition-time not consumed</span></div>
+      <div class="dc-readout"><b data-out="lost">—</b><span>throughput lost</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Ten minutes of the group — one lane per consumer</figcaption>
+      <div class="dc-lanes" data-out="lanes" role="img" aria-label="timeline of consumer activity"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> consuming ·
+        <span class="dc-swatch dc-swatch--warm"></span> still inside your processing code, past <code>max.poll.interval.ms</code> ·
+        <span class="dc-swatch dc-swatch--hot"></span> owns no partitions, consuming nothing.
+        The <b>group</b> lane is magenta whenever at least one partition's records
+        are not being consumed by anybody, and amber while a rebalance is running
+        but every partition is still making progress.
+      </p>
+    </figure>
+
+    <label class="dc-ctl">
+      <span class="dc-ctl-label">inspect the group at<b data-out="cursor">2:10</b></span>
+      <input type="range" min="0" max="600" value="130" step="1" data-in="cursor">
+    </label>
+
+    <figure class="dc-panel">
+      <figcaption data-out="gridcap">Who owns what</figcaption>
+      <div class="dc-assign" data-out="grid" role="img" aria-label="partition ownership grid"></div>
+      <p class="dc-caption">
+        Columns are partitions 0–11. A cell is teal where its owner is actively
+        processing, amber where the owner holds it but is not making progress on
+        it, and the bottom row is magenta for every partition owned by nobody at
+        all. Amber and magenta both mean the lag on those partitions is
+        growing.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      This is a mechanism model, not a benchmark. Batch duration is exactly
+      <code>max.poll.records</code> × <em>ms per record</em>; network,
+      commit and assignment costs are a flat 500 ms. The
+      <em>decisions</em> — who revokes what, when the coordinator gives up
+      waiting, which partitions end up unowned — follow Kafka's actual rules.
+    </p>
+  </div>
+
+  <p>
+    Leave everything at the defaults and look at 2:00. Two rebalances in ten
+    minutes, a longest outage of about five seconds, and four tenths of one per
+    cent of partition-time with nobody consuming. Each consumer went magenta for
+    a moment: it handed back everything it owned before it was allowed to
+    rejoin. That is a planned scale-out on a healthy group, and it is the version
+    of a rebalance most people have in mind.
+  </p>
+
+  <p>
+    Now drag <b>ms per record — c1</b> to 500 and change nothing else. The deploy
+    is identical. The longest outage goes to about two and a half minutes, a
+    third of all partition-time has no one consuming it, and the group loses
+    close to half its throughput — because c0, c2 and c3 have already given their
+    partitions back and the coordinator will not finish the join phase until c1
+    returns from the batch it is in the middle of. One consumer got slow. Nobody
+    changed a config.
+  </p>
+<style>
+  #dc-rebal .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.45rem; }
+  #dc-rebal .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  #dc-rebal .dc-fieldset .dc-toggles { margin-top: 0.5rem; padding-top: 0.5rem; border-top: 1px solid var(--rule); }
+  #dc-rebal .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-src { overflow-x: auto; border-left: 2px solid var(--rule); padding-left: 0.9rem; margin: 0 0 1.1rem; }
+  .dc-src code { white-space: pre; background: none; border: 0; padding: 0; }
+  #dc-rebal .dc-lanes { display: grid; grid-template-columns: 4.2rem 1fr; gap: 3px 0.7rem; align-items: center; }
+  #dc-rebal .dc-lane-name { font: 500 0.62rem/1 var(--mono); color: var(--muted); text-align: right; letter-spacing: 0.03em; }
+  #dc-rebal .dc-ticks { display: flex; justify-content: space-between; font: 500 0.58rem/1 var(--mono); color: var(--muted); padding-top: 0.25rem; }
+  #dc-rebal .dc-assign { display: grid; gap: 2px; align-items: center; }
+  #dc-rebal .dc-assign .dc-cell { height: 1.05rem; }
+  #dc-rebal .dc-assign-num { font: 500 0.56rem/1 var(--mono); color: var(--muted); text-align: center; }
+  #dc-rebal .dc-cell[data-kind="idle"] { background: var(--hot); opacity: 1; }
+  #dc-rebal .dc-cell[data-kind="over"] { background: var(--warm); opacity: 1; }
+  #dc-rebal .dc-cell[data-kind="none"] { background: transparent; }
+  #dc-rebal .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.76rem/1.55 var(--mono);
+    max-height: 23rem;
+    overflow-y: auto;
+  }
+  #dc-rebal .dc-log-row {
+    display: grid;
+    grid-template-columns: 3.4rem 6.6rem 1fr;
+    gap: 0.7rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  #dc-rebal .dc-log-t { color: var(--muted); font-variant-numeric: tabular-nums; padding-top: 0.15rem; }
+  #dc-rebal .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.62rem;
+    padding-top: 0.25rem;
+  }
+  #dc-rebal .dc-log-row[data-kind="revoke"] .dc-log-tag { color: var(--hot); }
+  #dc-rebal .dc-log-row[data-kind="timeout"] .dc-log-tag { color: var(--hot); }
+  #dc-rebal .dc-log-row[data-kind="wait"] .dc-log-tag { color: var(--warm); }
+  #dc-rebal .dc-log-row[data-kind="stable"] .dc-log-tag { color: var(--calm); }
+  #dc-rebal .dc-log-row[data-kind="join"] .dc-log-tag { color: var(--calm); }
+  #dc-rebal .dc-log-row[data-kind="note"] .dc-log-tag { color: var(--muted); }
+  #dc-rebal .dc-log-row[data-now="1"] { background: var(--hot-wash); }
+  #dc-rebal .dc-log b { font-weight: 600; }
+  #dc-rebal .dc-log code { white-space: nowrap; background: none; border: 0; padding: 0; }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-rebal");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var P = 12;                 // partitions on the topic
+  var N = 4;                  // consumers c0..c3 at t=0
+  var TICK = 250;             // ms per simulated step
+  var HORIZON = 600000;       // ten minutes
+  var STEPS = HORIZON / TICK;
+  var SYNC_MS = 500;          // SyncGroup + assignment, illustrative
+  var INITIAL_DELAY = 3000;   // group.initial.rebalance.delay.ms
+  var SCALE_OUT = 120000;
+  var SCALE_IN = 360000;
+  var MAX_EVENTS = 400;
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  // --- formatting ----------------------------------------------------------
+
+  function fmtMs(ms) {
+    if (ms >= 60000) {
+      var m = ms / 60000;
+      return (m % 1 ? m.toFixed(1) : m) + " min";
+    }
+    if (ms >= 1000) {
+      var s = ms / 1000;
+      return (s % 1 ? s.toFixed(1) : s) + " s";
+    }
+    return Math.round(ms) + " ms";
+  }
+
+  function clock(ms) {
+    var total = Math.round(ms / 1000);
+    var m = Math.floor(total / 60);
+    var s = total - m * 60;
+    return m + ":" + (s < 10 ? "0" : "") + s;
+  }
+
+  // Compress [0,1,2,5] into "p0-p2, p5" so the log stays readable.
+  function parts(list) {
+    if (!list.length) return "nothing";
+    var sorted = list.slice().sort(function (a, b) { return a - b; });
+    var runs = [], i = 0;
+    while (i < sorted.length) {
+      var j = i;
+      while (j + 1 < sorted.length && sorted[j + 1] === sorted[j] + 1) j++;
+      runs.push(i === j ? "p" + sorted[i] : "p" + sorted[i] + "–p" + sorted[j]);
+      i = j + 1;
+    }
+    return runs.join(", ");
+  }
+
+  // --- the simulation ------------------------------------------------------
+
+  function mk(id, ms, joinsAt, leavesAt) {
+    return {
+      id: id, ms: ms, joinsAt: joinsAt, leavesAt: leavesAt,
+      alive: false, member: false, owned: [], pending: null,
+      processing: false, batchLeft: 0, lastPollAt: 0, detectAt: 0,
+      hasJoined: false, needsRejoin: false, expired: false,
+      silentSince: null, earning: true, reason: "starting up"
+    };
+  }
+
+  function simulate(cfg) {
+    var cs = [];
+    for (var i = 0; i < N; i++) cs.push(mk("c" + i, i === 1 ? cfg.slow : cfg.base, 0, Infinity));
+    if (cfg.scale) cs.push(mk("c" + N, cfg.base, SCALE_OUT, SCALE_IN));
+
+    var group = [];
+    var state = "EMPTY";
+    var gen = 0;
+    var joinDeadline = 0, syncAt = 0, initialUntil = -1, rebalStart = 0;
+    var owner = [];
+    for (var p = 0; p < P; p++) owner.push(null);
+
+    var log = [];
+    var lanes = {};
+    cs.forEach(function (c) { lanes[c.id] = new Int8Array(STEPS); });
+    var groupLane = new Int8Array(STEPS);
+    var ownerHist = new Int8Array(STEPS * P);
+
+    var records = 0, ideal = 0, rebalances = 0;
+    var idleParts = 0, outageRun = 0, worst = 0, firstStable = -1;
+    var overflowed = false;
+
+    function say(t, tag, kind, text) {
+      if (log.length >= MAX_EVENTS) { overflowed = true; return; }
+      log.push({ t: t, tag: tag, kind: kind, text: text });
+    }
+
+    if (cfg.hb >= cfg.session) {
+      say(0, "config", "timeout",
+        "<code>heartbeat.interval.ms</code> = " + fmtMs(cfg.hb) + " is not lower than " +
+        "<code>session.timeout.ms</code> = " + fmtMs(cfg.session) +
+        ". A real client rejects this: a member that heartbeats less often than its own " +
+        "session timeout is dead on arrival.");
+    } else if (cfg.hb * 3 > cfg.session) {
+      say(0, "config", "wait",
+        "<code>heartbeat.interval.ms</code> = " + fmtMs(cfg.hb) + " is more than a third of " +
+        "<code>session.timeout.ms</code> = " + fmtMs(cfg.session) +
+        ". The documentation's guidance is no higher than 1/3, so that a couple of lost " +
+        "heartbeats do not evict a healthy member.");
+    }
+
+    function idx(id) {
+      for (var k = 0; k < cs.length; k++) if (cs[k].id === id) return k;
+      return -1;
+    }
+
+    function release(c) {
+      c.owned.forEach(function (p) { if (owner[p] === c.id) owner[p] = null; });
+      c.owned = [];
+    }
+
+    function startRebalance(t, reason) {
+      cs.forEach(function (c) { c.pending = null; });
+      if (state === "PREPARING") {
+        if (initialUntil < 0) {
+          say(t, "re-arm", "note",
+            "the group is already in <b>PreparingRebalance</b>; " + reason +
+            ". The in-flight rebalance is superseded, which is what " +
+            "<code>failed-rebalance-total</code> counts.");
+        }
+        return;
+      }
+      state = "PREPARING";
+      rebalStart = t;
+      var rt = cfg.maxpoll;
+      joinDeadline = t + rt;
+      group.forEach(function (m) {
+        m.hasJoined = false;
+        m.needsRejoin = true;
+        // A member finds out from a heartbeat response, so it cannot react
+        // sooner than its next heartbeat.
+        m.detectAt = t + cfg.hb;
+      });
+      if (group.length === 0) {
+        initialUntil = t + INITIAL_DELAY;
+        say(t, "preparing", "wait",
+          "group is <b>Empty</b>, so the coordinator holds the first rebalance open for " +
+          "<code>group.initial.rebalance.delay.ms</code> = " + fmtMs(INITIAL_DELAY) +
+          " to let the rest of the deployment arrive.");
+        return;
+      }
+      say(t, "preparing", "wait",
+        "<b>PreparingRebalance</b> — " + reason +
+        ". Rebalance timeout is <b>" + fmtMs(rt) + "</b>: the largest " +
+        "<code>max.poll.interval.ms</code> among the " + group.length +
+        " members. Every one of them must send <code>JoinGroup</code> before " +
+        clock(joinDeadline) + " or be removed.");
+    }
+
+    function addMember(c, t, reason) {
+      startRebalance(t, reason);
+      group.push(c);
+      c.member = true; c.hasJoined = true; c.needsRejoin = false;
+      c.earning = true; c.expired = false; c.silentSince = null;
+    }
+
+    function removeMember(c, t, reason) {
+      var i = group.indexOf(c);
+      if (i < 0) return;
+      group.splice(i, 1);
+      release(c);
+      c.member = false; c.hasJoined = false; c.needsRejoin = false;
+      c.silentSince = null; c.pending = null;
+      startRebalance(t, reason);
+    }
+
+    function pollTimeout(c, t) {
+      c.expired = true;
+      say(t, "poll timeout", "timeout",
+        "<b>" + c.id + "</b> has been inside your processing code for " +
+        fmtMs(t - c.lastPollAt) + " without calling <code>poll()</code>. " +
+        "<code>max.poll.interval.ms</code> is " + fmtMs(cfg.maxpoll) +
+        ". Its heartbeat thread has been heartbeating the whole time, so until " +
+        "this moment nothing looked wrong to the broker.");
+      if (cfg.stat) {
+        c.silentSince = t;
+        // resetGenerationOnLeaveGroup() runs either way, so the batch it is
+        // still chewing through will fail to commit whichever kind of member
+        // it is. Static membership does not save the work, only the member id.
+        c.earning = false;
+        say(t, "static", "wait",
+          c.id + " has <code>group.instance.id</code> set, so " +
+          "<code>maybeLeaveGroup</code> sends nothing — it only leaves for a " +
+          "dynamic member. " + c.id + " stops heartbeating instead. Its " +
+          parts(c.owned) + " stay assigned to it, unconsumed, until the " +
+          "coordinator gives up after <code>session.timeout.ms</code> = " +
+          fmtMs(cfg.session) + ".");
+      } else {
+        c.earning = false;
+        c.reason = "rejoining after the poll timeout removed it";
+        removeMember(c, t,
+          c.id + " sent <code>LeaveGroup</code>, reason " +
+          "<q>consumer poll timeout has expired.</q> It is still running your " +
+          "code; everything it processes from here is discarded when its commit fails");
+      }
+    }
+
+    function rangeAssign(members) {
+      var q = Math.floor(P / members.length), r = P % members.length;
+      var map = {}, next = 0;
+      members.forEach(function (m, i) {
+        map[m.id] = [];
+        var take = q + (i < r ? 1 : 0);
+        for (var k = 0; k < take; k++) map[m.id].push(next++);
+      });
+      return { map: map, moving: [] };
+    }
+
+    // Sticky: keep what you already own up to your target, hand the rest out,
+    // then withhold anything that is still owned by someone else this round.
+    function stickyAssign(members) {
+      var q = Math.floor(P / members.length), r = P % members.length;
+      var target = {}, keep = {}, claimed = {};
+      members.forEach(function (m, i) { target[m.id] = q + (i < r ? 1 : 0); keep[m.id] = []; });
+      members.forEach(function (m) {
+        m.owned.slice().sort(function (a, b) { return a - b; }).forEach(function (p) {
+          if (keep[m.id].length < target[m.id]) { keep[m.id].push(p); claimed[p] = 1; }
+        });
+      });
+      var pool = [];
+      for (var p = 0; p < P; p++) if (!claimed[p]) pool.push(p);
+      members.forEach(function (m) {
+        while (keep[m.id].length < target[m.id] && pool.length) keep[m.id].push(pool.shift());
+      });
+      var map = {}, moving = [];
+      members.forEach(function (m) {
+        map[m.id] = keep[m.id].filter(function (p) {
+          if (owner[p] !== null && owner[p] !== m.id) { moving.push(p); return false; }
+          return true;
+        }).sort(function (a, b) { return a - b; });
+      });
+      return { map: map, moving: moving };
+    }
+
+    function summary(map) {
+      return group.map(function (m) { return m.id + " " + parts(map[m.id]); }).join(" · ");
+    }
+
+    function completeJoin(t, timedOut) {
+      if (timedOut) {
+        var dyn = cfg.stat ? [] : group.filter(function (m) { return !m.hasJoined; });
+        if (dyn.length) {
+          dyn.forEach(function (m) {
+            var i = group.indexOf(m);
+            if (i >= 0) group.splice(i, 1);
+            release(m);
+            m.member = false; m.earning = false;
+            m.reason = "rejoining after the coordinator removed it for missing the join deadline";
+          });
+          say(t, "evicted", "revoke",
+            "rebalance timeout of " + fmtMs(cfg.maxpoll) + " expired. " +
+            "<code>completeClassicGroupJoin</code> removed the dynamic members that " +
+            "never sent <code>JoinGroup</code>: <b>" +
+            dyn.map(function (m) { return m.id; }).join(", ") +
+            "</b>. The group proceeds without them.");
+        }
+        var stuck = group.filter(function (m) { return !m.hasJoined; });
+        if (stuck.length) {
+          var names = stuck.map(function (m) { return m.id; }).join(", ");
+          if (group.some(function (m) { return m.hasJoined; })) {
+            say(t, "retained", "wait",
+              "rebalance timeout expired and " + names + " never joined, but " +
+              (stuck.length === 1 ? "it is a static member" : "they are static members") +
+              " — <code>completeClassicGroupJoin</code> only drops dynamic ones. " +
+              (stuck.length === 1 ? "It stays" : "They stay") +
+              " in the group and " + (stuck.length === 1 ? "keeps" : "keep") +
+              " an assignment " + (stuck.length === 1 ? "it is" : "they are") +
+              " not consuming.");
+          } else {
+            say(t, "no quorum", "timeout",
+              "rebalance timeout expired and not one member rejoined. The coordinator " +
+              "logs <q>could not complete rebalance because no members rejoined</q> and " +
+              "reschedules the join phase for another " + fmtMs(cfg.maxpoll) + ".");
+            joinDeadline = t + cfg.maxpoll;
+            return;
+          }
+        }
+      }
+      if (!group.length) { state = "EMPTY"; return; }
+      state = "COMPLETING";
+      syncAt = t + SYNC_MS;
+      say(t, "completing", "note",
+        "every member has joined. <b>CompletingRebalance</b>: the group leader runs " +
+        (cfg.eager ? "<code>RangeAssignor</code>" : "<code>CooperativeStickyAssignor</code>") +
+        " and the coordinator ships the result back in the <code>SyncGroup</code> responses.");
+    }
+
+    function stabilize(t) {
+      gen++;
+      if (firstStable >= 0) rebalances++;
+      group.sort(function (a, b) { return a.id < b.id ? -1 : 1; });
+      var res = cfg.eager ? rangeAssign(group) : stickyAssign(group);
+
+      if (cfg.eager) {
+        group.forEach(function (m) {
+          m.owned = res.map[m.id].slice();
+          m.owned.forEach(function (p) { owner[p] = m.id; });
+          m.earning = m.silentSince === null;
+          // A member retained across the deadline is still inside your code;
+          // do not pretend the SyncGroup response interrupted it.
+          if (!m.processing) { m.batchLeft = 0; m.lastPollAt = t; }
+        });
+      } else {
+        group.forEach(function (m) {
+          m.pending = res.map[m.id].slice();
+          m.earning = m.silentSince === null;
+        });
+      }
+      group.forEach(function (m) { m.hasJoined = true; m.needsRejoin = false; });
+
+      state = "STABLE";
+      var took = t - rebalStart;
+      say(t, "stable", "stable",
+        "<b>Stabilized group generation " + gen + "</b> with " + group.length +
+        " members. The join phase took " + fmtMs(took) + ". Assignment: " +
+        summary(res.map) + (res.moving.length
+          ? ". <b>" + parts(res.moving) + "</b> " +
+            (res.moving.length === 1 ? "is" : "are") +
+            " assigned to nobody this round — the assignor withholds partitions " +
+            "that are still owned by another member, so a second rebalance is required."
+          : "."));
+      if (firstStable < 0) firstStable = t;
+    }
+
+    function applyPending(c, t) {
+      var target = c.pending;
+      c.pending = null;
+      var revoked = c.owned.filter(function (p) { return target.indexOf(p) < 0; });
+      var added = target.filter(function (p) { return c.owned.indexOf(p) < 0; });
+      revoked.forEach(function (p) { if (owner[p] === c.id) owner[p] = null; });
+      added.forEach(function (p) { owner[p] = c.id; });
+      c.owned = target.slice();
+      if (revoked.length) {
+        say(t, "revoke", "revoke",
+          c.id + " processed its <code>SyncGroup</code> response: <code>owned − assigned</code> " +
+          "is <b>" + parts(revoked) + "</b>, so it revoked exactly " +
+          (revoked.length === 1 ? "that one" : "those") + " and kept " + parts(c.owned) +
+          ". <code>requestRejoin()</code> then fires the second rebalance that hands " +
+          (revoked.length === 1 ? "it" : "them") + " over.");
+        startRebalance(t, "cooperative revocation by " + c.id + " needs a second round");
+        c.hasJoined = true; c.needsRejoin = false;
+      } else if (added.length) {
+        say(t, "assigned", "join",
+          c.id + " picked up <b>" + parts(added) + "</b> with no revocation anywhere in the " +
+          "group, so one rebalance was enough.");
+      }
+    }
+
+    function pollBoundary(c, t) {
+      c.lastPollAt = t;
+      c.expired = false;
+
+      if (!c.member) {
+        addMember(c, t, c.id + " sent <code>JoinGroup</code> — " + c.reason);
+        return;
+      }
+      if (c.silentSince !== null) {
+        // resetGenerationOnLeaveGroup() left it UNJOINED even though no
+        // LeaveGroup went out, so its next poll() has to re-join.
+        c.silentSince = null;
+        c.earning = true;
+        say(t, "rejoin", "join",
+          c.id + " returned to <code>poll()</code> and found its generation reset by " +
+          "the poll timeout, so it sent <code>JoinGroup</code>. It keeps its " +
+          "<code>group.instance.id</code> and therefore its identity — but a " +
+          "<code>JoinGroup</code> from a member the coordinator already has still " +
+          "moves the group to <b>PreparingRebalance</b>.");
+        startRebalance(t, c.id + " re-joined after its poll timeout");
+        c.hasJoined = true; c.needsRejoin = false;
+        return;
+      }
+      if (c.pending) { applyPending(c, t); return; }
+      if (c.needsRejoin && t >= c.detectAt) {
+        if (cfg.eager) {
+          var had = c.owned.slice();
+          release(c);
+          say(t, "revoke", "revoke",
+            c.id + " reached a poll boundary and ran <code>onJoinPrepare</code>. Eager " +
+            "protocol: <q>revoke all partitions</q> — it gave back <b>" + parts(had) +
+            "</b> and set its assignment to the empty set <em>before</em> sending " +
+            "<code>JoinGroup</code>. It consumes nothing until the group stabilises.");
+        } else {
+          say(t, "join", "join",
+            c.id + " sent <code>JoinGroup</code> holding <b>" + parts(c.owned) +
+            "</b>. Cooperative protocol: nothing left the subscription, so nothing is " +
+            "revoked, and <code>poll()</code> keeps returning records for those " +
+            "partitions while the rebalance runs.");
+        }
+        c.needsRejoin = false;
+        c.hasJoined = true;
+        return;
+      }
+      if (cfg.eager && state !== "STABLE" && !c.needsRejoin) return;
+      if (!c.owned.length) return;
+      c.processing = true;
+      c.batchLeft = cfg.records * c.ms;
+    }
+
+    // ---- the loop ----
+    for (var s = 0; s < STEPS; s++) {
+      var t = s * TICK;
+
+      cs.forEach(function (c) {
+        if (!c.alive && t >= c.joinsAt) {
+          c.alive = true;
+          c.lastPollAt = t;
+          c.reason = t === 0 ? "starting up" : "deployed as an extra consumer";
+        }
+        if (c.alive && t >= c.leavesAt) {
+          c.alive = false;
+          c.processing = false;
+          if (c.member) removeMember(c, t, c.id + " was shut down and sent <code>LeaveGroup</code>");
+        }
+      });
+
+      cs.forEach(function (c) {
+        if (c.member && c.silentSince !== null && t - c.silentSince >= cfg.session) {
+          c.earning = false;
+          c.reason = "rejoining after its session expired";
+          say(t, "session", "timeout",
+            "coordinator removed <b>" + c.id + "</b>: no heartbeat for " +
+            fmtMs(cfg.session) + " (<code>session.timeout.ms</code>). Static membership " +
+            "bought " + c.id + " exactly that much time and cost the group the same amount " +
+            "of unconsumed data.");
+          removeMember(c, t, c.id + "'s session timed out");
+        }
+      });
+
+      cs.forEach(function (c) {
+        if (!c.alive) return;
+        if (c.processing) {
+          c.batchLeft -= TICK;
+          if (c.earning) records += TICK / c.ms;
+          if (c.batchLeft <= 0) c.processing = false;
+        }
+        if (c.member && !c.expired && c.processing && (t - c.lastPollAt) > cfg.maxpoll) {
+          pollTimeout(c, t);
+        }
+        if (!c.processing) pollBoundary(c, t);
+      });
+
+      if (state === "PREPARING") {
+        if (initialUntil < 0 || t >= initialUntil) {
+          initialUntil = -1;
+          var allJoined = group.length > 0 && group.every(function (m) { return m.hasJoined; });
+          if (allJoined) completeJoin(t, false);
+          else if (t >= joinDeadline) completeJoin(t, true);
+        }
+      } else if (state === "COMPLETING" && t >= syncAt) {
+        stabilize(t);
+      }
+
+      // ---- record this tick ----
+      var rate = 0;
+      cs.forEach(function (c) {
+        var code = 0;
+        if (c.alive) {
+          if (c.processing) {
+            code = c.earning ? (c.expired ? 3 : 1) : 3;
+            if (c.earning) rate += 1000 / c.ms;
+          } else {
+            code = 2;
+          }
+        }
+        lanes[c.id][s] = code;
+      });
+
+      // A partition counts as stalled when nobody owns it, or when its owner
+      // is not making progress on it — parked in a rebalance, or burning
+      // through a batch whose commit is already doomed.
+      var moving = {};
+      cs.forEach(function (c) { moving[c.id] = c.processing && c.earning; });
+      var stalled = 0;
+      for (var q = 0; q < P; q++) {
+        var o = owner[q];
+        ownerHist[s * P + q] = o === null ? -1 : idx(o);
+        if (o === null || !moving[o]) stalled++;
+      }
+      groupLane[s] = stalled > 0 ? 2 : (state === "STABLE" ? 1 : 3);
+
+      if (firstStable >= 0 && t >= firstStable) {
+        cs.forEach(function (c) { if (c.alive) ideal += TICK / c.ms; });
+        idleParts += stalled * TICK;
+        if (stalled > 0) {
+          outageRun += TICK;
+          if (outageRun > worst) worst = outageRun;
+        } else {
+          outageRun = 0;
+        }
+      }
+    }
+
+    return {
+      cs: cs, log: log, lanes: lanes, groupLane: groupLane, ownerHist: ownerHist,
+      rebalances: rebalances, worst: worst,
+      idle: idleParts / (P * (HORIZON - Math.max(0, firstStable))),
+      lost: ideal > 0 ? Math.max(0, 1 - records / ideal) : 0,
+      overflowed: overflowed
+    };
+  }
+
+  // --- rendering -----------------------------------------------------------
+
+  var KIND = { 1: "", 2: "max", 3: "spill" };
+
+  function laneHtml(arr) {
+    var html = "", i = 0;
+    while (i < arr.length) {
+      var j = i;
+      while (j < arr.length && arr[j] === arr[i]) j++;
+      if (arr[i] !== 0) {
+        html += '<span class="dc-slice" data-kind="' + KIND[arr[i]] + '" style="left:' +
+          ((i / arr.length) * 100).toFixed(3) + "%;width:" +
+          (((j - i) / arr.length) * 100).toFixed(3) + '%"></span>';
+      }
+      i = j;
+    }
+    return html;
+  }
+
+  function cursorLane(s) {
+    return '<span class="dc-slice" data-kind="max" style="left:' +
+      ((s / STEPS) * 100).toFixed(3) + '%;width:0.7%"></span>';
+  }
+
+  var cache = null, cacheKey = "";
+
+  function config() {
+    return {
+      eager: root.querySelector('input[name="dc-rebal-proto"]:checked').value === "eager",
+      stat: input("static").checked,
+      scale: input("scale").checked,
+      slow: +input("slow").value,
+      base: +input("base").value,
+      records: +input("records").value,
+      maxpoll: +input("maxpoll").value,
+      session: +input("session").value,
+      hb: +input("hb").value
+    };
+  }
+
+  function render() {
+    var cfg = config();
+    var key = JSON.stringify(cfg);
+    if (key !== cacheKey) { cache = simulate(cfg); cacheKey = key; }
+    var m = cache;
+
+    out.slow.textContent = cfg.slow + " ms";
+    out.base.textContent = cfg.base + " ms";
+    out.records.textContent = cfg.records;
+    out.maxpoll.textContent = fmtMs(cfg.maxpoll);
+    out.session.textContent = fmtMs(cfg.session);
+    out.hb.textContent = fmtMs(cfg.hb);
+
+    out.rebalances.textContent = m.rebalances;
+    out.worst.textContent = m.worst ? fmtMs(m.worst) : "none";
+    out.worst.parentNode.dataset.state = m.worst > 15000 ? "warn" : "";
+    out.idle.textContent = (m.idle * 100).toFixed(1) + "%";
+    out.idle.parentNode.dataset.state = m.idle > 0.05 ? "warn" : "";
+    out.lost.textContent = (m.lost * 100).toFixed(1) + "%";
+    out.lost.parentNode.dataset.state = m.lost > 0.1 ? "warn" : "";
+
+    var batch = cfg.records * cfg.slow;
+    out.lanes.setAttribute(
+      "aria-label",
+      "Ten minutes of a consumer group holding twelve partitions. " + m.rebalances +
+      " rebalances, longest stall " + (m.worst ? fmtMs(m.worst) : "none") +
+      ", " + (m.lost * 100).toFixed(1) + " percent of throughput lost. " +
+      "c1 takes " + fmtMs(batch) + " per batch against a poll interval of " +
+      fmtMs(cfg.maxpoll) + "."
+    );
+
+    var rows = "";
+    m.cs.forEach(function (c) {
+      rows += '<span class="dc-lane-name">' + c.id + "</span>" +
+        '<span class="dc-lane">' + laneHtml(m.lanes[c.id]) + "</span>";
+    });
+    rows += '<span class="dc-lane-name">group</span>' +
+      '<span class="dc-lane">' + laneHtml(m.groupLane) + "</span>";
+
+    var cursorSec = +input("cursor").value;
+    var s = Math.min(STEPS - 1, Math.round((cursorSec * 1000) / TICK));
+    rows += '<span class="dc-lane-name">cursor</span>' +
+      '<span class="dc-lane">' + cursorLane(s) + "</span>";
+    rows += '<span class="dc-lane-name"></span><span class="dc-ticks">' +
+      "<span>0:00</span><span>2:30</span><span>5:00</span><span>7:30</span><span>10:00</span></span>";
+    out.lanes.innerHTML = rows;
+
+    out.cursor.textContent = clock(cursorSec * 1000);
+    out.gridcap.textContent = "Who owns what at " + clock(cursorSec * 1000);
+
+    // ownership grid: one row per consumer, plus an unowned row
+    var cols = "grid-template-columns: 4.2rem repeat(" + P + ", 1fr)";
+    out.grid.setAttribute("style", cols);
+    var g = '<span class="dc-lane-name"></span>';
+    for (var p = 0; p < P; p++) g += '<span class="dc-assign-num">' + p + "</span>";
+    var unowned = [];
+    m.cs.forEach(function (c, ci) {
+      g += '<span class="dc-lane-name">' + c.id + "</span>";
+      for (var p2 = 0; p2 < P; p2++) {
+        var ownerIdx = m.ownerHist[s * P + p2];
+        if (ownerIdx !== ci) { g += '<span class="dc-cell" data-kind="none"></span>'; continue; }
+        var code = m.lanes[c.id][s];
+        g += '<span class="dc-cell" data-kind="' + (code === 1 ? "" : code === 3 ? "over" : "idle") + '"></span>';
+      }
+    });
+    g += '<span class="dc-lane-name">unowned</span>';
+    for (var p3 = 0; p3 < P; p3++) {
+      var free = m.ownerHist[s * P + p3] === -1;
+      if (free) unowned.push(p3);
+      g += '<span class="dc-cell" data-kind="' + (free ? "idle" : "none") + '"></span>';
+    }
+    out.grid.innerHTML = g;
+    out.grid.setAttribute(
+      "aria-label",
+      "At " + clock(cursorSec * 1000) + ", " +
+      (unowned.length ? unowned.length + " of 12 partitions are owned by nobody: " + parts(unowned)
+        : "all 12 partitions have an owner") + "."
+    );
+
+    var now = cursorSec * 1000;
+    var nowIdx = -1;
+    m.log.forEach(function (l, i) { if (l.t <= now) nowIdx = i; });
+    out.log.innerHTML = m.log.map(function (l, i) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '"' +
+        (i === nowIdx ? ' data-now="1"' : "") +
+        '><span class="dc-log-t">' + clock(l.t) + "</span>" +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("") + (m.overflowed
+      ? '<div class="dc-log-row" data-kind="note"><span class="dc-log-t"></span>' +
+        '<span class="dc-log-tag">cut</span><span>further events suppressed — ' +
+        'this configuration produces more rebalance events than the log will hold.</span></div>'
+      : "");
+
+    var row = out.log.children[nowIdx];
+    if (row) out.log.scrollTop = Math.max(0, row.offsetTop - 60);
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>The rebalance timeout is max.poll.interval.ms wearing a different name</h2>
+
+  <p>
+    When a consumer sends its <code>JoinGroup</code> request it declares a
+    rebalance timeout. The consumer client does not have a config called
+    <code>rebalance.timeout.ms</code> — it sends
+    <code>max.poll.interval.ms</code>. In <code>GroupRebalanceConfig</code>
+    the line is literally
+    <code>rebalanceTimeoutMs = config.getInt(MAX_POLL_INTERVAL_MS_CONFIG)</code>
+    for the consumer protocol type. Kafka Connect, which has a genuine
+    <code>rebalance.timeout.ms</code>, takes the other branch.
+  </p>
+
+  <p>
+    On the broker, the group's rebalance timeout is then
+    <em>the maximum over all its members</em>. The comment in
+    <code>ClassicGroup</code> says exactly that: <q>the group's rebalance timeout
+    in milliseconds. It is the max of all members' rebalance timeout.</q> One
+    consumer configured for a five-minute poll interval sets the deadline for
+    everybody.
+  </p>
+
+  <p>
+    That deadline is how long the coordinator will sit in
+    <code>PreparingRebalance</code> waiting for stragglers. When it expires,
+    <code>completeClassicGroupJoin</code> removes every dynamic member that has
+    not sent <code>JoinGroup</code> — the broker log line is <q>Group X removed
+    dynamic members who haven't joined</q> — and proceeds with whoever is left.
+    Under the eager protocol those remaining members have been holding zero
+    partitions for the whole wait.
+  </p>
+
+  <p>
+    So the obvious remedy is a trap. Set <b>ms per record — c1</b> to 700, so
+    that its batch of 500 records needs 350 seconds and overruns the five-minute
+    poll interval. Then drag <code>max.poll.interval.ms</code> to 15 minutes.
+    The rebalance count drops from two to one — and every other number gets
+    worse: partition-time not consumed goes from 53% to 59%, throughput lost from 70% to
+    80%. You removed a rebalance by telling the coordinator to wait longer for
+    the member that was causing it, and it waited.
+  </p>
+
+  <p>
+    The control that actually helps is <code>max.poll.records</code>. Put
+    <code>max.poll.interval.ms</code> back to five minutes, leave c1 at 700 ms,
+    and pull <code>max.poll.records</code> down to 200: the longest outage falls
+    from four minutes to about one, and throughput lost from 70% to 13%. At 50
+    records it is 30 seconds and 8%. Batch duration is
+    <code>max.poll.records</code> × per-record cost, and it sets both how long
+    c1 can overrun its deadline and how long the rest of the group waits for it
+    to reach a poll boundary. Nothing about c1 got faster. The unit of work got
+    smaller.
+  </p>
+</section>
+
+<section>
+  <h2>The rebalance a consumer inflicts on itself</h2>
+
+  <p>
+    Since Kafka 0.10.1 (KIP-62) liveness and progress are two different things,
+    measured by two different threads. A background thread sends a heartbeat
+    every <code>heartbeat.interval.ms</code> — 3 seconds by default — and the
+    broker declares the member dead if it hears nothing for
+    <code>session.timeout.ms</code>. That timeout has been 45 seconds since
+    Kafka 3.0; it was 10 seconds through 2.8, which is why old runbooks tell you
+    to raise it.
+  </p>
+
+  <p>
+    That interval is also how quickly a member finds out a rebalance has started,
+    because it learns from the heartbeat response. Drag
+    <code>heartbeat.interval.ms</code> from 3 seconds to 15 on an otherwise
+    healthy group and the longest outage goes from about five seconds to about
+    seventeen — nothing failed, the members simply took longer to notice they
+    had been asked to rejoin. The documentation says as much: the value <q>can be
+    adjusted even lower to control the expected time for normal rebalances.</q>
+  </p>
+
+  <p>
+    Progress is the other clock. The same background thread also checks whether
+    the application thread has called <code>poll()</code> recently, and if it
+    has not, it does something people rarely expect — it takes the consumer out
+    of the group on purpose:
+  </p>
+
+  <pre class="dc-src"><code>log.warn("consumer poll timeout has expired. This means the time between
+    subsequent calls to poll() was longer than the configured
+    max.poll.interval.ms ...");
+maybeLeaveGroup(DEFAULT, "consumer poll timeout has expired.");</code></pre>
+
+  <p>
+    Read the shape of that. The consumer is alive. It is heartbeating. It is
+    doing exactly the work you asked it to do. And it sends a
+    <code>LeaveGroup</code> request, which puts the coordinator into
+    <code>PreparingRebalance</code> immediately — no timeout has to expire,
+    because a member volunteered to go.
+  </p>
+
+  <p>
+    The loop that follows is the storm. c1 exceeds the interval, leaves, and the
+    group rebalances. c1's partitions move to c0, c2 and c3. c1 finishes its
+    batch, discovers it is no longer a member, rejoins — and that rejoin is
+    another rebalance. It gets partitions back, takes another oversized batch,
+    and leaves again. Nothing breaks the cycle, because the thing driving it is
+    the ratio between the batch and the deadline, and neither changes.
+  </p>
+
+  <p>
+    How fast the cycle turns is set by how long a batch runs, so build a fast one:
+    untick <b>deploy at 2:00 and 6:00</b> so nothing else can trigger anything,
+    then set <code>max.poll.records</code> to 200, <b>ms per record — c1</b> to
+    200, and <code>max.poll.interval.ms</code> down to 30 seconds. c1's batch
+    takes 40 seconds against a 30-second deadline: it overruns by ten seconds,
+    every time, forever. <b>26 rebalances in ten minutes</b>, on a group nobody
+    is deploying to, with a broker that is perfectly healthy.
+  </p>
+
+  <p>
+    Now pull <code>max.poll.records</code> to 100. The batch takes 20 seconds,
+    the deadline is 30, and the count goes to <b>zero</b>. Not fewer — none. That
+    is the shape of this failure: it is a threshold, not a gradient, and you are
+    either under it or you are in a loop.
+  </p>
+
+  <p>
+    Everything about this looks like a broker problem from the outside. Consumer
+    [[kafka-consumer-lag|lag]] climbs on every partition, the group flaps
+    between <code>Stable</code> and <code>PreparingRebalance</code>, and the
+    broker log fills with rebalance notices. The broker is fine. One consumer's
+    batch is too big for its own deadline, and it is the only thing wrong.
+  </p>
+
+  <p>
+    This is the same structural failure as
+    [[spark-shuffle|a single straggler task in a Spark stage]]: a barrier that
+    everyone must reach, and one member that reaches it late. Kafka's version is
+    worse only because the barrier repeats.
+  </p>
+</section>
+
+<section>
+  <h2>The cooperative assignor changes the price, not the trigger</h2>
+
+  <p>
+    Leave the 26-rebalance storm running and switch the assignor to
+    <b>CooperativeStickyAssignor</b>. The count goes <em>up</em>, to 35, because
+    the cooperative protocol needs two rebalances wherever a partition changes
+    hands. Throughput lost falls from 3.7% to 2.7%. The poll timeout neither
+    knows nor cares which assignor you chose; all the assignor decides is what
+    each rebalance costs.
+  </p>
+
+  <p>
+    The whole difference is one branch in
+    <code>ConsumerCoordinator.onJoinPrepare</code>:
+  </p>
+
+  <ul>
+    <li><b>Eager</b> — <q>revoke all partitions</q>. The member calls
+      <code>onPartitionsRevoked</code> for everything it owns and sets its
+      assignment to the empty set <em>before</em> sending
+      <code>JoinGroup</code>. From that moment it has nothing to consume.</li>
+    <li><b>Cooperative</b> — <q>only revoke those partitions that are not in the
+      subscription anymore</q>, which in the normal case is none. The member
+      joins holding everything, and because the consumer's poll loop calls
+      <code>updateAssignmentMetadataIfNeeded(timer, false)</code> — note the
+      <code>false</code>, meaning do not block waiting for the join — it keeps
+      returning records for its own partitions while the rebalance runs.</li>
+  </ul>
+
+  <p>
+    The revocation still has to happen, just later and only where it is needed.
+    After <code>SyncGroup</code>, in <code>onJoinComplete</code>, a cooperative
+    member computes <code>owned − assigned</code>, revokes exactly that, and
+    calls <code>requestRejoin()</code>. That is the second rebalance, and it is
+    not a defect: the first rebalance is the synchronisation barrier that
+    guarantees no partition has two owners. Watch the log with the cooperative
+    assignor selected and you will see the pair, a few hundred milliseconds
+    apart.
+  </p>
+
+  <p>
+    The assignor cooperates by refusing to hand out contested partitions.
+    <code>CooperativeStickyAssignor.adjustAssignment</code> removes every
+    partition that is moving from the new owner's assignment for that round, so
+    between the two rebalances those partitions belong to nobody. Move the
+    <b>inspect the group at</b> slider into that gap and the bottom row of the
+    grid shows them. Cooperative rebalancing does not eliminate unowned
+    partitions; it reduces them from all twelve to the two or three that
+    actually had to move.
+  </p>
+
+  <p>
+    Where it does pay, it pays enormously, and the size of the payment is the
+    length of the slowest member's batch. Turn the deploy back on, set <b>ms per
+    record — c1</b> to 500, and compare: eager loses 46% of throughput with a
+    third of all partition-time unconsumed, cooperative loses 12% with under 4%.
+    On a healthy group with four-second batches the same comparison is a wash —
+    0.5% against 0.9%, and cooperative is slightly worse, because two rounds take
+    longer than one. Cooperative rebalancing is not free; it is insurance against
+    a member that takes a long time to reach a poll boundary.
+  </p>
+
+  <p>
+    And it is insurance, not immunity. The coordinator still waits for c1's
+    <code>JoinGroup</code> either way, so a newly deployed consumer gets nothing
+    until c1 surfaces. What cooperative rebalancing changes is who waits: "the
+    group stops" becomes "the new consumer waits", which is a large win and not
+    the same as no wait.
+  </p>
+
+  <p>
+    One last thing, and it is the one that catches most teams: you are almost
+    certainly not using any of this. The default value of
+    <code>partition.assignment.strategy</code> in Kafka 4.1 is
+    <code>[RangeAssignor, CooperativeStickyAssignor]</code> — a list ordered by
+    preference, and the group picks the first strategy every member supports.
+    <code>RangeAssignor</code> is eager. That list has been the default since
+    3.0 precisely so that you can drop <code>RangeAssignor</code> from it in a
+    single rolling bounce, but until you do, nothing changes. Check what your
+    group actually negotiated rather than assuming.
+  </p>
+</section>
+
+<section>
+  <h2>Static membership delays the rebalance, it does not prevent it</h2>
+
+  <p>
+    Setting <code>group.instance.id</code> makes a consumer a
+    [[kafka-static-membership|static member]] (KIP-345, Kafka 2.3). A static
+    member keeps its member id across restarts, so a pod that comes back within
+    <code>session.timeout.ms</code> reclaims its previous assignment and the
+    group never rebalances. For rolling restarts this is the single most
+    effective setting available.
+  </p>
+
+  <p>
+    Against a slow poll loop it is worse than nothing. Tick the
+    <b>group.instance.id set</b> box with c1 at 700 ms and read the log.
+    <code>maybeLeaveGroup</code> only sends the request when
+    <code>isDynamicMember()</code>, so the static member says nothing — it
+    simply stops heartbeating. The coordinator now waits the full
+    <code>session.timeout.ms</code> before removing it, and for that entire
+    window c1's partitions are assigned to a member that is not consuming them.
+    The config documentation states the behaviour plainly: <q>partitions will
+    not be immediately reassigned. Instead, the consumer will stop sending
+    heartbeats and partitions will be reassigned after expiration of the session
+    timeout.</q>
+  </p>
+
+  <p>
+    Put the 26-rebalance storm back — deploy off, <code>max.poll.records</code>
+    200, c1 at 200 ms, <code>max.poll.interval.ms</code> 30 seconds — and tick
+    the box. The rebalance count halves, to 13, which looks like a win until you
+    read the line beside it: partition-time not consumed goes from 4.9% to 9.0%.
+    You bought half the rebalances by paying for them in dead partitions. Static
+    membership is a deployment tool. It is not a fix for a consumer that cannot
+    finish a batch.
+  </p>
+
+  <p>
+    The one control that reliably lowers the frequency of everything on this
+    page is the size of the unit of work: <code>max.poll.records</code>, or
+    handing the batch to a worker pool and calling <code>poll()</code> on
+    schedule regardless. If you do the latter, you own the pause/resume and
+    [[kafka-offset-commits|offset commit]] logic yourself, and getting it wrong
+    trades rebalances for duplicates.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it in a running system</h2>
+
+  <p>
+    Four consumer metrics, all in the
+    <code>consumer-coordinator-metrics</code> group, settle this in about a
+    minute:
+  </p>
+
+  <ul>
+    <li><code>rebalance-rate-per-hour</code> — on a stable group this is
+      approximately zero. Anything above a handful per hour on a group nobody is
+      deploying to means something is leaving on its own.</li>
+    <li><code>failed-rebalance-rate-per-hour</code> — non-zero means rebalances
+      are being superseded before they complete, which is the storm's
+      signature.</li>
+    <li><code>rebalance-latency-max</code> — compare this to
+      <code>max.poll.interval.ms</code>. If it is close, the coordinator is
+      waiting out the deadline for a member that never joined.</li>
+    <li><code>last-rebalance-seconds-ago</code> — the cheapest alert you can
+      write. Graph it per consumer; a sawtooth is a storm.</li>
+  </ul>
+
+  <p>
+    Then read the logs, because between them they name the culprit outright. On
+    the client, the warning quoted above appears verbatim, and it already tells
+    you to lower <code>max.poll.records</code>. On the broker there are two
+    lines, and you need both. The first identifies who left and why the client
+    says it left — the reason string travels in the <code>LeaveGroup</code>
+    request itself:
+  </p>
+
+  <pre class="dc-src"><code>[Group orders] Member consumer-orders-3-a1b2 has left group through
+  explicit `LeaveGroup` request; client reason: consumer poll timeout has expired.
+Preparing to rebalance group orders in state PreparingRebalance with old
+  generation 41 (reason: explicit `LeaveGroup` request for (consumer-orders-3-a1b2) members.).</code></pre>
+
+  <p>
+    The second line's reason only says that somebody left; the first says
+    <em>why</em>, in the consumer's own words. Grep for
+    <code>client reason</code> across your brokers and you have a census of
+    every self-inflicted rebalance in the cluster. Reasons you will see there
+    that are not self-inflicted look different —
+    <code>Adding new member ... with group instance id ...</code>,
+    <code>removing members on heartbeat expiration</code> — and that distinction
+    is the whole diagnosis.
+  </p>
+
+  <p>
+    Finally, <code>kafka-consumer-groups.sh --describe --group g --state</code>
+    prints the coordinator's view. A group that is repeatedly
+    <code>PreparingRebalance</code> when you run it twice in a row is not
+    recovering from a deploy. Add <code>--members --verbose</code> and check
+    whether the member count is stable and whether the assignment moves between
+    runs; a sticky assignment that keeps changing means partitions are
+    circulating rather than being processed.
+  </p>
+
+  <div class="dc-quiz" id="dc-rebal-quiz">
+    <p class="dc-quiz-q">
+      A group of six consumers is rebalancing every few minutes. Each is
+      configured with <code>max.poll.interval.ms = 300000</code>. You raise it
+      to 900000 on all six and the rebalances stop. What did you actually
+      change?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="fixed">The consumers now heartbeat for longer, so the broker stops evicting them</button>
+      <button type="button" data-choice="worse" data-correct="1">The slow consumer now fits inside its deadline — and the group's worst-case stall grew to 15 minutes</button>
+      <button type="button" data-choice="coop">Nothing, unless the assignor is also switched to cooperative</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: the protocol that removes the barrier rather than widening it —
+    [[kafka-kip-848-rebalance-protocol|the KIP-848 consumer group protocol]],
+    available as <code>group.protocol=consumer</code> in Kafka 4.x, which moves
+    assignment to the broker and reconciles members one at a time instead of
+    stopping the group at a global synchronisation point. The default is still
+    <code>classic</code> in 4.1, so everything on this page still applies to
+    most groups running today. Underneath both sits
+    [[kafka-group-coordinator|the group coordinator]] itself.
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-rebal-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    fixed: "max.poll.interval.ms has nothing to do with heartbeats. A separate background thread heartbeats every heartbeat.interval.ms and the session timeout is a different config; the member was leaving on its own because it had not called poll() in time.",
+    worse: "Right. The consumer now fits inside its deadline, so it stops sending LeaveGroup. But the consumer sends max.poll.interval.ms as its rebalance timeout, the group's timeout is the maximum across members, and the coordinator will now wait 15 minutes for a straggler before evicting it. Under an eager assignor the rest of the group holds no partitions for that entire wait.",
+    coop: "The rebalances really do stop, because the poll timeout is what was causing them and it is now out of reach. Switching to the cooperative assignor changes what each rebalance costs, not how often the poll timeout fires."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

@@ -1,0 +1,981 @@
+<section>
+  <p class="dc-lede">
+    Two requests arrive carrying the same 2,048-token system prompt. The server
+    already computed that prompt's keys and values a second ago and still has
+    them. Whether the second request gets to skip the work is not decided by
+    comparing the text. It is decided by a chain of hashes, and the chain has a
+    property nobody expects: one differing token anywhere near the front throws
+    away every reusable thing behind it.
+  </p>
+
+  <p>
+    Four terms, because the rest is built from them. The <b>KV cache</b> is the
+    per-token keys and values that attention needs, one pair per token per
+    layer; that is what [[llm-kv-cache|the KV cache lesson]] is about. A
+    <b>block</b> is the fixed-size unit that cache is stored in — 16 tokens by
+    default in vLLM, and the reason blocks exist at all is
+    [[llm-paged-attention|PagedAttention]]. <b>Prefill</b> is the forward pass
+    that reads a whole prompt and produces its first output token; its duration
+    is the <b>time to first token</b>, TTFT. And <b>prefix caching</b> is the
+    engine keeping finished blocks around so that the next request whose prompt
+    starts the same way can point at them instead of recomputing them.
+  </p>
+
+  <p>
+    Below is a serving engine handling 120 requests spread over a set of chat
+    conversations. Every request carries the same system prompt and tool schema.
+    Every request also carries an 11-token preamble that is unique to it — a
+    timestamp, a request id, the user's display name, the kind of thing a chat
+    template renders in without anyone thinking about it. Right now that
+    preamble is at the <i>end</i> of the template, just before the user's
+    question. Read the hero number, then move the preamble to the top. Change
+    nothing else.
+  </p>
+
+  <div class="dc-sim" id="dc-pc">
+    <div class="dc-controls">
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">Where the per-request preamble sits</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-pc-pos" value="first"> <span>first — above the system prompt</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-pc-pos" value="mid"> <span>immediately after the system prompt</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-pc-pos" value="last" checked> <span>last — just before the user's question</span></label>
+      </fieldset>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">preamble length<b data-out="pre">11 tokens</b></span>
+          <input type="range" min="0" max="64" value="11" step="1" data-in="pre" aria-label="length of the per-request preamble in tokens">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">system prompt + tools<b data-out="shared">2,048 tok</b></span>
+          <input type="range" min="0" max="9" value="7" step="1" data-in="shared" aria-label="size of the shared system prompt and tool schema in tokens">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">--block-size<b data-out="bs">16</b></span>
+          <input type="range" min="0" max="4" value="1" step="1" data-in="bs" aria-label="KV cache block size in tokens">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">GPU KV cache pool<b data-out="pool">262,144 tok</b></span>
+          <input type="range" min="0" max="6" value="5" step="1" data-in="pool" aria-label="size of the GPU KV cache pool in tokens">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">conversations in flight<b data-out="sess">8</b></span>
+          <input type="range" min="0" max="7" value="3" step="1" data-in="sess" aria-label="number of distinct conversations sharing the server">
+        </label>
+        <label class="dc-toggle"><input type="checkbox" data-in="salt"> <span>send a per-conversation <code>cache_salt</code></span></label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      The workload is fixed at 120 requests dealt round-robin across the
+      conversations, so a run with 8 conversations is 15 turns each and a run
+      with 120 is one turn each. Each turn appends the previous turn's question
+      and its 128-token answer to the history, then asks a new 48-token
+      question. Nothing about the text changes when you move the preamble — only
+      its position in the template.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="hit">—</b><span>prefix cache hit rate</span></div>
+      <div class="dc-readout"><b data-out="ttft">—</b><span>mean TTFT</span></div>
+      <div class="dc-readout"><b data-out="speed">—</b><span>vs. no prefix cache</span></div>
+      <div class="dc-readout"><b data-out="recomp">—</b><span>prompt tokens recomputed</span></div>
+      <div class="dc-readout"><b data-out="evict">—</b><span>blocks evicted</span></div>
+      <div class="dc-readout"><b data-out="poolu">—</b><span>pool blocks held</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption data-out="stripcap">The last request, block by block</figcaption>
+      <div class="dc-grid dc-pc-blocks" data-out="strip" role="img" aria-label="Blocks of the final prompt, coloured by whether each was reused"></div>
+      <p class="dc-caption">
+        One cell per full block of that request's prompt, in order, left to
+        right and top to bottom.
+        <span class="dc-swatch dc-swatch--calm"></span> matched the cache and
+        was reused.
+        <span class="dc-swatch dc-swatch--hot"></span> the block where the walk
+        stopped: its hash is not in the pool.
+        <span class="dc-swatch dc-swatch--warm"></span> recomputed, but these
+        blocks hold exactly the same token ids as blocks already sitting in the
+        pool. They are behind the break, so they cannot be used.
+        <span class="dc-swatch dc-swatch--merged"></span> recomputed and
+        genuinely new.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Time to first token, request by request</figcaption>
+      <div class="dc-bars" data-out="bars" role="img" aria-label="Time to first token for each of the 120 requests"></div>
+      <p class="dc-caption">
+        One bar per request in arrival order, scaled to the slowest.
+        <span class="dc-swatch dc-swatch--hot"></span> marks a request that
+        reused nothing at all. Bars grow along a conversation because the
+        history grows; what prefix caching removes is the part of that history
+        the server has already seen.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      Qwen3-8B on one H100 80GB SXM. Shapes are from the model's published
+      <code>config.json</code> (36 layers, 8 key-value heads, head dimension
+      128, so 147,456 bytes of cache per token); the hardware figures are
+      NVIDIA's published 3.35 TB/s and 989 dense BF16 TFLOP/s. Each prefill is
+      costed from its own byte and FLOP counts at 80% of peak bandwidth and 75%
+      of peak tensor-core rate, in chunks of 8,192 tokens. Requests are served
+      one at a time, so no block is ever pinned by a concurrent request —
+      a real engine evicts under more pressure than this, not less. The ratios
+      are the lesson; the absolute milliseconds are a sketch.
+    </p>
+  </div>
+
+  <p>
+    At the setting it loads with, the engine reuses <b>92.8%</b> of the prompt
+    tokens it is asked about, and a request reaches its first output token in
+    <b>6.9 ms</b> instead of the 78.4 ms it would take with no cache at all.
+    That is the number every tuning guide promises you.
+  </p>
+
+  <p>
+    Now select <b>first — above the system prompt</b>. The hit rate is
+    <b>0.0%</b>. Not lower. Zero. Mean TTFT goes to <b>78.4 ms</b>, the
+    no-cache number, and the run recomputes 400,680 prompt tokens instead of
+    28,840. The system prompt did not change. The tool schema did not change.
+    The conversation history did not change. Eleven tokens moved from one end
+    of the template to the other.
+  </p>
+
+  <p>
+    The block picture is where this stops being surprising and starts being
+    obvious. In the last request — 4,571 tokens, 285 full blocks — <b>284 of
+    those 285 blocks contain exactly the same token ids as blocks that are
+    sitting in the pool right now</b>, and every one of them is recomputed.
+    They are amber, not teal, because the cache was never asked whether it had
+    them. The walk stopped at block 0 and never took another step.
+  </p>
+
+  <p>
+    Then try the middle option, <b>immediately after the system prompt</b>. The
+    hit rate lands at <b>60.8%</b> and TTFT at 32.2 ms. The engine keeps the
+    2,048 tokens of system prompt and loses every token of conversation history
+    behind the preamble — 156 of the 157 recomputed blocks in that last request
+    are, again, byte-identical to blocks in the pool. Three positions for the
+    same eleven tokens: 92.8%, 60.8%, 0.0%.
+  </p>
+<style>
+  .dc-code {
+    font: 400 0.78rem/1.6 var(--mono);
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.7rem 0.9rem;
+    margin: 1.2rem 0;
+    overflow-x: auto;
+    white-space: pre;
+  }
+  .dc-code code { font: inherit; background: none; padding: 0; }
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+
+  .dc-pc-blocks {
+    grid-template-columns: repeat(40, 1fr);
+    aspect-ratio: auto;
+    max-height: none;
+    grid-auto-rows: 9px;
+  }
+  .dc-pc-blocks .dc-cell { opacity: 1; }
+  .dc-pc-blocks .dc-cell[data-kind="hit"] { background: var(--calm); }
+  .dc-pc-blocks .dc-cell[data-kind="break"] { background: var(--hot); }
+  .dc-pc-blocks .dc-cell[data-kind="same"] { background: var(--warm); }
+  .dc-pc-blocks .dc-cell[data-kind="new"] { background: var(--ink); opacity: 0.35; }
+
+  .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 7.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="blocked"] .dc-log-tag { color: var(--hot); }
+  .dc-log b { font-weight: 600; }
+
+  @media (max-width: 640px) {
+    .dc-pc-blocks { grid-template-columns: repeat(24, 1fr); }
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-pc");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  // --- the machine -------------------------------------------------------
+  // Qwen3-8B, from its published config.json.
+  var Mo = { L: 36, hidden: 4096, hd: 128, q: 32, kv: 8, ffn: 12288, vocab: 151936 };
+  var QD = Mo.q * Mo.hd, KVD = Mo.kv * Mo.hd;
+  var PER_LAYER = Mo.hidden * (QD + 2 * KVD) + QD * Mo.hidden + 3 * Mo.hidden * Mo.ffn;
+  var PARAMS = Mo.L * PER_LAYER + 2 * Mo.vocab * Mo.hidden;
+  var WEIGHTS = PARAMS * 2;                          // BF16
+  var KV_TOK = 2 * Mo.L * Mo.kv * Mo.hd * 2;         // 147,456 bytes per token
+  var ACT = 2 * (Mo.hidden * 4 + Mo.ffn * 2) * Mo.L;
+  var BW = 3.35e12, FL = 989e12, BW_EFF = 0.80, MM_EFF = 0.75;   // H100 80GB SXM
+  var BUDGET = 8192;                                 // max_num_batched_tokens
+  var GiB = 1073741824;
+
+  var NREQ = 120, ANSWER = 128, QUESTION = 48, SPOT = 119;
+  var SEG = ["preamble", "system prompt", "conversation so far", "this question"];
+
+  var SHARED = [0, 24, 48, 120, 256, 512, 1024, 2048, 4096, 8192];
+  var BSIZE = [8, 16, 32, 64, 128];
+  var POOL = [8192, 16384, 32768, 65536, 131072, 262144, 393216];
+  var SESS = [1, 2, 4, 8, 16, 30, 60, 120];
+
+  function mix(a, b) {
+    var h = (a ^ 0x9e3779b9) >>> 0;
+    h = Math.imul(h ^ b, 16777619) >>> 0;
+    h ^= h >>> 13; h = Math.imul(h, 1274126177) >>> 0; h ^= h >>> 16;
+    return h >>> 0;
+  }
+  function put(tag, n, kind, toks, own) {
+    for (var i = 0; i < n; i++) { toks.push(mix(tag, i)); own.push(kind); }
+  }
+  function num(n) { return Math.round(n).toLocaleString("en-US"); }
+  function pl(n, one, many) { return num(n) + " " + (n === 1 ? one : many); }
+  function was(n) { return n === 1 ? " was " : " were "; }
+  function ms(s) { return s >= 1 ? s.toFixed(2) + " s" : (s * 1000).toFixed(1) + " ms"; }
+
+  // Cost of a prefill that has nCached tokens already in the cache and must
+  // compute nNew, in chunks of BUDGET tokens. The new tokens still attend over
+  // everything cached, which is why a high hit rate is not a proportional win.
+  function prefill(nCached, nNew) {
+    var t = 0, ctx = nCached, left = nNew;
+    while (left > 0) {
+      var c = Math.min(BUDGET, left);
+      var flops = 2 * PARAMS * c + 4 * Mo.L * Mo.q * Mo.hd * (c * ctx + (c * c) / 2);
+      var bytes = WEIGHTS + (ctx + c) * KV_TOK + c * ACT;
+      t += Math.max(bytes / (BW * BW_EFF), flops / (FL * MM_EFF));
+      ctx += c; left -= c;
+    }
+    return t;
+  }
+
+  // h_k = H(h_{k-1}, tokens of block k) — vLLM's hash_block_tokens, which takes
+  // (parent hash, this block's token ids, extra keys). Only full blocks hash.
+  // The second value is the same block's tokens hashed *without* the parent; it
+  // exists only so the picture can show which recomputed blocks were identical
+  // in content to something already held.
+  function hashBlocks(toks, bs) {
+    var chained = [], content = [], parent = 2166136261 >>> 0;
+    var full = Math.floor(toks.length / bs);
+    for (var b = 0; b < full; b++) {
+      var c = 2166136261 >>> 0;
+      for (var i = b * bs; i < (b + 1) * bs; i++) c = mix(c, toks[i]);
+      var h = mix(parent, c);
+      chained.push(h); content.push(c); parent = h;
+    }
+    return { chained: chained, content: content };
+  }
+
+  // The block pool. Cached blocks nobody is using sit in a doubly linked list
+  // with the least recently used at the head — vLLM keeps exactly this shape as
+  // its free block queue, and hands out the head when it needs a block.
+  function LRU(cap) {
+    var map = new Map(), head = null, tail = null, size = 0, evicted = 0;
+    function unlink(n) {
+      if (n.prev) n.prev.next = n.next; else head = n.next;
+      if (n.next) n.next.prev = n.prev; else tail = n.prev;
+      n.prev = null; n.next = null;
+    }
+    function append(n) {
+      n.prev = tail; n.next = null;
+      if (tail) tail.next = n; else head = n;
+      tail = n;
+    }
+    return {
+      has: function (k) { return map.has(k); },
+      touch: function (k) { var n = map.get(k); if (n) { unlink(n); append(n); } },
+      add: function (k) {
+        var n = map.get(k);
+        if (n) { unlink(n); append(n); return; }
+        if (size >= cap && head) {
+          var old = head; unlink(old); map.delete(old.k); size--; evicted++;
+        }
+        n = { k: k, prev: null, next: null };
+        map.set(k, n); append(n); size++;
+      },
+      size: function () { return size; },
+      evicted: function () { return evicted; }
+    };
+  }
+
+  function simulate(o) {
+    var totalBlocks = Math.floor(o.pool / o.bs);
+    var cache = LRU(totalBlocks);
+    var contentSeen = new Set();
+    var turn = [], i;
+    for (i = 0; i < o.sessions; i++) turn.push(0);
+
+    var queries = 0, hits = 0, recomputed = 0, tSum = 0, cSum = 0;
+    var ttfts = [], missed = [], log = [], spot = null;
+
+    for (var r = 0; r < NREQ; r++) {
+      var s = r % o.sessions, t = turn[s]++;
+      var toks = [], own = [];
+
+      if (o.pre && o.pos === "first") put(mix(1, r), o.pre, 0, toks, own);
+      put(2, o.shared, 1, toks, own);
+      if (o.pre && o.pos === "mid") put(mix(1, r), o.pre, 0, toks, own);
+      for (var k = 0; k < t; k++) {
+        put(mix(3, mix(s, k)), QUESTION, 2, toks, own);
+        put(mix(4, mix(s, k)), ANSWER, 2, toks, own);
+      }
+      if (o.pre && o.pos === "last") put(mix(1, r), o.pre, 0, toks, own);
+      put(mix(5, mix(s, t)), QUESTION, 3, toks, own);
+
+      var promptLen = toks.length;
+      var H = hashBlocks(toks, o.bs);
+      // vLLM caps the hit at num_tokens - 1: the last token must be recomputed
+      // to produce logits, and the cap is then floored to a block boundary.
+      var limit = Math.min(H.chained.length, Math.floor((promptLen - 1) / o.bs));
+
+      // The lookup. Walk from block 0 and stop at the first hash not held.
+      var matched = 0;
+      while (matched < limit) {
+        var key = o.salt ? mix(H.chained[matched], s + 7) : H.chained[matched];
+        if (!cache.has(key)) break;
+        cache.touch(key);                          // now most recently used
+        matched++;
+      }
+      var hitTok = matched * o.bs, newTok = promptLen - hitTok;
+
+      var why;
+      if (!H.chained.length) why = "the prompt is shorter than one block";
+      else if (matched >= H.chained.length) why = "every full block matched";
+      else if (matched === limit) why = "capped so the last token still produces logits";
+      else {
+        var seen = [];
+        for (i = matched * o.bs; i < matched * o.bs + o.bs; i++) {
+          if (seen.indexOf(own[i]) < 0) seen.push(own[i]);
+        }
+        why = seen.map(function (x) { return SEG[x]; }).join(" + ");
+      }
+
+      queries += promptLen; hits += hitTok; recomputed += newTok;
+      var tt = prefill(hitTok, newTok), cold = prefill(0, promptLen);
+      tSum += tt; cSum += cold;
+      ttfts.push(tt); missed.push(matched === 0);
+
+      if (r === SPOT) {
+        var kinds = [], nSame = 0, nNew = 0;
+        for (var b = 0; b < H.chained.length; b++) {
+          if (b < matched) kinds.push("hit");
+          else if (b === matched) kinds.push("break");
+          else if (contentSeen.has(H.content[b])) { kinds.push("same"); nSame++; }
+          else { kinds.push("new"); nNew++; }
+        }
+        spot = { r: r, s: s, t: t, promptLen: promptLen, blocks: H.chained.length,
+          matched: matched, hitTok: hitTok, newTok: newTok, why: why,
+          kinds: kinds, same: nSame, fresh: nNew, ttft: tt, cold: cold };
+      }
+      if (r === 0 || r === Math.min(o.sessions, NREQ - 1) || r === 60 || r === SPOT) {
+        log.push({ r: r, s: s, t: t, promptLen: promptLen, blocks: H.chained.length,
+          matched: matched, hitTok: hitTok, newTok: newTok, why: why,
+          ttft: tt, cold: cold });
+      }
+
+      // Store. vLLM hashes request.all_token_ids, so the tokens the model just
+      // generated are cached too — that is what makes turn n+1 of a
+      // conversation reuse turn n's answer.
+      put(mix(4, mix(s, t)), ANSWER, 2, toks, own);
+      var A = hashBlocks(toks, o.bs);
+      for (var b2 = 0; b2 < A.chained.length; b2++) {
+        contentSeen.add(A.content[b2]);
+        cache.add(o.salt ? mix(A.chained[b2], s + 7) : A.chained[b2]);
+      }
+    }
+
+    return { hitRate: queries ? hits / queries : 0, queries: queries, hits: hits,
+      recomputed: recomputed, evictions: cache.evicted(), totalBlocks: totalBlocks,
+      used: cache.size(), meanTtft: tSum / NREQ, coldTtft: cSum / NREQ,
+      ttfts: ttfts, missed: missed, log: log, spot: spot };
+  }
+
+  // --- wiring ------------------------------------------------------------
+  var el = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    el[n.getAttribute("data-out")] = n;
+  });
+  function inp(name) { return root.querySelector('[data-in="' + name + '"]'); }
+  var radios = root.querySelectorAll('input[name="dc-pc-pos"]');
+
+  function read() {
+    var pos = "last";
+    Array.prototype.forEach.call(radios, function (b) { if (b.checked) pos = b.value; });
+    return {
+      pre: +inp("pre").value,
+      pos: pos,
+      shared: SHARED[+inp("shared").value],
+      bs: BSIZE[+inp("bs").value],
+      pool: POOL[+inp("pool").value],
+      sessions: SESS[+inp("sess").value],
+      salt: inp("salt").checked
+    };
+  }
+
+  function strip(spot) {
+    if (!spot || !spot.blocks) return "";
+    var n = spot.blocks, cells = Math.min(n, 400);
+    var per = Math.ceil(n / cells);
+    var rank = { hit: 0, "new": 1, same: 2, "break": 3 };
+    var out = [];
+    for (var c = 0; c < cells; c++) {
+      var best = "hit";
+      for (var i = c * per; i < Math.min(n, (c + 1) * per); i++) {
+        if (rank[spot.kinds[i]] > rank[best]) best = spot.kinds[i];
+      }
+      out.push('<div class="dc-cell" data-kind="' + best + '"></div>');
+    }
+    return out.join("");
+  }
+
+  function bars(res) {
+    var max = 0, i;
+    for (i = 0; i < res.ttfts.length; i++) if (res.ttfts[i] > max) max = res.ttfts[i];
+    var out = [];
+    for (i = 0; i < res.ttfts.length; i++) {
+      var h = max ? Math.max(2, Math.round((res.ttfts[i] / max) * 100)) : 2;
+      out.push('<div class="dc-bar"' + (res.missed[i] ? ' data-kind="max"' : "") +
+        ' style="height:' + h + '%"></div>');
+    }
+    return out.join("");
+  }
+
+  function logRows(res, cfg) {
+    return res.log.map(function (l) {
+      var kind = l.matched === 0 ? "blocked" : (l.hitTok < l.promptLen / 2 ? "warn" : "ok");
+      var tag = l.matched === 0 ? "no reuse" : (kind === "warn" ? "partial" : "reused");
+      var body;
+      if (l.matched === 0) {
+        body = "<b>request " + l.r + "</b>, conversation " + l.s + " turn " + l.t +
+          ": " + pl(l.promptLen, "prompt token", "prompt tokens") + ", " +
+          pl(l.blocks, "full block", "full blocks") +
+          ". Block 0 is not in the pool — it holds <b>" + l.why +
+          "</b> — so the walk stops before it starts and all " +
+          pl(l.newTok, "token is", "tokens are") + " computed. TTFT " +
+          ms(l.ttft) + ".";
+      } else {
+        body = "<b>request " + l.r + "</b>, conversation " + l.s + " turn " + l.t +
+          ": matched <b>" + num(l.matched) + "</b> of " +
+          pl(l.blocks, "block", "blocks") + " (" +
+          pl(l.hitTok, "token", "tokens") + "). Block " + num(l.matched) +
+          " misses — it holds <b>" + l.why + "</b> — so " +
+          pl(l.newTok, "token is", "tokens are") + " computed. TTFT " +
+          ms(l.ttft) + " against " + ms(l.cold) + " cold.";
+      }
+      return '<div class="dc-log-row" data-kind="' + kind + '"><div class="dc-log-tag">' +
+        tag + '</div><div>' + body + "</div></div>";
+    }).join("");
+  }
+
+  function render() {
+    var cfg = read();
+    var res = simulate(cfg);
+
+    el.pre.textContent = cfg.pre === 1 ? "1 token" : num(cfg.pre) + " tokens";
+    el.shared.textContent = num(cfg.shared) + " tok";
+    el.bs.textContent = cfg.bs;
+    el.pool.textContent = num(cfg.pool) + " tok · " +
+      (cfg.pool * KV_TOK / GiB).toFixed(2) + " GiB";
+    el.sess.textContent = cfg.sessions + (cfg.sessions === 1 ? " (one long chat)" : "");
+
+    el.hit.textContent = (res.hitRate * 100).toFixed(1) + "%";
+    el.ttft.textContent = ms(res.meanTtft);
+    var sp = res.meanTtft > 0 ? res.coldTtft / res.meanTtft : 1;
+    el.speed.textContent = sp.toFixed(1) + "x faster";
+    el.speed.parentNode.dataset.state = sp < 1.25 ? "warn" : "";
+    el.recomp.textContent = num(res.recomputed);
+    el.evict.textContent = num(res.evictions);
+    el.evict.parentNode.dataset.state = res.evictions > 0 ? "warn" : "";
+    el.poolu.textContent = num(res.used) + " / " + num(res.totalBlocks);
+
+    var sp2 = res.spot;
+    el.stripcap.textContent = sp2
+      ? "Request " + sp2.r + ": " + pl(sp2.blocks, "full block", "full blocks") +
+        ", " + num(sp2.matched) + " reused, " + num(sp2.same) +
+        " recomputed despite holding identical tokens"
+      : "The last request, block by block";
+    el.strip.innerHTML = strip(sp2);
+    el.strip.setAttribute("aria-label", sp2 && sp2.blocks
+      ? "Of " + pl(sp2.blocks, "block", "blocks") + " in the final prompt, " +
+        num(sp2.matched) + was(sp2.matched) + "reused, " +
+        num(sp2.same) + was(sp2.same) +
+        "recomputed although identical blocks were held, and " +
+        num(sp2.fresh) + was(sp2.fresh) + "genuinely new."
+      : "This prompt is shorter than one block, so it has nothing to cache.");
+
+    el.bars.innerHTML = bars(res);
+    el.bars.setAttribute("aria-label",
+      "Time to first token per request; mean " + ms(res.meanTtft) +
+      ", slowest " + ms(Math.max.apply(null, res.ttfts)) + ".");
+    el.log.innerHTML = logRows(res, cfg);
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>What the engine actually computes when a request arrives</h2>
+
+  <p>
+    The rule is three lines of vLLM and it explains everything above. When a
+    request's token ids are known, the engine walks them in fixed-size blocks
+    and gives each full block a hash:
+  </p>
+
+  <pre class="dc-code"><code>return BlockHash(
+    hash_function((parent_block_hash, curr_block_token_ids_tuple, extra_keys))
+)</code></pre>
+
+  <p>
+    <code>parent_block_hash</code> is the hash of the block before it. That one
+    argument is the whole story. Block 7's key is not "these 16 token ids"; it
+    is "these 16 token ids, arrived at through exactly those 112 tokens". Two
+    blocks with identical contents at identical offsets get different keys if
+    anything earlier differs, which is <i>correct</i> — the keys and values
+    stored in a block were computed by attending over everything before it, so
+    a block that followed a different prefix holds different numbers. The chain
+    is not a hashing shortcut. It is the only thing making reuse sound.
+  </p>
+
+  <p>
+    The lookup is the matching half, and vLLM's own comment states the
+    consequence better than a paragraph could:
+  </p>
+
+  <pre class="dc-code"><code># Phase 1: longest run of cached full blocks from the start. A missing
+# block implies every later block misses too (chained hashes).
+for block_hash in itertools.islice(full_block_hashes, max_length // block_size):
+    cached_block = block_pool.get_cached_block(block_hash, kv_cache_group_ids)
+    if not cached_block:
+        break</code></pre>
+
+  <p>
+    <code>break</code>, not <code>continue</code>. There is no scan for a match
+    further in. A cache hit is a contiguous run of whole blocks starting at token
+    0, and the run ends at the first block the pool does not hold. That is why
+    the simulation's amber cells exist and why there is no setting that turns
+    them teal.
+  </p>
+
+  <p>
+    One carve-out, and it is narrower than it sounds. Current vLLM has a phase 2
+    that runs only in <b>fine-grained mode</b>, where the granularity at which
+    block hashes are computed (<code>hash_block_size</code>) is smaller than the
+    physical block. It probes inside the <i>first</i> non-full block after the
+    run, so it can extend a hit past a block boundary — but it still cannot jump
+    over a miss, so nothing above changes. Reaching that mode at all takes more
+    than a flag. <code>resolve_kv_cache_block_sizes</code> opens with
+    <code>if len(groups) &lt;= 1: bs = cache_config.block_size * dcp; return bs,
+    bs</code> — one KV cache group means the hash granularity equals the physical
+    block, and <code>fine_grained</code>, which is
+    <code>alignment_tokens &lt; block_size</code>, is false. A model has more than
+    one KV cache group only when its layers do not all want the same block, which
+    in practice means a hybrid model mixing attention types or a Mamba-attention
+    stack. The knob that sets the granularity,
+    <code>prefix_match_unit</code> — "the finest token boundary (in tokens) a
+    prefix-cache hit can land on", default <code>None</code> — is read <i>after</i>
+    that early return, so on a uniform full-attention model like the one in the
+    simulation it has no effect at all. The block floor described below is what
+    every non-hybrid model gets.
+  </p>
+
+  <p>
+    Two smaller rules ride along with it. <b>Only full blocks are cached</b> —
+    the request hasher stops as soon as no further complete block exists, so a
+    24-token shared prefix at the default block size of 16 yields exactly one
+    cacheable block. And the hit is deliberately capped one token short: vLLM
+    sets <code>max_cache_hit_length = request.num_tokens - 1</code> because a
+    prompt that matched to its very last token would produce no logits to sample
+    from. A prompt that is genuinely 100% cached still recomputes its final
+    block.
+  </p>
+
+  <p>
+    <code>extra_keys</code>, the third element, is where the ids of any LoRA
+    (low-rank adaptation) adapters, multi-modal input hashes and
+    <code>cache_salt</code> go. Note where the salt
+    is applied: <code>[request.cache_salt] if (start_token_idx == 0 and
+    request.cache_salt) else []</code>. Only the first block carries it — and
+    because the chain propagates, salting block 0 rekeys the entire request.
+    That is exactly the behaviour you want for isolation and exactly the
+    behaviour you do not want by accident.
+  </p>
+</section>
+
+<section>
+  <h2>Where real templates break the chain</h2>
+
+  <p>
+    The preamble in the simulation is not a contrivance. Here is what actually
+    puts unique tokens in front of your shared text, roughly in order of how
+    often it happens.
+  </p>
+
+  <ul>
+    <li><b>A date or time in the system prompt.</b> "Today is 20 August 2026,
+      14:31 UTC." Several widely used chat templates render the current date
+      into the system message by default. At minute resolution your hit rate
+      resets every minute; at second resolution it is zero.</li>
+    <li><b>Per-user personalisation at the top.</b> The user's name, plan tier,
+      locale or account id inserted above the instructions. Every distinct user
+      is a distinct prefix from token 0.</li>
+    <li><b>Retrieved documents before the instructions.</b> A retrieval-augmented
+      prompt that puts context first and instructions after gives you no shared
+      prefix at all, because the retrieved
+      [[rag-chunking-boundaries|chunks]] differ per query. The same prompt with
+      instructions first shares everything up to the first retrieved token.</li>
+    <li><b>A request id or trace id in the template.</b> Added for debugging,
+      never removed.</li>
+    <li><b>Tool schemas serialised from a dict.</b> If the JSON serialisation
+      order is not stable across processes, two replicas of your own service
+      produce different token streams for the same tools — and so do two
+      requests to the same replica if the dict was rebuilt.</li>
+    <li><b>Anything before the system message at all.</b> A beginning-of-sequence
+      (BOS) token is fine because it is constant; a chat template that emits a per-request header is
+      not.</li>
+  </ul>
+
+  <p>
+    The fix in every case is the same and it is free: <b>order the prompt from
+    most stable to least stable</b>. Static instructions, then tool schema, then
+    long-lived context, then conversation history, then per-request material,
+    then the user's question. Anything that varies goes as late as it can go.
+    The simulation gives you the price list for getting this wrong: at its
+    default workload, moving eleven tokens from last to first costs
+    <b>371,840</b> extra prompt tokens of compute across 120 requests, and mean
+    TTFT goes from 6.9 ms to 78.4 ms.
+  </p>
+
+  <p>
+    One consequence people find genuinely surprising: because vLLM hashes
+    <code>request.all_token_ids</code> and not just the prompt, the tokens the
+    model <i>generated</i> are cached too. That is what makes turn <i>n+1</i> of
+    a conversation cheap — the previous answer is already in the pool by the
+    time you send it back. Put the preamble position back to <b>last</b>, then
+    set <b>conversations in flight</b> to 1, and watch the hit rate climb to
+    98.0% while the cold-start TTFT rises to 355.5 ms: a long chat is the best
+    case prefix caching has, and it only works because the engine cached its own
+    output. Leave it on <b>immediately after the system prompt</b> instead and
+    the same single conversation reads 16.1%, because the preamble now breaks
+    the chain at exactly block 128 — the end of the 2,048-token system prompt —
+    on every turn after the first, no matter how long the history behind it has
+    grown.
+  </p>
+</section>
+
+<section>
+  <h2>The block floor, and hit rates that buy nothing</h2>
+
+  <p>
+    A cache hit is a whole number of blocks. Everything below that granularity
+    is lost, and the loss is not proportional — it is a floor.
+  </p>
+
+  <p>
+    Set <b>preamble length</b> to 0 — this section is about the floor, not
+    about the preamble — then <b>conversations in flight</b> to 120 so every
+    request is a fresh one-turn conversation, then <b>system prompt + tools</b>
+    to 24 tokens.
+    At <code>--block-size 8</code> the hit rate is 33.1%. At the default 16 it
+    is 22.0%. At 32 it is <b>0.0%</b>, and it stays at zero for 64 and 128,
+    because 24 tokens do not contain a single complete 32-token block. Nothing
+    about the prompts changed. The reusable text is simply smaller than the unit
+    of reuse. Now set the shared prefix to 120 tokens and sweep the block size
+    again: 70.8%, 66.1%, 56.7%, 37.8%, 0.0%. This is the mechanism behind bug
+    reports of the form "20% of my prompt is identical and my hit rate is under
+    0.1%" — the identical part was measured in characters, and the cache
+    measures in blocks.
+  </p>
+
+  <p>
+    Now the more dangerous direction. Leave the preamble at 0 and conversations
+    at 120, put the block size back to 16, and leave the shared prefix at
+    <b>120 tokens</b>. The hit
+    rate reads <b>66.1%</b>. The speedup reads <b>1.0x</b>. Mean TTFT is 6.2 ms
+    with the cache and 6.3 ms without it. Two thirds of every prompt is being
+    reused and it is worth nothing at all, because the prompt was 168 tokens
+    long and prefilling 168 tokens was never the expensive part.
+  </p>
+
+  <p>
+    The hit rate is a ratio of tokens, not of requests and not of time. vLLM
+    computes it as <code>hits / queries</code> where <code>queries</code> is
+    every prompt token asked about and <code>hits</code> is every prompt token
+    served from cache, aggregated over the most recent 1,000 requests. That
+    makes it an honest measure of how much prompt you are reusing and a poor
+    measure of how much time you are saving. Walk the shared prefix up from 120
+    tokens with everything else fixed and watch the two numbers separate:
+  </p>
+
+  <ul>
+    <li>120 tokens shared: hit rate 66.1%, TTFT 1.0x faster.</li>
+    <li>256: hit rate 83.5%, 1.1x.</li>
+    <li>512: hit rate 90.7%, 2.0x.</li>
+    <li>2,048: hit rate 96.9%, 7.2x.</li>
+    <li>8,192: hit rate 98.6%, 25.7x.</li>
+  </ul>
+
+  <p>
+    Between the first and last rows the hit rate moves by 32 points and the
+    actual saving moves from nothing to a factor of 26. If you are reporting
+    prefix cache hit rate to anyone as a performance number, report TTFT next
+    to it.
+  </p>
+
+  <p>
+    There is a floor under the saving too, and it is worth knowing why. The
+    tokens you still have to compute must attend over every cached token, so a
+    prefill with 4,336 tokens of context reused and 235 to compute is not free —
+    it costs the projections and feed-forward work for 235 tokens plus attention
+    for 235 queries against 4,571 keys. At the context lengths in this
+    simulation that attention term is small. At 100k it is not, and the reason
+    is [[llm-arithmetic-intensity|the roofline]]: attention's cost grows with
+    the product of new tokens and context, while the rest grows only with new
+    tokens.
+  </p>
+</section>
+
+<section>
+  <h2>The boundary: a cache that costs more than it saves</h2>
+
+  <p>
+    Cached blocks live in the same pool as the blocks of running sequences.
+    Every block held for a possible future hit is a block not available to admit
+    the next request, and vLLM's allocator will take it back: a cached block
+    whose reference count has dropped to zero goes to the tail of the free
+    queue, and the head of that queue is what gets handed out next. That is
+    least-recently-used eviction, and when the working set exceeds the pool it
+    degenerates.
+  </p>
+
+  <p>
+    Return the controls to where they started — preamble <b>11 tokens</b>,
+    <b>last</b>, system prompt <b>2,048</b>, block size <b>16</b> — because the
+    numbers below are for that workload and the previous section left you
+    somewhere else. Now set <b>conversations in flight</b> to 1 — the single
+    best case, a long chat that reuses its own history — and take the
+    <b>GPU KV cache pool</b> down to
+    8,192 tokens, which is 1.13 GiB. The hit rate falls to <b>11.2%</b> and the
+    engine performs <b>84,185</b> evictions across 120 requests. Mean TTFT is
+    321.6 ms against 355.5 ms with no cache at all: the cache is now doing
+    roughly nothing while occupying every block it can get. One step up, at
+    16,384 tokens, you get 48.8%. At 32,768 you get 98.0% and 709 evictions. The
+    curve is not gentle. Below the working set the cache thrashes; above it, it
+    works.
+  </p>
+
+  <p>
+    This is the same failure mode as admitting more sequences than the pool can
+    carry, described in [[llm-continuous-batching|continuous batching]], and it
+    has the same shape: a policy that looks free until the resource it quietly
+    consumes runs out. The difference is that preemption is logged loudly and
+    cache thrash is not — a thrashing prefix cache reports a low hit rate and
+    nothing else.
+  </p>
+
+  <p>
+    The second boundary is isolation. Put the pool back to <b>262,144 tokens</b>
+    and conversations back to <b>8</b>, then turn on <b>send a per-conversation
+    <code>cache_salt</code></b>, and the hit rate drops from
+    92.8% to 89.2%; the within-conversation reuse survives and the shared system
+    prompt no longer crosses between conversations. Set conversations to 120
+    with the salt still on and the hit rate is <b>0.0%</b>, because now every
+    request is its own tenant and there is nothing left to share. The salt is
+    the right tool when prompts carry data one tenant must not be able to probe
+    for through timing, and it is worth understanding that its cost is precisely
+    the cross-tenant sharing of the system prompt — which is usually the largest
+    single win prefix caching has to offer.
+  </p>
+
+  <p>
+    A third boundary, and the reason a benchmark will lie to you: prefix caching
+    only pays when requests that share a prefix arrive close enough together
+    that the blocks survive. A synthetic load generator replays the same prompt
+    set back to back and reports 99.8% where production reports 91%, and the
+    difference is arrival pattern, not configuration.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    Prefix caching is on by default in current vLLM —
+    <code>enable_prefix_caching: bool = True</code> in <code>CacheConfig</code>
+    — so the question is almost never "is it enabled" and almost always "why is
+    it not hitting". The steady-state log line carries the number:
+  </p>
+
+  <pre class="dc-code"><code>Avg prompt throughput: 1904.3 tokens/s, Avg generation throughput: 812.4 tokens/s,
+Running: 41 reqs, Waiting: 0 reqs,
+GPU KV cache usage: 61.2%, Prefix cache hit rate: 4.1%</code></pre>
+
+  <p class="dc-caption">
+    The fields and their order are what <code>LoggingStatLogger.log()</code>
+    assembles; the values are an illustration of the case this section is about,
+    not a capture from a real server.
+  </p>
+
+  <p>
+    That figure is <code>hit_rate</code> from <code>CachingMetrics</code>: the
+    hit tokens divided by the queried tokens over a sliding window of the most
+    recent 1,000 requests, defined by <code>max_recent_requests</code>. The two
+    Prometheus counters underneath it are
+    <code>vllm:prefix_cache_queries</code> ("Prefix cache queries, in terms of
+    number of queried tokens") and <code>vllm:prefix_cache_hits</code> ("Prefix
+    cache hits, in terms of number of cached tokens"). Because they are
+    counters, the rate ratio over a window is the number you want on a
+    dashboard:
+  </p>
+
+  <pre class="dc-code"><code>rate(vllm:prefix_cache_hits_total[5m]) / rate(vllm:prefix_cache_queries_total[5m])</code></pre>
+
+  <p>
+    Now the diagnosis, which is a decision tree with three branches. Read the
+    hit rate together with <code>GPU KV cache usage</code>:
+  </p>
+
+  <ul>
+    <li><b>Hit rate near zero, cache usage low.</b> Nothing is matching, and it
+      is not a memory problem. Your prefixes differ at or near token 0. Go
+      straight to the experiment below.</li>
+    <li><b>Hit rate low, cache usage pinned near 100%, evictions implied by a
+      hit rate that falls as load rises.</b> The working set is larger than the
+      pool. Raise <code>--gpu-memory-utilization</code> (0.92 by default), lower
+      <code>--max-model-len</code>, or
+      [[llm-quantization|quantize the cache]]. Reordering the prompt
+      will not help.</li>
+    <li><b>Hit rate high, TTFT unchanged.</b> The reused part of the prompt was
+      never the expensive part. Nothing is broken; the metric is flattering
+      you.</li>
+  </ul>
+
+  <p>
+    The experiment that settles branch one takes two minutes and needs no
+    instrumentation beyond the log. Capture two consecutive real prompts from
+    production — the actual strings your template produces, not the messages you
+    passed in. Tokenize both and find the first index where the ids differ:
+  </p>
+
+  <pre class="dc-code"><code>from transformers import AutoTokenizer
+tok = AutoTokenizer.from_pretrained("Qwen/Qwen3-8B")
+a = tok(prompt_a).input_ids
+b = tok(prompt_b).input_ids
+i = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+print("diverge at token", i, "-> reusable blocks:", i // 16)</code></pre>
+
+  <p>
+    That printed block count is the ceiling on your hit rate, and it is
+    computable before you change anything. If it says 0, no amount of pool
+    tuning will move the metric and the fix is in your template. If it says 128
+    and your prompts are 4,000 tokens, you already know you are leaving 90% of
+    the prompt on the floor and where the boundary is.
+  </p>
+
+  <p>
+    Reproduce the divergence point by rendering the template rather than by
+    reading it. The most common cause found this way is a chat template
+    inserting the current date; the second most common is a tool schema whose
+    JSON key order is not stable. Both are invisible in the code and obvious in
+    the token ids.
+  </p>
+
+  <p>
+    Two more places to look. <code>vllm bench serve</code> has a
+    <code>prefix_repetition</code> dataset that will report a hit rate far above
+    anything your traffic produces, so never use a benchmark hit rate as a
+    baseline for a production alert. And if you serve multiple tenants from one
+    engine, decide about <code>cache_salt</code> deliberately: it is a
+    per-request field, so you can salt the tenant-specific prompts and leave a
+    genuinely public system prompt unsalted, which keeps the largest shared
+    block reusable while isolating the rest.
+  </p>
+
+  <div class="dc-quiz" id="dc-pc-quiz">
+    <p class="dc-quiz-q">
+      Your service sends a 3,000-token system prompt, then retrieved documents,
+      then the user's question. <code>Prefix cache hit rate</code> reads 0.4%
+      and <code>GPU KV cache usage</code> reads 38%. The system prompt is byte
+      for byte identical on every request. What is the most likely cause?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="pool">The pool is too small to hold a 3,000-token prefix, so it is evicted between requests</button>
+      <button type="button" data-choice="front" data-correct="1">Something per-request is being rendered ahead of the system prompt, so block 0 never matches</button>
+      <button type="button" data-choice="block">The block size is too large for a 3,000-token prefix to align</button>
+      <button type="button" data-choice="docs">The retrieved documents differ per request, so nothing can be reused</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: the pool this all competes for, [[llm-kv-cache|the KV cache]]; the
+    allocator that makes block-level reuse possible at all,
+    [[llm-paged-attention|PagedAttention]]; what happens to the prefill that
+    prefix caching leaves you when it has to share a forward pass with running
+    decodes, [[llm-chunked-prefill|chunked prefill]]; and the arithmetic that
+    says why any of this moves TTFT and none of it moves tokens per second,
+    [[llm-arithmetic-intensity|arithmetic intensity]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-pc-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    pool: "Cache usage is 38%, so the pool has room to spare and nothing is being evicted for space. A pool problem shows up as a hit rate that falls as load rises, with usage pinned near 100%.",
+    front: "Right. A hit rate near zero with a half-empty pool means the very first block is missing, and the only way that happens with an identical system prompt is that something else comes before it. Render the template for two consecutive requests, tokenize both, and find the first differing index — it will be inside the header, and it is almost always a date or a request id.",
+    block: "Block size does not need a prefix to align to anything; it floors the match to a whole number of blocks. At 3,000 tokens and the default block size of 16 that costs you at most 15 tokens, not 99.6% of the hit rate.",
+    docs: "The documents do differ, and they do end the match — but they sit after the system prompt, so the first 3,000 tokens should still match and the hit rate should be roughly 3,000 divided by the prompt length. Something ahead of the system prompt is stopping the walk at block 0."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

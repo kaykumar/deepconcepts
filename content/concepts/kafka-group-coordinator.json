@@ -1,0 +1,168 @@
+{
+  "slug": "kafka-group-coordinator",
+  "title": "The Group Coordinator Does Not Assign Your Partitions",
+  "aliases": [
+    "group coordinator",
+    "FindCoordinator",
+    "NOT_COORDINATOR",
+    "COORDINATOR_NOT_AVAILABLE",
+    "COORDINATOR_LOAD_IN_PROGRESS",
+    "Marking the coordinator dead",
+    "offsets.topic.num.partitions",
+    "offsets.topic.replication.factor",
+    "__consumer_offsets partition",
+    "selectProtocol",
+    "INCONSISTENT_GROUP_PROTOCOL",
+    "onLeaderElected",
+    "coordinator broker",
+    "kafka-consumer-groups --describe --state"
+  ],
+  "technology": "Kafka",
+  "subsystem": [
+    "broker",
+    "group coordination"
+  ],
+  "difficulty": 3,
+  "readMinutes": 15,
+  "status": "published",
+  "tier": "pro",
+  "summary": "The group coordinator is one specific broker — whichever one leads the __consumer_offsets partition that your group id hashes to — and under the classic protocol it stores membership and offsets but computes no assignment at all: it elects one client as group leader, forwards every member's subscription to that client, and copies back whatever assignment the client returns.",
+  "misconception": "That the group coordinator is a cluster-wide service which decides who gets which partition. Neither half holds. Which broker coordinates a group is decided by the characters in the group's name — Utils.abs(groupId.hashCode()) % offsets.topic.num.partitions picks a __consumer_offsets partition and the coordinator is that partition's leader — so renaming a group moves it to a different broker and unrelated groups pile up on the same one. And the broker never runs an assignor under the classic protocol: AbstractCoordinator's own javadoc says \"the coordinator select the members of the group and chooses one member as the leader. The leader collects the metadata from all the members of the group and assigns state.\" A skewed assignment, an assignor you cannot roll out in one deploy, and a group that will not settle are therefore client-side faults that present as broker problems.",
+  "symptoms": [
+    "consumer group stuck rebalancing forever",
+    "NOT_COORDINATOR",
+    "Marking the coordinator dead",
+    "COORDINATOR_NOT_AVAILABLE",
+    "which broker is the group coordinator",
+    "consumer group hangs after broker restart",
+    "group coordinator is unavailable",
+    "kafka consumer stuck joining group",
+    "all my consumer groups landed on one broker",
+    "changing the assignor did nothing",
+    "INCONSISTENT_GROUP_PROTOCOL on join"
+  ],
+  "edges": [
+    {
+      "slug": "kafka-consumer-groups",
+      "kind": "prerequisite",
+      "note": "You need the group and its members before the broker that tracks them means anything."
+    },
+    {
+      "slug": "kafka-consumer-rebalancing",
+      "kind": "next",
+      "note": "The coordinator's two clocks and the join-phase barrier are what a rebalance actually is."
+    },
+    {
+      "slug": "kafka-kip-848-rebalance-protocol",
+      "kind": "next",
+      "note": "KIP-848 moves the assignor from the elected client onto the coordinator, which is exactly the division of labour this lesson takes apart."
+    },
+    {
+      "slug": "kafka-offset-commits",
+      "kind": "mentions",
+      "note": "Offsets are written to the same __consumer_offsets partition that selects the coordinator."
+    },
+    {
+      "slug": "kafka-static-membership",
+      "kind": "mentions",
+      "note": "group.instance.id changes what the coordinator does when a member disappears."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://github.com/confluentinc/librdkafka/issues/2944",
+      "source": "github",
+      "signal": "19 comments, opened 2020-06-27, closed 2021-03-11",
+      "weight": 19,
+      "note": "\"Kafka consumer gets stuck (NOT_COORDINATOR) whilst rejoining a group after a broker rolling update\" — the coordinator moving with a partition leader is invisible until a rolling restart makes every group re-discover it at once.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/dpkp/kafka-python/issues/1547",
+      "source": "github",
+      "signal": "8 comments, 3 +1 reactions, open 2018-07-17 to 2019-04-11",
+      "weight": 8,
+      "note": "\"Consumer gets stuck out of group, keeps consuming\" — the log shows the coordinator being marked dead on node 0, rediscovered on node 2, then marked dead again, and the reporter reads it as a client bug rather than as coordinator migration.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/spring-projects/spring-kafka/issues/574",
+      "source": "github",
+      "signal": "4 comments, opened and closed inside 32 minutes on 2018-02-15",
+      "weight": 4,
+      "note": "Titled with the log line itself, \"Marking the coordinator dead\" — the message is common enough to be filed as an issue and shallow enough to close in half an hour, which is the profile of a mechanism nobody has a model for.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/confluentinc/kafka-connect-jdbc/issues/917",
+      "source": "github",
+      "signal": "11 reactions, 7 comments, still open since 2020-09-11",
+      "weight": 11,
+      "note": "\"Offset commit cannot be completed since the consumer is not part of an active group for auto partition assignment\" — six years of reactions on a message that is really about which side owns the assignment.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/apache/kafka/4.3/group-coordinator/src/main/java/org/apache/kafka/coordinator/group/GroupCoordinatorService.java",
+      "source": "github",
+      "signal": "primary source for coordinator placement (Kafka 4.3)",
+      "note": "partitionFor(groupId) is exactly `Utils.abs(groupId.hashCode()) % numPartitions`; throwIfNotActive() is what returns COORDINATOR_NOT_AVAILABLE.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/apache/kafka/4.3/clients/src/main/java/org/apache/kafka/clients/consumer/internals/AbstractCoordinator.java",
+      "source": "github",
+      "signal": "primary source for the division of labour",
+      "note": "The class javadoc states it outright: \"The coordinator select the members of the group and chooses one member as the leader. The leader collects the metadata from all the members of the group and assigns state.\"",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/apache/kafka/4.3/group-coordinator/src/main/java/org/apache/kafka/coordinator/group/classic/ClassicGroup.java",
+      "source": "github",
+      "signal": "primary source for leader election and protocol voting",
+      "note": "add() sets leaderId to the first member that joins; selectProtocol() says \"Each member will vote for a protocol and the one with the most votes will be selected. Only a protocol that is supported by all members can be selected.\"",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/apache/kafka/4.3/group-coordinator/src/main/java/org/apache/kafka/coordinator/group/GroupCoordinatorConfig.java",
+      "source": "github",
+      "signal": "primary source for every broker default quoted here",
+      "note": "OFFSETS_TOPIC_PARTITIONS_DEFAULT = 50, OFFSETS_TOPIC_REPLICATION_FACTOR_DEFAULT = 3, GROUP_INITIAL_REBALANCE_DELAY_MS_DEFAULT = 3000.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/apache/kafka/4.3/group-coordinator/src/main/java/org/apache/kafka/coordinator/group/GroupMetadataManager.java",
+      "source": "github",
+      "signal": "primary source for who gets INCONSISTENT_GROUP_PROTOCOL",
+      "note": "classicGroupJoinToClassicGroup and classicGroupJoinExistingMember both gate on `!group.supportsProtocols(...)` and complete only the JOINING member's future with INCONSISTENT_GROUP_PROTOCOL; the existing group is untouched. Also `List<...> members = List.of(); if (group.isLeader(member.memberId())) members = group.currentClassicGroupMembers();` — only the leader receives the subscriptions.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/apache/kafka/4.3/clients/src/main/java/org/apache/kafka/clients/consumer/internals/ConsumerCoordinator.java",
+      "source": "github",
+      "signal": "primary source for the leader-identifying log line",
+      "note": "line 689 `log.debug(\"Performing assignment using strategy {} ...\")` is DEBUG; line 705 `log.info(\"Finished assignment for group at generation {}: {}\")` is the INFO line that appears in exactly one pod.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/apache/kafka/4.0/server-common/src/main/java/org/apache/kafka/server/common/GroupVersion.java",
+      "source": "github",
+      "signal": "primary source for KIP-848 general availability",
+      "note": "GV_1 is commented \"Version 1 enables the consumer rebalance protocol (KIP-848)\", bootstraps at IBP_4_0_IV0, and LATEST_PRODUCTION = GV_1 on the 4.0 branch.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/apache/kafka/4.3/clients/src/main/java/org/apache/kafka/clients/consumer/ConsumerConfig.java",
+      "source": "github",
+      "signal": "primary source for client-side assignor defaults",
+      "note": "partition.assignment.strategy defaults to List.of(RangeAssignor.class, CooperativeStickyAssignor.class) on 3.0 and later (2.8 was RangeAssignor alone); DEFAULT_GROUP_PROTOCOL = classic; PARTITION_ASSIGNMENT_STRATEGY_CONFIG appears in CONSUMER_PROTOCOL_UNSUPPORTED_CONFIGS.",
+      "capturedAt": "2026-08-20"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-20",
+  "review": {
+    "passedAt": "2026-08-20",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "Both simulations were extracted into Node and swept across their full control space before any prose figure was accepted. Sim 1 (dc-coord): ~11,000 configurations (8 group ids including empty/whitespace/markup, brokers 1-12, partitions 1-100, RF 1-5, every broker-offline choice) produced no throw, no NaN/Infinity/undefined readout, no unescaped markup and no singular/plural agreement fault. Sim 2 (dc-proto): all 4 rollout plans x members 2-12 x every rollout step, 312 configurations, same result. VERIFIED against apache/kafka source (branch 4.3 unless stated): GroupCoordinatorService.partitionFor is exactly `throwIfNotActive(); return Utils.abs(groupId.hashCode()) % numPartitions;` and throwIfNotActive throws COORDINATOR_NOT_AVAILABLE. Utils.abs javadoc quoted verbatim. GroupCoordinatorConfig OFFSETS_TOPIC_PARTITIONS_DEFAULT = 50, OFFSETS_TOPIC_REPLICATION_FACTOR_DEFAULT = 3; the config doc string is \"should not change after deployment\". ClassicGroup.add contains `if (leaderId.isEmpty()) leaderId = Optional.of(member.memberId());` verbatim. ClassicGroup.selectProtocol javadoc quoted verbatim; candidateProtocols filters on `protocol.getValue() == members.size()`. AbstractCoordinator class javadoc is a four-item ordered list. CooperativeStickyAssignor javadoc quotes verbatim. CoordinatorRuntime throws COORDINATOR_LOAD_IN_PROGRESS in state LOADING and NOT_COORDINATOR otherwise. ConsumerGroupCommand printStates prints columns GROUP / COORDINATOR (ID) / ASSIGNMENT-STRATEGY / STATE / #MEMBERS. ConsumerConfig default partition.assignment.strategy is [RangeAssignor, CooperativeStickyAssignor] on 3.0 and [RangeAssignor] on 2.8, so \"since Kafka 3.0\" is exact. KIP-848: GroupVersion.GV_1 on branch 4.0 is LATEST_PRODUCTION and bootstraps at IBP_4_0_IV0; group.coordinator.rebalance.protocols defaults to [classic, consumer] on 4.0; consumer group.protocol still defaults to classic through 4.3. CORRECTED (blocking, was wrong): the lesson claimed a one-step assignor change makes 'the group cannot form at all' and that 'consumption stops' for the length of the deploy. GroupMetadataManager returns INCONSISTENT_GROUP_PROTOCOL to the joining member only and leaves the existing group running. The second simulation was rewritten to model ClassicGroup.supportsProtocols admission, so it now shows membership going 6,5,4,3,2,1 and back to 6 with the restarted pods locked out and idle, which is what actually happens; the prose was rewritten to match, and the floor of one surviving pod was confirmed for every group size 2-12. CORRECTED: 'Performing assignment using ...' is log.debug (ConsumerCoordinator:689) and invisible at default log level; the check section now points at the INFO line 'Finished assignment for group at generation' (ConsumerCoordinator:705). CORRECTED: 'take the same broker offline ... six of the twenty-four groups' held only for broker 1; broker 0 gives ten and broker 2 gives eight. The passage now names broker 0 and says ten. CORRECTED: 'COORDINATOR_NOT_AVAILABLE for a fiftieth of your groups per broker' was wrong arithmetic; losing one broker of n costs roughly one group in n. CORRECTED: the AbstractCoordinator quote silently joined two list items and dropped their labels; it now reproduces all four phases as the source has them. CORRECTED: 'offsets.topic.num.partitions is fixed for the life of the cluster' replaced with the config's own wording plus the reason. CORRECTED (accessibility): the __consumer_offsets partition map carried a static aria-label ('partition to broker map') that never changed, so a screen-reader user could not learn which partition their group hashed to or how many were leaderless. It now reports current state. ADDED: a fifth check keyed to the corrected defect, using the broker-side INFO line 'Stabilized group <id> generation <n> with <m> members' to catch a deploy that is silently shrinking the group. DELIBERATELY SIMPLIFIED: partition-to-broker placement in sim 1 is a deterministic round-robin stand-in, not the KRaft controller's randomised striped placer — the caption says so, and the partition NUMBER (the part that comes from the hash) is exact. Restart order in sim 2 is oldest-first; real orchestrators are arbitrary, and the caption says so. 'team-sticky' is an invented custom assignor, labelled as such in the prose. The group ids in sim 1 are a fixed illustrative set of 24."
+  }
+}

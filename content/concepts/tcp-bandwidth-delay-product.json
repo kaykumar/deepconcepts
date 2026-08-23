@@ -1,0 +1,129 @@
+{
+  "slug": "tcp-bandwidth-delay-product",
+  "title": "Your bandwidth-delay product used the wrong bandwidth and the wrong delay",
+  "aliases": [
+    "bandwidth-delay product",
+    "BDP",
+    "long fat network",
+    "LFN",
+    "net.ipv4.tcp_wmem",
+    "net.ipv4.tcp_rmem",
+    "SO_SNDBUF",
+    "SO_RCVBUF",
+    "tcp_adv_win_scale",
+    "how big should the socket buffer be"
+  ],
+  "technology": "Networking",
+  "subsystem": [
+    "transport",
+    "tcp",
+    "window sizing"
+  ],
+  "difficulty": 4,
+  "readMinutes": 14,
+  "status": "published",
+  "tier": "pro",
+  "summary": "The window that exactly fills a path is the narrowest hop's rate multiplied by the path's minimum round-trip time: below that number the link idles between acknowledgements, above it every extra byte is standing queue, so both directions cost you and only one value is right.",
+  "misconception": "That the bandwidth-delay product is arithmetic you do once — the speed your link is sold at, times the number your ping prints — and that setting the socket buffer to the answer fills the pipe. Both inputs are usually wrong. The bandwidth is the narrowest hop on the path, not the link you pay for, and sizing to your own link rate on a path with a slower hop is worse than leaving the default alone. The delay has to be the unloaded minimum RTT, because throughput measured during a transfer multiplied by the RTT measured during the same transfer always returns the window you already had — so the rule certifies whatever queue you are already carrying instead of correcting it.",
+  "edges": [
+    {
+      "slug": "tcp-congestion-control",
+      "kind": "next",
+      "note": "The BDP is the target; the congestion window is the sender's guess at it, and the two only coincide by accident."
+    },
+    {
+      "slug": "tcp-window-scaling",
+      "kind": "next",
+      "note": "Without the window scale option the receive window cannot exceed 65,535 bytes, so no BDP above 64 KB is reachable however you tune the buffers."
+    },
+    {
+      "slug": "tcp-bufferbloat",
+      "kind": "next",
+      "note": "Everything above one BDP is standing queue; bufferbloat is what happens when somebody else's buffer decides how far above it you sit."
+    },
+    {
+      "slug": "tcp-bbr",
+      "kind": "next",
+      "note": "BBR is the BDP computed continuously from measurement — BtlBw times RTprop — rather than configured once."
+    },
+    {
+      "slug": "tcp-slow-start",
+      "kind": "mentions",
+      "note": "How long a transfer spends climbing to the BDP, which for short transfers is the whole transfer."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://stackoverflow.com/questions/13748883/what-is-the-rationale-behind-bandwidth-delay-product",
+      "source": "stackoverflow",
+      "signal": "15 votes, 10,238 views, 3 answers (captured for this corpus 2026-08-12 via the Stack Exchange API)",
+      "weight": 10238,
+      "note": "People can recite the formula and still ask what it is for, which is exactly the failure mode of teaching it as arithmetic rather than as the quantity that has to be in flight.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://serverfault.com/questions/111813/what-is-the-best-way-to-transfer-a-single-large-file-over-a-high-speed-high-lat",
+      "source": "stackoverflow",
+      "signal": "21 votes, 79,859 views, 5 answers (Server Fault; captured for this corpus 2026-08-12 via the Stack Exchange API)",
+      "weight": 79859,
+      "note": "Eighty thousand arrivals at 'fast link, long path, one file that will not go fast' — asked as a tooling question when the answer is a window size.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://serverfault.com/questions/608060/windows-tcp-window-scaling-hitting-plateau-too-early",
+      "source": "stackoverflow",
+      "signal": "52 votes, 41,525 views, 10 answers (Server Fault; captured for this corpus 2026-08-12 via the Stack Exchange API)",
+      "weight": 41525,
+      "note": "Ten competing answers to a single throughput plateau: what a question looks like when the binding limit is invisible from the application.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://serverfault.com/questions/870177/can-excessive-latency-affect-throughput",
+      "source": "stackoverflow",
+      "signal": "6 votes, 5,269 views, 3 answers (Server Fault; captured for this corpus 2026-08-12 via the Stack Exchange API)",
+      "weight": 5269,
+      "note": "Asked as though latency and throughput were independent quantities, which is the belief that makes the bandwidth upgrade look like the fix.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://github.com/grpc/grpc-java/issues/8226",
+      "source": "github",
+      "signal": "6 comments, open (GitHub API, retrieved 2026-08-20)",
+      "note": "An HTTP/2 library being asked to estimate the bandwidth-delay product itself, because application authors cannot get a correct value out of the operating system either.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://www.kernel.org/doc/html/latest/networking/ip-sysctl.html",
+      "source": "docs",
+      "signal": "primary source for every Linux default this lesson quotes",
+      "note": "Documents tcp_rmem's 131072-byte default, that tcp_moderate_rcvbuf autotuning exists, and — the line most tuning guides have not caught up with — that tcp_adv_win_scale has been 'obsolete since linux-6.6'.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://www.rfc-editor.org/rfc/rfc7323.txt",
+      "source": "docs",
+      "signal": "primary source for the 64 KB ceiling and the long-fat-network framing",
+      "note": "States that the 16-bit window field caps the window at 65,535 bytes and that on paths whose bandwidth-delay product exceeds it the receive window, not the link, limits throughput.",
+      "capturedAt": "2026-08-20"
+    }
+  ],
+  "symptoms": [
+    "throughput low despite fast link",
+    "single tcp stream slow but parallel streams fast",
+    "10 Gbps link only getting 300 Mbps",
+    "how big should my tcp socket buffer be",
+    "set SO_SNDBUF but throughput did not change",
+    "increased tcp_rmem no difference",
+    "transfer to another continent is slow",
+    "iperf3 -P 10 is ten times faster than one stream",
+    "ping is fine but download is slow",
+    "bandwidth delay product calculation gives the wrong answer"
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-20",
+  "review": {
+    "passedAt": "2026-08-20",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "Primary sources opened, all Linux master: net/ipv4/tcp_input.c - tcp_rcvbuf_grow() guards on sysctl_tcp_moderate_rcvbuf and SOCK_RCVBUF_LOCK, then computes 'rcvwin = newval << 1' under the comment '/* DRS is always one RTT late. */'; tcp_sndbuf_expand() sizes per_mss as mss + MAX_TCP_HEADER + SKB_DATA_ALIGN(sizeof(skb_shared_info)) rounded up to a power of two plus SKB_DATA_ALIGN(sizeof(sk_buff)), multiplies by 'ca_ops->sndbuf_expand ? ca_ops->sndbuf_expand(sk) : 2' under the comment 'Cubic needs 1.7 factor, rounded to 2 to include extra cushion', and caps the result at sysctl_tcp_wmem[2]. net/ipv4/tcp_bbr.c - bbr_sndbuf_expand() returns 3 under 'Provision 3 * cwnd since BBR may slow-start even during recovery.' net/ipv4/tcp.c tcp_init() - tcp_wmem[2] = max(64*1024, min(4MB, limit)) and tcp_rmem[2] = max(131072, min(32MB, limit)), which is the eight-to-one asymmetry the lesson turns into its diagnosis. net/ipv4/tcp_ipv4.c - sysctl_tcp_pacing_ss_ratio = 200 and sysctl_tcp_pacing_ca_ratio = 120, the two ratios the model claims to follow. include/net/tcp.h - TCP_DEFAULT_SCALING_RATIO is (1 << (TCP_RMEM_TO_WIN_SCALE - 1)) = 128, under the comment 'Assume a 50% default for skb->len/skb->truesize ratio. This may be adjusted later in tcp_measure_rcv_mss().'; MAX_TCP_HEADER is L1_CACHE_ALIGN(128 + MAX_HEADER). Documentation/networking/ip-sysctl.rst - 'tcp_adv_win_scale - INTEGER / Obsolete since linux-6.6'; tcp_moderate_rcvbuf 'Default: 1 (enabled)'; and the tcp_wmem entry's own sentence 'Calling setsockopt() with SO_SNDBUF disables automatic tuning of that socket's send buffer size', which is what backs the lesson's warning about pinning either buffer. CORRECTED: (1) The walkthrough told the reader the window 'stops at 943 KB'; 943 KB is the BDP readout, but no position on the window slider displays it - the step that reaches ratio 1.00 reads 942 KB. Both mentions now say 942 KB and point at the window/BDP readout instead. (2) 'On a typical x86-64 build a 1448-byte segment lands just over 1536 bytes before that rounding' is wrong: with MAX_TCP_HEADER at 256 and skb_shared_info at 320 the sum is about 2,024, just under 2,048 rather than just over 1,536. Rewritten with the real intermediate and a note that both constants are build-dependent; the 2.3 KB conclusion was already right. (3) 'The kernel documentation now reads, in full, tcp_adv_win_scale - INTEGER - Obsolete since linux-6.6' - the entry opens with that line and then still describes the old behaviour and its value range, so 'in full' was wrong. (4) The simulation's decision log attributed 'the estimate is always one RTT out of date' to the kernel as its own comment; the actual comment is 'DRS is always one RTT late.', now quoted verbatim, and the prose's 'its first line is rcvwin = newval << 1' is now stated as the first thing computed past the autotuning guard. (5) The panel's help text sent the reader to slow start to explain the excluded first half of the run, but the model uses a fixed window and has no congestion controller, so there is no slow-start ramp in it; the text now names the startup transient, keeps the link, and says what a real sender does differently. VERIFIED AND UNCHANGED: every figure in the prose was re-derived by running the model headlessly at the named control positions - the 26.2 Mbps opening and the 72.8% idle hop behind the lede's '73%'; the 26.2 / 52.4 / 96.5 Mbps straight line; ratio 1.00 and zero queueing delay at the BDP; the collapse beginning at 2.10 MB where loss first appears; the 'my link rate x my idle ping' rule asking for 9.54 MB and returning 21.8 Mbps at 78.4% discarded, 10.36 BDPs, RTT 179 ms against a minimum of 80 (the 99 ms of self-inflicted queueing), and 4.6x what the pipe and buffer hold together; the loaded-measurement rule returning 1.49 MB from a 1.49 MB window with 50 ms of standing queue and 256 KB from a 256 KB window with the hop 73% idle; the 2xBDP rule holding goodput at 96.5 Mbps while RTT doubles to 160 ms; and the paid link slider changing nothing anywhere above the 100 Mbps narrow hop. Arithmetic checked independently: 1 Gbps x 80 ms = 9.54 MiB, 4 MiB / 180 ms = 186 Mbps, 65535 << 9 = 32 MB. 810 control combinations including every pairwise extreme under all five sizing rules, plus 600 random points, produced no exception, no NaN/Infinity/undefined, no negative or above-100% utilisation, and a worst render of 219 ms. Both SVG charts carry role=img with aria-labels that restate the current numbers in words; readouts and the decision log are aria-live. Free preview verified by anonymous curl: the complete simulation and the tcp-slow-start link are present and no gated section leaks. Colour use is correct - calm for bytes in flight, warm for bytes parked in the buffer, hot for bytes discarded. DELIBERATELY SIMPLIFIED, and the lesson says so in its own model caption: one flow, one bottleneck, a tail-drop FIFO, fractional packet counts, a fixed window rather than a congestion controller, retransmission after one smoothed RTT with no timeout backoff, no competing traffic and no delayed ACKs. Absolute milliseconds are illustrative; the shapes and the ratios are what the lesson asks the reader to trust. The 2 x BDP rule is presented as what Linux provisions on the receive side, which is the DRS doubling and not a claim that the kernel targets two BDPs end to end."
+  }
+}

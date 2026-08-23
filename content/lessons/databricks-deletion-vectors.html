@@ -1,0 +1,542 @@
+<section>
+  <p class="dc-lede">
+    You deleted 40% of a table. The <code>DELETE</code> returned in seconds, which
+    felt like a win. The table is the same size on disk, and the query you ran to
+    check reads exactly as many bytes as it did yesterday.
+  </p>
+
+  <p>
+    That is deletion vectors working correctly. With
+    <code>delta.enableDeletionVectors</code> set, a <code>DELETE</code> does not
+    rewrite a single Parquet file. It writes a compressed bitmap of the row
+    indexes that are now invalid, and commits a <code>remove</code> and an
+    <code>add</code> for the same path — the second one carrying a deletion vector
+    descriptor. The protocol calls the result a <b>logical file</b>: a data file
+    plus an optional set of rows that are no longer in the table.
+  </p>
+
+  <p>
+    Nothing about the physical file changes. So the cost does not disappear; it
+    moves to every reader, forever, until something rewrites the file. The
+    instrument below is a table of 24 value-ordered files under a retention
+    delete. Move the cutoff and watch what the write costs, then what the read
+    costs.
+  </p>
+
+  <div class="dc-sim" id="dc-delta-dv">
+    <div class="dc-controls">
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">Write mode</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-dv-mode" value="mor" checked> <span>enableDeletionVectors = true (merge-on-read)</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-dv-mode" value="cow"> <span>enableDeletionVectors = false (copy-on-write)</span></label>
+      </fieldset>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">DELETE WHERE event_day &lt;<b data-out="cut">0</b></span>
+          <input type="range" min="0" max="500" value="0" step="10" data-in="cut">
+        </label>
+        <label class="dc-toggle"><input type="checkbox" data-in="purge"> <span>OPTIMIZE / REORG … APPLY (PURGE) has run since</span></label>
+      </div>
+
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">The query you then run</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-dv-q" value="mid" checked> <span>WHERE event_day BETWEEN 300 AND 400</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-dv-q" value="late"> <span>WHERE event_day BETWEEN 700 AND 800</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-dv-q" value="all"> <span>full scan (no predicate)</span></label>
+      </fieldset>
+    </div>
+
+    <p class="dc-help">
+      24 files of 128 MB, laid out in <code>event_day</code> order so that
+      statistics are tight to begin with. File sizes are illustrative; the
+      bookkeeping — which files keep their bytes, which keep their recorded
+      min/max, and which the scan therefore has to open — is what the protocol
+      specifies.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="scanned">—</b><span>read to answer the query</span></div>
+      <div class="dc-readout"><b data-out="files">—</b><span>files opened</span></div>
+      <div class="dc-readout"><b data-out="rows">—</b><span>rows returned</span></div>
+      <div class="dc-readout"><b data-out="waste">—</b><span>rows read then discarded</span></div>
+      <div class="dc-readout"><b data-out="size">—</b><span>table on disk</span></div>
+      <div class="dc-readout"><b data-out="written">—</b><span>written by the DELETE</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>The 24 files, oldest event_day on the left — bar height is bytes still on disk</figcaption>
+      <div class="dc-bars" data-out="bars" role="img" aria-label="per-file state"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> not opened by this query ·
+        <span class="dc-swatch dc-swatch--warm"></span> opened, some rows discarded by its deletion vector ·
+        <span class="dc-swatch dc-swatch--hot"></span> opened and returned nothing — every row in it is deleted,
+        but its recorded min/max still matches the predicate.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+  <p>
+    Push the cutoff to 400 in merge-on-read: the query now returns zero rows and
+    still reads 384 MB, because the three files it needs are physically intact and
+    still advertise the range they were written with. At 350 it returns half the
+    rows for the same 384 MB. Switch to copy-on-write and the same query reads
+    nothing at all, because the <code>DELETE</code> physically removed those files
+    — but look at what that <code>DELETE</code> wrote. Neither column of this
+    trade is free, and the default on new Databricks tables picks the cheap-write
+    side for you.
+  </p>
+
+<style>
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-sql {
+    margin: 1.5rem 0 0;
+    padding: 0.8rem 0.9rem;
+    border: 1px solid var(--rule);
+    border-left: 2px solid var(--calm);
+    background: var(--surface);
+    overflow-x: auto;
+    white-space: pre;
+    font: 400 0.78rem/1.6 var(--mono);
+  }
+  .dc-sql--quote { border-left-color: var(--muted); }
+  .dc-log {
+    margin-top: 1.25rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="good"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="blocked"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="note"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+  @media (max-width: 620px) {
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.2rem; }
+  }
+</style><script>
+(function () {
+  var root = document.getElementById("dc-delta-dv");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var NFILES = 24;
+  var ROWS = 512;            // physical rows per data file
+  var FILE_MB = 128;
+  var DOMAIN = 1000;         // event_day runs 0..999, laid out in order
+  var SPAN = DOMAIN / NFILES;
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  var radio = function (name) {
+    var r = root.querySelector('input[name="' + name + '"]:checked');
+    return r ? r.value : "";
+  };
+
+  function mb(v) {
+    if (v <= 0) return "0";
+    if (v < 1 / 1024) return Math.round(v * 1024 * 1024) + " B";
+    if (v < 1) return (v * 1024).toFixed(1) + " KB";
+    return v >= 1024 ? (v / 1024).toFixed(1) + " GB" : Math.round(v) + " MB";
+  }
+
+  function queryRange(q) {
+    if (q === "mid") return [300, 400];
+    if (q === "late") return [700, 800];
+    return [0, DOMAIN];
+  }
+
+  function compute() {
+    var mor = radio("dc-dv-mode") === "mor";
+    var cut = +input("cut").value;
+    var purged = input("purge").checked;
+    var qr = queryRange(radio("dc-dv-q"));
+
+    var files = [];
+    var deleteWroteMB = 0, dvBytes = 0;
+
+    for (var f = 0; f < NFILES; f++) {
+      // event_day values this file was written with.
+      var lo = f * SPAN, hi = (f + 1) * SPAN;
+      // A row is deleted when its value is under the retention cutoff.
+      var frac = cut <= lo ? 0 : cut >= hi ? 1 : (cut - lo) / (hi - lo);
+      var dead = Math.round(frac * ROWS);
+
+      var file = {
+        index: f, recMin: lo, recMax: hi, physRows: ROWS, dead: dead,
+        mb: FILE_MB, gone: false, tight: true
+      };
+
+      if (dead > 0) {
+        if (mor && !purged) {
+          // Merge-on-read: the Parquet file is untouched; only a bitmap is written.
+          // Bounds can no longer be promised to be values that exist.
+          file.tight = false;
+          // RoaringBitmap of a dense run compresses hard; this is an approximation.
+          dvBytes += Math.max(48, Math.ceil(dead / 64));
+        } else {
+          // Copy-on-write, or merge-on-read after a rewrite: the file is replaced
+          // with one holding only the live rows, and statistics are recomputed.
+          deleteWroteMB += (dead === ROWS) ? 0 : FILE_MB * (1 - frac);
+          if (dead === ROWS) {
+            file.gone = true;
+          } else {
+            file.physRows = ROWS - dead;
+            file.dead = 0;
+            file.mb = FILE_MB * (1 - frac);
+            file.recMin = cut;          // recomputed, tight again
+          }
+        }
+      }
+      files.push(file);
+    }
+
+    // The scan: prune on recorded bounds, then apply the vector to what is left.
+    var opened = 0, bytes = 0, returned = 0, discarded = 0, wasted = 0, live = 0;
+    files.forEach(function (file) {
+      if (file.gone) { file.state = "skip"; return; }
+      live += file.physRows - file.dead;
+      var overlaps = file.recMax >= qr[0] && file.recMin <= qr[1];
+      if (!overlaps) { file.state = "skip"; return; }
+
+      opened++;
+      bytes += file.mb;
+      // Rows of this file whose value is inside the query range.
+      var a = Math.max(file.recMin, qr[0]), b = Math.min(file.recMax, qr[1]);
+      var inRange = Math.round(((b - a) / SPAN) * file.physRows);
+      // Under merge-on-read the deleted rows are the lowest-valued ones, and they
+      // are materialised before being thrown away.
+      var deadInRange = Math.min(file.dead, Math.round(((Math.min(b, file.recMin + (file.dead / ROWS) * SPAN) - a) / SPAN) * ROWS));
+      deadInRange = Math.max(0, Math.min(inRange, deadInRange));
+      returned += inRange - deadInRange;
+      discarded += deadInRange;
+      if (inRange - deadInRange <= 0) { file.state = "dead"; wasted += file.mb; }
+      else if (deadInRange > 0) { file.state = "partial"; }
+      else { file.state = "read"; }
+    });
+
+    var onDisk = files.reduce(function (s, x) { return s + (x.gone ? 0 : x.mb); }, 0);
+
+    var log = [];
+    if (cut === 0) {
+      log.push({ kind: "note", tag: "delete", text: "no rows deleted yet. Every file is intact with <b>tight bounds</b>." });
+    } else if (mor && !purged) {
+      var withDv = files.filter(function (x) { return x.dead > 0; }).length;
+      log.push({
+        kind: "good", tag: "delete",
+        text: "committed as <b>" + withDv + " deletion vectors</b> totalling about <b>" +
+          dvBytes.toLocaleString() + " bytes</b>. Each is an add/remove pair against the same path; " +
+          "<b>0 MB</b> of Parquet was rewritten."
+      });
+      log.push({
+        kind: "warn", tag: "bounds",
+        text: withDv + " files now carry a vector, so their statistics are recorded as " +
+          "<b>tightBounds = false</b>. minValue is only <em>less than or equal to</em> every live value, " +
+          "so a fully deleted file still advertises the range it had when it was written."
+      });
+    } else {
+      var rewritten = files.filter(function (x) { return x.gone || x.recMin === cut; }).length;
+      log.push({
+        kind: "warn", tag: purged ? "purge" : "delete",
+        text: (purged
+          ? "REORG … APPLY (PURGE) rewrote the files carrying vectors: "
+          : "copy-on-write rewrote every file containing a matching row: ") +
+          "<b>" + rewritten + " files</b> touched, <b>" + mb(deleteWroteMB) +
+          "</b> of new Parquet written, statistics recomputed as tight bounds. " +
+          "The replaced objects survive until VACUUM passes its retention window."
+      });
+    }
+
+    log.push({
+      kind: wasted > 0 ? "blocked" : opened === 0 ? "good" : "note",
+      tag: "scan",
+      text: "predicate matched the recorded bounds of <b>" + opened + "</b> of " + NFILES +
+        " files, reading <b>" + mb(bytes) + "</b>. " +
+        (discarded > 0
+          ? "<b>" + discarded.toLocaleString() + "</b> rows were materialised and then dropped by a deletion vector. "
+          : "") +
+        (wasted > 0
+          ? "<b>" + mb(wasted) + "</b> of that returned nothing at all — those files are entirely deleted but their stale bounds still match."
+          : "no file was opened for nothing.")
+    });
+
+    log.push({
+      kind: "note", tag: "on disk",
+      text: "<b>" + mb(onDisk) + "</b> of Parquet holding <b>" + live.toLocaleString() +
+        "</b> live rows. " + (mor && !purged && cut > 0
+          ? "Deleting logically does not move this number; only a rewrite does."
+          : "Rewritten files carry only live rows.")
+    });
+
+    return {
+      files: files, bytes: bytes, opened: opened, returned: returned,
+      discarded: discarded, onDisk: onDisk, log: log,
+      written: (mor && !purged) ? dvBytes / (1024 * 1024) : deleteWroteMB
+    };
+  }
+
+  function render() {
+    var m = compute();
+
+    out.cut.textContent = input("cut").value;
+    out.scanned.textContent = mb(m.bytes);
+    out.files.textContent = m.opened + " of " + NFILES;
+    out.rows.textContent = m.returned.toLocaleString();
+    out.waste.textContent = m.discarded.toLocaleString();
+    out.size.textContent = mb(m.onDisk);
+    out.written.textContent = mb(m.written);
+    out.waste.parentNode.dataset.state = m.discarded > 0 ? "warn" : "";
+    out.files.parentNode.dataset.state = m.opened > 0 && m.returned === 0 ? "warn" : "";
+
+    out.bars.innerHTML = m.files.map(function (x) {
+      var kind = x.state === "dead" ? "max" : x.state === "partial" ? "spill" : "";
+      return '<div class="dc-bar" data-kind="' + kind + '" style="height:' +
+        Math.max(2, (x.mb / FILE_MB) * 100) + '%"></div>';
+    }).join("");
+    out.bars.setAttribute("aria-label",
+      m.opened + " of " + NFILES + " files opened, reading " + mb(m.bytes) + " and returning " +
+      m.returned + " rows; " + m.discarded + " rows were read and discarded.");
+
+    out.log.innerHTML = m.log.map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>What is actually on disk</h2>
+
+  <p>
+    A deletion vector is a set of 64-bit row indexes — positions in a Parquet file
+    counting from zero — serialised as a RoaringBitmap. The descriptor stored in
+    the log names one of three storage types: <code>u</code> for a separate file
+    beside the data, <code>i</code> for the bitmap inlined into the log entry
+    itself when it is small enough, and <code>p</code> for an absolute path. Along
+    with it the writer records <code>cardinality</code>, the number of rows the
+    vector invalidates.
+  </p>
+
+  <p>
+    Two consequences follow directly from that shape. The bitmaps are tiny — a
+    dense run of deleted rows run-length encodes to almost nothing, which is why
+    the delete is fast. And the data file is not merely un-shrunk, it is
+    <em>untouched</em>: it is still the same object in cloud storage, so nothing
+    about its layout, its compression or its
+    [[databricks-zorder-data-skipping|per-file statistics]] reflects the deletion.
+  </p>
+
+  <p>
+    The table protocol raises the bar to read: deletion vectors require reader
+    version 3 and writer version 7 with <code>deletionVectors</code> in both
+    feature lists. A client that does not implement the feature must refuse the
+    table rather than read it — because reading the Parquet files and ignoring the
+    vectors would silently return deleted rows. This is why enabling it is a
+    one-way door for external consumers, and why
+    <code>DROP FEATURE deletionVectors</code> exists and requires purging first.
+  </p>
+</section>
+
+<section>
+  <h2>Tight bounds and wide bounds</h2>
+
+  <p>
+    This is the part that surprises people who already knew everything above.
+    Per-file statistics carry a flag, <code>stats.tightBounds</code>. When it is
+    true, the recorded <code>minValue</code> and <code>maxValue</code> are values
+    that actually exist in the file. When a deletion vector is added, the writer
+    can no longer promise that — the row holding the minimum may be one of the
+    deleted ones — so the bounds become <b>wide</b>: <code>minValue</code> is
+    merely less than or equal to every live value, and <code>maxValue</code>
+    greater than or equal to every live value.
+  </p>
+
+  <p>
+    Wide bounds are still <em>correct</em> for data skipping. A file whose bounds
+    do not overlap the predicate still cannot contain a match, so it is still
+    safely pruned. What they are not is <em>precise</em>. A file whose every row
+    has been deleted still advertises the exact range it advertised before, so any
+    query overlapping that range opens it, reads 128 MB, materialises 512 rows,
+    checks all 512 against the bitmap and returns zero. Those are the red bars in
+    the simulation, and they are the reason a heavily deleted table gets slower at
+    reads even though it is returning less data.
+  </p>
+
+  <p>
+    The same effect shows up in the row counts. The protocol requires that a
+    logical file with a deletion vector still carries the correct
+    <code>numRecords</code> for the <em>data file</em> — the physical count,
+    before deletion. Anything reading <code>numRecords</code> to estimate a scan,
+    including the optimizer, is reading a number that describes bytes rather than
+    rows you will get.
+  </p>
+</section>
+
+<section>
+  <h2>Why anyone turns this on</h2>
+
+  <p>
+    The write side genuinely is dramatic. A <code>DELETE</code> matching one row
+    in a 1 GB file rewrites that entire gigabyte under copy-on-write, and there is
+    no smaller unit available, because a Parquet file is immutable. Retention
+    deletes and GDPR erasure requests scattered across a large table are the
+    canonical case: a few thousand rows, hundreds of gigabytes rewritten. Move the
+    cutoff slider in copy-on-write mode and watch the bytes-written readout to see
+    the shape of that.
+  </p>
+
+  <p>
+    The second reason is concurrency, and it is often the actual reason. Row-level
+    conflict resolution needs to know which rows each writer touched, and deletion
+    vectors are the mechanism that records it — which is why
+    [[databricks-delta-concurrency|the row-level concurrency path]] requires them,
+    along with Databricks Runtime 14.3 LTS or later and an unpartitioned table.
+    Teams frequently enable deletion vectors to stop <code>MERGE</code> conflicts
+    and only later notice the read profile changed.
+  </p>
+
+  <p>
+    Both benefits are real. The mistake is treating the feature as free rather
+    than as a shift of cost from write time to read time, which is the same trade
+    [[postgres-mvcc-vacuum|a Postgres dead tuple]] makes — cheap to create, paid
+    for by every sequential scan until something rewrites the page.
+  </p>
+</section>
+
+<section>
+  <h2>Reclaiming it</h2>
+
+  <p>
+    Only a rewrite turns a deletion vector back into space. Two commands do it:
+  </p>
+
+  <ul>
+    <li><code>OPTIMIZE</code> rewrites files it selects, and files carrying
+      deletion vectors are rewritten without the deleted rows and with tight
+      bounds restored. This is the normal path, and it means a table with
+      scheduled OPTIMIZE self-heals on a lag.</li>
+    <li><code>REORG TABLE … APPLY (PURGE)</code> rewrites specifically the files
+      that have deletion vectors, regardless of size. This is what you run before
+      dropping the feature, or when erasure has to be physical rather than
+      logical — which matters for GDPR, because until the purge the deleted rows
+      are still bytes in an object you own.</li>
+  </ul>
+
+  <p>
+    Neither reclaims storage on its own. The rewrite creates new files and marks
+    the old ones removed; the old objects survive until <code>VACUUM</code> passes
+    the retention window, which defaults to seven days. So the honest sequence
+    from "the rows are logically gone" to "the bytes are gone" is delete, then
+    OPTIMIZE or REORG, then VACUUM after retention — three steps, and the
+    simulation's purge checkbox only models the middle one. Tick it and the red
+    bars disappear; the table on disk falls to what the live rows justify.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it yourself</h2>
+
+  <p>
+    <code>DESCRIBE HISTORY</code> gives you the write side:
+    <code>operationMetrics.numDeletionVectorsAdded</code> and
+    <code>numDeletionVectorsRemoved</code> on the <code>DELETE</code> and
+    <code>OPTIMIZE</code> rows tell you whether a delete took the cheap path and
+    whether maintenance has caught up. If vectors added keeps climbing and vectors
+    removed stays at zero, nothing is rewriting your files.
+  </p>
+
+  <p>
+    For the read side, compare two numbers in the query profile that should not
+    differ: bytes read against the size of the data you got back. Then confirm the
+    cause directly from the log, which is the only place the physical truth lives:
+  </p>
+
+  <pre class="dc-sql dc-sql--quote">-- files carrying a deletion vector, and how much of each is dead
+SELECT get_json_object(add, '$.path')                        AS file,
+       get_json_object(add, '$.size')                        AS bytes,
+       get_json_object(add, '$.stats.numRecords')            AS physical_rows,
+       get_json_object(add, '$.deletionVector.cardinality')  AS dead_rows,
+       get_json_object(add, '$.stats.tightBounds')           AS tight
+FROM   json.`/path/to/table/_delta_log/*.json`
+WHERE  get_json_object(add, '$.deletionVector') IS NOT NULL;</pre>
+
+  <p>
+    A row where <code>dead_rows</code> equals <code>physical_rows</code> is a file
+    that contains nothing and still costs a full read every time a predicate
+    overlaps its stale bounds. Sum <code>bytes</code> across that result and you
+    have the exact size of the OPTIMIZE you have been postponing.
+  </p>
+
+  <div class="dc-quiz" id="dc-delta-dv-quiz">
+    <p class="dc-quiz-q">
+      A 2 TB table has deletion vectors enabled. A retention job deletes the
+      oldest 30% of rows. <code>VACUUM</code> runs nightly with default retention.
+      Two weeks later, what has happened to the bytes a full scan reads?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="vac">It fell by about 30% — VACUUM removed the deleted data</button>
+      <button type="button" data-choice="same" data-correct="1">It is unchanged — nothing rewrote the files</button>
+      <button type="button" data-choice="grew">It grew, because the deletion vectors add storage</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: [[databricks-zorder-data-skipping|the statistics these bounds belong
+    to]], and [[databricks-transaction-log|the add/remove pair]] that makes a
+    logical file different from a file.
+  </p>
+<script>
+(function () {
+  var root = document.getElementById("dc-delta-dv-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    vac: "VACUUM only removes files that a commit already marked as removed. A deletion vector does not mark any data file as removed — the file is still live, with rows inside it flagged as invalid. VACUUM has nothing to collect.",
+    same: "Right. Nothing rewrote the Parquet, so the bytes are all still there and still opened. Only OPTIMIZE or REORG … APPLY (PURGE) produces new files without the deleted rows, and only then does a later VACUUM reclaim the old ones.",
+    grew: "The vectors do add storage, but RoaringBitmaps over dense deleted ranges are negligible next to 2 TB. The point is that the 600 GB of deleted rows did not go anywhere."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>
+</section>
+
+
+
+

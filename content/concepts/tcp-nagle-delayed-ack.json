@@ -1,0 +1,185 @@
+{
+  "slug": "tcp-nagle-delayed-ack",
+  "title": "Linux does not implement RFC 896, and TCP_NODELAY is not what fixed your latency",
+  "aliases": [
+    "Nagle's algorithm",
+    "Nagle",
+    "TCP_NODELAY",
+    "delayed ACK",
+    "delayed acknowledgement",
+    "TCP_CORK",
+    "TCP_NOPUSH",
+    "TCP_QUICKACK",
+    "MSG_MORE",
+    "tcp_nagle_check",
+    "Minshall",
+    "TCP_DELACK_MIN",
+    "tcp_pingpong_thresh",
+    "tcp_autocorking",
+    "RFC 896",
+    "tinygram",
+    "write-write-read",
+    "40 ms delay"
+  ],
+  "technology": "Networking",
+  "subsystem": [
+    "transport",
+    "tcp",
+    "socket options"
+  ],
+  "difficulty": 3,
+  "readMinutes": 17,
+  "status": "published",
+  "tier": "pro",
+  "summary": "Nagle's algorithm holds a sub-maximum-segment-size write until an earlier segment is acknowledged, and the peer's delayed acknowledgement holds that acknowledgement for up to 40 ms, so a request built from two writes stalls; but Linux implements Minshall's variant, which blocks only when the last SUB-MSS segment sent is still unacknowledged, and it quickacks the opening exchanges, so the stall needs a specific write shape and does not appear until the socket has entered pingpong mode.",
+  "misconception": "That Nagle's algorithm delays any small write while data is unacknowledged, that the resulting 40 ms is a flat tax on request-response traffic, and that TCP_NODELAY is the fix. Linux does not implement RFC 896: tcp_nagle_check applies Minshall's variant and blocks a partial segment only when the last sub-MSS segment sent is still unacknowledged, so a write of exactly two full segments followed by a small write never stalls, while a 4-byte header followed by anything always does. The 40 ms is not paid on the opening exchange either, because Linux quickacks the first rcv_wnd/(2*rcv_mss) segments up to a cap of 16 and only begins delaying once one reply-within-ato has pushed the socket into pingpong mode, which net.ipv4.tcp_pingpong_thresh sets at 1. And TCP_NODELAY removes only the sender's half of the interaction: the receiver still delays its acknowledgement by TCP_DELACK_MIN, which is a hard 40 ms floor that does not shrink with the round-trip time, so on a 0.2 ms path the delay is 200 round trips. The write pattern is the defect; one writev fixes both halves and puts fewer packets on the wire than TCP_NODELAY does.",
+  "edges": [
+    {
+      "slug": "tcp-slow-start",
+      "kind": "contrasts-with",
+      "note": "The other reason a small response sits still on an idle link. Slow start withholds bytes the sender is allowed to send; Nagle withholds bytes the application has already written."
+    },
+    {
+      "slug": "tcp-bufferbloat",
+      "kind": "contrasts-with",
+      "note": "Both are latency with an idle link, and they point in opposite directions: bufferbloat is too much data in the network, Nagle is too little."
+    },
+    {
+      "slug": "tcp-congestion-control",
+      "kind": "mentions",
+      "note": "Nagle is not congestion control, although RFC 896 argued for it as such; it bounds the packet count, not the byte rate."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://news.ycombinator.com/item?id=40310896",
+      "source": "hackernews",
+      "signal": "884 points, 268 comments (HN Algolia, retrieved 2026-08-21)",
+      "weight": 884,
+      "note": "'It's always TCP_NODELAY' — the canonical statement of the belief, and 268 comments of people trading war stories in which setting one socket option removed a 40 ms latency floor without anyone establishing why it was there.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=46359120",
+      "source": "hackernews",
+      "signal": "491 points, 179 comments (HN Algolia, retrieved 2026-08-21)",
+      "weight": 491,
+      "note": "The same article to the front page a second time for another 491 points, which is what an unresolved misconception looks like.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=34179426",
+      "source": "hackernews",
+      "signal": "806 points, 370 comments (HN Algolia, retrieved 2026-08-21)",
+      "weight": 806,
+      "note": "'Golang disables Nagle's Algorithm by default' — 370 comments arguing about whether a runtime should make that decision for you, almost none of which distinguish RFC 896's rule from the one Linux actually runs.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=25194988",
+      "source": "hackernews",
+      "signal": "133 points, 32 comments (HN Algolia, retrieved 2026-08-21)",
+      "weight": 133,
+      "note": "'TCP Performance problems related to Nagle's Algorithm and Delayed ACK (2005)' — a twenty-year-old write-up still being rediscovered, which is the shape of a fact that never reaches the people who need it.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=40352656",
+      "source": "hackernews",
+      "signal": "89 points, 40 comments (HN Algolia, retrieved 2026-08-21)",
+      "weight": 89,
+      "note": "'Add sysctl to disable Nagle's algorithm (RFC 896 - Congestion Control)' — an operating system adding a global off switch, and a comment thread on whether the algorithm should exist at all.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=34239656",
+      "source": "hackernews",
+      "signal": "40 points, 17 comments (HN Algolia, retrieved 2026-08-21)",
+      "weight": 40,
+      "note": "'The Cargo Cult of TCP_nodelay: When to Use It' — the word cargo cult is the tell: the option is applied without a model of what it turns off.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/eclipse-mosquitto/mosquitto/issues/433",
+      "source": "github",
+      "signal": "40 comments, closed (GitHub API, retrieved 2026-08-21)",
+      "note": "'High latency (~40 ms) when sending successive messages in a row - missing TCP_NODELAY' in an MQTT broker: the exact write-write-read shape, in a shipped product, diagnosed by the number 40.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/python/cpython/issues/61037",
+      "source": "github",
+      "signal": "9 comments, closed (GitHub API, retrieved 2026-08-21)",
+      "note": "'http.client delayed ack / Nagle algorithm optimisation performs badly for large messages' — a standard library that sends headers and body as separate writes, which is the canonical way to build the stall.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/npgsql/npgsql/issues/1347",
+      "source": "github",
+      "signal": "2 comments, closed (GitHub API, retrieved 2026-08-21)",
+      "note": "'Apparent Nagle/Delayed ACK deadlock' in a PostgreSQL driver — the same interaction reached from the database side, where the write pattern is a protocol message followed by a flush.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/transact-rs/sqlx/issues/3043",
+      "source": "github",
+      "signal": "4 comments, closed (GitHub API, retrieved 2026-08-21)",
+      "note": "'Allow setting TCP_NODELAY on socket (to save 40ms on connection latency)' — the fix requested as a feature, framed as a constant, which is how the misconception propagates into library APIs.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://www.rfc-editor.org/rfc/rfc896.txt",
+      "source": "docs",
+      "signal": "primary source for the algorithm as specified",
+      "note": "\"The solution is to inhibit the sending of new TCP segments when new outgoing data arrives from the user if any previously transmitted data on the connection remains unacknowledged.\" Note 'any' - this is the rule Linux does not implement.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://www.rfc-editor.org/rfc/rfc1122.txt",
+      "source": "docs",
+      "signal": "primary source for delayed acknowledgement",
+      "note": "Section 4.2.3.2: an ACK SHOULD be delayed, the delay MUST be less than 0.5 seconds, and in a stream of full-sized segments there SHOULD be an ACK for at least every second segment.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/ipv4/tcp_output.c",
+      "source": "docs",
+      "signal": "primary source for what Linux's Nagle actually tests",
+      "note": "tcp_nagle_check returns partial && ((nonagle & TCP_NAGLE_CORK) || (!nonagle && tp->packets_out && tcp_minshall_check(tp))), where tcp_minshall_check is after(tp->snd_sml, tp->snd_una) - the last SMALL segment, not any segment. Nagle is also skipped entirely for any skb that is not last in the write queue, via TCP_NAGLE_PUSH.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/ipv4/tcp_input.c",
+      "source": "docs",
+      "signal": "primary source for when Linux actually delays an acknowledgement",
+      "note": "__tcp_ack_snd_check acknowledges immediately when more than one full frame has arrived, when tcp_in_quickack_mode, or when ICSK_ACK_NOW is pending; tcp_event_data_recv seeds icsk_ack.ato at TCP_ATO_MIN and calls tcp_incr_quickack with a budget of rcv_wnd/(2*rcv_mss) capped at TCP_MAX_QUICKACKS. tcp_event_data_sent increments the pingpong counter whenever this host replies within ato of the last packet it received, and tcp_ipv4.c sets sysctl_tcp_pingpong_thresh to 1.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/net/tcp.h",
+      "source": "docs",
+      "signal": "primary source for the 40 ms",
+      "note": "TCP_DELACK_MAX is HZ/5 (200 ms), TCP_DELACK_MIN and TCP_ATO_MIN are HZ/25 (40 ms). tcp_send_delayed_ack bounds ato by the smoothed round-trip time, but through max_t(int, srtt>>3, TCP_DELACK_MIN), so the round-trip time can never pull the delay below 40 ms.",
+      "capturedAt": "2026-08-21"
+    }
+  ],
+  "symptoms": [
+    "small writes delayed 40ms",
+    "latency is exactly 40 ms every time",
+    "TCP_NODELAY fixed it but I do not know why",
+    "ping is 0.2 ms but the request takes 40 ms",
+    "why is my RPC slow only for small messages",
+    "first exchange is fast then every one after is slow",
+    "write then write then read is slow",
+    "p99 latency has a floor I cannot get under",
+    "should I set TCP_NODELAY on every socket",
+    "delayed ack 40ms localhost"
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-21",
+  "review": {
+    "passedAt": "2026-08-21",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "The central claim — that Linux does not implement RFC 896 — is correct and I checked every line it rests on. net/ipv4/tcp_output.c:2234-2240 tcp_nagle_check is quoted verbatim, including the 'return partial && ((nonagle & TCP_NAGLE_CORK) || (!nonagle && tp->packets_out && tcp_minshall_check(tp)))' the lesson prints; 2205-2210 tcp_minshall_check is verbatim under the comment the lesson attributes to it, '/* Minshall's variant of the Nagle send check. */'; 2220-2224 tcp_minshall_update advances snd_sml under 'if (skb->len < tcp_skb_pcount(skb) * mss_now)'. The second exemption is real too: tcp_write_xmit:3031-3032 passes '(tcp_skb_is_last(sk, skb) ? nonagle : TCP_NAGLE_PUSH)', and the comment at 2361-2362 does say frames in the middle of the write queue 'have no chances to get new data'. Receiver side, net/ipv4/tcp_input.c: __tcp_ack_snd_check:6123 tests '(tp->rcv_nxt - tp->rcv_wup) > inet_csk(sk)->icsk_ack.rcv_mss' under the comment 'More than one full frame received...'; tcp_incr_quickack:314 computes 'tp->rcv_wnd / (2 * icsk->icsk_ack.rcv_mss)' then clamps to max_quickacks; tcp_event_data_sent (tcp_output.c:193-194) is 'if ((u32)(now - icsk->icsk_ack.lrcvtime) < icsk->icsk_ack.ato) inet_csk_inc_pingpong_cnt(sk)'. tcp.c: icsk_ack.rcv_mss initialised to TCP_MIN_MSS, and __tcp_sock_set_quickack:3693 calls inet_csk_exit_pingpong_mode. tcp_send_delayed_ack:4438-4445 has the bound the lesson quotes, and note that the whole block is guarded by 'if (ato > TCP_DELACK_MIN)' — the round-trip time cannot reduce the delay below TCP_DELACK_MIN because the code that would do so is not even entered, which is a stronger version of what the lesson says. include/net/tcp.h: TCP_MIN_MSS 88U, TCP_MAX_QUICKACKS 16U, TCP_DELACK_MAX (HZ/5), TCP_DELACK_MIN and TCP_ATO_MIN (HZ/25); at HZ of 100, 250 or 1000 that is 40 ms, and the lesson's hedge '40 ms on every mainstream configuration' is exactly right, because tcp.h has a separate branch of 4U for low HZ. tcp_ipv4.c: sysctl_tcp_pingpong_thresh = 1 and sysctl_tcp_autocorking = 1. RFC 896's sentence, RFC 1122 section 4.2.3.4's 'A TCP SHOULD implement the Nagle Algorithm [TCP:9] to coalesce short segments. However, there MUST be a way for an application to disable the Nagle algorithm on an individual connection.' and its DISCUSSION paragraph, and RFC 1122 section 4.2.3.2's 'the delay MUST be less than 0.5 seconds, and in a stream of full-sized segments there SHOULD be an ACK for at least every second segment' are all verbatim and correctly located. Go: src/net/tcpsock.go:290 newTCPConn calls 'setNoDelay(fd, true)', and the SetNoDelay doc comment reads 'The default is true (no delay), meaning that data is sent as soon as possible after a Write.' verbatim. CORRECTED — CARRY-OVER, and it destroyed the paragraph's own point. 'TCP_QUICKACK on the server. Set the selector to set once, after accept(). The median is 40.5 ms — exactly the same as off. This is the important negative result on this page.' The preceding fix told the reader to tick TCP_CORK and never untick it, and with cork on the median reads 0.30 ms. A reader following the instructions would have seen TCP_QUICKACK apparently working and drawn the opposite conclusion from the one the section is written to deliver. The untick is now the first instruction in the sentence. CORRECTED — TRUNCATED SOURCE QUOTATION. tcp_in_quickack_mode was given as 'icsk->icsk_ack.quick && !inet_csk_in_pingpong_mode(sk)'. The function is 'icsk->icsk_ack.dst_quick_ack || (icsk->icsk_ack.quick && !inet_csk_in_pingpong_mode(sk))'. The dropped disjunct is not decoration: dst_quick_ack is a route attribute set with 'ip route ... quickack 1', and it is the only override in this whole lesson that does not require changing the application. Now quoted whole, with the route option named. CORRECTED — two conditions stated as simpler than they are. The first arm of __tcp_ack_snd_check was presented as the full-frame test alone; the kernel ANDs it with a window-advance condition. And tcp_should_autocork was said to withhold a partial buffer 'whenever there is already data of yours in the qdisc or NIC queue'; net/ipv4/tcp.c:730-738 also requires a non-empty retransmit queue and 'sk_wmem_alloc > skb->truesize', and its comment says it deliberately skips autocorking when only an ACK is queued. Both now state the real condition. DOCUMENT-ORDER REPLAY: 46 assertions across every instruction the prose gives, all passing after the carry-over fix. Every other restore in this lesson was already explicit and correct — 'Untick TCP_NODELAY, which the free preview left on', 'Put the header back to 4 B and the rule back to Linux (Minshall) before going on', 'Put server handler time back to 0.1 ms and exchanges back to 24', 'Put round-trip time back to 0.2 ms', 'Turn TCP_NODELAY off and everything else back to the defaults' — which is why only one of 46 failed. I also re-derived the derived figures: 40.5-0.30, 50.1-5.1, 80.1-20.1 and 200-80.1 are 40.2, 45, 60 and 120 ms as claimed, the 135x and 2.5x ratios hold, and 502 and 1,004 request bytes per packet are (4+1000)*24 divided by 48 and by 24. QUIZ: the marked-correct answer is right under its own premise, and its 'mss' distractor makes a checkable claim about the instrument — 'the stall is present at every body size below the MSS and absent at every size at or above it'. I ran all ten body sizes: 1, 64, 512, 1000 and 1447 all stall 23 of 24; 1448, 1449, 4096, 16384 and 65536 all stall 0 of 24. Exactly as stated. SWEEP: 46,080 configurations (4 write patterns x header x body x round-trip time x handler time x exchange count x TCP_NODELAY x TCP_CORK x 3 TCP_QUICKACK modes x 2 Nagle rules). No plural-agreement defect, no NaN, undefined or Infinity, no zero or negative latency. The writer had already routed every count through a plural() helper, including the verb agreement in 'N segment is / segments are in flight'. INSTRUMENT vs THESIS: the thesis is that the write pattern is the defect and TCP_NODELAY is the weaker fix. The instrument agrees at every state I checked — writev and TCP_CORK reach 0.30 ms at 24 packets where TCP_NODELAY reaches 0.30 ms at 48, and TCP_QUICKACK 'set once' genuinely fails, which is the result the carry-over had been hiding. GRAPH: the contrasts-with edges to tcp-slow-start and tcp-bufferbloat are now reciprocal in both records, which closes the item I left open when gating those two lessons. Linked tcp-congestion-control, a declared edge the prose had not linked. DELIBERATELY SIMPLIFIED, and the model caption says so: one connection, no loss, no congestion window limit, no segmentation offload, no receive-window limit, propagation split evenly between directions. Sub-millisecond figures are illustrative; the two state machines and their constants are the real ones. Verified against Linux master, Go master and the RFC text on 2026-08-21; re-check the kernel line references if quoted after 2027-08-21. Lesson file sha256 82b3bdce4271f0ef8bf709ca1d484e3f199c2e25b8bc6ec69c8cc060beefa14f at the time these notes were written."
+  }
+}

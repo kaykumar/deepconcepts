@@ -1,0 +1,1252 @@
+<section>
+  <p class="dc-lede">
+    Slow start is the fastest thing TCP does. It doubles the amount of data in
+    flight every round trip, which is the steepest growth anywhere in the
+    protocol. The name describes where it starts, not how it moves — and for
+    any response smaller than a few megabytes it is not a warm-up phase before
+    the transfer, it is the entire transfer.
+  </p>
+
+  <p>
+    A sender may have at most one congestion window of unacknowledged data
+    outstanding. That window — <code>[[tcp-congestion-control|cwnd]]</code>, counted in segments of one
+    maximum segment size (MSS) each — starts at 10 segments, which
+    RFC 6928 defines as <code>IW = min(10*MSS, max(2*MSS, 14600))</code> and
+    Linux hard-codes as <code>TCP_INIT_CWND 10</code>. At the 1448-byte MSS a
+    Linux connection with timestamps usually negotiates, that is 14,480 bytes:
+    the origin of the "keep it under 14 KB" rule for a first page load. Every
+    acknowledgement then adds its own size back to the window
+    — RFC 5681 writes it as <code>cwnd += min(N, SMSS)</code> — so a whole
+    window of acknowledgements doubles the window.
+  </p>
+
+  <p>
+    Doubling means the number of round trips to deliver a response is a
+    logarithm of its size, and the wall-clock cost is that count multiplied by
+    the round-trip time. Neither term contains the link rate. That is the
+    entire lesson, and the panel below is built to make it uncomfortable.
+  </p>
+
+  <p>
+    It is a packet model of one response on one connection. The sender emits
+    while its window has room and its pacer allows, a bottleneck link serves at
+    exactly its rate and drops what will not fit, acknowledgements return one
+    propagation delay after delivery, and the response is finished when its
+    last byte reaches the receiver. Start by dragging <b>link rate</b> across
+    its whole range and watching the hero number.
+  </p>
+
+  <div class="dc-sim" id="dc-ss">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Response size<b data-out="osize">1 MB</b></span>
+          <input type="range" min="0" max="7" value="4" step="1" data-in="size" aria-label="Response size">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Link rate<b data-out="orate">100 Mbps</b></span>
+          <input type="range" min="0" max="4" value="2" step="1" data-in="rate" aria-label="Link rate">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Round-trip time<b data-out="ortt">80 ms</b></span>
+          <input type="range" min="0" max="6" value="4" step="1" data-in="rtt" aria-label="Round-trip propagation time">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Initial window<b data-out="oiw">10 segments</b></span>
+          <input type="range" min="0" max="7" value="4" step="1" data-in="iw" aria-label="Initial congestion window in segments">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Idle, then a second request<b data-out="oidle">none</b></span>
+          <input type="range" min="0" max="6" value="0" step="1" data-in="idle" aria-label="Idle gap before a second request">
+        </label>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="hy" checked> <span>HyStart (Linux default)</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="ssai" checked> <span>tcp_slow_start_after_idle = 1</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="tlp" checked> <span>Tail Loss Probe (RFC 8985)</span></label>
+        </div>
+      </div>
+
+      <div class="dc-stack">
+        <fieldset class="dc-fieldset">
+          <legend class="dc-ctl-label">Packet loss</legend>
+          <label class="dc-toggle"><input type="radio" name="dc-ss-loss" value="none" checked> <span>none</span></label>
+          <label class="dc-toggle"><input type="radio" name="dc-ss-loss" value="mid"> <span>one packet, 40% through</span></label>
+          <label class="dc-toggle"><input type="radio" name="dc-ss-loss" value="tail"> <span>one packet, last window</span></label>
+        </fieldset>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      One response, 1448-byte segments, CUBIC after slow start, paced at
+      Linux's <code>tcp_pacing_ss_ratio</code> of 200%. The bottleneck buffer
+      holds two [[tcp-bandwidth-delay-product|bandwidth-delay products]] or 32
+      packets, whichever is larger. Time zero is the sender's first response
+      byte; the clock stops when the last byte reaches the receiver.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="t1">—</b><span>response time</span></div>
+      <div class="dc-readout"><b data-out="t2">—</b><span>second request</span></div>
+      <div class="dc-readout"><b data-out="rounds">—</b><span>round trips used</span></div>
+      <div class="dc-readout"><b data-out="util">—</b><span>of link rate used</span></div>
+      <div class="dc-readout"><b data-out="wire">—</b><span>time actually transmitting</span></div>
+      <div class="dc-readout"><b data-out="peak">—</b><span>peak cwnd / BDP</span></div>
+      <div class="dc-readout"><b data-out="mrtt">—</b><span>worst round-trip time</span></div>
+      <div class="dc-readout"><b data-out="drops">—</b><span>packets dropped</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Congestion window against the pipe it is trying to fill</figcaption>
+      <div data-out="c1"></div>
+      <p class="dc-caption">
+        Solid is <code>cwnd</code>, dashed is data actually in flight. The teal
+        line is the bandwidth-delay product — the window that exactly fills the
+        path. The magenta line is the whole response in segments: when it sits
+        below the teal line, the transfer ends before the pipe is ever full.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Bytes delivered</figcaption>
+      <div data-out="c2"></div>
+      <p class="dc-caption">
+        Each step is one round trip's worth of window. The staircase is the
+        shape of the whole problem: the response arrives in discrete round-trip
+        instalments, and the link rate only sets how steep each riser is.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption dc-caption--model">
+      A deliberately small model. One flow, one bottleneck, no competing
+      traffic, no delayed acknowledgements, no selective acknowledgement
+      accounting, and propagation split evenly between the two directions. What
+      it does implement follows its specification: the RFC 5681 slow-start
+      increment, the RFC 6928 initial window, CUBIC's post-slow-start growth
+      from RFC 9438, HyStart's delay and ack-train rules with the constants in
+      <code>net/ipv4/tcp_cubic.c</code>, the RFC 8985 loss probe timeout of
+      2 &times; smoothed RTT, Linux's 1-second initial retransmission timeout
+      and 200 ms floor, and the halve-per-timeout idle decay in
+      <code>tcp_cwnd_restart</code>. HyStart's ack-train test here uses the
+      threshold a <em>paced</em> socket gets — <code>delay_min</code> plus a
+      cushion of up to 1 ms, which is what <code>hystart_ack_delay()</code>
+      returns, and which is the case that applies because Linux paces slow
+      start. An unpaced socket would halve that threshold instead. Treat the
+      shapes as real and the absolute milliseconds as illustrative.
+    </p>
+  </div>
+
+  <p>
+    Three things to do, in order. <b>One:</b> leave everything as it loads and
+    drag <b>link rate</b> from 1 Mbps to 10 Gbps. From 100 Mbps onward the hero
+    number stops moving: a hundredfold more link buys nothing, because the
+    transfer is not waiting for the link. <b>Two:</b> put the link rate back to
+    100 Mbps and drag <b>round-trip time</b> instead. That number moves the
+    response time almost proportionally, because round trips are the unit the
+    transfer is priced in. <b>Three:</b> put the round-trip time back to 80 ms,
+    set the response size to 64 KB, and drag <b>initial window</b> from 10
+    segments to 46. The hero number goes from <b>226 ms to 79 ms</b>, and you
+    did it without touching bandwidth, latency, or anything the application can
+    see.
+  </p>
+<style>
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-stack { display: flex; flex-direction: column; gap: 1rem; }
+  .dc-trace { display: block; width: 100%; height: auto; }
+  .dc-caption--model { margin-top: 1.5rem; color: var(--muted); }
+  .dc-readout[data-state="bad"] b { color: var(--hot); }
+  .dc-readout[data-state="good"] b { color: var(--calm); }
+  .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.45rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.62rem;
+    padding-top: 0.3rem;
+    color: var(--muted);
+  }
+  .dc-log-row[data-kind="bad"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log b { font-weight: 600; }
+  @media (max-width: 620px) {
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-ss");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var MSS = 1448;              // what Linux negotiates with timestamps enabled
+  var WIRE = MSS + 66;         // 14 Ethernet + 20 IP + 32 TCP with options
+  var BETA = 0.7, CC = 0.4;    // RFC 9438 beta_cubic and C
+  var ALPHA = 3 * (1 - BETA) / (1 + BETA);
+  var HY_LOW = 16;             // tcp_cubic.c hystart_low_window
+  var HY_SAMPLES = 8;          // HYSTART_MIN_SAMPLES
+  var HY_MIN = 4, HY_MAX = 16; // HYSTART_DELAY_MIN / _MAX, milliseconds
+  var HY_ACK_DELTA = 2;        // hystart_ack_delta_us, in milliseconds
+  var HY_ACK_CUSHION = 1;      // hystart_ack_delay() is capped at USEC_PER_MSEC
+  var RTO_INIT = 1000;         // TCP_TIMEOUT_INIT
+  var RTO_MIN = 200;           // TCP_RTO_MIN
+  var TLP_MIN = 10;            // a floor on the probe timeout
+  var BUFMULT = 2;             // bottleneck buffer, in bandwidth-delay products
+
+  var SIZES = [14480, 32768, 65536, 262144, 1048576, 4194304, 16777216, 67108864];
+  var RATES = [1, 10, 100, 1000, 10000];
+  var RTTS = [5, 10, 20, 40, 80, 150, 300];
+  var IWS = [1, 2, 3, 4, 10, 20, 30, 46];
+  var IDLES = [0, 200, 500, 1000, 2000, 5000, 30000];
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  // ---- formatting ---------------------------------------------------------
+  function rate(m) {
+    if (m >= 1000) return (m / 1000).toFixed(m >= 10000 ? 0 : 2) + " Gbps";
+    return m.toFixed(m < 10 ? 2 : m < 100 ? 1 : 0) + " Mbps";
+  }
+  function ms(n) {
+    if (n >= 10000) return (n / 1000).toFixed(1) + " s";
+    if (n >= 1000) return (n / 1000).toFixed(2) + " s";
+    return (n < 10 ? n.toFixed(1) : Math.round(n)) + " ms";
+  }
+  function bytes(b) {
+    if (b >= 1048576) return (b / 1048576) % 1 === 0 ? (b / 1048576) + " MB" : (b / 1048576).toFixed(1) + " MB";
+    if (b >= 1024) return Math.round(b / 1024) + " KB";
+    return b + " B";
+  }
+  function num(n) { return Math.round(n).toLocaleString("en-US"); }
+  // Every count that meets a noun goes through this. "1 round trips" is
+  // screen-reader-visible text and it is wrong.
+  function plural(n, one, many) { return num(n) + " " + (Math.round(n) === 1 ? one : many); }
+  // A 1 Mbps link with a 5 ms round trip holds less than one packet; rounding
+  // that to "0" would read as a bug rather than as the point.
+  function pk(n) { return n < 10 ? n.toFixed(1) : num(n); }
+  function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;"); }
+
+  // ---- the model ----------------------------------------------------------
+  // One response over one bottleneck. Nothing here is a curve: the window is
+  // advanced by arriving acknowledgements, packets are queued and served at a
+  // rate, and the completion time is when the last one lands.
+  function simulate(cfg) {
+    var pkts = Math.ceil(cfg.size / MSS);
+    var linkPps = cfg.rate * 1e6 / 8 / WIRE;      // packets per second on the wire
+    var bdp = linkPps * cfg.rtt / 1000;           // packets that fit in the path
+    var bufPkts = Math.max(32, BUFMULT * bdp);
+    var half = cfg.rtt / 2;
+
+    // Resolution: fine enough to see the round structure, coarse enough that a
+    // 64 MB response over a 1 Mbps link is still a few hundred thousand ticks.
+    var estMs = cfg.size * 8 / cfg.rate / 1000 + 40 * cfg.rtt + cfg.idle;
+    var TMAX = estMs * 3 + 20000;
+    var dt = Math.max(cfg.rtt / 64, TMAX / 300000);
+    // A 64 MB response over a 1 Mbps link is nine minutes of pure
+    // transmission; there the ramp is irrelevant and a coarse tick is honest.
+    // Everywhere else the tick is capped at a millisecond.
+    if (dt > 1 && estMs < 120000) dt = 1;
+    var L = Math.max(64, Math.ceil((cfg.rtt + bufPkts / linkPps * 1000) / dt) + 8);
+
+    var ackN = new Float64Array(L), ackR = new Float64Array(L);
+    var arrN = new Float64Array(L), qAt = new Float64Array(L);
+    var dp = 0;
+
+    var cwnd = cfg.iw, ssthresh = Infinity;
+    var inflight = 0, queue = 0, sent = 0, acked = 0, delivered = 0;
+    var srtt = 0, rttvar = 0, rto = RTO_INIT, lastRtt = cfg.rtt;
+    var wMax = 0, cPrior = 0, tEpoch = 0, wEst = 0, Kc = 0;
+
+    // HyStart state, reset at every round boundary exactly as
+    // bictcp_hystart_reset does.
+    var delayMin = Infinity, currRtt = Infinity, sampleCnt = 0, lastAck = 0;
+    var roundStart = 0, roundEndPkts = 0, round = 0;
+
+    var ssEnd = -1, ssEndReason = "", ssEndCwnd = 0, ssEndBytes = 0;
+    var drops = 0, rtos = 0, tlps = 0, peak = 0, maxRtt = 0;
+    var lossAt = -1, lostPkts = 0, withhold = 0;
+    var recoverAt = -1, recoverKind = "", recoverRto = 0;
+    var doneAt = -1, phase = 1, req2Start = -1, t1 = -1;
+    var log = [], trace = [], now = 0, ticks = 0;
+    var every = 1, traceStep = 1;
+
+    function note(kind, tag, text) {
+      if (log.length < 26) log.push({ kind: kind, tag: tag, text: text });
+    }
+
+    // Which packet index the injected loss lands on.
+    if (cfg.loss === "mid") lossAt = Math.max(1, Math.floor(pkts * 0.4));
+    else if (cfg.loss === "tail") lossAt = pkts - 1;
+
+    // In-flight accounting happens here and nowhere else. Everything the sender
+    // puts on the wire counts against the window whether or not the bottleneck
+    // buffer has room for it; only the part that fits joins the queue. Counting
+    // a dropped packet as never-sent would let the sender retry it on the next
+    // tick forever, and the drop counter would run away.
+    function sendPkts(want) {
+      if (!(want > 0)) return;
+      var space = Math.max(0, bufPkts - queue);
+      var over = Math.max(0, want - space);              // tail drop at a full buffer
+      if (over > 0) { drops += over; lostPkts += over; scheduleRecovery("overflow"); }
+      // The injected loss is one whole packet at a known position in the
+      // stream. Sends are fractional here, so the packet is withheld from the
+      // queue across as many ticks as it takes to withhold a whole one.
+      if (lossAt >= 0 && sent + want >= lossAt + 1) {
+        lossAt = -1;
+        drops++; lostPkts++; withhold += 1;
+        scheduleRecovery(cfg.loss === "tail" ? "tail" : "mid");
+      }
+      var queued = want - over;
+      if (withhold > 0) {
+        var w = Math.min(queued, withhold);
+        withhold -= w; queued -= w;
+      }
+      queue += queued;
+      inflight += want;
+      sent += want;
+      qAt[Math.floor(now / dt) % L] += queued;
+    }
+
+    // A loss is discovered either by three duplicate acknowledgements or, if
+    // there are not three more packets behind it to generate them, by a timer.
+    function scheduleRecovery(cause) {
+      if (recoverAt >= 0) return;
+      // Duplicate acknowledgements are generated only by packets that arrive
+      // AFTER the hole. Packets already in flight ahead of it produce nothing.
+      // A loss in the last window therefore has no way to be detected except
+      // by a timer, which is the entire reason RFC 8985 exists.
+      var behind = pkts - sent;
+      var rtoNow = srtt ? Math.max(RTO_MIN, rto) : RTO_INIT;
+      if (behind >= 3) {
+        // Three more packets will arrive behind the hole, so three duplicate
+        // acknowledgements come back one round trip later.
+        recoverAt = now + cfg.rtt; recoverKind = "fast"; recoverRto = 0;
+      } else if (cfg.tlp) {
+        // RFC 8985 7.2: PTO = 2 * SRTT, never later than the retransmission
+        // timeout would have fired. The probe still costs a round trip to
+        // elicit the duplicate acknowledgement that triggers fast recovery.
+        // The probe retransmits the last segment, so for a tail loss it is
+        // itself the repair: no duplicate acknowledgement round trip needed.
+        var pto = Math.min(Math.max(TLP_MIN, 2 * (srtt || cfg.rtt)), rtoNow);
+        recoverAt = now + pto; recoverKind = "tlp"; recoverRto = pto; tlps++;
+      } else {
+        recoverAt = now + rtoNow; recoverKind = "rto"; recoverRto = rtoNow; rtos++;
+      }
+    }
+
+    function hystartReset() {
+      roundStart = now; lastAck = now; currRtt = Infinity; sampleCnt = 0;
+      roundEndPkts = sent;   // sch: the round ends when this much has been acknowledged
+      round++;
+    }
+    hystartReset();
+
+    for (; now < TMAX; now += dt, ticks++) {
+      var slot = Math.floor(now / dt) % L;
+
+      // --- arrivals at the receiver ---------------------------------------
+      var arr = arrN[slot];
+      if (arr > 0) { arrN[slot] = 0; delivered += arr; }
+
+      // --- returning acknowledgements -------------------------------------
+      var a = ackN[slot];
+      if (a > 0) {
+        lastRtt = ackR[slot] / a;
+        ackN[slot] = 0; ackR[slot] = 0;
+        inflight = Math.max(0, inflight - a);
+        acked += a;
+
+        if (srtt === 0) { srtt = lastRtt; rttvar = lastRtt / 2; }
+        else {
+          rttvar = 0.75 * rttvar + 0.25 * Math.abs(srtt - lastRtt);
+          srtt = 0.875 * srtt + 0.125 * lastRtt;                  // RFC 6298
+        }
+        rto = Math.max(RTO_MIN, srtt + 4 * rttvar);
+
+        if (acked > roundEndPkts) hystartReset();                 // a full window has been acked
+
+        if (lastRtt > maxRtt) maxRtt = lastRtt;
+        if (lastRtt < delayMin) delayMin = lastRtt;
+        if (lastRtt < currRtt) currRtt = lastRtt;
+        sampleCnt++;
+
+        if (cwnd < ssthresh) {
+          cwnd += a;                                              // RFC 5681 (2)
+          if (cfg.hy && ssEnd < 0 && cwnd >= HY_LOW) {
+            // tcp_cubic.c HYSTART_DELAY: the round's minimum round-trip time
+            // has risen above the connection minimum by more than a clamped
+            // eighth of it, over at least eight samples.
+            var thresh = Math.min(HY_MAX, Math.max(HY_MIN, delayMin / 8));
+            if (sampleCnt >= HY_SAMPLES && currRtt > delayMin + thresh) {
+              ssthresh = cwnd;
+              endSlowStart("hystart-delay",
+                "HyStart: this round's minimum round-trip time is <b>" + ms(currRtt) +
+                "</b> against a connection minimum of " + ms(delayMin) + ", which is more than the " +
+                ms(thresh) + " threshold (one eighth of the minimum, clamped to 4-16 ms). A queue is " +
+                "forming, so slow start ends here with ssthresh set to the current cwnd of <b>" +
+                plural(cwnd, "packet", "packets") + "</b>" +
+                (cwnd < bdp
+                  ? " — well under the " + plural(bdp, "packet", "packets") + " the pipe holds."
+                  : " — already past the " + plural(bdp, "packet", "packets") + " the pipe holds, so " +
+                    "the queue HyStart is reacting to is one this sender built itself."));
+            } else if (now - lastAck <= HY_ACK_DELTA) {
+              // HYSTART_ACK_TRAIN, and it is gated exactly as tcp_cubic.c
+              // gates it: only while consecutive acknowledgements are within
+              // hystart_ack_delta_us of each other. A paced socket compares
+              // against delay_min plus a cushion of at most one millisecond;
+              // an unpaced one halves the threshold instead.
+              lastAck = now;
+              if (now - roundStart > delayMin + HY_ACK_CUSHION) {
+                ssthresh = cwnd;
+                endSlowStart("hystart-train",
+                  "HyStart: acknowledgements for this round have been arriving continuously for <b>" +
+                  ms(now - roundStart) + "</b>, which is longer than the " + ms(delayMin) +
+                  " minimum round trip. An ack train that long means the window is already spread " +
+                  "across the whole pipe, so slow start ends at cwnd <b>" + num(cwnd) + "</b>.");
+              }
+            }
+          }
+        } else {
+          if (ssEnd < 0) {
+            endSlowStart("ssthresh",
+              "cwnd reached ssthresh at <b>" + num(cwnd) + " packets</b>. Growth changes from doubling " +
+              "per round trip to CUBIC's concave approach to the previous maximum.");
+          }
+          var tt = (now - tEpoch) / 1000;                         // RFC 9438 4.2-4.5
+          var wCubic = CC * Math.pow(tt - Kc, 3) + wMax;
+          var tgt = CC * Math.pow(tt + srtt / 1000 - Kc, 3) + wMax;
+          if (tgt < cwnd) tgt = cwnd; else if (tgt > 1.5 * cwnd) tgt = 1.5 * cwnd;
+          wEst += (wEst >= cPrior ? 1 : ALPHA) * a / cwnd;
+          if (wCubic < wEst) cwnd = wEst; else cwnd += (tgt - cwnd) / cwnd * a;
+        }
+      }
+
+      // --- loss recovery ---------------------------------------------------
+      if (recoverAt >= 0 && now >= recoverAt) {
+        if (recoverKind === "rto") {
+          ssthresh = Math.max(cwnd / 2, 2);
+          cwnd = 1;                                               // RFC 5681 loss window
+          note("bad", "timeout",
+            "The lost packet was in the last window, so no packets arrived behind it and no duplicate " +
+            "acknowledgement was ever possible. The sender waited out a retransmission timeout of <b>" +
+            ms(recoverRto) + "</b>" + (srtt ? "" : " — the 1-second initial value, because no round-trip " +
+            "sample had been taken yet") + ". cwnd drops to 1 and slow start starts over from there.");
+          ssEnd = -1; ssEndReason = "";
+        } else {
+          cPrior = cwnd;
+          wMax = cwnd; ssthresh = Math.max(cwnd * BETA, 2);
+          cwnd = Math.max(ssthresh, 2);
+          tEpoch = now; wEst = cwnd;
+          Kc = Math.cbrt(Math.max(0, wMax - cwnd) / CC);
+          if (ssEnd < 0) {
+            endSlowStart(recoverKind === "tlp" ? "tlp" : "loss",
+              recoverKind === "tlp"
+                ? "The lost packet was in the last window, so no duplicate acknowledgement could ever " +
+                  "arrive. A tail loss probe fired at <b>" + ms(recoverRto) + "</b> — twice the smoothed " +
+                  "round-trip time, capped at the retransmission timeout — and the duplicate " +
+                  "acknowledgement it drew triggered fast recovery instead of a timeout. Slow start " +
+                  "ends at cwnd " + num(cwnd) + " rather than 1."
+                : "A packet was lost and three duplicate acknowledgements arrived, so fast retransmit " +
+                  "ended slow start at cwnd <b>" + num(cwnd) + "</b>, multiplied by CUBIC's beta of 0.7.");
+          }
+        }
+        inflight = Math.max(0, inflight - lostPkts);
+        sent -= lostPkts;                                          // retransmitted below
+        lostPkts = 0;
+        recoverAt = -1;
+      }
+
+      // --- send -------------------------------------------------------------
+      // A sender waiting for duplicate acknowledgements keeps transmitting new
+      // data; only a retransmission timeout actually stalls it. Stopping on
+      // every loss would hide the rest of an oversized initial burst, which is
+      // exactly the case the initial-window section asks the reader to look at.
+      if (sent < pkts && (recoverAt < 0 || recoverKind !== "rto")) {
+        // Linux paces slow start at tcp_pacing_ss_ratio = 200% of cwnd/srtt,
+        // and congestion avoidance at tcp_pacing_ca_ratio = 120%.
+        var ratio = cwnd < ssthresh ? 2.0 : 1.2;
+        var pace = ratio * cwnd / Math.max(1, srtt || cfg.rtt) * dt;
+        sendPkts(Math.min(cwnd - inflight, pkts - sent, pace));
+      }
+      if (cwnd > peak) peak = cwnd;
+
+      // --- the bottleneck link ---------------------------------------------
+      var budget = linkPps / 1000 * dt;
+      var guard = 0;
+      while (budget > 1e-12 && queue > 1e-12 && dp <= Math.floor(now / dt) && guard++ < 4096) {
+        var s = dp % L, have = qAt[s];
+        if (have <= 1e-12) { qAt[s] = 0; dp++; continue; }
+        var take = Math.min(have, budget);
+        qAt[s] = have - take; budget -= take; queue -= take;
+        var wait = (Math.floor(now / dt) - dp) * dt;
+        var arriveAt = Math.floor((now + half) / dt) % L;
+        arrN[arriveAt] += take;
+        var ai = Math.floor((now + cfg.rtt) / dt) % L;
+        ackN[ai] += take; ackR[ai] += take * (wait + cfg.rtt);
+        if (qAt[s] <= 1e-12) { qAt[s] = 0; dp++; }
+      }
+      if (queue < 1e-12) queue = 0;
+
+      // --- trace -------------------------------------------------------------
+      // The transfer's duration is not known in advance and spans five orders
+      // of magnitude, so sample at a fixed stride and halve the resolution
+      // whenever the buffer fills. Any duration ends with 600 to 1200 points.
+      if (--traceStep <= 0) {
+        trace.push([now, Math.min(cwnd, pkts * 4), inflight, delivered]);
+        traceStep = every;
+        if (trace.length >= 1200) {
+          for (var ti = 1, tj = 2; tj < trace.length; ti++, tj += 2) trace[ti] = trace[tj];
+          trace.length = ti;
+          every *= 2;
+        }
+      }
+
+      // --- completion --------------------------------------------------------
+      if (delivered >= pkts - 1e-6) {
+        if (phase === 1) {
+          t1 = now + 0;
+          if (!cfg.idle) { doneAt = now; break; }
+          // The connection goes quiet. RFC 2861 congestion window validation,
+          // as tcp_cwnd_restart implements it, halves cwnd once per
+          // retransmission timeout of idleness down to the initial window.
+          var gap = cfg.idle, halvings = 0, before = cwnd;
+          if (cfg.ssai) {
+            var restart = Math.min(cfg.iw, cwnd);
+            var g = gap;
+            while ((g -= Math.max(RTO_MIN, srtt ? rto : RTO_INIT)) > 0 && cwnd > restart) {
+              cwnd = cwnd / 2; halvings++;
+            }
+            cwnd = Math.max(cwnd, restart);
+            note(halvings ? "bad" : "", "idle",
+              "The connection was idle for <b>" + ms(gap) + "</b> with " +
+              "<code>tcp_slow_start_after_idle = 1</code>. tcp_cwnd_restart halves cwnd once per " +
+              "retransmission timeout of " + ms(Math.max(RTO_MIN, srtt ? rto : RTO_INIT)) + ", so " +
+              plural(halvings, "halving", "halvings") + " took it from <b>" + num(before) +
+              "</b> to <b>" + plural(cwnd, "packet", "packets") +
+              "</b>. ssthresh is kept, so the second request climbs by doubling again from there.");
+          } else {
+            note("ok", "idle",
+              "The connection was idle for <b>" + ms(gap) + "</b> with " +
+              "<code>tcp_slow_start_after_idle = 0</code>, so cwnd stays at <b>" +
+              plural(cwnd, "packet", "packets") +
+              "</b> and the second request starts with the pipe already open.");
+          }
+          phase = 2;
+          req2Start = now + gap;
+          now = req2Start;
+          sent = 0; acked = 0; delivered = 0; inflight = 0; queue = 0;
+          ackN.fill(0); ackR.fill(0); arrN.fill(0); qAt.fill(0);
+          dp = Math.floor(now / dt);
+          lossAt = -1; recoverAt = -1; lostPkts = 0; withhold = 0;
+          delayMin = Infinity; hystartReset();
+          ssEnd = -1;
+        } else { doneAt = now; break; }
+      }
+    }
+
+    function endSlowStart(reason, text) {
+      if (ssEnd >= 0) return;
+      ssEnd = now; ssEndReason = reason; ssEndCwnd = cwnd; ssEndBytes = acked * MSS;
+      // RFC 9438 4.8: entering congestion avoidance without a congestion event
+      // starts a fresh epoch at the current window, with K = 0 and W_max and
+      // W_est both set to cwnd. Skipping this leaves the cubic function
+      // evaluated from time zero, and the window collapses to nothing.
+      if (reason !== "loss" && reason !== "tlp") {
+        tEpoch = now; wMax = cwnd; cPrior = cwnd; wEst = cwnd; Kc = 0;
+      }
+      note(reason.indexOf("hystart") === 0 ? "warn" : reason === "ssthresh" ? "" : "bad",
+        "slow start", text);
+    }
+
+    var t2 = phase === 2 && doneAt >= 0 ? doneAt - req2Start : -1;
+    var total = phase === 2 ? t1 : (doneAt >= 0 ? doneAt : now);
+    var wireMs = cfg.size * 8 / (cfg.rate * 1e6) * 1000 * (WIRE / MSS);
+    var thr = total > 0 ? cfg.size * 8 / (total / 1000) / 1e6 : 0;
+
+    return {
+      t1: total, t2: t2, rounds: round, pkts: pkts, bdp: bdp, bufPkts: bufPkts,
+      thr: thr, util: thr / cfg.rate, wireMs: wireMs, peak: peak, maxRtt: maxRtt,
+      ssEnd: ssEnd, ssEndReason: ssEndReason, ssEndCwnd: ssEndCwnd, ssEndBytes: ssEndBytes,
+      drops: drops, rtos: rtos, tlps: tlps, finished: doneAt >= 0,
+      dt: dt, trace: trace, log: log, req2Start: req2Start
+    };
+  }
+
+  // ---- charts -------------------------------------------------------------
+  var W = 1000, H = 200;
+
+  function label(x, y, text, colour, anchor) {
+    return '<text x="' + x + '" y="' + y + '" font-size="19" font-family="var(--mono)" fill="' +
+      colour + '"' + (anchor ? ' text-anchor="' + anchor + '"' : "") + ">" + esc(text) + "</text>";
+  }
+  function poly(pts, colour, dash) {
+    return '<polyline points="' + pts.join(" ") + '" fill="none" stroke="' + colour +
+      '" stroke-width="2" stroke-linejoin="round"' + (dash ? ' stroke-dasharray="6 5"' : "") + " />";
+  }
+
+  function cwndChart(m, cfg) {
+    var tEnd = m.trace.length ? m.trace[m.trace.length - 1][0] : 1;
+    var top = Math.max(m.bdp, m.pkts, 1), i;
+    for (i = 0; i < m.trace.length; i++) if (m.trace[i][1] > top) top = m.trace[i][1];
+    top *= 1.1;
+    var x = function (t) { return t / Math.max(1e-6, tEnd) * W; };
+    var y = function (v) { return H - Math.max(0, Math.min(1, v / top)) * H; };
+    var a = [], b = [];
+    for (i = 0; i < m.trace.length; i++) {
+      a.push(x(m.trace[i][0]).toFixed(1) + "," + y(m.trace[i][1]).toFixed(1));
+      b.push(x(m.trace[i][0]).toFixed(1) + "," + y(m.trace[i][2]).toFixed(1));
+    }
+    var s = '<svg class="dc-trace" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' +
+      esc("Congestion window over the transfer. Bandwidth-delay product " + pk(m.bdp) +
+          " packets, response " + plural(m.pkts, "packet", "packets") + ", peak window " +
+          plural(m.peak, "packet", "packets") + ", " +
+          plural(m.rounds, "round trip", "round trips") + ".") + '">';
+    s += '<line x1="0" y1="' + y(m.bdp) + '" x2="' + W + '" y2="' + y(m.bdp) +
+         '" stroke="var(--calm)" stroke-width="1.5" stroke-dasharray="7 5"/>';
+    s += '<line x1="0" y1="' + y(m.pkts) + '" x2="' + W + '" y2="' + y(m.pkts) +
+         '" stroke="var(--hot)" stroke-width="1.5" stroke-dasharray="7 5"/>';
+    if (m.ssEnd >= 0 && m.ssEnd <= tEnd) {
+      s += '<line x1="' + x(m.ssEnd) + '" y1="0" x2="' + x(m.ssEnd) + '" y2="' + H +
+           '" stroke="var(--warm)" stroke-width="2"/>';
+      s += label(Math.min(W - 6, x(m.ssEnd) + 8), 22, "slow start ends", "var(--warm)");
+    }
+    s += poly(b, "var(--muted)", true);
+    s += poly(a, "var(--ink)", false);
+    s += label(6, Math.max(16, y(m.bdp) - 8), "BDP " + pk(m.bdp) + " pkts", "var(--calm)");
+    s += label(6, Math.min(H - 6, y(m.pkts) + 22), "whole response " + num(m.pkts) + " pkts", "var(--hot)");
+    s += "</svg>";
+    return s;
+  }
+
+  function deliveredChart(m, cfg) {
+    var tEnd = m.trace.length ? m.trace[m.trace.length - 1][0] : 1;
+    var top = Math.max(1, m.pkts) * 1.06, i;
+    var x = function (t) { return t / Math.max(1e-6, tEnd) * W; };
+    var y = function (v) { return H - Math.max(0, Math.min(1, v / top)) * H; };
+    var pts = [];
+    for (i = 0; i < m.trace.length; i++) {
+      pts.push(x(m.trace[i][0]).toFixed(1) + "," + y(m.trace[i][3]).toFixed(1));
+    }
+    var s = '<svg class="dc-trace" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' +
+      esc("Bytes delivered over time. " + bytes(cfg.size) + " complete after " + ms(m.t1) + ".") + '">';
+    s += '<polygon points="0,' + H + " " + pts.join(" ") + " " + x(tEnd).toFixed(1) + "," + H +
+         '" fill="var(--calm)" fill-opacity="0.35"/>';
+    s += poly(pts, "var(--ink)", false);
+    if (m.req2Start >= 0) {
+      s += '<line x1="' + x(m.req2Start) + '" y1="0" x2="' + x(m.req2Start) + '" y2="' + H +
+           '" stroke="var(--hot)" stroke-width="2"/>';
+      s += label(Math.min(W - 6, x(m.req2Start) + 8), 22, "second request", "var(--hot)");
+    }
+    s += label(W - 6, 22, ms(tEnd) + " total", "var(--muted)", "end");
+    s += "</svg>";
+    return s;
+  }
+
+  // ---- the decision log ---------------------------------------------------
+  function rows(m, cfg) {
+    var r = [], push = function (k, t, x) { r.push({ kind: k, tag: t, text: x }); };
+    var ideal = Math.ceil(Math.log2(m.pkts / cfg.iw + 1));
+
+    push("", "arithmetic",
+      "A " + bytes(cfg.size) + " response is <b>" + plural(m.pkts, "segment", "segments") + "</b> of " +
+      MSS + " bytes. Doubling from an initial window of " + cfg.iw + ", the windows go " +
+      windowSeries(cfg.iw, m.pkts) + " — <b>" + plural(ideal, "round trip", "round trips") +
+      "</b> if nothing interrupts the doubling. At " + ms(cfg.rtt) + " each that is <b>" +
+      ms(ideal * cfg.rtt) + "</b> before the link rate is even consulted.");
+
+    push("", "the pipe",
+      "The path holds <b>" + pk(m.bdp) + " packets</b> in flight at " + rate(cfg.rate) + " and " +
+      ms(cfg.rtt) + ". The response is " + plural(m.pkts, "packet", "packets") + ". " +
+      (m.pkts <= m.bdp
+        ? "<b>The response is smaller than the pipe</b>, so the window never needs to reach the " +
+          "bandwidth-delay product and the link rate cannot matter: the transfer ends first."
+        : "The response is " + (m.pkts / m.bdp).toFixed(1) + " times the pipe, so the flow does get to " +
+          "spend some time actually rate-limited by the link."));
+
+    m.log.forEach(function (l) { push(l.kind, l.tag, l.text); });
+
+    if (!m.maxRtt) {
+      push("ok", "one round",
+        "The response was delivered before a single acknowledgement made it back to the sender. " +
+        "The whole transfer fits in the initial window, so the sender never learned anything about " +
+        "this path at all — no round-trip sample, no window growth, nothing to tune.");
+    }
+
+    if (m.ssEnd < 0) {
+      push("warn", "slow start",
+        "Slow start never ended. The whole response was delivered while the window was still doubling, " +
+        "which is the normal case for anything this size.");
+    }
+
+    push("", "where it went",
+      "Total <b>" + ms(m.t1) + "</b>, an average of <b>" + rate(m.thr) + "</b>. Of that total, <b>" +
+      ms(m.wireMs) + "</b> is the time the link spent actually transmitting " + bytes(cfg.size) + " — " +
+      (m.wireMs / m.t1 * 100).toFixed(1) + "% of the elapsed time. The remaining " +
+      ms(m.t1 - m.wireMs) + " is the sender waiting for acknowledgements with an idle link.");
+
+    if (m.t2 >= 0) {
+      push(m.t2 > m.t1 * 0.7 ? "bad" : "ok", "request 2",
+        "The second request over the same open connection took <b>" + ms(m.t2) + "</b> against " +
+        ms(m.t1) + " for the first" +
+        (m.t2 > m.t1 * 0.7
+          ? " — <b>no faster in any way that matters</b>. The connection was reused; the congestion " +
+            "window was not."
+          : ", because the window survived the idle period and the response went out in one burst."));
+    }
+
+    var verdict;
+    if (m.util < 0.25) {
+      verdict = "This transfer used <b>" + (m.util * 100).toFixed(1) + "%</b> of the link. Buying more " +
+        "link would change nothing at all: the constraint is " +
+        plural(m.rounds, "round trip", "round trips") + " at " + ms(cfg.rtt) +
+        ". Moving the content closer, or raising the initial window, would.";
+    } else if (m.util < 0.7) {
+      verdict = "This transfer used <b>" + Math.round(m.util * 100) + "%</b> of the link. It is long " +
+        "enough that the ramp is a minority of the time but short enough that it still costs you " +
+        ms(m.t1 - m.wireMs) + ".";
+    } else {
+      verdict = "This transfer used <b>" + Math.round(m.util * 100) + "%</b> of the link. It is long " +
+        "enough that slow start has been amortised away, which is exactly the regime where people " +
+        "conclude slow start does not matter — and then apply that conclusion to a 40 KB API response.";
+    }
+    push(m.util < 0.25 ? "bad" : m.util < 0.7 ? "warn" : "ok", "verdict", verdict);
+    return r;
+  }
+
+  function windowSeries(iw, pkts) {
+    var s = [], w = iw, total = 0;
+    while (total < pkts && s.length < 9) { s.push(num(w)); total += w; w *= 2; }
+    return s.join(", ") + (total < pkts ? ", …" : "");
+  }
+
+  // ---- wiring -------------------------------------------------------------
+  function read() {
+    return {
+      size: SIZES[+input("size").value],
+      rate: RATES[+input("rate").value],
+      rtt: RTTS[+input("rtt").value],
+      iw: IWS[+input("iw").value],
+      idle: IDLES[+input("idle").value],
+      hy: input("hy").checked,
+      ssai: input("ssai").checked,
+      tlp: input("tlp").checked,
+      loss: root.querySelector('input[name="dc-ss-loss"]:checked').value
+    };
+  }
+
+  function render() {
+    var cfg = read();
+    var m = simulate(cfg);
+
+    out.osize.textContent = bytes(cfg.size);
+    out.orate.textContent = rate(cfg.rate);
+    out.ortt.textContent = ms(cfg.rtt);
+    out.oiw.textContent = cfg.iw + (cfg.iw === 1 ? " segment" : " segments");
+    out.oidle.textContent = cfg.idle ? ms(cfg.idle) : "none";
+
+    out.t1.textContent = ms(m.t1);
+    out.t2.textContent = m.t2 >= 0 ? ms(m.t2) : "—";
+    out.rounds.textContent = String(m.rounds);
+    out.mrtt.textContent = m.maxRtt ? ms(m.maxRtt) : "none seen";
+    out.drops.textContent = num(m.drops);
+    out.util.textContent = (m.util * 100 < 10 ? (m.util * 100).toFixed(1) : Math.round(m.util * 100)) + "%";
+    out.wire.textContent = ms(m.wireMs);
+    out.peak.textContent = num(m.peak) + " / " + pk(m.bdp);
+
+    out.util.parentNode.dataset.state = m.util < 0.25 ? "bad" : m.util > 0.7 ? "good" : "";
+    out.mrtt.parentNode.dataset.state = !m.maxRtt ? "good"
+      : m.maxRtt > cfg.rtt * 2 ? "bad" : m.maxRtt > cfg.rtt * 1.25 ? "warn" : "good";
+    out.drops.parentNode.dataset.state = m.drops > 0 ? "bad" : "good";
+    out.t2.parentNode.dataset.state = m.t2 >= 0 && m.t2 > m.t1 * 0.7 ? "bad" : m.t2 >= 0 ? "good" : "";
+
+    out.c1.innerHTML = cwndChart(m, cfg);
+    out.c2.innerHTML = deliveredChart(m, cfg);
+
+    var html = "";
+    rows(m, cfg).forEach(function (row) {
+      html += '<div class="dc-log-row"' + (row.kind ? ' data-kind="' + row.kind + '"' : "") +
+        '><div class="dc-log-tag">' + row.tag + "</div><div>" + row.text + "</div></div>";
+    });
+    out.log.innerHTML = html;
+  }
+
+  var pending = null;
+  function schedule() {
+    if (pending) return;
+    pending = setTimeout(function () { pending = null; render(); }, 0);
+  }
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (el) {
+    el.addEventListener("input", schedule);
+    el.addEventListener("change", schedule);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>The unit is round trips, and there are only ever a handful of them</h2>
+
+  <p>
+    Work the arithmetic once and you never need the panel again. Starting at
+    10 segments and doubling, the windows are 10, 20, 40, 80, 160, 320, 640 —
+    and the cumulative total after <code>n</code> round trips is
+    <code>10 &times; (2</code><sup><code>n</code></sup><code> − 1)</code>
+    segments. Invert it and the number of round trips a response of
+    <code>S</code> segments needs is <code>ceil(log2(S/10 + 1))</code>. For a
+    1 MB response that is 725 segments and 7 round trips. For 64 MB it is
+    46,346 segments and 13 round trips. Sixty-four times the data costs six
+    more round trips, because that is what a logarithm does: six doublings.
+  </p>
+
+  <p>
+    Multiply by the round-trip time and you have the floor on the response
+    time before anything else is considered. Put the panel back where it
+    loaded — response 1 MB, initial window 10, the last section left both
+    moved — and read it. The default path is
+    80 ms, so 7 round trips is 560 ms of pure waiting; it measures 531 ms
+    because the last round is partial and the clock stops when the last byte
+    lands rather than when it is acknowledged. Of that 531 ms, <b>88 ms</b> is
+    the link transmitting. The other 443 ms is a completely idle link and a
+    sender that is not allowed to use it.
+  </p>
+
+  <p>
+    Walk the response size slider with everything else at its default and read
+    the <b>of link rate used</b> column as you go: 14 KB takes 79 ms and uses
+    1.5% of the link; 64 KB takes 226 ms and uses 2.3%; 256 KB takes 374 ms and
+    5.6%; 1 MB takes 531 ms and 16%; 4 MB takes 797 ms and 42%; 16 MB takes
+    1.85 s and 73%; 64 MB takes 6.06 s and 89%. That last figure is where the
+    intuition "slow start does not matter" comes from, and it is correct — for
+    64 MB. Applying it to a 40 KB API response is a factor of forty error.
+  </p>
+
+  <p>
+    The extreme case is worth setting up deliberately, because it is the most
+    common transfer on the internet. Put the response at 14 KB and leave the
+    rest alone. The response time is 79 ms, one round trip, and the
+    <b>worst round-trip time</b> readout says <em>none seen</em>: the entire
+    response was delivered before a single acknowledgement made it back to the
+    sender. The sender never learned the path's round-trip time, never grew its
+    window, never had an opportunity to adapt to anything. Fourteen kilobytes
+    is not a magic number — it is
+    <code>IW = min(10*MSS, max(2*MSS, 14600))</code> from RFC 6928 evaluated at
+    a normal MSS, which is to say it is the largest response that costs exactly
+    one round trip.
+  </p>
+
+  <p>
+    Now the control that actually moves the number. Set the response back to
+    64 KB and walk the <b>initial window</b>: 1 segment gives 470 ms, 2 gives
+    392, 3 gives 361, 4 gives 315, the RFC 6928 default of 10 gives 226,
+    20 gives 155, 30 gives 137, and 46 gives <b>79 ms</b> — one round trip, the
+    same as a 14 KB response. The 3-segment step is what a stack from before
+    2013 would do on this path. RFC 3390 &sect;1 set the upper bound at
+    <code>min (4*MSS, max (2*MSS, 4380 bytes))</code>; RFC 5681 &sect;3.1
+    dropped the formula and states the bands directly — "If (SMSS &gt; 1095
+    bytes) and (SMSS &lt;= 2190 bytes): IW = 3 * SMSS bytes and MUST NOT be
+    more than 3 segments" — and a 1448-byte MSS sits in that band, so three
+    segments is what it permits. The 46 is what a content delivery network
+    with a tuned <code>initcwnd</code> looks like. Nothing about the link
+    changed between those two numbers. A 64 KB response went from 361 ms to
+    79 ms because somebody edited a routing table.
+  </p>
+</section>
+
+<section>
+  <h2>Linux does not run slow start to completion</h2>
+
+  <p>
+    Doubling has an obvious failure mode: the last doubling before the pipe is
+    full takes the window to twice what the pipe holds, and every packet of
+    that excess goes into the bottleneck buffer. Slow start is the single most
+    aggressive burst a TCP connection ever produces, and it is produced before
+    the sender knows anything about the path.
+  </p>
+
+  <p>
+    HyStart is Linux's answer, and it has been on by default in CUBIC for
+    years: <code>net/ipv4/tcp_cubic.c</code> declares
+    <code>static int hystart = 1</code> and
+    <code>hystart_detect = HYSTART_ACK_TRAIN | HYSTART_DELAY</code>. It runs
+    two tests, both only once <code>cwnd</code> has reached
+    <code>hystart_low_window</code>, which is 16 segments.
+  </p>
+
+  <ul>
+    <li><b>Delay increase.</b> Each round has a minimum round-trip time. Once
+      eight samples are in, if that round minimum exceeds the connection's
+      all-time minimum by more than <code>clamp(delay_min/8, 4 ms, 16 ms)</code>,
+      a queue is forming, and <code>ssthresh</code> is set to the current
+      <code>cwnd</code>. On the panel's 80 ms path that threshold is 10 ms.</li>
+    <li><b>Ack train.</b> While consecutive acknowledgements arrive within
+      <code>hystart_ack_delta_us</code> of each other — 2000 microseconds — the
+      sender measures how long the round's acknowledgement stream has been
+      running. If that exceeds <code>delay_min</code> plus a pacing cushion of
+      at most 1 ms, the window is already spread across the entire pipe, so the
+      pipe is full. An unpaced socket halves that threshold
+      (<code>if (sk-&gt;sk_pacing_status == SK_PACING_NONE) threshold &gt;&gt;= 1</code>);
+      Linux paces slow start, so the full threshold is the one that
+      normally applies.</li>
+  </ul>
+
+  <p>
+    Put the <b>initial window</b> back to 10 — the last section left it at 46
+    — set the response to 16 MB, and untick <b>HyStart</b>. Watch what changes
+    and what does not. The response time is 1.85 s either way. What changes is
+    the peak window: <b>1,970 segments with HyStart, 2,626 without</b>, against
+    a bandwidth-delay product of 661, and the <b>packets dropped</b> readout,
+    which goes from <b>0 to 666</b>. HyStart cut the overshoot by a third,
+    destroyed 666 fewer packets, and cost nothing in elapsed time. The decision
+    log tells you which test fired: with HyStart the ack train ran for 82 ms
+    against an 80 ms minimum, so slow start ended at cwnd 1,965; without it,
+    slow start ends the old way, by losing a packet, at cwnd 1,844.
+  </p>
+
+  <p>
+    Two things HyStart does not do, and the panel is honest about both. It does
+    not make the transfer faster — the ramp was never the bottleneck at that
+    size. And it does not keep the queue empty: the <b>worst round-trip time</b>
+    readout says 238 ms with HyStart and 239 ms without, because after slow
+    start ends CUBIC keeps probing upward in congestion avoidance and CUBIC has
+    no delay signal at all. Preventing the standing queue is a job for the
+    queue, not the sender — which is the whole of
+    [[tcp-bufferbloat|bufferbloat]].
+  </p>
+
+  <p>
+    HyStart's own weakness is that a delay spike caused by anything other than
+    your own queue — a Wi-Fi retransmission, a scheduling hiccup, a cellular
+    handover — reads as congestion and ends slow start early, for good. That is
+    why RFC 9406 specifies HyStart++, which drops the ack-train test entirely
+    — &sect;4.1 says "the Inter-Packet Arrival algorithm does not perform well
+    and is not able to detect congestion early, primarily due to ACK
+    compression" — keeps the delay-increase test, and then spends
+    <code>CSS_ROUNDS</code> of 5 round trips in a "Conservative Slow Start"
+    phase growing more gently rather than exiting outright, so that if the
+    round-trip time comes back down, slow start resumes. Section 1 puts the
+    reason in one sentence: "This mitigation improves performance in the
+    presence of jitter." QUIC stacks have gone the same way: Mozilla's neqo,
+    the QUIC implementation Firefox ships, merged
+    "make slow start pluggable and add hystart++" in March 2026.
+  </p>
+</section>
+
+<section>
+  <h2>Your keep-alive connection is not warm</h2>
+
+  <p>
+    Everything above assumes the window survives. On Linux, by default, it does
+    not. <code>net.ipv4.tcp_slow_start_after_idle</code> initialises to 1 —
+    <code>tcp_ipv4.c</code> says so in a comment,
+    <code>"By default, RFC2861 behavior"</code> — and what that behaviour does
+    is in <code>tcp_cwnd_restart</code>, under a comment reading
+    <code>RFC2861. Reset CWND after idle period longer RTO to "restart
+    window".</code> For every retransmission timeout's worth of idle time,
+    halve <code>cwnd</code>, with a floor of the initial window. The body of
+    it, verbatim from <code>net/ipv4/tcp_output.c</code>:
+  </p>
+
+  <ul>
+    <li><code>WRITE_ONCE(tp-&gt;snd_ssthresh, tcp_current_ssthresh(sk));</code></li>
+    <li><code>restart_cwnd = min(restart_cwnd, cwnd);</code></li>
+    <li><code>while ((delta -= inet_csk(sk)-&gt;icsk_rto) &gt; 0 &amp;&amp; cwnd &gt; restart_cwnd)<br>&nbsp;&nbsp;&nbsp;&nbsp;cwnd &gt;&gt;= 1;</code></li>
+    <li><code>tcp_snd_cwnd_set(tp, max(cwnd, restart_cwnd));</code></li>
+  </ul>
+
+  <p>
+    The first line is the one people miss. <code>ssthresh</code> is
+    <em>preserved</em> across the idle period. If the first request ended slow
+    start somewhere, the second one doubles from 10 back up to that same
+    threshold and then switches to congestion avoidance rather than
+    overshooting the path a second time. The window is reset; the estimate of
+    where the ceiling is, is not.
+  </p>
+
+  <p>
+    Re-tick <b>HyStart</b>, put the response back to 1 MB, then set
+    <b>idle, then a second request</b> and watch the second readout. The
+    first request takes 531 ms every time. The second one takes 134 ms after a
+    200 ms gap, 233 ms after 500 ms, 379 ms after one second, and <b>532 ms
+    after two seconds</b> — which is to say, after two seconds of silence the
+    connection performs exactly as if it had just been opened. The 200 ms gap
+    is free, and the decision log says why: <code>delta -= icsk_rto</code> has
+    to come out strictly positive, and 200 minus 200 is zero, so the loop runs
+    zero times. Gaps beyond two seconds change nothing more, because the window
+    has already hit its floor of 10 segments. Untick the sysctl and the second
+    request is 134 ms at any gap you choose, a four-fold difference produced by
+    one boolean.
+  </p>
+
+  <p>
+    The retransmission timeout is what sets the decay rate, and on a
+    low-latency path it is pinned at Linux's <code>TCP_RTO_MIN</code> of
+    200 ms. So a connection carrying one request per second — a health check, a
+    metrics push, a database driver on a quiet pool, a gRPC channel between two
+    services — is at the initial window for every single request, forever. It
+    is not a cold-start problem that goes away after warm-up. There is no
+    warm-up.
+  </p>
+
+  <p>
+    This is not a theoretical complaint. The Zcash node <code>zebra</code>
+    added a startup warning specifically for it, because its protocol issues
+    one request per block and goes quiet in between, so the kernel reset the
+    window before every request. The connection pool was doing its job
+    perfectly; the thing being pooled had been reset underneath it.
+  </p>
+
+  <p>
+    RFC 2861 has a defensible reason for this. A sender that has been idle no
+    longer has a valid estimate of the path — the congestion window is a
+    measurement, and measurements go stale. The counter-argument, which is why
+    a great many production systems set the sysctl to 0, is that a two-second-old
+    estimate of a path that has not changed is far better than no estimate at
+    all, and that the cost of being wrong is one round of loss while the cost of
+    being conservative is paid on every request forever. Turn it off when your
+    traffic is bursty over long-lived connections and your paths are stable;
+    leave it on when your connections are long-lived and cross paths whose
+    capacity genuinely changes, such as anything mobile.
+  </p>
+</section>
+
+<section>
+  <h2>One packet lost in the last window costs a second</h2>
+
+  <p>
+    Fast retransmit needs three duplicate acknowledgements. A duplicate
+    acknowledgement is produced by a packet arriving <em>after</em> a hole, so
+    it takes three packets behind the lost one to trigger it. Packets already in
+    flight ahead of the loss produce nothing. Therefore a packet lost in the
+    last window of a response cannot be detected by duplicate acknowledgements
+    at all — there is nothing behind it — and the sender falls back to a timer.
+  </p>
+
+  <p>
+    Put <b>idle, then a second request</b> back to none and re-tick
+    <b>tcp_slow_start_after_idle</b> — the last section left both moved — then
+    set the response to 14 KB, the round-trip time to 20 ms, and the loss to
+    <b>one packet, last window</b>. With <b>Tail Loss Probe</b> on the response
+    takes 61 ms against 20 ms clean. Untick it: <b>1.03 seconds</b>. One packet
+    out of ten, on a path whose round trip is 20 milliseconds, costs a full
+    second — because RFC 6298 &sect;2.1 says that "until a round-trip time
+    (RTT) measurement has been made for a segment sent between the sender and
+    receiver, the sender SHOULD set RTO &lt;- 1 second", and this connection
+    has not taken a single round-trip sample yet, so one second is the only
+    estimate it has.
+  </p>
+
+  <p>
+    RFC 8985 defines the fix. A tail loss probe is armed at
+    <code>PTO = 2 &times; SRTT</code>, never later than the retransmission
+    timeout would have fired, and it retransmits the last segment. For a tail
+    loss that probe <em>is</em> the repair — the receiver gets the missing
+    segment directly — and the connection stays in fast recovery with
+    <code>cwnd</code> multiplied by 0.7 rather than dropping to 1 and starting
+    slow start over. Leave the round-trip time at 20 ms and move the response
+    to 64 KB: the same experiment reads 97 ms with the probe against 266 ms
+    without, a factor of 2.7.
+  </p>
+
+  <p>
+    Now find the boundary, because there is one. Leave the response at 64 KB
+    and move the round-trip time to 80 ms: 387 ms with the probe against
+    465 ms without. The probe still helps, but only by 17% instead of by a
+    factor of 2.7, because <code>2 &times; SRTT</code> is 160 ms on that path
+    while the retransmission timeout floor is only 200 ms — the two timers have
+    almost converged. The probe is worth most exactly where the timeout is
+    worth least: on short paths, where Linux's <code>TCP_RTO_MIN</code> of
+    <code>HZ / 5</code>, 200 ms, is ten round trips of dead air. Note that
+    200 ms is itself a deviation: RFC 6298 &sect;2.4 says "if it is less than
+    1 second, then the RTO SHOULD be rounded up to 1 second", and every
+    mainstream stack ignores that.
+  </p>
+
+  <p>
+    Switch the loss to <b>one packet, 40% through</b> and the probe becomes
+    irrelevant. Put the round-trip time back to 20 ms and walk the response
+    size: 36 ms at 14 KB, 61 ms at 64 KB, 160 ms at 1 MB — each one identical
+    whether the probe is ticked or not. There are packets behind the hole,
+    duplicate acknowledgements arrive, fast retransmit does its job in one round
+    trip. The entire tail-loss problem is a property of <em>where</em> in the
+    response the packet was lost, and short responses are almost all tail.
+  </p>
+</section>
+
+<section>
+  <h2>Where raising the initial window stops helping</h2>
+
+  <p>
+    The panel makes raising <code>initcwnd</code> look free, and at the scale of
+    one connection it nearly is. Three things bound it.
+  </p>
+
+  <p>
+    First, the receiver. The window that governs transmission is the minimum of
+    the congestion window and the receiver's advertised window, so an
+    <code>initcwnd</code> of 46 against a receiver advertising 64 KB delivers
+    45 segments and no more. Raising <code>initcwnd</code> without also raising
+    <code>initrwnd</code> on the return path — and without
+    [[tcp-window-scaling|window scaling]] negotiated at all — buys nothing.
+  </p>
+
+  <p>
+    Second, the bottleneck buffer. An initial window of 46 segments is a
+    66 KB burst sent at line rate into a path the sender has never measured.
+    Set the loss back to <b>none</b>, the round-trip time back to 80 ms, the
+    response to 64 KB, and the link rate to <b>1 Mbps</b>, then read the
+    <b>packets dropped</b> readout as you move the initial window between 10
+    and 46. At 10 it is <b>0</b>. At 46 it is <b>11</b> — the burst is 46
+    packets, the bottleneck buffer on that path holds 32, and the excess is
+    destroyed before the sender has any idea the path is slow. The response
+    time is <b>597 ms either way</b>: on a link this slow the tuned
+    <code>initcwnd</code> bought exactly nothing and cost eleven
+    retransmissions. RFC 6928 is explicit about who pays. Section 8 says
+    "much of the negative impact from an increase in the initial window is
+    likely to be felt by users behind slow links with limited buffers", and
+    its remedy is not on the sender at all: "the negative impact can be
+    mitigated by hosts directly connected to a low-speed link advertising an
+    initial receive window smaller than 10 segments."
+  </p>
+
+  <p>
+    Third, the thing everyone forgets: this is a shared resource. Every
+    connection's initial window is sent before it has any information, so on a
+    congested bottleneck it is pure open-loop traffic. One tuned server is
+    invisible; the entire web tuned to 46 is a different network. That is the
+    argument that has been running on and off since the 2010 measurements that
+    produced IW10, and it is still running.
+  </p>
+
+  <p>
+    Which leaves the honest advice. If your responses are small and your
+    round-trip times are large, the ranked list is: make the response fit in the
+    initial window, move the content closer to the client, reuse connections and
+    stop them going idle, then raise <code>initcwnd</code>. Buying bandwidth is
+    not on the list at all: put the response back to 1 MB and the initial
+    window back to 10, and the hero number is 531 ms at 100 Mbps, 531 ms at
+    1 Gbps and 531 ms at 10 Gbps.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    Every number in the panel has a counterpart you can read off a live system.
+  </p>
+
+  <ul>
+    <li><code>ss -ti</code> during a transfer. <code>cwnd:</code> is the window
+      in segments and <code>ssthresh:</code> tells you whether slow start has
+      ended — <b>if <code>ssthresh</code> is absent from the output, the socket
+      is still in slow start</b>. The suppression is <code>ss</code>'s, not the
+      kernel's: the kernel exports <code>tcpi_snd_ssthresh</code> as
+      <code>TCP_INFINITE_SSTHRESH</code>, <code>0x7fffffff</code>, until
+      something lowers it, and iproute2's <code>ss.c</code> only records the
+      field at all under <code>if (info-&gt;tcpi_snd_ssthresh &lt; 0xFFFF)</code>. <code>bytes_acked</code> divided by <code>mss</code> against
+      <code>cwnd</code> tells you how many doublings you actually got.</li>
+    <li><code>nstat -az | grep -i hystart</code>, or the same four counters in
+      <code>/proc/net/netstat</code>: <code>TcpExtTCPHystartTrainDetect</code>,
+      <code>TcpExtTCPHystartTrainCwnd</code>,
+      <code>TcpExtTCPHystartDelayDetect</code> and
+      <code>TcpExtTCPHystartDelayCwnd</code>. The two Detect counters are how
+      many connections left slow start by each test; the two Cwnd counters are
+      the summed windows at which they left. Divide and you get the average
+      window HyStart is exiting at on your machine. If that is far below your
+      paths' bandwidth-delay product, HyStart is firing early on you.</li>
+    <li><code>ip route show</code> and
+      <code>ip route change default via GW dev eth0 initcwnd 30 initrwnd 30</code>.
+      This is per-route, it survives nothing across a reboot unless you persist
+      it, and <code>initrwnd</code> matters as much as <code>initcwnd</code> for
+      anything where the client sends.</li>
+    <li><code>sysctl net.ipv4.tcp_slow_start_after_idle</code>. Check it before
+      you spend a day profiling an application whose first-request latency is
+      the same as its cold latency.</li>
+    <li><code>curl -w '%{time_connect} %{time_starttransfer} %{time_total}\n'</code>
+      against the real endpoint, run twice in a row on one connection with
+      <code>--keepalive</code>, then again with a sleep in between. The
+      difference between the second and third numbers is the sysctl above,
+      measured on your own traffic.</li>
+  </ul>
+
+  <p>
+    The confirming test is the same one that settles most transport arguments:
+    run the transfer at two link rates and see whether the time changes. If a
+    tenfold link buys you nothing, you are not bandwidth-limited and no amount
+    of capacity will help. Then run it at two round-trip times. If the time
+    tracks the round trip almost exactly, the transfer is priced in round trips
+    and the only levers are the ones that change how many there are.
+  </p>
+
+  <div class="dc-quiz" id="dc-ss-quiz">
+    <p class="dc-quiz-q">
+      A JSON API returns 48 KB. The client and server are in different regions,
+      round-trip time 90 ms, over a 10 Gbps backbone. p50 response time
+      measured at the client is 274 ms and the server's own handler time is
+      4 ms. The team proposes moving to a 40 Gbps link. <code>ss -ti</code> on
+      the server socket shows <code>cwnd:44</code> and no <code>ssthresh</code>
+      field. What is actually happening?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="bw">Bandwidth: 48 KB across regions needs more capacity than 10 Gbps provides at this concurrency</button>
+      <button type="button" data-choice="rounds" data-correct="1">Three round trips of slow start: 34 segments went out in windows of 10, 20 and 4, and the socket never left slow start</button>
+      <button type="button" data-choice="loss">Packet loss is triggering retransmission timeouts on the long path</button>
+      <button type="button" data-choice="nagle">Nagle's algorithm is holding the last partial segment</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: the ceiling the doubling runs into,
+    [[tcp-bandwidth-delay-product|the bandwidth-delay product]]; the option
+    without which no window above 64 KB is reachable at all,
+    [[tcp-window-scaling|window scaling]]; the queue the last doubling fills,
+    [[tcp-bufferbloat|bufferbloat]]; the sender that estimates the pipe instead
+    of doubling into it, [[tcp-bbr|BBR]]; and the other reason a small response
+    sits still on an idle link, [[tcp-nagle-delayed-ack|Nagle and delayed ACK]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-ss-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    bw: "48 KB is 34 segments. At 10 Gbps those 34 segments take 42 microseconds to transmit. The link is idle for essentially the whole 274 ms, and four times more of it would be idle four times harder.",
+    rounds: "Right. 48 KB is 34 segments. The first window sends 10, the second 20, the third the remaining 4: three round trips. cwnd ends at 44, which is the initial 10 plus one segment for each of the 34 acknowledged, exactly RFC 5681's cwnd += min(N, SMSS) — and no ssthresh field printed means the socket never left slow start. The 274 ms is 45 ms for the request to reach the server, 4 ms of handler, and 225 ms of window growth: two and a half round trips, because the last byte lands half a round trip after the third window goes out. The levers are a larger initcwnd, a smaller response, or a shorter path.",
+    loss: "A retransmission timeout would show as a cwnd of 1 or 2 climbing again, and retrans: would be non-zero. cwnd:44 is exactly the initial 10 plus one per segment acknowledged, with nothing lost — the signature of a clean transfer, not a repaired one.",
+    nagle: "Nagle holds a partial segment only while an earlier small segment is unacknowledged, and it would cost at most one round trip, not two. It also would not leave cwnd at exactly 44. The response time here is three windows of growth, which is a congestion-window number, not a batching one."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

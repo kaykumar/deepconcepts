@@ -1,0 +1,139 @@
+{
+  "slug": "postgres-free-space-map",
+  "title": "The Free Space Map: Freed Is Not the Same as Available",
+  "aliases": [
+    "free space map",
+    "FSM fork",
+    "_fsm fork",
+    "pg_freespacemap",
+    "pg_freespace",
+    "GetPageWithFreeSpace",
+    "RecordPageWithFreeSpace",
+    "FreeSpaceMapVacuumRange",
+    "FSM category",
+    "max_fsm_pages",
+    "rd_targblock",
+    "relation extension"
+  ],
+  "technology": "Postgres",
+  "subsystem": [
+    "storage",
+    "heap",
+    "free space map"
+  ],
+  "difficulty": 4,
+  "readMinutes": 17,
+  "status": "published",
+  "tier": "pro",
+  "summary": "The free space map is a separate _fsm fork holding one byte per heap page — that page's free space rounded down to a 32-byte category — arranged as a three-level tree in which an inserting backend searches only from the root downward, and VACUUM writes the bottom level as it scans but refreshes the upper levels only at the end of each index-vacuum cycle.",
+  "misconception": "That once VACUUM reports the dead tuples removed, the space is back in play, so a table that keeps growing must mean vacuum is not running. Freeing space and advertising it are two separate steps. VACUUM records each page's new free space at the bottom of the map immediately, but GetPageWithFreeSpace descends from the root, and the root is refreshed only by FreeSpaceMapVacuumRange — once per index-vacuum cycle and once when the scan ends. On an 8 GB table at default settings that is a single refresh 233 seconds in, and every row inserted before it extends the file. On-access pruning never refreshes the map at all, deliberately.",
+  "symptoms": [
+    "table keeps growing even though autovacuum runs constantly",
+    "vacuum removed millions of tuples but the table is still getting bigger",
+    "the table grew while VACUUM was running",
+    "pg_freespace shows free space but postgres still extends the relation",
+    "does postgres reuse space from deleted rows",
+    "how do I make postgres reuse deleted space without VACUUM FULL",
+    "what is the _fsm file in the postgres data directory",
+    "pg_freespace avail is 0 for every block",
+    "max_fsm_pages is not a valid parameter",
+    "pgstattuple free_space is huge but inserts still extend the table",
+    "autovacuum finished and only then did the table stop growing",
+    "why is free space reported per page and not as a total"
+  ],
+  "edges": [
+    {
+      "slug": "postgres-mvcc-vacuum",
+      "kind": "prerequisite",
+      "note": "The removable cutoff decides whether there is any space to record in the first place; this lesson starts after vacuum has already freed it."
+    },
+    {
+      "slug": "postgres-hot-updates",
+      "kind": "contrasts-with",
+      "note": "On-access pruning frees space and deliberately does not tell the map, so the space stays reserved for HOT updates to that same page."
+    },
+    {
+      "slug": "postgres-vacuum-full-alternatives",
+      "kind": "next",
+      "note": "A perfectly healthy map still never shrinks the file; that is what a rewrite is for."
+    },
+    {
+      "slug": "postgres-autovacuum-tuning",
+      "kind": "mentions",
+      "note": "The cost limit sets how long a vacuum runs, and the length of the vacuum is what decides when the map is refreshed."
+    },
+    {
+      "slug": "postgres-table-partitioning",
+      "kind": "mentions",
+      "note": "Smaller relations mean shorter vacuums, which means the map is refreshed more often."
+    },
+    {
+      "slug": "postgres-index-bloat",
+      "kind": "mentions",
+      "note": "Indexes have an FSM too, but it tracks whole empty pages rather than free space within a page."
+    },
+    {
+      "slug": "postgres-index-only-scans",
+      "kind": "mentions",
+      "note": "The visibility map is the other per-page fork vacuum maintains, and it is the one people confuse this with."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://www.postgresql.org/docs/18/pgfreespacemap.html",
+      "source": "docs",
+      "signal": "official module documentation, PostgreSQL 18",
+      "note": "States outright that FSM values \"are not exact\", are rounded to 1/256th of BLCKSZ, and \"are not kept fully up-to-date\" — the two facts the whole misconception rests on.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/storage/freespace/freespace.c",
+      "source": "github",
+      "signal": "primary source, 950 lines; RecordPageWithFreeSpace comment",
+      "note": "The comment on RecordPageWithFreeSpace says the new space \"might not become visible to searchers until the next FreeSpaceMapVacuum call, which updates the upper level pages\".",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/66188/does-postgres-efficiently-re-use-space-from-deleted-rows",
+      "source": "stackoverflow",
+      "signal": "5 votes, 2,781 views, 1 answer",
+      "note": "The question is asked as a yes/no about reuse, which is exactly the framing that hides the scheduling and the rounding.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/308340/free-space-in-pg-largeobject-not-being-reused",
+      "source": "stackoverflow",
+      "signal": "2 votes, 1,425 views, 2 answers",
+      "note": "Wide rows in pg_largeobject leave per-page holes that the reporter can see in pg_freespace and that inserts nevertheless refuse to use.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/75543597/aws-rds-does-autovacuum-return-space-to-the-os-or-just-make-it-available-for",
+      "source": "stackoverflow",
+      "signal": "1,467 views, 1 answer",
+      "note": "Asks the reuse question as an either/or, with no notion that availability is scheduled rather than immediate.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/288937/questions-about-free-space-map-of-postgresql",
+      "source": "stackoverflow",
+      "signal": "2 votes, 720 views, 1 answer",
+      "note": "Someone reading the FSM README directly and still unable to work out when the map is written and when it is searched.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/337486/review-freed-space-after-delete-in-postgres",
+      "source": "stackoverflow",
+      "signal": "1,120 views, 2 answers",
+      "note": "Wants to confirm after a large DELETE that the space is genuinely reusable, and has no tool in mind for the question.",
+      "capturedAt": "2026-08-20"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-20",
+  "review": {
+    "passedAt": "2026-08-20",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "Every number in the prose was re-derived by extracting the simulation's simulate() into Node and running it at the control settings each paragraph names. Confirmed at defaults (8 GB, 20% dead, 64 MB maintenance_work_mem, 200 B rows, indexes on): 35 rows per page, 1,048,576 pages, 1.53 GB freed, 256 MB of growth during the vacuum, one index-vacuum cycle, first advertisement at t=233 s. Confirmed the maintenance_work_mem walk (16 MB -> 95 MB growth, 3 cycles, first advertisement t=89 s; 64 MB and every value above it -> 256 MB, 1 cycle, t=233 s), the table-size walk (1 GB -> 29 s vacuum and a 29 s blind window; 32 GB -> 932 s and first advertisement at 355 s), and the whole 2,000-byte-row worked example: 4 rows per page, the k=1 bucket at 442,368 pages (42.2% of the table) with 2,076 bytes free recorded as category 64, an incoming 2,024-byte row asking for category 64 and fitting, and at +2% width a 2,064-byte row asking for category 65, usable space falling 1.98 GB -> 653 MB, window growth 2.44 GB -> 5.08 GB, 874 MB skipped (43% of recorded), 871 MB of it large enough to have held the row. CORRECTED: the cancelled-vacuum paragraph claimed the vacuum freed 1.53 GB. It stops at block 524,288, so the readout is 784 MB; the paragraph now says 784 MB and names the stop block. CORRECTED: the simulation caption called 200 'the default autovacuum_vacuum_cost_limit'. Per the PostgreSQL 18 docs that parameter defaults to -1, meaning vacuum_cost_limit (200) is used; the caption now says so and shows the arithmetic (100,000 cost units/s divided by vacuum_cost_page_miss 2 + vacuum_cost_page_dirty 20 = 4,545 pages/s, rounded to the 4,500 the model uses). CORRECTED: 'every ALTER TABLE, every CREATE INDEX, every TRUNCATE sends ERROR: canceling autovacuum task' was an absolute with two real carve-outs, now stated: proc.c signals the cancel only when the worker is not running for transaction-id wraparound (`!(statusFlags & PROC_VACUUM_FOR_WRAPAROUND)`, proc.c:1535-1536), and the restarted vacuum skips pages the killed pass already marked all-visible, so successive attempts get further rather than repeating identically. CORRECTED: hio.c's fallback was described as calling GetPageWithFreeSpace when the cached target page is too small; the source calls GetPageWithFreeSpace only when there is no cached block (hio.c:576-584) and RecordAndGetPageWithFreeSpace when the cached page is too small (hio.c:759). Also linked [[postgres-mvcc-vacuum]] and [[postgres-index-only-scans]] on first mention, which were declared as edges but never linked, and made postgres-hot-updates' edge back to this lesson a reciprocal contrasts-with. PRIMARY SOURCES OPENED, all at REL_18_STABLE: freespace.c - `#define FSM_CAT_STEP (BLCKSZ / FSM_CATEGORIES)` and `#define MaxFSMRequestSize MaxHeapTupleSize` (lines 65-66), `fsm_space_avail_to_cat` rounding down with 255 reserved for MaxFSMRequestSize, `fsm_space_needed_to_cat` as `(needed + FSM_CAT_STEP - 1) / FSM_CAT_STEP`, the header comment explaining why 255 is special, and the RecordPageWithFreeSpace comment verbatim: 'if the new spaceAvail value is higher than the old value stored in the FSM, the space might not become visible to searchers until the next FreeSpaceMapVacuum call, which updates the upper level pages'. src/include/storage/fsm_internals.h - NodesPerPage = BLCKSZ - MAXALIGN(SizeOfPageHeaderData) - offsetof(FSMPageData, fp_nodes) = 8164, NonLeafNodesPerPage = BLCKSZ/2 - 1 = 4095, so SlotsPerFSMPage = 4069 as the prose says; and the fp_next_slot comment ('returning different pages to different backends in a round-robin fashion'). freespace.c FSM_TREE_DEPTH = ((SlotsPerFSMPage >= 1626) ? 3 : 4) = 3, and fsm_logical_to_physical(FSM_ROOT_ADDRESS) works out to physical block 0. vacuumlazy.c - VACUUM_FSM_EVERY_PAGES defined as 8 GB / BLCKSZ, with the comment 'When there are indexes, this is ignored, and we vacuum FSM after each index/heap cleaning pass', and exactly the three FreeSpaceMapVacuumRange call sites the lesson lists (after lazy_vacuum at line 1302, the no-index periodic one guarded by nindexes == 0 at line 1500, and the final remainder at line 1551). bufpage.c - PageGetFreeSpace subtracts one sizeof(ItemIdData) from pd_upper - pd_lower, and PageGetHeapFreeSpace returns 0 when the page already holds MaxHeapTuplesPerPage line pointers with none free; htup_details.h gives MaxHeapTuplesPerPage = (8192-24)/(24+4) = 291. pruneheap.c - the comment verbatim: 'We avoid reuse of any free space created on the page by unrelated UPDATEs/INSERTs by opting to not update the FSM at this point. The free space should be reused by UPDATEs to *this* page.' hio.c - RelationGetTargetBlock, then GetPageWithFreeSpace, then `targetBlock = nblocks - 1` with the comment 'If the FSM knows nothing of the rel, try the last page before we give up and extend'. storage/freespace/README - 'The FSM is not explicitly WAL-logged', MarkBufferDirtyHint() rather than MarkBufferDirty(), RBM_ZERO_ON_ERROR on every read. tcop/postgres.c - errmsg('canceling autovacuum task'). DOCS: pg_freespacemap (PG 18) - 'The values stored in the free space map are not exact. They're rounded to precision of 1/256th of BLCKSZ (32 bytes with default BLCKSZ), and they're not kept fully up-to-date', and 'For indexes, what is tracked is entirely-unused pages, rather than free space within pages'. Progress reporting - index_vacuum_count is 'Number of completed index vacuum cycles'. Resource/vacuum config - vacuum_cost_page_hit 1, page_miss 2, page_dirty 20, autovacuum_vacuum_cost_delay 2 ms, autovacuum_vacuum_cost_limit -1. PostgreSQL 8.4 release notes - 'Free space discovered by VACUUM is now recorded in *_fsm files, rather than in a fixed-sized shared memory area. The max_fsm_pages and max_fsm_relations settings have been removed.' DELIBERATELY SIMPLIFIED, and the caption already says all three: dead row ids are charged a flat 6 bytes each (PostgreSQL 16 behaviour; 17+ pack them into a radix tree that is usually several times denser, so a real server does fewer index-vacuum cycles at the same setting), the index scan inside a cycle is charged no time at all (making the model optimistic about how quickly the scan resumes), and dead rows are distributed across pages binomially rather than by a real workload. The scan rate is a flat 4,500 pages/s with no visibility-map skipping and no I/O variance, and the concurrent insert rate is a flat 5,000 rows/s."
+  }
+}

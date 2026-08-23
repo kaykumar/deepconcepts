@@ -1,0 +1,661 @@
+<section>
+  <p class="dc-lede">
+    Nobody runs <code>OPTIMIZE … ZORDER BY</code> and measures nothing. The job
+    takes forty minutes, rewrites the table, reports a healthy
+    <code>numFilesAdded</code>, and the dashboard query is exactly as slow as it
+    was. The command worked. The layout it produced does not answer the question
+    you are asking it.
+  </p>
+
+  <p>
+    Delta does not have an index. What it has is four numbers per column per
+    file — <code>minValues</code>, <code>maxValues</code>, <code>nullCount</code>,
+    <code>numRecords</code> — written into
+    [[databricks-transaction-log|the transaction log]] beside every
+    <code>add</code> action. A query reads that list, discards every file whose
+    range cannot contain a matching row, and scans the rest. Everything called
+    "clustering" is an attempt to make those ranges narrow.
+  </p>
+
+  <p>
+    Z-ordering makes them narrow in several dimensions at once, and that is not
+    free. Add a second key and every file's range on the first key widens. The
+    panel builds a real table, lays it out with the real algorithm, computes the
+    real per-file statistics and runs a predicate against them. Add and remove
+    keys and watch the file count move.
+  </p>
+
+  <div class="dc-sim" id="dc-zorder">
+    <div class="dc-controls">
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">Layout produced by OPTIMIZE</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-zo-layout" value="arrival"> <span>none — files in arrival order</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-zo-layout" value="sort"> <span>ORDER BY (first key only)</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-zo-layout" value="zorder" checked> <span>ZORDER BY (keys below)</span></label>
+      </fieldset>
+
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">Keys, in schema order</legend>
+        <label class="dc-toggle"><input type="checkbox" data-key="event_date" checked> <span>event_date · col 3 · 30 values</span></label>
+        <label class="dc-toggle"><input type="checkbox" data-key="user_id" checked> <span>user_id · col 7 · 10,000 values</span></label>
+        <label class="dc-toggle"><input type="checkbox" data-key="region_id"> <span>region_id · col 12 · 6 values</span></label>
+        <label class="dc-toggle"><input type="checkbox" data-key="device_model_id"> <span>device_model_id · col 34 · 200 values</span></label>
+      </fieldset>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Query filters on<b data-out="qlabel">user_id</b></span>
+          <select data-in="qcol">
+            <option value="event_date">event_date</option>
+            <option value="user_id" selected>user_id</option>
+            <option value="region_id">region_id</option>
+            <option value="device_model_id">device_model_id</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">predicate width<b data-out="wlabel">= point</b></span>
+          <input type="range" min="0" max="20" value="0" step="1" data-in="width">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">rows per file<b data-out="rpflabel">64</b></span>
+          <input type="range" min="32" max="256" value="64" step="32" data-in="rpf">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">dataSkippingNumIndexedCols<b data-out="niclabel">32</b></span>
+          <input type="range" min="0" max="40" value="32" step="1" data-in="nic">
+        </label>
+      </div>
+    </div>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="read">—</b><span>files read of total</span></div>
+      <div class="dc-readout"><b data-out="rows">—</b><span>rows scanned</span></div>
+      <div class="dc-readout"><b data-out="waste">—</b><span>files read holding no match</span></div>
+      <div class="dc-readout"><b data-out="stats">—</b><span>stats on the filter column</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Files in layout order — each cell is one Parquet file</figcaption>
+      <div class="dc-grid" data-out="grid" role="img" aria-label="file map"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> skipped on min/max ·
+        <span class="dc-swatch dc-swatch--warm"></span> read, contains matching rows ·
+        <span class="dc-swatch dc-swatch--hot"></span> read, contains none — pure waste
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-help">
+      2,048 rows, laid out by the algorithm Delta actually uses:
+      <code>range_partition_id</code> quantises each key, <code>interleave_bits</code>
+      braids the bucket ids, and the rows are range-partitioned on the result.
+      The bucket count here is 64; production uses 1,000
+      (<code>spark.databricks.io.skipping.mdc.rangeId.max</code>). Files are
+      measured in rows, not bytes, so the numbers are illustrative — the
+      mechanism is not.
+    </p>
+  </div>
+
+  <p>
+    Start with <code>ZORDER BY (event_date, user_id)</code> and a point lookup on
+    <code>user_id</code>: ten files of thirty-two are opened. Now untick
+    <code>event_date</code>. The layout collapses to a single dimension and the
+    query reads <b>one</b> file. You did not make Z-ordering better; you stopped
+    asking it to serve a second query. Then tick <code>region_id</code> and
+    <code>device_model_id</code> on as well, and four keys turn the same point
+    lookup into half the table.
+  </p>
+
+<style>
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-sim select {
+    width: 100%;
+    font: 400 0.78rem/1.3 var(--mono);
+    padding: 0.45rem 0.4rem;
+    border: 1px solid var(--rule);
+    background: var(--surface);
+    color: var(--ink);
+    border-radius: 2px;
+  }
+  .dc-readout--hero[data-state="ok"] b { color: var(--calm); }
+  .dc-grid[data-out] { grid-auto-rows: 1fr; }
+  .dc-cell[data-kind="hit"] { background: var(--warm); opacity: 1; }
+  .dc-cell[data-kind="max"] { background: var(--hot); opacity: 1; }
+  .dc-log {
+    margin-top: 1.25rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+    color: var(--muted);
+  }
+  .dc-log-row[data-kind="pass"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="fail"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log b { font-weight: 600; }
+  @media (max-width: 620px) {
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+  }
+</style><script>
+(function () {
+  var root = document.getElementById("dc-zorder");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var inp = function (n) { return root.querySelector('[data-in="' + n + '"]'); };
+
+  var N = 2048;
+  var RANGE_IDS = 64;          // spark.databricks.io.skipping.mdc.rangeId.max, scaled down
+  var BITS = 6;                // log2(RANGE_IDS)
+
+  // ordinal = 1-based position in the table schema, which is what
+  // delta.dataSkippingNumIndexedCols counts against.
+  var COLS = [
+    { name: "event_date", ordinal: 3, domain: 30 },
+    { name: "user_id", ordinal: 7, domain: 10000 },
+    { name: "region_id", ordinal: 12, domain: 6 },
+    { name: "device_model_id", ordinal: 34, domain: 200 }
+  ];
+  var byName = {};
+  COLS.forEach(function (c) { byName[c.name] = c; });
+
+  function seeded(s) {
+    var x = s;
+    return function () { x = (x * 1103515245 + 12345) % 2147483648; return x / 2147483648; };
+  }
+
+  // One fixed table. Rows arrive roughly in date order, as an append-only fact
+  // table does; the other columns are independent of arrival time.
+  var ROWS = (function () {
+    var rnd = seeded(20260812), r = [], i;
+    for (i = 0; i < N; i++) {
+      var d = Math.floor((i / N) * 30);
+      if (rnd() < 0.12) d = Math.min(29, d + 1 + Math.floor(rnd() * 3));
+      r.push({
+        event_date: d,
+        user_id: Math.floor(rnd() * 10000),
+        region_id: Math.floor(rnd() * 6),
+        device_model_id: Math.floor(rnd() * 200)
+      });
+    }
+    return r;
+  })();
+
+  // The value the query looks for: a value that genuinely exists in the data.
+  var PROBE = {};
+  COLS.forEach(function (c) { PROBE[c.name] = ROWS[Math.floor(N / 2)][c.name]; });
+
+  // range_partition_id: rank-bucket a column into RANGE_IDS ranges. Equal values
+  // always land in the same bucket, so a column with few distinct values uses
+  // few buckets no matter how many are on offer.
+  function rangeIds(name) {
+    var vals = ROWS.map(function (r) { return r[name]; }).slice().sort(function (a, b) { return a - b; });
+    var bounds = [];
+    for (var k = 1; k < RANGE_IDS; k++) bounds.push(vals[Math.floor((k / RANGE_IDS) * N)]);
+    return function (v) {
+      var lo = 0, hi = bounds.length;
+      while (lo < hi) {
+        var mid = (lo + hi) >> 1;
+        if (bounds[mid] <= v) lo = mid + 1; else hi = mid;
+      }
+      return lo;
+    };
+  }
+  var RID = {};
+  COLS.forEach(function (c) { RID[c.name] = rangeIds(c.name); });
+
+  // interleave_bits: most significant bit of each id first, then the next, and
+  // so on. Ordering by this value is the Z-curve.
+  function zvalue(row, keys) {
+    var z = 0;
+    for (var b = BITS - 1; b >= 0; b--) {
+      for (var k = 0; k < keys.length; k++) {
+        z = z * 2 + ((RID[keys[k]](row[keys[k]]) >> b) & 1);
+      }
+    }
+    return z;
+  }
+
+  function selectedKeys() {
+    var keys = [];
+    Array.prototype.forEach.call(root.querySelectorAll("[data-key]"), function (n) {
+      if (n.checked) keys.push(n.getAttribute("data-key"));
+    });
+    return keys;
+  }
+
+  function layout() {
+    var r = root.querySelector('input[name="dc-zo-layout"]:checked');
+    return r ? r.value : "zorder";
+  }
+
+  function build() {
+    var keys = selectedKeys();
+    var mode = layout();
+    var rpf = +inp("rpf").value;
+    var nic = +inp("nic").value;
+    var qcol = inp("qcol").value;
+    var width = +inp("width").value;
+    var log = [];
+
+    var ordered = ROWS.map(function (r, i) { return { r: r, i: i }; });
+
+    if (mode !== "arrival" && !keys.length) {
+      mode = "arrival";
+      log.push({ kind: "warn", tag: "layout", text: "no keys selected — OPTIMIZE falls back to bin-packing and rows keep their arrival order." });
+    }
+
+    if (mode === "sort") {
+      var k0 = keys[0];
+      ordered.sort(function (a, b) { return (a.r[k0] - b.r[k0]) || (a.i - b.i); });
+      log.push({ kind: "pass", tag: "layout", text: "<code>ORDER BY " + k0 + "</code> — a total order on one column. Every file holds a contiguous slice of it and an arbitrary slice of everything else." });
+    } else if (mode === "zorder") {
+      ordered.forEach(function (o) { o.z = zvalue(o.r, keys); });
+      ordered.sort(function (a, b) { return (a.z - b.z) || (a.i - b.i); });
+      var used = keys.map(function (k) {
+        var s = {};
+        ROWS.forEach(function (r) { s[RID[k](r[k])] = 1; });
+        return k + " → " + Object.keys(s).length + " of " + RANGE_IDS + " buckets";
+      });
+      log.push({
+        kind: "pass", tag: "curve",
+        text: "<code>interleave_bits(" + keys.map(function (k) { return "range_partition_id(" + k + ", " + RANGE_IDS + ")"; }).join(", ") +
+          ")</code>. Each key contributes one bit per round, so the bits that separate one file from the next are split " +
+          keys.length + " way" + (keys.length === 1 ? "" : "s") +
+          ": a file's range on any single key is about the " + keys.length +
+          (keys.length === 1 ? "st" : keys.length === 2 ? "nd" : keys.length === 3 ? "rd" : "th") +
+          " root of what a single-key layout would give it. " + used.join("; ") + "."
+      });
+    } else {
+      log.push({ kind: "warn", tag: "layout", text: "arrival order. Only <code>event_date</code> correlates with insertion time, so only <code>event_date</code> skips at all." });
+    }
+
+    // Cut into files and compute the per-file statistics Delta would write.
+    var files = [], f = null;
+    ordered.forEach(function (o, idx) {
+      if (idx % rpf === 0) { f = { rows: [], min: {}, max: {} }; files.push(f); }
+      f.rows.push(o.r);
+      COLS.forEach(function (c) {
+        var v = o.r[c.name];
+        if (f.min[c.name] === undefined || v < f.min[c.name]) f.min[c.name] = v;
+        if (f.max[c.name] === undefined || v > f.max[c.name]) f.max[c.name] = v;
+      });
+    });
+
+    // Measured dilution: mean min/max span per key, as a share of the domain.
+    if (keys.length) {
+      log.push({
+        kind: "pass", tag: "span",
+        text: keys.map(function (k) {
+          var d = byName[k].domain;
+          var mean = files.reduce(function (a, fl) { return a + (fl.max[k] - fl.min[k] + 1); }, 0) / files.length;
+          return "<b>" + k + "</b> " + (100 * mean / d).toFixed(1) + "% of its domain per file";
+        }).join(" · ") + ". Narrower is better; this is the budget the keys share."
+      });
+    }
+
+    // The predicate.
+    var col = byName[qcol];
+    var v = PROBE[qcol];
+    var half = Math.floor((width / 100) * col.domain / 2);
+    var lo = Math.max(0, v - half), hi = Math.min(col.domain - 1, v + half);
+    var hasStats = col.ordinal <= nic;
+
+    if (!hasStats) {
+      log.push({
+        kind: "fail", tag: "stats",
+        text: "<code>" + qcol + "</code> is column <b>" + col.ordinal + "</b> of the schema and <code>dataSkippingNumIndexedCols</code> is <b>" + nic +
+          "</b>. No <code>minValues</code>/<code>maxValues</code> are written for it, so nothing can be pruned. Z-ordering on this column would still run and still achieve nothing."
+      });
+    } else if (keys.indexOf(qcol) < 0 && !(mode === "arrival" && qcol === "event_date")) {
+      log.push({
+        kind: "warn", tag: "stats",
+        text: "statistics exist for <code>" + qcol + "</code>, but it is not a layout key, so its values are scattered across files and its per-file range is near the full domain."
+      });
+    }
+
+    var readCount = 0, rowsRead = 0, waste = 0, matched = 0;
+    files.forEach(function (fl) {
+      var hits = 0;
+      fl.rows.forEach(function (r) { if (r[qcol] >= lo && r[qcol] <= hi) hits++; });
+      matched += hits;
+      var skippable = hasStats && (fl.max[qcol] < lo || fl.min[qcol] > hi);
+      fl.read = !skippable;
+      fl.hits = hits;
+      if (fl.read) {
+        readCount++;
+        rowsRead += fl.rows.length;
+        if (!hits) waste++;
+      }
+    });
+
+    log.push({
+      kind: waste ? (waste > files.length / 3 ? "fail" : "warn") : "pass",
+      tag: "prune",
+      text: (width === 0 ? "<code>WHERE " + qcol + " = " + v + "</code>" :
+             "<code>WHERE " + qcol + " BETWEEN " + lo + " AND " + hi + "</code>") +
+        " matches <b>" + matched + "</b> rows in <b>" + files.filter(function (fl) { return fl.hits; }).length +
+        "</b> files. The min/max test lets <b>" + readCount + " of " + files.length +
+        "</b> files through, so <b>" + waste + "</b> file" + (waste === 1 ? " is" : "s are") +
+        " opened for nothing."
+    });
+
+    return { files: files, readCount: readCount, rowsRead: rowsRead, waste: waste,
+             matched: matched, hasStats: hasStats, log: log, lo: lo, hi: hi, qcol: qcol };
+  }
+
+  function render() {
+    var m = build();
+    var rpf = +inp("rpf").value;
+
+    out.qlabel.textContent = inp("qcol").value;
+    out.wlabel.textContent = +inp("width").value === 0 ? "= point" : inp("width").value + "% of domain";
+    out.rpflabel.textContent = rpf;
+    out.niclabel.textContent = inp("nic").value;
+
+    out.read.textContent = m.readCount + " / " + m.files.length;
+    var good = m.readCount <= Math.max(1, m.files.length * 0.25);
+    out.read.parentNode.dataset.state = good ? "ok" : "";
+    out.rows.textContent = m.rowsRead.toLocaleString() + " (" + Math.round(100 * m.rowsRead / N) + "%)";
+    out.waste.textContent = m.waste;
+    out.waste.parentNode.dataset.state = m.waste > m.files.length / 3 ? "warn" : "";
+    out.stats.textContent = m.hasStats ? "present" : "absent";
+    out.stats.parentNode.dataset.state = m.hasStats ? "" : "warn";
+
+    out.grid.style.gridTemplateColumns = "repeat(" + m.files.length + ", 1fr)";
+    out.grid.innerHTML = m.files.map(function (fl, i) {
+      var kind = !fl.read ? "" : (fl.hits ? "hit" : "max");
+      return '<div class="dc-cell"' + (kind ? ' data-kind="' + kind + '"' : "") +
+        ' title="file ' + i + ": " + m.qcol + " " + fl.min[m.qcol] + "–" + fl.max[m.qcol] +
+        ", " + fl.hits + ' matching rows"></div>';
+    }).join("");
+    out.grid.setAttribute("aria-label",
+      m.readCount + " of " + m.files.length + " files are read for this predicate; " +
+      m.waste + " of those contain no matching row.");
+
+    out.log.innerHTML = m.log.map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '"><span class="dc-log-tag">' +
+        l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Why the second key costs the first one</h2>
+
+  <p>
+    <code>ZORDER BY (a, b)</code> does not sort by <code>a</code> then
+    <code>b</code>. It does this, and you can read it in the Delta source:
+  </p>
+
+  <ul>
+    <li>
+      <code>range_partition_id(col, 1000)</code> replaces each key value with the
+      rank bucket it falls in — a number from 0 to 999, derived from the
+      distribution, not from the value.
+    </li>
+    <li>
+      <code>interleave_bits(id_a, id_b, …)</code> braids those numbers together
+      bit by bit: the top bit of <code>a</code>, then the top bit of
+      <code>b</code>, then the second bit of <code>a</code>, and so on.
+    </li>
+    <li>
+      The rows are range-partitioned and sorted on that single braided value, and
+      written out as files.
+    </li>
+  </ul>
+
+  <p>
+    Sorting on the braid means every key gets <em>every other bit</em>. Call the
+    number of files <em>F</em>. With one key, each file covers about
+    <em>1/F</em> of that key's range — as tight as the file size allows. With two
+    keys, each file is a square-ish tile of a two-dimensional space, so it covers
+    about <em>1/√F</em> of each key's range. With four keys it is a hypercube and
+    each side is <em>1/F<sup>¼</sup></em>. At 1,024 files that is the difference
+    between one file per key value and roughly a sixth of the table. It is what
+    the Databricks guidance means by "the effectiveness drops with each extra
+    column," and why liquid clustering caps you at four keys and warns that on
+    tables under 10 TB, filtering with four keys performs worse than filtering
+    with two.
+  </p>
+
+  <p>
+    The panel prints the measured span for each key, so you do not have to take
+    the geometry on faith. Watch the <code>span</code> line as you tick keys on:
+    each key you add widens the ranges of the keys already there. Nothing is
+    lost — the query on the new key gets faster — but the budget is fixed and you
+    are dividing it.
+  </p>
+
+  <p>
+    This is also why <code>ORDER BY</code> is not simply worse. Pick the
+    <b>ORDER BY (first key only)</b> layout and point the query at that same key:
+    two files of thirty-two, tighter than any multi-key Z-order will manage. Then
+    point it at a different column and nothing is skipped at all — thirty-two of
+    thirty-two. One-dimensional sort is the
+    right answer when one column dominates your predicates; Z-ordering is the
+    right answer when two or three do, and it is strictly the wrong answer when
+    one does.
+  </p>
+</section>
+
+<section>
+  <h2>The column that has no statistics at all</h2>
+
+  <p>
+    Set the filter column to <code>device_model_id</code>. Every file is read, no
+    matter what the layout is or which keys you chose. Now drag
+    <code>dataSkippingNumIndexedCols</code> from 32 to 34 and the query becomes
+    selective.
+  </p>
+
+  <p>
+    By default Delta writes min/max statistics for the <b>first 32 columns of the
+    schema, in schema order</b>. Column 33 onwards gets nothing. A predicate on
+    such a column cannot skip a single file, and — this is the part that wastes
+    afternoons — <code>ZORDER BY</code> on such a column still runs, still takes
+    forty minutes, still reports success, and still produces a table where that
+    column skips nothing. The layout is correct; there is no statistic to read it
+    with. Databricks' own guidance is explicit: do not Z-order columns that have
+    no statistics collected.
+  </p>
+
+  <p>
+    Three things follow that are worth knowing before you debug this:
+  </p>
+
+  <ul>
+    <li>
+      <code>delta.dataSkippingNumIndexedCols</code> depends on <em>column order</em>.
+      Adding a column to the middle of a wide schema can silently push another
+      one past the boundary. Since DBR 13.3 LTS, <code>delta.dataSkippingStatsColumns</code>
+      names columns explicitly and supersedes the count, which is what you want on
+      a wide table.
+    </li>
+    <li>
+      Changing either property <b>does not recompute anything</b>. It only affects
+      files written afterwards. On DBR 14.3 LTS and above,
+      <code>ANALYZE TABLE t COMPUTE DELTA STATISTICS</code> backfills the existing
+      files.
+    </li>
+    <li>
+      Long strings are truncated during statistics collection, so a min/max on a
+      wide text column is a prefix comparison. It still skips, but far less than
+      the cardinality suggests, and it costs bytes in every commit.
+    </li>
+  </ul>
+
+  <p>
+    High cardinality, incidentally, is a reason to Z-order a column, not a reason
+    to avoid it. A column with six distinct values cannot produce narrow file
+    ranges no matter how you sort — tick only <code>region_id</code> in the panel
+    and see how little a perfect layout buys. Cardinality below the file count is
+    the real disqualifier, and for a column like that,
+    [[spark-partitioning|a partition column]] or nothing at all is the better
+    answer.
+  </p>
+</section>
+
+<section>
+  <h2>Compaction and clustering are different jobs</h2>
+
+  <p>
+    <code>OPTIMIZE</code> without <code>ZORDER BY</code> is bin-packing: it
+    coalesces small files into larger ones and does not reorder rows. It is
+    idempotent, so running it twice does nothing the second time. Drag
+    <b>rows per file</b> upwards in the panel to see what it buys and what it
+    costs: fewer, larger files mean less metadata and fewer object-store round
+    trips, but each file's min/max range is wider, so a selective query reads
+    more rows to find the same answers. There is no file size that is right for
+    both a scan-heavy and a lookup-heavy workload on the same table.
+  </p>
+
+  <p>
+    <code>OPTIMIZE … ZORDER BY</code> is a different operation wearing the same
+    verb. It rewrites row placement, it is not idempotent, and it rewrites files
+    that plain bin-packing would have left alone. It is also the one maintenance
+    command that conflicts with everything: because it moves rows between files,
+    a concurrent MERGE loses even on a table with row-level concurrency enabled.
+    That is the single row in the Databricks conflict matrix that reads "can
+    conflict when ZORDER BY is used" — see
+    [[databricks-delta-concurrency|optimistic concurrency]] for why the row-level
+    machinery cannot rescue it.
+  </p>
+
+  <p>
+    [[databricks-liquid-clustering|Liquid clustering]] replaces both partitioning
+    and Z-ordering, and the difference that matters here is incrementality.
+    Z-ordering rewrites the whole partition it touches; clustering tracks which
+    files have already been clustered and only rewrites what is new, which is why
+    Databricks can recommend running <code>OPTIMIZE</code> hourly on a clustered
+    table and daily on a Z-ordered one. It also uses a Hilbert curve rather than a
+    Z-curve for more than one key — Hilbert has no long jumps between adjacent
+    points, so locality is better for the same number of dimensions — and it lets
+    you change keys with <code>ALTER TABLE … CLUSTER BY</code> without rewriting
+    history. The dimensionality tax in the panel is not repealed by any of that.
+    Four clustering keys dilute exactly the way four Z-order keys do; the
+    Databricks documentation says so directly.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it yourself</h2>
+
+  <p>
+    The number you want is in the query profile, not in the OPTIMIZE output. In
+    the Databricks SQL query profile, open the scan node and read
+    <b>files pruned</b> against <b>files read</b>. If pruned is near zero on a
+    selective predicate, skipping is not happening and the layout is irrelevant
+    until you find out why.
+  </p>
+
+  <p>
+    To check whether the statistics exist at all, read them straight out of the
+    log:
+  </p>
+
+  <pre><code>SELECT path, get_json_object(stats, '$.numRecords') AS rows,
+       get_json_object(stats, '$.minValues.user_id') AS min_user,
+       get_json_object(stats, '$.maxValues.user_id') AS max_user
+FROM   json.`/path/to/table/_delta_log/*.json`
+WHERE  add IS NOT NULL</code></pre>
+
+  <p>
+    A <code>NULL</code> in <code>min_user</code> means no statistic was written
+    for that column — check the column's ordinal position against
+    <code>SHOW TBLPROPERTIES t</code>. If the values are present but nearly
+    identical across every file, the statistics exist and the layout is the
+    problem. Those two diagnoses look the same from the query plan and have
+    completely different fixes.
+  </p>
+
+  <p>
+    One more trap worth naming: none of this applies to a join. Skipping needs a
+    literal to compare against, and a join key is not known until runtime.
+    Databricks closes that gap with [[databricks-dynamic-file-pruning|dynamic file pruning]], which pushes the build
+    side's observed range down into the probe side's file filter — the same
+    runtime-statistics idea as [[spark-aqe|adaptive query execution]], applied to
+    file lists instead of shuffle partitions. If your slow query is a join and not
+    a filter, Z-ordering the join key does nothing until dynamic file pruning
+    kicks in — and it will not kick in unless the probe-side table clears
+    <code>spark.databricks.optimizer.deltaTableSizeThreshold</code> (10 GB by
+    default) and <code>deltaTableFilesThreshold</code> (10 files). On a
+    two-gigabyte dimension table that you just Z-ordered, the feature is simply
+    switched off.
+  </p>
+
+  <div class="dc-quiz" id="dc-zorder-quiz">
+    <p class="dc-quiz-q">
+      A 4 TB table is Z-ordered by <code>(customer_id, event_date, product_sku,
+      channel)</code>. The team's most frequent query filters on
+      <code>customer_id</code> alone and is slow. What is most likely to help?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="more">Add <code>region</code> as a fifth Z-order key</button>
+      <button type="button" data-choice="fewer" data-correct="1">Drop to one or two keys</button>
+      <button type="button" data-choice="bigger">Raise the target file size</button>
+      <button type="button" data-choice="again">Run OPTIMIZE ZORDER again — it is not idempotent</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: [[databricks-liquid-clustering|liquid clustering]], which is where this
+    is all heading, and [[databricks-delta-concurrency|why your OPTIMIZE window
+    breaks your MERGE window]]. For the statistics that drive plan choice rather
+    than file pruning, see [[spark-statistics|Spark's table statistics]].
+  </p>
+<script>
+(function () {
+  var root = document.getElementById("dc-zorder-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    more: "A fifth key makes it worse. Every key added steals bits from the ones already there, so customer_id's per-file range widens again. Liquid clustering caps the key list at four for exactly this reason.",
+    fewer: "Right. Four keys spread each file's range over four dimensions, so the customer_id range in each file is wide and few files can be pruned. If one predicate dominates, one or two keys — or a plain sort on customer_id — gives far tighter ranges.",
+    bigger: "Larger files widen every min/max range, so a selective lookup reads more rows, not fewer. Bigger files help scan-heavy queries and metadata overhead; they hurt this one.",
+    again: "It is true that ZORDER is not idempotent, but re-running it reproduces the same layout for the same keys. The keys are the problem, not the freshness of the run."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>
+</section>
+
+
+
+

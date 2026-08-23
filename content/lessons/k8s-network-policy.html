@@ -1,0 +1,1004 @@
+<section>
+  <p class="dc-lede">
+    There is no deny rule in a NetworkPolicy. There is no ordering, no
+    precedence, and nothing that takes a connection away. Policies are additive:
+    the Kubernetes documentation says flatly that they "do not conflict; they are
+    additive". So every block you have ever achieved with one was a side effect
+    of something else, and knowing what that something else is turns the whole
+    API from confusing to obvious.
+  </p>
+
+  <p>
+    A NetworkPolicy object does two unrelated jobs at once. Its
+    <code>podSelector</code> <b>selects</b> pods, and being selected for a
+    direction flips a pod from unrestricted to default-deny in that direction.
+    Its rules then <b>add back</b> the connections you name. That is the entire
+    model, and the two halves pull in opposite directions: adding a policy widens
+    what is allowed for pods it already covered, and can annihilate access for
+    any pod it newly selects. The strongest object you can write is one with no
+    rules in it at all.
+  </p>
+
+  <p>
+    There is a second reason policies surprise people, and it compounds the
+    first: <b>the object you get back is not the object you wrote.</b> The API
+    server fills in two fields you probably left blank, and both of them change
+    what the policy does. An egress-only policy comes back also isolating its
+    pods for ingress; a rule naming port 53 comes back naming TCP. Nine lines of
+    Go and seven, and between them they account for most of the NetworkPolicy
+    outages there are. The panel applies both exactly as the API server does,
+    and each gets a section of its own below the marker.
+  </p>
+
+  <p>
+    Below is a small cluster — three namespaces, seven pods, a node and two
+    external addresses — with nineteen connections that either are part of the
+    application working or are things you would rather stop. Six policies are
+    available, written as you would actually write them. The default state has
+    exactly one of them applied: <code>default-deny-ingress</code>, the standard
+    first move, whose spec contains an empty <code>podSelector</code> and no
+    rules whatsoever. Read the hero number before you touch anything.
+  </p>
+
+  <div class="dc-sim" id="dc-netpol">
+    <div class="dc-controls">
+      <div class="dc-np-stack">
+        <fieldset class="dc-np-fieldset">
+          <legend class="dc-ctl-label">policies applied</legend>
+          <label class="dc-toggle"><input type="checkbox" data-in="p1" checked>
+            <span><code>shop/default-deny-ingress</code></span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="p2">
+            <span><code>shop/api-allow-clients</code></span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="p3">
+            <span><code>shop/allow-scrape</code></span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="p4">
+            <span><code>shop/db-allow-clients</code></span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="p5">
+            <span><code>monitoring/prometheus-egress</code></span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="p6">
+            <span><code>shop/egress-allowlist</code></span></label>
+        </fieldset>
+      </div>
+
+      <div class="dc-np-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">allow-scrape: how the peer is written</span>
+          <select data-in="p3form" class="dc-np-select">
+            <option value="and" selected>one from: entry with both selectors</option>
+            <option value="or">two from: entries, one selector each</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">prometheus-egress: policyTypes</span>
+          <select data-in="p5types" class="dc-np-select">
+            <option value="omitted" selected>field omitted</option>
+            <option value="egress">policyTypes: ["Egress"]</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">egress-allowlist: the port 53 rule</span>
+          <select data-in="p6proto" class="dc-np-select">
+            <option value="omitted" selected>port: 53, protocol omitted</option>
+            <option value="both">port 53 on both TCP and UDP</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">the cluster's network plugin</span>
+          <select data-in="cni" class="dc-np-select">
+            <option value="yes" selected>implements NetworkPolicy</option>
+            <option value="no">does not implement NetworkPolicy</option>
+          </select>
+        </label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      A pod is <i>isolated</i> for a direction when at least one applied policy
+      selects it and lists that direction in <code>policyTypes</code>. An
+      isolated pod allows only what the union of the applicable rules names; a
+      pod no policy selects allows everything. CIDR is Classless Inter-Domain
+      Routing, the <code>10.0.0.0/8</code> notation an <code>ipBlock</code> uses.
+      CNI is the Container Network Interface, the plugin that does the actual
+      enforcing.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="broken">—</b><span>connections the application needs, now failing</span></div>
+      <div class="dc-readout"><b data-out="rules">—</b><span>rules in force</span></div>
+      <div class="dc-readout"><b data-out="leaked">—</b><span>connections you wanted stopped, still allowed</span></div>
+      <div class="dc-readout"><b data-out="allowed">—</b><span>connections allowed</span></div>
+      <div class="dc-readout"><b data-out="isoin">—</b><span>pods isolated for ingress</span></div>
+      <div class="dc-readout"><b data-out="isoout">—</b><span>pods isolated for egress</span></div>
+      <div class="dc-readout"><b data-out="verdict">—</b><span>state of the cluster</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Every connection, and which side decided it</figcaption>
+      <div class="dc-np-conns" data-out="conns" role="img" aria-label="connection table"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> the application works
+        &middot;
+        <span class="dc-swatch dc-swatch--hot"></span> broken: something the
+        application needs is refused &middot;
+        <span class="dc-swatch dc-swatch--warm"></span> leaked: something you
+        wanted stopped is allowed &middot;
+        <span class="dc-swatch dc-swatch--merged"></span> stopped, as you
+        intended. The verdict word on each row carries the same information as
+        the colour, and the reason names which side of the connection decided
+        and why.
+      </p>
+    </figure>
+
+    <div class="dc-np-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      <b>What is real and what is a model.</b> The evaluation is the real thing
+      and follows the API: selection by <code>podSelector</code>, isolation per
+      direction from <code>policyTypes</code>, the union of matching rules, peers
+      ANDed inside one list entry and ORed across entries, and the rule that
+      traffic from a pod's own node is always allowed. The two defaults are
+      applied exactly as the API server applies them —
+      <code>policyTypes</code> gets <code>Ingress</code> whenever it is empty,
+      and a port with no protocol becomes TCP. The cluster, its labels and the
+      nineteen connections are invented, and a real namespace has far more of
+      them. Nothing here is timed; there are no performance claims.
+    </p>
+  </div>
+
+  <style>
+    .dc-np-stack { display: flex; flex-direction: column; gap: 1.1rem; }
+    .dc-np-select {
+      width: 100%;
+      font: 500 0.78rem/1.3 var(--mono);
+      padding: 0.4rem 0.5rem;
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--rule);
+      border-radius: 2px;
+    }
+    .dc-np-fieldset { border: 1px solid var(--rule); padding: 0.8rem 0.9rem; margin: 0; }
+    .dc-np-fieldset legend { padding: 0 0.4rem; }
+    .dc-np-conns { display: flex; flex-direction: column; gap: 2px; }
+    .dc-np-conn {
+      display: grid;
+      grid-template-columns: 0.35rem minmax(15rem, 1.1fr) 5.5rem minmax(0, 2.2fr);
+      gap: 0.7rem;
+      align-items: baseline;
+      font: 500 0.73rem/1.45 var(--mono);
+      padding: 0.15rem 0;
+    }
+    .dc-np-flag { align-self: stretch; background: var(--calm); }
+    .dc-np-flag[data-kind="max"] { background: var(--hot); }
+    .dc-np-flag[data-kind="spill"] { background: var(--warm); }
+    .dc-np-flag[data-kind="merged"] { background: var(--ink); opacity: 0.35; }
+    .dc-np-conn .dc-np-v { font-weight: 600; }
+    .dc-np-conn .dc-np-why { color: var(--muted); font-weight: 400; }
+    .dc-np-log {
+      margin-top: 1.5rem;
+      border: 1px solid var(--rule);
+      font: 500 0.74rem/1.5 var(--mono);
+    }
+    .dc-np-head {
+      padding: 0.5rem 0.8rem;
+      background: var(--rule);
+      color: var(--ink);
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      font-size: 0.62rem;
+    }
+    .dc-np-note { padding: 0.5rem 0.8rem; border-top: 1px solid var(--rule); color: var(--muted); font-weight: 400; }
+    .dc-np-note b { color: var(--ink); font-weight: 600; }
+  </style>
+
+  <script>
+  (function () {
+    var root = document.getElementById("dc-netpol");
+    if (!root || root.dataset.ready) return;
+    root.dataset.ready = "1";
+
+    function IN(n) { return root.querySelector('[data-in="' + n + '"]'); }
+    function OUT(n) { return root.querySelector('[data-out="' + n + '"]'); }
+    function plural(n, one, many) { return n === 1 ? one : many; }
+
+    var NSLABELS = {
+      shop: { name: "shop" },
+      monitoring: { name: "monitoring", team: "platform" },
+      "kube-system": { name: "kube-system" }
+    };
+    var PODS = {
+      frontend:   { id: "frontend",   ns: "shop",        labels: { app: "frontend" } },
+      api:        { id: "api",        ns: "shop",        labels: { app: "api" } },
+      worker:     { id: "worker",     ns: "shop",        labels: { app: "worker" } },
+      db:         { id: "db",         ns: "shop",        labels: { app: "db" } },
+      prometheus: { id: "prometheus", ns: "monitoring",  labels: { app: "prometheus" } },
+      grafana:    { id: "grafana",    ns: "monitoring",  labels: { app: "grafana" } },
+      coredns:    { id: "coredns",    ns: "kube-system", labels: { "k8s-app": "kube-dns" } }
+    };
+    var POD_IDS = ["frontend","api","worker","db","prometheus","grafana","coredns"];
+    var EXT = {
+      payments: { id: "payments", external: true, ip: "203.0.113.10", show: "payments 203.0.113.10" },
+      other:    { id: "other",    external: true, ip: "198.51.100.7", show: "198.51.100.7" }
+    };
+    var NODE = { id: "node", isNode: true, show: "the node's kubelet" };
+
+    function ep(k) { return PODS[k] || EXT[k] || (k === "node" ? NODE : null); }
+    function show(e) { return e.show || (e.ns + "/" + e.id); }
+
+    // src, dst, port, protocol, intended
+    var CONNS = [
+      ["frontend", "api", 8080, "TCP", true],
+      ["worker", "api", 8080, "TCP", true],
+      ["api", "db", 5432, "TCP", true],
+      ["worker", "db", 5432, "TCP", true],
+      ["api", "coredns", 53, "UDP", true],
+      ["api", "coredns", 53, "TCP", true],
+      ["worker", "coredns", 53, "UDP", true],
+      ["prometheus", "api", 9090, "TCP", true],
+      ["prometheus", "db", 9090, "TCP", true],
+      ["node", "api", 8080, "TCP", true],
+      ["api", "payments", 443, "TCP", true],
+      ["frontend", "db", 5432, "TCP", false],
+      ["api", "other", 443, "TCP", false],
+      ["db", "other", 443, "TCP", false],
+      ["worker", "api", 22, "TCP", false],
+      ["frontend", "coredns", 53, "UDP", true],
+      ["grafana", "api", 9090, "TCP", false],
+      ["grafana", "prometheus", 9090, "TCP", true],
+      ["db", "coredns", 53, "UDP", true]
+    ];
+
+    function selMatch(sel, labels) {
+      if (!sel) return true;
+      for (var k in sel) if (labels[k] !== sel[k]) return false;
+      return true;
+    }
+    function inCidr24(ip, cidr) {
+      var base = cidr.split("/")[0].split(".").slice(0, 3).join(".");
+      return ip.split(".").slice(0, 3).join(".") === base;
+    }
+    // A peer entry. podSel and nsSel inside ONE entry are ANDed, exactly as the
+    // API type comment says; separate entries in the list are ORed.
+    function peerMatches(peer, e, policyNs) {
+      if (peer.ipBlock) return !!e.external && inCidr24(e.ip, peer.ipBlock);
+      if (e.external || e.isNode) return false;
+      var nsOk = peer.nsSel ? selMatch(peer.nsSel, NSLABELS[e.ns]) : e.ns === policyNs;
+      if (!nsOk) return false;
+      return peer.podSel ? selMatch(peer.podSel, e.labels) : true;
+    }
+    function portsMatch(ports, port, proto) {
+      if (!ports || ports.length === 0) return true;
+      for (var i = 0; i < ports.length; i++) {
+        // SetDefaults_NetworkPolicyPort: an unset protocol becomes TCP.
+        var pr = ports[i].protocol || "TCP";
+        if (ports[i].port === port && pr === proto) return true;
+      }
+      return false;
+    }
+    function ruleMatches(rule, peers, other, port, proto, policyNs) {
+      if (!portsMatch(rule.ports, port, proto)) return false;
+      if (!peers || peers.length === 0) return true;
+      for (var i = 0; i < peers.length; i++)
+        if (peerMatches(peers[i], other, policyNs)) return true;
+      return false;
+    }
+    // SetDefaults_NetworkPolicy: empty policyTypes becomes ["Ingress"], plus
+    // "Egress" only when the policy has egress rules.
+    function typesOf(p) {
+      if (p.types) return p.types;
+      var t = ["Ingress"];
+      if (p.egress && p.egress.length) t.push("Egress");
+      return t;
+    }
+    function hasType(p, t) { return typesOf(p).indexOf(t) >= 0; }
+
+    function buildPolicies(o) {
+      var list = [];
+      if (o.p1) list.push({ name: "shop/default-deny-ingress", ns: "shop", sel: null,
+        types: ["Ingress"], ingress: [], egress: [] });
+      if (o.p2) list.push({ name: "shop/api-allow-clients", ns: "shop", sel: { app: "api" },
+        types: null, egress: [],
+        ingress: [{ from: [{ podSel: { app: "frontend" } }, { podSel: { app: "worker" } }],
+                    ports: [{ port: 8080, protocol: "TCP" }] }] });
+      if (o.p3) {
+        var from = o.p3form === "and"
+          ? [{ nsSel: { team: "platform" }, podSel: { app: "prometheus" } }]
+          : [{ nsSel: { team: "platform" } }, { podSel: { app: "prometheus" } }];
+        list.push({ name: "shop/allow-scrape", ns: "shop", sel: null, selAny: ["api", "db"],
+          types: null, egress: [],
+          ingress: [{ from: from, ports: [{ port: 9090, protocol: "TCP" }] }] });
+      }
+      if (o.p4) list.push({ name: "shop/db-allow-clients", ns: "shop", sel: { app: "db" },
+        types: null, egress: [],
+        ingress: [{ from: [{ podSel: { app: "api" } }, { podSel: { app: "worker" } }],
+                    ports: [{ port: 5432, protocol: "TCP" }] }] });
+      if (o.p5) list.push({ name: "monitoring/prometheus-egress", ns: "monitoring",
+        sel: { app: "prometheus" },
+        types: o.p5types === "egress" ? ["Egress"] : null, ingress: [],
+        egress: [{ to: [{ nsSel: { name: "shop" } }], ports: [{ port: 9090, protocol: "TCP" }] }] });
+      if (o.p6) {
+        var dnsPorts = o.p6proto === "both"
+          ? [{ port: 53, protocol: "TCP" }, { port: 53, protocol: "UDP" }]
+          : [{ port: 53 }];
+        list.push({ name: "shop/egress-allowlist", ns: "shop", sel: null,
+          types: ["Egress"], ingress: [],
+          egress: [
+            { to: [{ nsSel: { name: "kube-system" }, podSel: { "k8s-app": "kube-dns" } }], ports: dnsPorts },
+            { to: [{ podSel: null }], ports: [] },
+            { to: [{ ipBlock: "203.0.113.0/24" }], ports: [{ port: 443, protocol: "TCP" }] }
+          ] });
+      }
+      return list;
+    }
+    function selects(p, pod) {
+      if (p.ns !== pod.ns) return false;
+      if (p.selAny) return p.selAny.indexOf(pod.id) >= 0;
+      return selMatch(p.sel, pod.labels);
+    }
+
+    function evaluate(o) {
+      var pol = buildPolicies(o);
+      var allowRules = 0, i;
+      for (i = 0; i < pol.length; i++)
+        allowRules += (pol[i].ingress ? pol[i].ingress.length : 0) +
+                      (pol[i].egress ? pol[i].egress.length : 0);
+
+      var isoIn = [], isoOut = [], pid, pod, j;
+      for (i = 0; i < POD_IDS.length; i++) {
+        pod = PODS[POD_IDS[i]];
+        for (j = 0; j < pol.length; j++) {
+          if (!selects(pol[j], pod)) continue;
+          if (hasType(pol[j], "Ingress") && isoIn.indexOf(pod.id) < 0) isoIn.push(pod.id);
+          if (hasType(pol[j], "Egress") && isoOut.indexOf(pod.id) < 0) isoOut.push(pod.id);
+        }
+      }
+
+      var rows = [], broken = 0, leaked = 0, allowed = 0;
+      for (i = 0; i < CONNS.length; i++) {
+        var c = CONNS[i], src = ep(c[0]), dst = ep(c[1]), port = c[2], proto = c[3], want = c[4];
+        var ok = true, why = "", side = "";
+        if (o.cni === "no") {
+          why = "the cluster's network plugin does not implement NetworkPolicy, so " +
+                "every policy on this panel is a stored object and nothing else";
+        } else {
+          // egress side
+          var eg = [];
+          if (!src.external && !src.isNode)
+            for (j = 0; j < pol.length; j++)
+              if (selects(pol[j], src) && hasType(pol[j], "Egress")) eg.push(pol[j]);
+          if (eg.length) {
+            var egOk = false, egBy = "";
+            for (j = 0; j < eg.length && !egOk; j++)
+              for (var k = 0; k < eg[j].egress.length; k++)
+                if (ruleMatches(eg[j].egress[k], eg[j].egress[k].to, dst, port, proto, eg[j].ns)) {
+                  egOk = true; egBy = eg[j].name; break;
+                }
+            if (!egOk) {
+              ok = false; side = "source";
+              why = show(src) + " is egress-isolated by " + eg.map(function (p) { return p.name; }).join(" and ") +
+                    ", and no egress rule in " + plural(eg.length, "it", "them") + " names this destination on " +
+                    port + "/" + proto;
+            } else { why = "egress allowed by a rule in " + egBy; }
+          } else if (!src.external && !src.isNode) {
+            why = "no policy selects " + show(src) + " for egress, so it may send anywhere";
+          }
+          // ingress side
+          if (ok && !dst.external) {
+            if (src.isNode) {
+              why = "the source is the pod's own node. The API allows this whatever the " +
+                    "policy says, which is how the kubelet's probes keep working";
+            } else {
+              var ing = [];
+              for (j = 0; j < pol.length; j++)
+                if (selects(pol[j], dst) && hasType(pol[j], "Ingress")) ing.push(pol[j]);
+              if (ing.length) {
+                var inOk = false, inBy = "";
+                for (j = 0; j < ing.length && !inOk; j++)
+                  for (var m = 0; m < ing[j].ingress.length; m++)
+                    if (ruleMatches(ing[j].ingress[m], ing[j].ingress[m].from, src, port, proto, ing[j].ns)) {
+                      inOk = true; inBy = ing[j].name; break;
+                    }
+                if (!inOk) {
+                  ok = false; side = "destination";
+                  var names = ing.map(function (p) { return p.name; });
+                  var total = 0;
+                  for (j = 0; j < ing.length; j++) total += ing[j].ingress.length;
+                  why = show(dst) + " is ingress-isolated by " + names.join(" and ") + ", and " +
+                        (total === 0
+                          ? plural(ing.length, "it contains no ingress rules at all",
+                                   "not one of them contains a single ingress rule")
+                          : plural(total, "its one ingress rule does not name ",
+                                   "no rule in the union of their " + total + " ingress rules names ") +
+                            show(src) + " on " + port + "/" + proto);
+                } else { why = "ingress allowed by a rule in " + inBy; }
+              } else {
+                why = "no policy selects " + show(dst) + " for ingress, so it accepts from anywhere";
+              }
+            }
+          }
+        }
+        var kind, verdict;
+        if (ok && want) { kind = "calm"; verdict = "works"; allowed++; }
+        else if (!ok && want) { kind = "max"; verdict = "broken"; broken++; }
+        else if (ok && !want) { kind = "spill"; verdict = "leaked"; allowed++; leaked++; }
+        else { kind = "merged"; verdict = "stopped"; }
+        rows.push({ src: show(src), dst: show(dst), port: port, proto: proto,
+                    kind: kind, verdict: verdict, why: why, side: side });
+      }
+      return { pol: pol, rows: rows, broken: broken, leaked: leaked, allowed: allowed,
+               isoIn: isoIn, isoOut: isoOut, allowRules: allowRules };
+    }
+
+    function render() {
+      var o = {
+        p1: IN("p1").checked, p2: IN("p2").checked, p3: IN("p3").checked,
+        p4: IN("p4").checked, p5: IN("p5").checked, p6: IN("p6").checked,
+        p3form: IN("p3form").value, p5types: IN("p5types").value,
+        p6proto: IN("p6proto").value, cni: IN("cni").value
+      };
+      var r = evaluate(o);
+      var INTENDED = 14, UNINTENDED = 5;
+
+      OUT("broken").textContent = String(r.broken);
+      OUT("rules").textContent = r.allowRules + " allow, 0 deny";
+      OUT("leaked").textContent = r.leaked + " of " + UNINTENDED;
+      OUT("allowed").textContent = r.allowed + " of " + CONNS.length;
+      OUT("isoin").textContent = r.isoIn.length + " of " + POD_IDS.length;
+      OUT("isoout").textContent = r.isoOut.length + " of " + POD_IDS.length;
+
+      var verdict = o.cni === "no" ? "nothing is enforced"
+        : r.broken > 0 && r.leaked > 0 ? "broken and leaking"
+        : r.broken > 0 ? "the application is broken"
+        : r.leaked > 0 ? "the application works, and so does what you wanted stopped"
+        : "what you wanted, and nothing else";
+      OUT("verdict").textContent = verdict;
+      OUT("verdict").parentNode.setAttribute("data-state",
+        (r.broken === 0 && r.leaked === 0 && o.cni === "yes") ? "" : "warn");
+
+      var html = "", i;
+      for (i = 0; i < r.rows.length; i++) {
+        var w = r.rows[i];
+        html += '<div class="dc-np-conn">' +
+          '<span class="dc-np-flag" data-kind="' + w.kind + '"></span>' +
+          '<span class="dc-np-ep">' + w.src + " &rarr; " + w.dst + "</span>" +
+          '<span class="dc-np-p">' + w.port + "/" + w.proto + "</span>" +
+          '<span class="dc-np-v">' + w.verdict + '</span> ' +
+          '<span class="dc-np-why">' + w.why + "</span></div>";
+      }
+      // the verdict word and the reason are inside the same row, so the grid
+      // gets four columns and the reason is appended to the fourth
+      OUT("conns").innerHTML = html.replace(
+        /<span class="dc-np-v">([^<]*)<\/span> <span class="dc-np-why">/g,
+        '<span class="dc-np-why"><b class="dc-np-v">$1</b> &mdash; ');
+      OUT("conns").setAttribute("aria-label",
+        "Nineteen connections. " + r.allowed + " allowed, " + r.broken + " " +
+        plural(r.broken, "connection the application needs is refused",
+               "connections the application needs are refused") + ", " + r.leaked + " of " +
+        UNINTENDED + " " + plural(r.leaked, "connection you wanted stopped is still allowed",
+               "connections you wanted stopped are still allowed") + ". " +
+        r.isoIn.length + " of " + POD_IDS.length + " pods " +
+        plural(r.isoIn.length, "is", "are") + " isolated for ingress and " +
+        r.isoOut.length + " for egress, under " + r.allowRules + " allow " +
+        plural(r.allowRules, "rule", "rules") + " and no deny rules.");
+
+      var L = "";
+      L += '<div class="dc-np-head">What each applied policy does to the cluster</div>';
+      if (r.pol.length === 0) {
+        L += '<div class="dc-np-note">No policy is applied. Every pod is non-isolated in ' +
+             "both directions, which is the Kubernetes default and allows everything.</div>";
+      }
+      for (i = 0; i < r.pol.length; i++) {
+        var p = r.pol[i], t = typesOf(p);
+        var sel = p.selAny ? "pods " + p.selAny.join(" and ")
+          : p.sel ? Object.keys(p.sel).map(function (k) { return k + "=" + p.sel[k]; }).join(",")
+          : "every pod in " + p.ns + " (podSelector is empty)";
+        var nrules = (p.ingress ? p.ingress.length : 0) + (p.egress ? p.egress.length : 0);
+        L += '<div class="dc-np-note"><b>' + p.name + "</b> selects " + sel +
+             ", isolates them for " + t.join(" and ") + ", and contributes " +
+             (nrules === 0 ? "<b>no rules at all</b>" : nrules + " allow " + plural(nrules, "rule", "rules")) +
+             ".</div>";
+      }
+      if (o.p5 && o.p5types === "omitted") {
+        L += '<div class="dc-np-note"><b>policyTypes was omitted on ' +
+             "monitoring/prometheus-egress.</b> The API server does not leave it empty: " +
+             "SetDefaults_NetworkPolicy puts <b>Ingress</b> in it unconditionally and appends " +
+             "Egress only because this policy has egress rules. So the stored object reads " +
+             "[Ingress, Egress], it holds zero ingress rules, and prometheus is now " +
+             "ingress-isolated with nothing allowed in. Choosing policyTypes: [\"Egress\"] " +
+             "is the whole fix.</div>";
+      }
+      if (o.p6 && o.p6proto === "omitted") {
+        L += '<div class="dc-np-note"><b>The port 53 rule names no protocol.</b> ' +
+             "SetDefaults_NetworkPolicyPort fills it in as TCP, so the rule allows 53/TCP " +
+             "and nothing else. Every resolver in the namespace sends 53/UDP first. This " +
+             "one omission is why \"we added an egress policy and DNS stopped working\" is " +
+             "the most common NetworkPolicy incident there is.</div>";
+      }
+      if (o.p3) {
+        L += '<div class="dc-np-note">' + (o.p3form === "and"
+          ? "<b>allow-scrape uses one from: entry holding both selectors</b>, so it means " +
+            "pods labelled app=prometheus <b>in</b> namespaces labelled team=platform. That " +
+            "is one peer, and the two selectors are ANDed."
+          : "<b>allow-scrape uses two from: entries</b>, which are ORed. The first admits " +
+            "every pod in any namespace labelled team=platform — grafana included. The " +
+            "second admits pods labelled app=prometheus in the policy's own namespace, " +
+            "shop, where there are none. Splitting the entry did not tighten the rule, it " +
+            "widened it.") + "</div>";
+      }
+      L += '<div class="dc-np-head">The arithmetic</div>';
+      L += '<div class="dc-np-note">' + r.allowRules + " allow " +
+           plural(r.allowRules, "rule", "rules") + " in force. <b>Zero</b> deny rules, " +
+           "because the API has no such thing. " +
+           (r.broken > 0
+             ? "The " + r.broken + " refused " + plural(r.broken, "connection", "connections") +
+               " above " + plural(r.broken, "is", "are") + " refused because a pod was " +
+               "selected, not because a rule said no."
+             : "Nothing is refused at this setting.") + "</div>";
+      if (o.cni === "no") {
+        L += '<div class="dc-np-note">The plugin does not implement NetworkPolicy. Every ' +
+             "object still validates, still applies, and still shows up in kubectl get " +
+             "netpol. The Kubernetes documentation is blunt about it: creating a " +
+             "NetworkPolicy resource without a controller that implements it will have no " +
+             "effect. A cluster in this state is indistinguishable from a working one until " +
+             "you test a connection.</div>";
+      }
+      OUT("log").innerHTML = L;
+    }
+
+    root.addEventListener("input", render);
+    root.addEventListener("change", render);
+    render();
+  })();
+  </script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>One object, no rules, six broken connections</h2>
+
+  <p>
+    Reset the panel: only <code>shop/default-deny-ingress</code> ticked, the
+    three variant selectors at "one from: entry with both selectors", "field
+    omitted" and "port: 53, protocol omitted", and the plugin implementing
+    NetworkPolicy. Every number below assumes that unless a paragraph moves
+    something.
+  </p>
+
+  <p>
+    The hero reads 6, and the rules readout reads <b>0 allow, 0 deny</b>. You
+    have applied one object whose entire spec is an empty
+    <code>podSelector</code> and a <code>policyTypes</code> of
+    <code>["Ingress"]</code>, and it has refused six connections the application
+    needs. It did that without containing a rule of any kind. This is the
+    mechanism the rest of the lesson is about: the refusals came from
+    <i>selection</i>, and rules are the thing that would have undone them.
+  </p>
+
+  <p>
+    Three details in the table are worth reading before you fix anything.
+  </p>
+
+  <ul>
+    <li>
+      The three DNS connections to <code>kube-system/coredns</code> still work.
+      The policy's empty <code>podSelector</code> means "every pod in this
+      policy's namespace", and its namespace is <code>shop</code>. An empty
+      selector is the widest selector available, and it is still scoped to one
+      namespace.
+    </li>
+    <li>
+      <code>the node's kubelet &rarr; shop/api</code> works. <code>shop/api</code>
+      is ingress-isolated with nothing allowed in, and the connection is allowed
+      anyway. The API type says traffic is permitted "if the traffic source is
+      the pod's local node", and the documentation lists this under what you
+      cannot do: traffic to and from the node a pod runs on is always allowed
+      regardless of the addresses involved. If your threat model includes a
+      compromised node, a NetworkPolicy is not the control.
+    </li>
+    <li>
+      The leaked readout says 2 of 5, and both leaks are egress to the internet.
+      A policy called <code>default-deny-ingress</code> did nothing to egress,
+      which is obvious when stated and is exactly the gap people ship. Egress is
+      a separate direction with a separate isolation state, and the readouts
+      below the hero count them separately.
+    </li>
+  </ul>
+
+  <p>
+    Now put the application back together. Tick
+    <code>shop/api-allow-clients</code>: broken falls to 4. Tick
+    <code>shop/db-allow-clients</code>: 2. Tick <code>shop/allow-scrape</code>:
+    <b>0</b>. The application is whole again, on 3 allow rules, and the leaked
+    readout still says 2 of 5. Notice what just happened to the arithmetic — you
+    added policies and access got wider every time, because every pod they
+    selected was already selected by the default-deny.
+  </p>
+</section>
+
+<section>
+  <h2>Adding a policy is not always widening</h2>
+
+  <p>
+    State: <code>default-deny-ingress</code>, <code>api-allow-clients</code>,
+    <code>db-allow-clients</code> and <code>allow-scrape</code> ticked, the three
+    variant selectors untouched, the plugin enforcing. Broken 0, leaked 2 of 5,
+    16 of 19 connections allowed.
+  </p>
+
+  <p>
+    "Policies are additive" is true and is quoted correctly all over the
+    internet, and it is why people believe a new policy is always safe. It is
+    only true of the union of rules among pods that were already selected. Tick
+    <code>monitoring/prometheus-egress</code> and watch.
+  </p>
+
+  <p>
+    Broken goes to <b>1</b>. The broken connection is
+    <code>monitoring/grafana &rarr; monitoring/prometheus</code>, and nothing in
+    the policy you just applied mentions grafana, ingress, or port 9090 inbound.
+    The policy has one egress rule. What it also has is a
+    <code>podSelector</code> matching prometheus in a namespace where no policy
+    had ever selected anything, and no <code>policyTypes</code> field.
+  </p>
+
+  <p>
+    Read the log entry the panel prints for it. The API server does not store an
+    empty <code>policyTypes</code>: <code>SetDefaults_NetworkPolicy</code> sets
+    it to <code>["Ingress"]</code> whenever the field is empty, then appends
+    <code>Egress</code> only if the policy has egress rules. Your egress-only
+    policy is stored as <code>[Ingress, Egress]</code>. It contains no ingress
+    rules. Prometheus is now ingress-isolated with nothing allowed in, and
+    grafana cannot reach it. The type comment says so in advance, if you happen
+    to read the type: "If you want to write an egress-only policy, you must
+    explicitly specify policyTypes [ 'Egress' ]."
+  </p>
+
+  <p>
+    Set "prometheus-egress: policyTypes" to <code>policyTypes: ["Egress"]</code>.
+    Broken returns to <b>0</b>. That is the whole fix, and it is a field most
+    examples omit because most examples are ingress policies where the default
+    happens to be what you wanted.
+  </p>
+
+  <p>
+    Note also what did <i>not</i> happen. Ticking this policy did not break
+    prometheus's own scraping, even though prometheus is now egress-isolated,
+    because the policy's one egress rule allows exactly the traffic it was
+    already sending. Selection is only dangerous where the rules do not already
+    cover what the pod does — which is why an egress policy on a pod you have
+    never profiled is the riskiest object in this API.
+  </p>
+
+  <p>
+    Leave "policyTypes" on <code>["Egress"]</code> and
+    <code>prometheus-egress</code> ticked.
+  </p>
+</section>
+
+<section>
+  <h2>The object you get is not the object you wrote</h2>
+
+  <p>
+    The previous section's surprise came from selection. This one comes from
+    somewhere else entirely: two fields the API server fills in on your behalf,
+    both of which are invisible in the YAML you committed and neither of which
+    is mentioned in most examples. You have already met one of them —
+    <code>policyTypes</code> on the egress-only policy. Here is the other, and
+    it is the one that takes production down.
+  </p>
+
+  <p>
+    State: five policies ticked — everything except
+    <code>shop/egress-allowlist</code> — with policyTypes on
+    <code>["Egress"]</code>, the peer form on one entry, the port 53 rule with
+    its protocol omitted, plugin enforcing. Broken 0, leaked 2 of 5.
+  </p>
+
+  <p>
+    Those two leaks are egress to the internet, and closing them needs an egress
+    policy on the <code>shop</code> namespace. Tick
+    <code>shop/egress-allowlist</code>. It has three rules: DNS to
+    <code>kube-system</code>, anything within its own namespace, and 443 to the
+    payments <code>ipBlock</code>. Leaked goes to <b>0 of 5</b> — and broken goes
+    to <b>4</b>.
+  </p>
+
+  <p>
+    Every one of those four is a DNS lookup over UDP. The rule says
+    <code>port: 53</code> and names no protocol, so
+    <code>SetDefaults_NetworkPolicyPort</code> filled it in as TCP, and the rule
+    now allows 53/TCP and only 53/TCP. Look at the table: <code>shop/api &rarr;
+    kube-system/coredns 53/TCP</code> works and the four 53/UDP rows do not.
+    Every resolver in the namespace tries UDP first. This single defaulting
+    function, seven lines long, is the reason "we added an egress policy and DNS
+    stopped working" is the most common NetworkPolicy incident there is.
+  </p>
+
+  <p>
+    Set "egress-allowlist: the port 53 rule" to "port 53 on both TCP and UDP".
+    Broken returns to <b>0</b>, leaked stays at <b>0 of 5</b>, and the verdict
+    reads "what you wanted, and nothing else" — 14 of 19 connections allowed, on
+    7 allow rules and no deny rules at all. Five connections are stopped, and not
+    one of them was stopped by anything you wrote saying "stop". They are stopped
+    because the pods at one end or the other were selected, and no rule in the
+    union names them.
+  </p>
+
+  <p>
+    Both defaults have the same shape, and it is worth naming because it tells
+    you where to look. Neither is a rule doing something surprising; both are
+    the stored object differing from the written one. <code>kubectl apply</code>
+    tells you the policy was configured, and it was — as something slightly
+    other than what you typed. The habit that catches both is reading the object
+    back rather than the file you wrote it in, and it is the second item in the
+    checklist at the end.
+  </p>
+</section>
+
+<section>
+  <h2>Peers: one list entry is an AND, two entries are an OR</h2>
+
+  <p>
+    State: all six policies ticked, policyTypes on <code>["Egress"]</code>, the
+    port 53 rule on both protocols, peer form on one entry, plugin enforcing.
+    Broken 0, leaked 0 of 5.
+  </p>
+
+  <p>
+    <code>allow-scrape</code> admits the monitoring system to the metrics port,
+    and it is written as a single <code>from:</code> entry carrying both a
+    <code>namespaceSelector</code> and a <code>podSelector</code>. That is one
+    peer, and the API type is explicit about what it means: "If namespaceSelector
+    is also set, then the NetworkPolicyPeer as a whole selects the pods matching
+    podSelector in the Namespaces selected by NamespaceSelector." Pods labelled
+    <code>app=prometheus</code> <i>in</i> namespaces labelled
+    <code>team=platform</code>. An intersection.
+  </p>
+
+  <p>
+    Set "allow-scrape: how the peer is written" to "two from: entries, one
+    selector each" — the same two selectors, one dash further left in the YAML.
+    Leaked goes to <b>1 of 5</b>. The new leak is
+    <code>monitoring/grafana &rarr; shop/api</code> on 9090, which the first
+    entry now admits because it selects every pod in any namespace labelled
+    <code>team=platform</code>, and grafana lives in one.
+  </p>
+
+  <p>
+    The second entry, meanwhile, admits pods labelled
+    <code>app=prometheus</code> in the policy's own namespace, which is
+    <code>shop</code>, where there are none. It contributes nothing. So the edit
+    that looked like a formatting choice deleted the namespace constraint from
+    one half of the rule and added a dead clause. This is a widening bug, which
+    is the only kind of bug a rule edit can be: rules add.
+  </p>
+
+  <p>
+    Put the peer form back to "one from: entry with both selectors". Leaked
+    returns to <b>0 of 5</b>.
+  </p>
+</section>
+
+<section>
+  <h2>The boundary: a policy that is not implemented</h2>
+
+  <p>
+    State: all six policies ticked, policyTypes <code>["Egress"]</code>, port 53
+    on both protocols, peer form on one entry. Broken 0, leaked 0 of 5, 7 allow
+    rules.
+  </p>
+
+  <p>
+    Set "the cluster's network plugin" to "does not implement NetworkPolicy".
+    Broken stays at <b>0</b> — and leaked goes to <b>5 of 5</b>, with all 19
+    connections allowed. Every policy object is still there. The rules readout
+    still says 7 allow rules. <code>kubectl get networkpolicy</code> would list
+    all six, <code>kubectl describe</code> would print them correctly, and every
+    one of them validated and was accepted by the API server.
+  </p>
+
+  <p>
+    The documentation states this without hedging: "Creating a NetworkPolicy
+    resource without a controller that implements it will have no effect."
+    NetworkPolicy has no status field to tell you — the type in
+    <code>k8s.io/api/networking/v1</code> carries a comment where the status
+    would be, explaining that the tag is reserved and tombstoned. There is
+    nowhere for a cluster to report that it is ignoring you.
+  </p>
+
+  <p>
+    This is the most complete failure on the panel and the only one with no
+    symptom. A broken DNS rule pages you within minutes. A cluster that silently
+    enforces nothing looks exactly like a cluster that is working, because in
+    both cases the application is fine. It only shows up when you test a
+    connection that should fail. Set the plugin back to "implements
+    NetworkPolicy".
+  </p>
+
+  <div class="dc-quiz" id="dc-npquiz">
+    <p class="dc-quiz-q">
+      A namespace has a <code>default-deny-ingress</code> policy and several
+      allow policies, and everything works. A colleague adds one more policy, to
+      let a new service reach the database. What is the risk you should check
+      for?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-k="a">None on the ingress side — policies are additive, so an extra allow policy can only widen access.</button>
+      <button type="button" data-k="b">That it selects a pod nothing selected before, or in a direction nothing selected before, which makes that pod default-deny.</button>
+      <button type="button" data-k="c">That it will be evaluated before the default-deny and shadow it.</button>
+      <button type="button" data-k="d">That two policies now match the same pod, so the more specific one wins and the other is ignored.</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="qf">Pick one.</p>
+  </div>
+
+  <script>
+  (function () {
+    var root = document.getElementById("dc-npquiz");
+    if (!root || root.dataset.ready) return;
+    root.dataset.ready = "1";
+    var fb = root.querySelector('[data-out="qf"]');
+    var why = {
+      a: "Only inside the set of pods already selected. Reproduce it: with the four shop " +
+         "policies ticked and broken at 0, tick monitoring/prometheus-egress with " +
+         "policyTypes on 'field omitted'. Broken goes to 1 — grafana can no longer reach " +
+         "prometheus — because that policy is the first thing ever to select a pod in the " +
+         "monitoring namespace.",
+      b: "Correct, and it is both halves that matter: a new pod, or a new direction for a " +
+         "pod already selected. The panel's case is monitoring/prometheus-egress with " +
+         "policyTypes omitted, which selects prometheus for Ingress as well as Egress " +
+         "because the API server always puts Ingress in an empty policyTypes. Broken goes " +
+         "from 0 to 1 and no rule anywhere mentions the connection that broke.",
+      c: "No. There is no evaluation order and no shadowing — the documentation says " +
+         "network policies do not conflict and are additive, and the allowed set is the " +
+         "union of every applicable rule. Nothing is ever skipped because something else " +
+         "matched first.",
+      d: "No. Specificity plays no part; nothing is ignored. Every policy selecting the pod " +
+         "for that direction contributes its rules to one union. With api-allow-clients " +
+         "and allow-scrape both ticked, shop/api accepts 8080 from frontend and worker and " +
+         "9090 from prometheus — both policies apply at once, neither overrides the other."
+    };
+    var btns = root.querySelectorAll("button");
+    for (var i = 0; i < btns.length; i++) {
+      (function (b) {
+        b.addEventListener("click", function () {
+          for (var j = 0; j < btns.length; j++) btns[j].setAttribute("data-state", "");
+          b.setAttribute("data-state", b.dataset.k === "b" ? "right" : "wrong");
+          fb.textContent = why[b.dataset.k];
+        });
+      })(btns[i]);
+    }
+  })();
+  </script>
+</section>
+
+<section>
+  <h2>What this API cannot say, and what fills the gap</h2>
+
+  <p>
+    Plain NetworkPolicy decides on three kinds of noun: pod labels, namespace
+    labels, and CIDR blocks, plus a port and a protocol. Everything outside that
+    list is unavailable, and the documentation's own limitations are worth
+    reading as a list of things to solve elsewhere: you cannot restrict traffic
+    between a pod and its node, you cannot deny a pod access to itself, and you
+    cannot match on Layer 7 attributes — the application-layer detail like an
+    HTTP method or path. Dropping <i>below</i> the network does not rescue any of
+    those either: a syscall filter has an even shorter list of nouns, which is
+    the subject of
+    [[agentsec-ebpf-agent-enforcement|what a kernel-level control can decide]].
+  </p>
+
+  <p>
+    Two gaps bite hardest in practice. The first is that an
+    <code>ipBlock</code> is addresses, so "allow egress to
+    <code>api.stripe.com</code>" is not expressible: you would be pinning a CIDR
+    that the provider is free to change under you. The second is that a label is
+    not an identity — anything that can set labels on a pod can put it inside
+    your allow rule.
+  </p>
+
+  <p>
+    Cilium's CRDs fill both, and it is worth being precise about the cost of
+    each, because they are not free:
+  </p>
+
+  <ul>
+    <li>
+      <b><code>toFQDNs</code></b> matches DNS names, which works by putting a DNS
+      proxy in the path to watch the lookups and populate the address set. It
+      buys names; it does not buy payloads. Cilium bounds it plainly: policy "may
+      be applied to DNS traffic, allowing or disallowing specific DNS query names
+      or patterns of names (other DNS fields, such as query type, are not
+      considered)".
+    </li>
+    <li>
+      <b>Layer 7 rules</b> match an HTTP method, path, host or header, and are
+      enforced by proxying the traffic through a node-local Envoy instance rather
+      than in the datapath. Against traffic your workloads encrypt end to end,
+      that proxy has nothing to read unless you terminate the TLS yourself —
+      which is a large commitment with its own failure modes, priced out in
+      [[agentsec-ai-gateway-interception|the lesson on interception gateways]].
+    </li>
+    <li>
+      <b>Identity</b>, including a pod's service account, as a policy subject.
+      This is the one that changes the security story rather than the
+      expressiveness, and it is what Orange Innovation's agent platform leans on
+      — per-agent identities from cert-manager, with a
+      <code>CiliumNetworkPolicy</code> restricting which identity may reach which
+      backend. The agents additionally speak [[sec-mutual-tls|mutual TLS]] to one
+      another, but the policy layer itself needs no payload visibility and no
+      certificate authority of its own.
+    </li>
+  </ul>
+
+  <p>
+    Upstream is moving too, and not as fast as people assume. The Network Policy
+    API subgroup merged <code>AdminNetworkPolicy</code> and
+    <code>BaselineAdminNetworkPolicy</code> into a single
+    <code>ClusterNetworkPolicy</code> in October 2025, and it has the two things
+    this lesson is about the absence of: real <code>Deny</code> actions
+    alongside <code>Allow</code> and <code>Pass</code>, and an explicit
+    evaluation order through a <code>tier</code> field with a
+    <code>priority</code> inside it. It is <code>v1alpha2</code>. Plan around
+    NetworkPolicy's semantics, not around that one arriving.
+  </p>
+</section>
+
+<section>
+  <h2>Checking this on a cluster you actually run</h2>
+
+  <ol>
+    <li>
+      <b>Confirm anything is enforced at all, before anything else.</b> Apply a
+      deny-all policy to a scratch namespace, then try a connection into it from
+      another namespace. If it succeeds, your plugin does not implement
+      NetworkPolicy and every policy in your cluster is decoration. This takes
+      two minutes and there is no other way to find out, because the resource has
+      no status field to report it.
+    </li>
+    <li>
+      <b>Read back what the API server stored, not what you wrote.</b>
+      <code>kubectl get netpol NAME -o yaml</code> shows the defaulted object:
+      the <code>policyTypes</code> you did not set and the <code>protocol: TCP</code>
+      you did not ask for. Every policy in your repository with an egress section
+      and no explicit <code>policyTypes</code> is also an ingress policy with no
+      ingress rules. Grep for it.
+    </li>
+    <li>
+      <b>For each policy, ask which pods it newly selects.</b> Not which rules it
+      adds — that direction is always safe. Run its <code>podSelector</code> with
+      <code>kubectl get pods -l</code> and, for each pod that comes back, check
+      whether any existing policy already selects it in the same direction. The
+      pods that appear only in the new list are the ones about to become
+      default-deny, and that is where the outage is.
+    </li>
+    <li>
+      <b>Allow DNS on UDP and TCP, explicitly, in every egress policy.</b> Large
+      responses and zone transfers fall back to TCP, resolvers start on UDP, and
+      the field defaults to TCP if you say nothing. Name both.
+    </li>
+    <li>
+      <b>Grep your policies for <code>from:</code> and <code>to:</code> lists
+      where consecutive entries each carry a single selector.</b> Every one of
+      those is an OR. If the author meant "this pod in that namespace" they wanted
+      one entry with two selectors, and the version they wrote is wider — usually
+      by an entire namespace.
+    </li>
+    <li>
+      <b>Decide what you are actually asking for before reaching for a CNI
+      CRD.</b> If the requirement is "these workloads may only reach these
+      workloads", plain NetworkPolicy on labels does it portably and needs
+      nothing in the data path. If it is "only to this hostname",
+      <code>toFQDNs</code> and a DNS proxy. If it is "only this identity", the
+      identity-based form. If it is "only this HTTP path", or "only through our
+      egress gateway", you are asking for a proxy in the data path and should
+      price it as one.
+    </li>
+  </ol>
+
+  <p>
+    The sentence to carry away is that blocking is not an operation this API has.
+    Every refusal in your cluster is a pod that got selected and a rule that did
+    not name the connection. Once you read policies that way — selection first,
+    union of rules second — the surprises stop, because there are only two
+    questions and both of them have short answers.
+  </p>
+</section>

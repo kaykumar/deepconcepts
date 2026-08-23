@@ -1,0 +1,164 @@
+{
+  "slug": "postgres-mvcc-vacuum",
+  "title": "MVCC, Dead Tuples and What VACUUM Does Not Do",
+  "aliases": [
+    "plain vacuum",
+    "dead tuples",
+    "dead but not yet removable",
+    "table bloat",
+    "removable cutoff",
+    "oldest xmin",
+    "xmin horizon",
+    "n_dead_tup"
+  ],
+  "technology": "Postgres",
+  "subsystem": [
+    "storage",
+    "mvcc",
+    "vacuum"
+  ],
+  "difficulty": 4,
+  "readMinutes": 16,
+  "status": "published",
+  "tier": "free",
+  "summary": "Every UPDATE writes a new row version and stamps the old one dead; plain VACUUM can free a dead version only if its xmax is older than the removable cutoff, and when it does free one the space becomes reusable inside the existing file rather than being returned to the operating system.",
+  "misconception": "That VACUUM reclaims disk space and that running it more often fixes bloat. Plain VACUUM never shrinks the file except by truncating a wholly empty tail, and a single old transaction, replication slot or prepared transaction pins the removable cutoff so that no dead tuple newer than it can be removed at any frequency — the table bloats while every dashboard shows autovacuum succeeding.",
+  "edges": [
+    {
+      "slug": "postgres-transaction-isolation-levels",
+      "kind": "next",
+      "note": "Whether an idle-in-transaction session pins the cutoff depends on its isolation level and whether it has written."
+    },
+    {
+      "slug": "postgres-transaction-id-wraparound",
+      "kind": "next",
+      "note": "A cutoff that stays pinned long enough turns bloat into a wraparound emergency."
+    },
+    {
+      "slug": "postgres-autovacuum-tuning",
+      "kind": "next",
+      "note": "The other failure mode: a healthy cutoff but a vacuum throttled too slowly to keep up."
+    },
+    {
+      "slug": "postgres-hot-updates",
+      "kind": "mentions",
+      "note": "HOT and page pruning obey the same cutoff, so they fail whenever vacuum does."
+    },
+    {
+      "slug": "postgres-index-bloat",
+      "kind": "mentions",
+      "note": "Index vacuuming frees entries but never shrinks the index file; only REINDEX does."
+    },
+    {
+      "slug": "postgres-replication-slots",
+      "kind": "mentions",
+      "note": "A slot's xmin holds the cutoff back regardless of which database it belongs to."
+    },
+    {
+      "slug": "postgres-free-space-map",
+      "kind": "mentions",
+      "note": "Where the space plain VACUUM frees actually goes."
+    },
+    {
+      "slug": "postgres-index-only-scans",
+      "kind": "mentions",
+      "note": "The visibility map that VACUUM maintains is what makes index-only scans possible."
+    },
+    {
+      "slug": "postgres-vacuum-full-alternatives",
+      "kind": "mentions",
+      "note": "Returning space to the OS without an ACCESS EXCLUSIVE lock."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://dba.stackexchange.com/questions/59895/how-to-reclaim-disk-space-on-postgresql",
+      "source": "stackoverflow",
+      "signal": "36 votes, 75,521 views, 1 answer",
+      "weight": 75521,
+      "note": "The question is phrased as if reclaiming disk is what VACUUM is for; the highest-traffic version of the misconception.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/47917611/postgres-vacuum-command-does-not-clean-up-dead-tuples",
+      "source": "stackoverflow",
+      "signal": "12 votes, 20,770 views, 2 answers",
+      "weight": 20770,
+      "note": "Author runs VACUUM repeatedly and watches n_dead_tup stay put — the pinned-cutoff case exactly.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/77560/why-wouldnt-vacuum-analyze-clear-all-dead-tuples",
+      "source": "stackoverflow",
+      "signal": "11 votes, 16,922 views, 3 answers",
+      "weight": 16922,
+      "note": "Asks the central question of this lesson directly, and the answers disagree about the cause.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=36740921",
+      "source": "hackernews",
+      "signal": "416 points, 121 comments",
+      "weight": 121,
+      "note": "A whole storage engine pitched on removing vacuum; the comment thread is engineers relitigating what vacuum does and does not reclaim.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/332402/is-harmfulness-of-idle-in-transaction-connections-a-myth",
+      "source": "stackoverflow",
+      "signal": "5 votes, 3,863 views, 2 answers",
+      "weight": 3863,
+      "note": "Shows the second-order confusion: idle in transaction is harmless for read-only READ COMMITTED and ruinous otherwise, and nobody can state which.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/62642234/index-size-after-autovacuum",
+      "source": "stackoverflow",
+      "signal": "3 votes, 5,083 views, 2 answers",
+      "weight": 5083,
+      "note": "The same expectation applied to indexes: autovacuum ran, the index file did not shrink.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/61392578/oldest-xmin-is-far-in-the-past-postgresql-9-4-4",
+      "source": "stackoverflow",
+      "signal": "2 votes, 4,989 views, 2 answers",
+      "weight": 4989,
+      "note": "Someone reading the pre-15 VACUUM VERBOSE wording without knowing it names the thing blocking them.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=37352955",
+      "source": "hackernews",
+      "signal": "91 points, 35 comments",
+      "weight": 35,
+      "note": "High-churn autovacuum tuning is a recurring front-page topic, which is where people go instead of checking the cutoff.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/current/routine-vacuuming.html",
+      "source": "docs",
+      "signal": "official reference, PostgreSQL 18",
+      "note": "States the reuse-not-return contract and the empty-tail truncation exception, but never spells out that one open transaction disables removal cluster-wide.",
+      "capturedAt": "2026-08-12"
+    }
+  ],
+  "discoveredAt": "2026-08-12",
+  "publishedAt": "2026-08-13",
+  "review": {
+    "passedAt": "2026-08-21",
+    "reviewer": "adversarial audit (document-order replay)",
+    "accuracyNotes": "AUDIT 2026-08-21 — re-gated after publication. Document-order replay of dc-vacuum: 31 assertions, every quoted figure holds on the reader's cumulative path. Verified in order: defaults reach 40.0 MB heap / 4.9 MB live / 36,000 stuck ('roughly eight times' = 8.16x); hold 300 gives 26.0 MB and stuck 0; scale 0.20 -> 0.02 moves the trigger from 1,050 to 150 and leaves the heap at 40.0 MB in both cases. CARRY-OVER CHECKED AND CLEAN: section 2 drags scale_factor to 0.02 and never restores it, so section 3's 'set the hold to 300' is read at 0.02 rather than the 0.20 its prose implies — replayed at both, and the outcome is byte-identical (26.0 MB, 26,889 removed, 856 kB index peak) because the cutoff, not the frequency, is what decides. Section 4 re-names the full default state before quoting 24,212 / 7 rounds / 4,729 vs 36,000, so it is safe. The 22.5 MB at t=300 was checked against the heap-over-time bars (sample 30 of 61), not just asserted. 11.9 MB at base 5,000 / scale 0.40 reproduces, as does 8.4 MB at hold 0 and the 856 kB / 160 kB index line at hold 300 (true with HOT both on and off, so the ambiguous HOT state left by the preceding paragraph does not falsify it).\nCORRECTED — accessibility, six generated-text sites disagreeing with their own count, four of them reachable and one of them at a state the prose itself sends the reader to: 'N other round(s) ... were under it', 'N rounds ran in total' (the base 5,000 / scale 0.40 walkthrough in 'Where the space actually goes' produces exactly one round, so the log read '1 rounds ran in total'), 'N reusable slots ... sit inside the file', and 'N wholly empty trailing page(s) were truncated'. Two more ('Of N dead versions ... were removed', index entries/pages) were not reachable in the sweep but were fixed alongside. Added a plural() helper and fixed nouns AND verbs. Re-swept 3,600 control states: zero disagreements, zero '(s)' hedges remaining.\nDefaults re-verified against PostgreSQL 18 runtime-config-autovacuum.html on 2026-08-21: autovacuum_vacuum_threshold 50, autovacuum_vacuum_scale_factor 0.2, autovacuum_naptime 1min, autovacuum_vacuum_max_threshold 100,000,000 and its doc text confirms the lesson's claim that it caps the whole computed value ('a limit on the value calculated with autovacuum_vacuum_threshold and autovacuum_vacuum_scale_factor'), autovacuum_vacuum_cost_limit -1 (the lesson names it without quoting a number, which is correct). Quiz premise re-checked: 40 GB table, 210M tuples removed, plain VACUUM, 'about 40 GB' is right under the lesson's own truncation rule and all three feedback strings are accurate. Both role=\"img\" figures set their aria-label from the current model on every render. Free preview served anonymously contains dc-vacuum. No prose change was needed; the numbers were already true. PREVIOUS REVIEW NOTES (2026-08-13) retained below.\n\nChecked against PostgreSQL 18 documentation and the postgres source (REL_18_STABLE, REL_14_STABLE); no claim rests on a blog post. VERIFIED: reuse-not-return plus the empty-tail exception, quoted from sql-vacuum.html ('extra space is not returned to the operating system (in most cases); it's just kept available for re-use within the same table') and the TRUNCATE option ('attempt to truncate off any empty pages at the end of the table'); VACUUM FULL's ACCESS EXCLUSIVE lock, full rewrite and extra-disk requirement; 'The autovacuum daemon ... will never issue VACUUM FULL' (routine-vacuuming.html). Autovacuum defaults from runtime-config-autovacuum.html: autovacuum_vacuum_threshold 50, autovacuum_vacuum_scale_factor 0.2, autovacuum_naptime 1min, and autovacuum_vacuum_max_threshold 100,000,000, which is new in PG 18 and caps the whole computed threshold, not just the scale-factor product. VACUUM VERBOSE wording taken from vacuumlazy.c: PG 15+ prints 'tuples: N removed, N remain, N are dead but not yet removable' and a separate 'removable cutoff: %u, which was %d XIDs old when operation ended'; PG 14 and earlier append 'oldest xmin: %u' to the tuples line. OldestXmin is computed once at vacuum start (vacuum_get_cutoffs), which is what the lesson claims. Horizon composition verified in procarray.c ComputeXidHorizons: a backend's own xid counts as well as its snapshot xmin ('Consider both the transaction's Xmin, and its Xid'), other-database backends are ignored except for the shared horizon, replication slot xmin/catalog_xmin apply globally rather than per database, and prepared transactions participate as ordinary PGPROCs. The pg_replication_slots.xmin sentence is quoted verbatim from view-pg-replication-slots.html. nbtree README confirms a B-tree never merges partly-full pages, deletes a page only once it is completely empty, and recycles deleted pages through the FSM only after their stamped XID is visible to everyone. transaction_timeout confirmed as a PG 17 addition from the 17.0 release notes. CORRECTED DURING REVIEW: the model's removable cutoff was off by one (it used the newest assigned XID instead of the next one), so the 'dead, not yet removable' readout never reached 0 even with nothing pinning the horizon; fixed, and every quoted figure re-derived from the corrected model (24,212 pruned, 7 qualifying rounds instead of 10, 4,729 vs 36,000 index entries deleted, HOT doing two thirds of the cleanup rather than three quarters). The free preview previously told the reader to drag the hold to 0 and watch the heap fail to shrink — moving any control re-runs the whole ten minutes, so at hold 0 the table never bloats (8.4 MB); the preview now sends the reader to 300 s, where the heap grows to 26.0 MB, the dead count collapses at the 360 s round and the file stays at 26.0 MB. The pg_stat_activity query filtered on 'backend_xmin IS NOT NULL', which silently misses the written-then-idle READ COMMITTED backend the lesson calls the dangerous case; it now covers backend_xid too. Claims about idle_in_transaction_session_timeout and about B-tree page merging were overstated and are now bounded. DELIBERATELY SIMPLIFIED, all disclosed in the panel caption: rows are a flat 1 kB so eight fit an 8 kB page with no page-header or line-pointer accounting; index density is a flat 250 entries per page; and opportunistic pruning in the model reclaims only HOT-superseded versions, whereas real pruning also frees a non-HOT dead tuple's body and leaves an LP_DEAD line pointer, so the panel understates how quickly a fillfactor-100 table earns its first HOT-usable space. Cost-based vacuum delay, freezing and relfrozenxid advancement, and index page recycling timing are named in prose but not modelled."
+  },
+  "symptoms": [
+    "table not shrinking after delete",
+    "postgres disk not freed",
+    "autovacuum not reclaiming space",
+    "dead tuples not removable",
+    "table bloat postgres",
+    "idle in transaction blocking vacuum",
+    "vacuum runs but nothing happens",
+    "pg_stat_user_tables n_dead_tup high",
+    "index bloat postgres"
+  ]
+}

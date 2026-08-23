@@ -1,0 +1,150 @@
+{
+  "slug": "rag-embedding-dimensions",
+  "title": "The Dimension Limit That Stops You Is Not the Column's",
+  "aliases": [
+    "embedding dimensionality",
+    "VECTOR_MAX_DIM",
+    "HNSW_MAX_DIM",
+    "IVFFLAT_MAX_DIM",
+    "halfvec",
+    "half-precision indexing",
+    "binary_quantize",
+    "subvector indexing",
+    "column cannot have more than 2000 dimensions for hnsw index",
+    "vector cannot have more than 16000 dimensions",
+    "text-embedding-3-large",
+    "Matryoshka Representation Learning",
+    "TOAST_TUPLE_THRESHOLD",
+    "STORAGE external",
+    "sparsevec",
+    "effective dimensionality"
+  ],
+  "technology": "RAG",
+  "subsystem": [
+    "vector store",
+    "indexing"
+  ],
+  "difficulty": 4,
+  "readMinutes": 16,
+  "status": "review",
+  "tier": "pro",
+  "summary": "pgvector has two unrelated dimension ceilings — VECTOR_MAX_DIM of 16000 on what a column may store, and a per-index-type, per-vector-type maxDimensions of 2000 for vector, 4000 for halfvec and 64000 for bit — so a 3,072-dimension embedding inserts without complaint and cannot be given an approximate index at all, which surfaces as a sequential scan in production rather than as an error at write time.",
+  "misconception": "That an embedding model's dimension count is a quality dial, and that a vector database either accepts a dimension or rejects it. Both halves mislead. In pgvector the storage limit and the index limit are different constants in different headers: `VECTOR_MAX_DIM 16000` in `src/vector.h` bounds the column, while `HNSW_MAX_DIM 2000` in `src/hnsw.h` and `IVFFLAT_MAX_DIM 2000` in `src/ivfflat.h` bound the index — and `hnswbuild.c` raises `column cannot have more than %d dimensions for hnsw index` only when you run CREATE INDEX, which for many teams is after the data is loaded and the feature has shipped. A 3,072-dimension column therefore works perfectly at small scale and degrades into an exhaustive scan of every row as the table grows, with no error anywhere. The second half is that the number itself is not the quality knob people think: the HNSW paper is explicit that what matters is a dataset's effective dimensionality across scales, not its column width, so whether truncating 3,072 to 1,024 costs you recall is a measurement on your corpus and your model, and cannot be read off a number.",
+  "symptoms": [
+    "column cannot have more than 2000 dimensions for hnsw index",
+    "ERROR: column cannot have more than 2000 dimensions for ivfflat index",
+    "text-embedding-3-large 3072 pgvector index",
+    "pgvector query got slow as the table grew",
+    "vector search doing a seq scan",
+    "why is my hnsw index not being used",
+    "how many dimensions should my embeddings be",
+    "is 1536 better than 768",
+    "can I truncate embeddings to fewer dimensions",
+    "pgvector 16000 dimension limit but index fails",
+    "halfvec vs vector which should I use",
+    "embedding table is 40 GB for 2 million rows",
+    "does reducing dimensions hurt recall",
+    "hnsw index build runs out of maintenance_work_mem",
+    "openai dimensions parameter shortening embeddings"
+  ],
+  "edges": [
+    {
+      "slug": "rag-vector-retrieval",
+      "kind": "prerequisite",
+      "note": "The dimension count is a property of the vectors dense retrieval produces; without knowing what the query does with them, the ceilings are arbitrary numbers."
+    },
+    {
+      "slug": "rag-ann-recall-hnsw",
+      "kind": "next",
+      "note": "Once an index can exist at all, its parameters decide how much recall you trade for speed. This lesson is about the case where the index cannot exist."
+    },
+    {
+      "slug": "rag-evaluation-recall-at-k",
+      "kind": "mentions",
+      "note": "The only honest answer to 'do I need 3,072 dimensions' is recall@k measured on your own corpus, because dimension-versus-quality is a property of the model and the data."
+    },
+    {
+      "slug": "rag-late-interaction-colbert",
+      "kind": "mentions",
+      "note": "The other direction entirely: many small per-token vectors instead of one large per-chunk vector, with a different set of storage limits."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://github.com/pgvector/pgvector/issues/461",
+      "source": "github",
+      "signal": "58 comments, 36 reactions, closed; opened 2024-02-16",
+      "weight": 58,
+      "note": "\"Increase max vectors dimension limit for index\" — the canonical thread, opened weeks after OpenAI shipped a 3,072-dimension model, in which people discover their column works and their index does not.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/pgvector/pgvector/issues/442",
+      "source": "github",
+      "signal": "12 comments, closed; opened 2024-01-26",
+      "weight": 12,
+      "note": "\"OpenAI's text-embedding-3-large model not compatible with pgvector\" — the title states the misconception exactly: it is compatible for storage and not for indexing, and nothing tells you which one you have.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/pgvector/pgvector/issues/31",
+      "source": "github",
+      "signal": "5 comments, closed; opened 2022-08-07",
+      "weight": 5,
+      "note": "\"Q: max dimensions / page size\" — the earliest form of the question, and the answer is the page-size constraint that fixes the index limit where it is.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/pgvector/pgvector/issues/721",
+      "source": "github",
+      "signal": "4 comments, 5 reactions, closed; opened 2024-11-28",
+      "weight": 5,
+      "note": "\"HNSW index bypassed when LIMIT or filter selectivity exceeds threshold\" — an index that exists is still not an index that is used, which is the same failure with a different cause.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/pgvector/pgvector/issues/799",
+      "source": "github",
+      "signal": "1 comment, closed; opened 2025-03-12",
+      "weight": 1,
+      "note": "\"why the indexing dimension limits are 2000?\" — still being asked years later, which is what a constant with no error at write time produces.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/pgvector/pgvector/blob/master/src/hnsw.h",
+      "source": "github",
+      "signal": "primary source: HNSW_MAX_DIM 2000, HNSW_MAX_NNZ 1000",
+      "note": "The index ceiling, in a different header from the column ceiling, which is the whole reason the two get conflated.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/pgvector/pgvector/blob/master/src/hnswutils.c",
+      "source": "github",
+      "signal": "primary source: HnswGetTypeInfo sets maxDimensions to HNSW_MAX_DIM for vector, HNSW_MAX_DIM * 2 for halfvec and HNSW_MAX_DIM * 32 for bit",
+      "note": "The limit is per vector type, which is why the same 3,072 dimensions are indexable as halfvec and not as vector.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/pgvector/pgvector/blob/master/src/vector.h",
+      "source": "github",
+      "signal": "primary source: VECTOR_MAX_DIM 16000 and VECTOR_SIZE(_dim) = offsetof(Vector, x) + 4 × dim",
+      "note": "The column ceiling and the exact on-disk size of a stored vector, which is where every storage number in this lesson comes from.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://arxiv.org/abs/1603.09320",
+      "source": "other",
+      "signal": "primary source: Malkov and Yashunin, §4.1 on the range of M and §6 on effective dimensionality across scales",
+      "note": "The HNSW paper's own position is that what governs difficulty is the data's effective dimensionality, not the width of the vector, which is the sentence most dimension advice ignores.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/pgvector/pgvector/blob/master/README.md",
+      "source": "github",
+      "signal": "primary source: \"By default, pgvector performs exact nearest neighbor search, which provides perfect recall\", the supported-type dimension table, and the Indexing Subvectors re-rank pattern",
+      "note": "The documentation both states the limits per type and gives the supported way to index a prefix of a longer vector and re-rank on the full one.",
+      "capturedAt": "2026-08-21"
+    }
+  ],
+  "discoveredAt": "2026-08-20"
+}

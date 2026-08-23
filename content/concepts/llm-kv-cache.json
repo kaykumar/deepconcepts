@@ -1,0 +1,195 @@
+{
+  "slug": "llm-kv-cache",
+  "title": "The KV Cache",
+  "aliases": [
+    "KV cache",
+    "key-value cache",
+    "past_key_values",
+    "kv_cache",
+    "memory-bandwidth bound decoding",
+    "prefill vs decode"
+  ],
+  "technology": "LLM internals",
+  "subsystem": [
+    "inference",
+    "attention",
+    "serving"
+  ],
+  "difficulty": 4,
+  "readMinutes": 14,
+  "status": "published",
+  "publishedAt": "2026-08-13",
+  "review": {
+    "passedAt": "2026-08-13",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "Architecture: all three model configs verified field-by-field against the published HuggingFace config.json for Qwen/Qwen3-8B (36L, hidden 4096, 32 q / 8 kv heads, head_dim 128, ffn 12288), Qwen3-14B (40L, 5120, 40/8, 128, 17408) and Qwen3-32B (64L, 5120, 64/8, 128, 25600); vocab 151936 and tie_word_embeddings=false for all three, which is why the sim counts an untied lm_head. The head_dim caveat in the lesson is real: Qwen3-32B states head_dim 128 while hidden_size/num_attention_heads is 80. Derived parameter counts (8.19B / 14.77B / 32.76B) match the published model sizes. Formula: the cache is 2 x layers x num_key_value_heads x head_dim x bytes, kv heads not query heads; the sim implements exactly this and query heads appear nowhere in it. Hardware: A100 80GB SXM 2,039 GB/s and 312 TFLOPS dense BF16, H100 SXM 80GB 3.35 TB/s, H200 SXM 141GB 4.8 TB/s, both Hopper parts 989 TFLOPS dense BF16 - all from NVIDIA's own product spec tables, taking the dense figure rather than the 1,979 with-sparsity number the datasheet prints first. Capacities in the sim are driver-reported binary units (H200's 141 GB reports as ~140 GiB), now stated in the caption. Bandwidth-bound decode is sourced to Shazeer 1911.02150 (quote checked verbatim against the abstract) and the batch-size consequence to PagedAttention 2309.06180. Operational claims checked against vLLM main: the boot line format string and its division by max_model_len in vllm/v1/core/kv_cache_utils.py; the steady-state log parts, the conditional Preemptions field and its position ahead of GPU KV cache usage, the vllm:kv_cache_usage_perc gauge and the counter registered as vllm:num_preemptions (exported with the _total suffix) in vllm/v1/metrics/loggers.py. Every number quoted in the prose was recomputed by re-executing the lesson's own script against a DOM shim and independently in a separate implementation; all 30-odd figures reproduce exactly, including 93 to 12 resident sequences, 2,323 to 430 tok/s, the 27.9 ms step that FP8 KV does not change, 745/235 ms TTFT on A100 vs H100, 8.19B to 9.10B under forced MHA, 55.7 to 63.3 GiB and 9.8 to 40.3 GiB pools under FP8 weights, the 1.26x/2.7x batching boundary, and the quiz's 65 to 146 sequences for 1.83x. Deliberately simplified, and disclosed in the caption or prose: 80% of peak HBM bandwidth and 55% MFU as flat efficiency factors; every resident sequence held at its full final context in one contiguous block rather than paged; a fixed 1 GiB runtime plus a 2048-token activation reserve; kernel launch, sampling and collectives ignored; prefill modelled as a single unchunked pass. Both roofline crossings the model predicts are reachable from the controls and are now stated in the prose rather than left as unqualified absolutes: prefill turns bandwidth-bound below roughly 200 prompt tokens, and decode turns compute-bound at large batch with short contexts. Absolute milliseconds are a sketch; the ratios are the lesson.",
+    "fixed": [
+      "Roofline panel drew zero-length bars reading '0.0 ms, limited by arithmetic' when the weights left no KV pool, and timed a decode step for a batch of zero when nothing was admitted; both cases now render an explanation and a matching aria-label.",
+      "'Arithmetic intensity' was used in prose long before its link; now linked on first mention.",
+      "Added the two carve-outs to the prefill-compute / decode-bandwidth claim, both reachable from the controls.",
+      "'Running prefill and decode in the same step is close to free' was unqualified; now attributes the saving to the shared weight read and names the token budget that bounds it.",
+      "Tensor parallelism was claimed to help throughput more reliably than single-stream latency; it cuts both, because each rank reads a quarter of the bytes. Replaced with the per-rank byte argument, the all-reduce cost, and the kv-head ceiling on the TP degree.",
+      "FP8 KV cache was said to double throughput unconditionally; now conditioned on the pool being what turns requests away.",
+      "vLLM boot line is one log line, not two, and was missing its comma; the steady-state line was missing the prefix-cache field and mispositioned Preemptions.",
+      "Runtime-and-activation reserve was drawn in amber, which the palette reserves for pressure short of failure; now neutral ink, with a caption that spells out the KV segment's calm/amber/magenta progression."
+    ]
+  },
+  "tier": "free",
+  "summary": "Autoregressive decoding caches every layer's keys and values so each new token attends over the past without recomputing it; that cache costs 2 x layers x kv_heads x head_dim x bytes per token per sequence, it must be re-read from HBM on every single token, and it \u2014 not FLOPs \u2014 is what caps concurrency.",
+  "misconception": "That LLM inference is compute-bound, so a GPU with more FLOPs serves proportionally more tokens. Decoding is memory-bandwidth bound: each token re-reads the whole weight set plus the whole KV cache, and the KV cache grows linearly with both context length and batch size until it, not the model, is what fills the GPU. Teams buy compute and get no throughput, then cut batch size to stop OOMs and lose the batching that was amortising the weight read.",
+  "edges": [
+    {
+      "slug": "llm-attention",
+      "kind": "prerequisite",
+      "note": "The cache exists because attention needs every past key and value; you need the attention step first."
+    },
+    {
+      "slug": "llm-arithmetic-intensity",
+      "kind": "prerequisite",
+      "note": "Whether a kernel is bandwidth- or compute-bound is a roofline question, and decode sits far on the bandwidth side."
+    },
+    {
+      "slug": "llm-grouped-query-attention",
+      "kind": "next",
+      "note": "GQA is the architectural fix: fewer KV heads means a smaller cache and more concurrent sequences per byte."
+    },
+    {
+      "slug": "llm-paged-attention",
+      "kind": "next",
+      "note": "Paging removes the fragmentation and over-reservation this lesson models as a contiguous per-sequence allocation."
+    },
+    {
+      "slug": "llm-continuous-batching",
+      "kind": "next",
+      "note": "Once the KV pool is the binding constraint, the scheduler's admission policy is the throughput lever."
+    },
+    {
+      "slug": "llm-chunked-prefill",
+      "kind": "mentions",
+      "note": "The standard way to stop a compute-bound prefill from stalling bandwidth-bound decodes."
+    },
+    {
+      "slug": "llm-quantization",
+      "kind": "mentions",
+      "note": "FP8 weights and FP8 KV cache both buy pool space, and they buy different amounts."
+    },
+    {
+      "slug": "llm-flash-attention",
+      "kind": "contrasts-with",
+      "note": "Commonly assumed to shrink the KV cache. It removes the N x N score matrix, not the cache."
+    },
+    {
+      "slug": "llm-speculative-decoding",
+      "kind": "mentions",
+      "note": "Only pays off because decode has spare FLOPs while it waits on HBM."
+    },
+    {
+      "slug": "llm-prefix-caching",
+      "kind": "mentions",
+      "note": "Reuses KV blocks across requests, which attacks prefill cost rather than decode bandwidth."
+    },
+    {
+      "slug": "llm-tensor-parallelism",
+      "kind": "mentions",
+      "note": "Splitting across GPUs adds aggregate bandwidth and pool space, not just FLOPs."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://ai.stackexchange.com/questions/41249/what-is-considered-the-pre-fill-and-what-is-considered-the-decoding-phase-in-th",
+      "source": "stackoverflow",
+      "signal": "1 vote, 3,630 views, 1 answer, no accepted answer",
+      "weight": 3630,
+      "note": "Thousands of arrivals and still no accepted answer on what prefill and decode even are \u2014 the split whose different bottlenecks this lesson turns on.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://ai.stackexchange.com/questions/48185/why-not-cache-the-q-query-matrix",
+      "source": "stackoverflow",
+      "signal": "10 votes, 2,609 views, 6 answers",
+      "weight": 2609,
+      "note": "Six competing answers about which tensors get cached and why, which shows the cache's shape is not understood even by people who know attention.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/77511368/llm-slow-inference-even-on-a100-gpu",
+      "source": "stackoverflow",
+      "signal": "0 votes, 1,647 views, 2 answers",
+      "weight": 1647,
+      "note": "The misconception stated verbatim in the title: an expensive GPU was expected to make generation fast, and did not.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/78691343/mixtral-8x7b-am-i-running-it-wrong",
+      "source": "stackoverflow",
+      "signal": "0 votes, 1,448 views, 1 answer, unanswered",
+      "weight": 1448,
+      "note": "A large GPU producing disappointing tokens/sec, with the asker assuming a configuration mistake rather than a bandwidth ceiling.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/2492",
+      "source": "github",
+      "signal": "46 reactions, 8 comments",
+      "weight": 46,
+      "note": "The most-reacted vLLM question about max_num_batched_tokens and max_num_seqs \u2014 people tuning batch knobs without knowing the KV pool is what actually sets concurrency.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://datascience.stackexchange.com/questions/134053/same-processing-time-for-prompts-of-different-size",
+      "source": "stackoverflow",
+      "signal": "4 votes, 244 views, 1 answer",
+      "weight": 244,
+      "note": "Surprise that prompt length barely moves latency \u2014 the parallel, compute-bound character of prefill, discovered by accident.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=37131477",
+      "source": "hackernews",
+      "signal": "110 points, 20 comments",
+      "weight": 110,
+      "note": "The continuous-batching discussion that made the memory-bound framing widely known; the comments argue over why batching helps at all.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=48169508",
+      "source": "hackernews",
+      "signal": "46 points, 6 comments",
+      "weight": 46,
+      "note": "Recent front-page framing of the KV cache as the memory hierarchy of inference \u2014 the constraint is now the organising idea of serving stacks.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://arxiv.org/abs/1911.02150",
+      "source": "other",
+      "signal": "primary source: Shazeer, Fast Transformer Decoding",
+      "note": "States the mechanism directly: incremental inference is slow 'due to the memory-bandwidth cost of repeatedly loading the large keys and values tensors'.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://arxiv.org/abs/2309.06180",
+      "source": "other",
+      "signal": "primary source: PagedAttention / vLLM (SOSP '23)",
+      "note": "Establishes that KV cache memory 'grows and shrinks dynamically' and that managing it badly limits batch size and therefore throughput.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://docs.vllm.ai/en/latest/configuration/optimization.html",
+      "source": "docs",
+      "signal": "official vLLM optimization guide",
+      "note": "Names the exact operational symptom \u2014 preemption 'because there is not enough KV cache space' \u2014 and the knobs, but not the arithmetic that predicts it.",
+      "capturedAt": "2026-08-12"
+    }
+  ],
+  "discoveredAt": "2026-08-12",
+  "symptoms": [
+    "CUDA out of memory long context",
+    "inference slow with long prompts",
+    "why is decoding so slow",
+    "batch size limited by gpu memory",
+    "vllm preemption",
+    "KV cache too large",
+    "tokens per second drops with context length",
+    "time to first token vs inter token latency"
+  ]
+}

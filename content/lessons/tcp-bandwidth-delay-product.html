@@ -1,0 +1,925 @@
+<section>
+  <p class="dc-lede">
+    A gigabit link, an 80 ms path, and a file that moves at 26 Mbps. The slowest
+    hop on that path is idle 73% of the time. Nothing is being dropped. The
+    sender is waiting, and what it is waiting for is not bandwidth.
+  </p>
+
+  <p>
+    TCP is a sliding window protocol. The sender may have at most one window of
+    unacknowledged bytes outstanding at any moment, and a byte is only released
+    from that window when its acknowledgement — its ACK — comes back, one round
+    trip later. So the rate of a single flow is a quantity divided by a delay:
+    window over round-trip time, or RTT. Fill the window and stop.
+  </p>
+
+  <p>
+    The window that fills the path exactly is the <b>bandwidth-delay
+    product</b>, or BDP: the rate of the path multiplied by its round-trip
+    time. It is how many bytes are in the air at once when the path is running
+    flat out. Set the window below it and the sender runs out of window before
+    the first ACK arrives, so the link idles. Set it above and the extra bytes
+    are not in the air at all — they are sitting in a queue at the slowest hop,
+    adding delay and no throughput whatsoever.
+  </p>
+
+  <p>
+    The panel below is a packet model of one flow crossing one path. The sender
+    injects while its window has room, the narrowest hop serves packets at
+    exactly its own rate and tail-drops what will not fit in its buffer, and an
+    acknowledgement returns one propagation delay after service. Every number
+    underneath is measured from that, not evaluated from a formula. Start by
+    dragging <b>send window</b> from left to right and watching the hero number
+    rise, stop, and then fall over.
+  </p>
+
+  <div class="dc-sim" id="dc-bdp">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Send window<b data-out="win">256 KB</b></span>
+          <input type="range" min="0" max="1200" value="400" step="1" data-in="win"
+                 aria-describedby="dc-bdp-help">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Sizing rule</span>
+          <select data-in="rule" class="dc-select">
+            <option value="manual" selected>set it by hand (the slider)</option>
+            <option value="mine">my link rate &times; my idle ping</option>
+            <option value="loaded">measured throughput &times; RTT during the transfer</option>
+            <option value="bdp">narrowest hop &times; minimum RTT</option>
+            <option value="drs">2 &times; narrowest hop &times; minimum RTT (what Linux provisions)</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">The link you pay for<b data-out="la">1.00 Gbps</b></span>
+          <input type="range" min="0" max="8" value="6" step="1" data-in="la">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Narrowest hop on the path<b data-out="lb">100 Mbps</b></span>
+          <input type="range" min="0" max="8" value="3" step="1" data-in="lb">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Minimum RTT<b data-out="rtt">80 ms</b></span>
+          <input type="range" min="2" max="320" value="80" step="2" data-in="rtt">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Buffer at that hop<b data-out="buf">100 ms</b></span>
+          <input type="range" min="5" max="500" value="100" step="5" data-in="buf">
+        </label>
+      </div>
+    </div>
+
+    <p class="dc-help" id="dc-bdp-help">
+      One bulk transfer, measured over the second half of the run so the
+      startup transient — the queue filling and the first ACKs coming back — is
+      excluded. The window here is fixed at whatever you set, so there is no
+      [[tcp-slow-start|slow start]] to wait through; a real sender spends its
+      first round trips climbing towards this number rather than starting at it.
+      Link rates are wire rates:
+      1448 bytes of payload ride in each 1500-byte frame, so a 100 Mbps hop
+      carries 96.5 Mbps of application data and that is the ceiling the hero
+      number is measured against.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="thr">—</b><span>goodput</span></div>
+      <div class="dc-readout"><b data-out="util">—</b><span>of the narrow hop</span></div>
+      <div class="dc-readout"><b data-out="ertt">—</b><span>RTT the sender sees</span></div>
+      <div class="dc-readout"><b data-out="qdel">—</b><span>of that, queueing</span></div>
+      <div class="dc-readout"><b data-out="ratio">—</b><span>window / BDP</span></div>
+      <div class="dc-readout"><b data-out="loss">—</b><span>offered and discarded</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Where the window's bytes actually are</figcaption>
+      <div data-out="c1"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> in the air between sender and receiver: this is the part doing work ·
+        <span class="dc-swatch dc-swatch--warm"></span> parked in the narrow hop's buffer: pure added delay ·
+        <span class="dc-swatch dc-swatch--hot"></span> discarded and waiting to be sent again
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Every window size on this path, measured</figcaption>
+      <div data-out="c2"></div>
+      <p class="dc-caption">
+        Each point is a separate run of the model at that window size, not a
+        curve fitted to one. Goodput climbs in a straight line to the BDP,
+        flattens because the hop cannot go faster, and then collapses once the
+        window exceeds the BDP plus the buffer. Round-trip time is flat to the
+        left of the BDP and rises linearly to the right of it.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption dc-caption--model">
+      A deliberately small model. One flow, one bottleneck, a tail-drop FIFO,
+      packet counts carried as fractions rather than integers, a fixed window
+      instead of a congestion controller, resends after one smoothed RTT with no
+      timeout backoff, no competing traffic and no delayed ACKs. The pieces it
+      does model — window over RTT, a queue that drains at exactly the link
+      rate, tail drop, Linux's pacing ratios of 200% while the window grows and
+      120% afterwards — follow their specifications. Treat the shapes and the
+      ratios as real and the absolute milliseconds as illustrative.
+    </p>
+  </div>
+
+  <p>
+    Three things to do, in order. <b>One:</b> drag <b>send window</b> up from
+    256 KB. Goodput rises in a straight line — 26.2 Mbps, then 52.4, then 96.5 —
+    and then stops dead at 96.5 Mbps because that is everything the narrow hop
+    has. The window where it stops reads 942 KB, and the
+    <b>window / BDP</b> readout will tell you that
+    is exactly one BDP. Keep dragging: the number does not improve, the RTT
+    readout starts climbing, and past about 2.1 MB the goodput
+    <em>falls</em>. <b>Two:</b> put the window back to 942 KB and drag
+    <b>the link you pay for</b> from 1 Gbps to 10 Gbps. Nothing moves at all;
+    that slider only ever mattered as an argument to a minimum.
+    <b>Three:</b> set the sizing rule to <b>my link rate &times; my idle
+    ping</b>, which is the calculation nearly every tuning guide prints. It asks
+    for a 9.54 MB window and delivers 21.8 Mbps — worse than the 26.2 you
+    started with, with 78% of everything offered thrown away. The log explains
+    each verdict as it happens.
+  </p>
+<style>
+  .dc-stack { display: flex; flex-direction: column; gap: 1rem; }
+  .dc-select {
+    width: 100%;
+    font: 500 0.78rem/1.4 var(--mono);
+    color: var(--ink);
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.35rem 0.4rem;
+  }
+  .dc-trace { display: block; width: 100%; height: auto; }
+  .dc-caption--model { margin-top: 1.5rem; color: var(--muted); }
+  .dc-readout[data-state="bad"] b { color: var(--hot); }
+  .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.45rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.62rem;
+    padding-top: 0.3rem;
+    color: var(--muted);
+  }
+  .dc-log-row[data-kind="bad"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log b { font-weight: 600; }
+  @media (max-width: 560px) {
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.2rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-bdp");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var MSS = 1448, WIRE = 1500;                      // payload and frame bytes
+  var RATES = [10, 25, 50, 100, 250, 500, 1000, 2500, 10000];
+  var WMIN = 16384, OCT = 12, STEPS = 1200;         // window slider: 16 KB .. 64 MB
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  // ---- formatting ---------------------------------------------------------
+  function rate(m) {
+    if (m >= 1000) return (m / 1000).toFixed(m >= 10000 ? 1 : 2) + " Gbps";
+    return m.toFixed(m < 10 ? 2 : m < 100 ? 1 : 0) + " Mbps";
+  }
+  function bytes(b) {
+    if (b >= 1048576) return (b / 1048576).toFixed(b >= 10485760 ? 1 : 2) + " MB";
+    if (b >= 1024) return Math.round(b / 1024) + " KB";
+    return Math.round(b) + " B";
+  }
+  function ms(n) { return (n < 10 ? n.toFixed(1) : Math.round(n)) + " ms"; }
+  function pk(n) { return Math.round(n).toLocaleString("en-US"); }
+  function pct(x) { return (x * 100).toFixed(x < 0.1 ? 2 : 1) + " %"; }
+  function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;"); }
+  function winToSlider(b) {
+    return Math.max(0, Math.min(STEPS, Math.round(Math.log(b / WMIN) / Math.LN2 / OCT * STEPS)));
+  }
+  function sliderToWin(v) { return WMIN * Math.pow(2, v / STEPS * OCT); }
+
+  // ---- the model ----------------------------------------------------------
+  // One flow, one bottleneck. The narrowest hop is the only place a queue can
+  // form, so it is the only queue modelled; everything else on the path is
+  // propagation. The sender keeps its window full, paced the way Linux paces,
+  // and the hop drains at exactly its own rate. Nothing here is a curve fit.
+  function simulate(cfg, T) {
+    var half = T >> 1;
+    var ppsA = cfg.la * 1e6 / 8 / WIRE / 1000;      // packets per ms, your link
+    var ppsB = cfg.lb * 1e6 / 8 / WIRE / 1000;      // packets per ms, the far hop
+    var C = ppsA < ppsB ? ppsA : ppsB;              // the bottleneck
+    var bufPkts = Math.max(4, C * cfg.buf);
+    var bdpPkts = C * cfg.rtt;
+    var winPkts = Math.max(1, cfg.win / MSS);
+
+    var L = Math.ceil(cfg.rtt + cfg.buf) + 12;
+    var ackN = new Float64Array(L), ackR = new Float64Array(L), relN = new Float64Array(L);
+    var ent = new Float64Array(L), entR = new Float64Array(L);
+    var dp = 0;                                     // entry time of the packet in service
+    var queue = 0, inflight = 0, ramp = 10, retx = 0;   // RFC 6928 initial window
+    var srtt = cfg.rtt;
+    var served = 0, good = 0, offered = 0, rttSum = 0, rttN = 0;
+    var qSum = 0, ifSum = 0, ifN = 0, drops = 0, dropsHalf = 0;
+    var lossAcc = 0, now = 0;
+    var trace = [], every = Math.max(1, Math.floor(T / 340));
+
+    for (; now < T; now++) {
+      var slot = now % L;
+
+      // A packet the sender never hears about still occupies the window until
+      // the sender gives up on it, and then it has to be sent all over again.
+      var rel = relN[slot];
+      if (rel > 0) { relN[slot] = 0; inflight = Math.max(0, inflight - rel); retx += rel; }
+
+      var acked = ackN[slot];
+      if (acked > 0) {
+        var r = ackR[slot] / acked;
+        ackN[slot] = 0; ackR[slot] = 0;
+        inflight = Math.max(0, inflight - acked);
+        srtt += (r - srtt) * 0.125;
+        if (ramp < winPkts) ramp += acked;           // slow start up into the window
+        if (now >= half) { rttSum += r * acked; rttN += acked; }
+      }
+
+      // Linux paces at tcp_pacing_ss_ratio (200%) while the window is still
+      // opening and tcp_pacing_ca_ratio (120%) once it is not, so a sender
+      // never dumps a whole window into the path at line rate.
+      var wnd = ramp < winPkts ? ramp : winPkts;
+      var pace = (ramp < winPkts ? 2.0 : 1.2) * wnd / (srtt < 1 ? 1 : srtt);
+      var want = wnd - inflight;
+      if (want > pace) want = pace;
+      if (want > 0) {
+        if (now >= half) offered += want;
+        var rShare = retx < want ? retx : want;      // resends go out first
+        retx -= rShare;
+        var space = Math.max(0, bufPkts - queue);
+        var accept = want < space ? want : space;
+        var over = want - accept;
+        if (over > 0) {                              // tail drop at a full buffer
+          lossAcc += over;
+          var n = Math.floor(lossAcc);
+          if (n > 0) {
+            lossAcc -= n; drops += n; inflight += n;
+            if (now >= half) dropsHalf += n;
+            relN[(now + Math.max(1, Math.round(srtt))) % L] += n;
+          }
+        }
+        if (accept > 0) {
+          queue += accept; inflight += accept;
+          ent[slot] += accept;
+          entR[slot] += accept * (rShare / want);
+        }
+      }
+
+      // The hop is the only thing that empties the queue and it does so at
+      // exactly its own rate. A packet's round trip is the time it spent behind
+      // the packets ahead of it plus the fixed propagation delay.
+      var budget = C;
+      while (budget > 1e-9 && dp <= now) {
+        var s = dp % L, have = ent[s];
+        if (have <= 1e-9) { ent[s] = 0; entR[s] = 0; dp++; continue; }
+        var take = have < budget ? have : budget;
+        var rf = entR[s] / have;                     // share of this slot that is a resend
+        ent[s] = have - take; entR[s] -= take * rf;
+        budget -= take; queue -= take;
+        if (now >= half) { served += take; good += take * (1 - rf); }
+        var rt = (now - dp) + cfg.rtt;
+        var ai = (now + Math.max(1, Math.round(cfg.rtt))) % L;
+        ackN[ai] += take; ackR[ai] += take * rt;
+        if (ent[s] <= 1e-9) { ent[s] = 0; entR[s] = 0; dp++; }
+      }
+      if (queue < 1e-9) queue = 0;
+
+      if (now >= half) { qSum += queue; ifSum += inflight; ifN++; }
+      if (now % every === 0) trace.push([inflight, queue]);
+    }
+
+    var secs = (T - half) / 1000;
+    var meanIf = ifN ? ifSum / ifN : 0;
+    var meanQ = qSum / (T - half);
+    var wire = meanIf - meanQ;
+    var onWire = wire < bdpPkts ? wire : bdpPkts;
+    return {
+      thr: good * MSS * 8 / secs / 1e6,              // goodput: new data only
+      cap: C * 1000 * MSS * 8 / 1e6,
+      rtt: rttN ? rttSum / rttN : cfg.rtt,
+      qdel: meanQ / C,
+      inflight: meanIf, queue: meanQ,
+      onWire: onWire,
+      lost: Math.max(0, meanIf - meanQ - onWire),
+      loss: offered > 0 ? Math.min(1, dropsHalf / offered) : 0,
+      bdpPkts: bdpPkts, bufPkts: bufPkts, winPkts: winPkts, C: C,
+      narrow: ppsA < ppsB ? "yours" : ppsB < ppsA ? "far" : "tie",
+      drops: drops, trace: trace
+    };
+  }
+
+  function runTime(rtt) { return Math.max(20000, Math.round(90 * rtt)); }
+  function sweepTime(rtt) { return Math.max(8000, Math.round(60 * rtt)); }
+
+  // ---- panel 1: where the bytes are --------------------------------------
+  var W = 1000, H1 = 118, H2 = 220;
+
+  function label(x, y, text, colour, anchor) {
+    return '<text x="' + x + '" y="' + y + '" font-size="19" font-family="var(--mono)" fill="' +
+      colour + '"' + (anchor ? ' text-anchor="' + anchor + '"' : "") + ">" + esc(text) + "</text>";
+  }
+
+  function whereChart(m) {
+    var top = Math.max(m.inflight, m.bdpPkts + m.bufPkts) * 1.1;
+    var x = function (v) { return Math.max(0, Math.min(1, v / top)) * W; };
+    var yb = 34, hb = 40;
+    var s = '<svg class="dc-trace" viewBox="0 0 ' + W + " " + H1 + '" role="img" aria-label="' +
+      esc("Of " + pk(m.inflight) + " packets in the window, " + pk(m.onWire) +
+          " are in the air, " + pk(m.queue) + " are parked in the narrow hop's buffer and " +
+          pk(m.lost) + " have been discarded. One bandwidth-delay product is " +
+          pk(m.bdpPkts) + " packets and the buffer holds " + pk(m.bufPkts) + " more.") + '">';
+    s += '<rect x="0" y="' + yb + '" width="' + W + '" height="' + hb + '" fill="var(--surface)" stroke="var(--rule)"/>';
+    s += '<rect x="0" y="' + yb + '" width="' + x(m.onWire).toFixed(1) + '" height="' + hb + '" fill="var(--calm)"/>';
+    s += '<rect x="' + x(m.onWire).toFixed(1) + '" y="' + yb + '" width="' +
+         (x(m.onWire + m.queue) - x(m.onWire)).toFixed(1) + '" height="' + hb + '" fill="var(--warm)"/>';
+    s += '<rect x="' + x(m.onWire + m.queue).toFixed(1) + '" y="' + yb + '" width="' +
+         (x(m.inflight) - x(m.onWire + m.queue)).toFixed(1) + '" height="' + hb + '" fill="var(--hot)"/>';
+    var bx = x(m.bdpPkts), cx = x(m.bdpPkts + m.bufPkts);
+    s += '<line x1="' + bx.toFixed(1) + '" y1="10" x2="' + bx.toFixed(1) + '" y2="' + (yb + hb + 6) +
+         '" stroke="var(--calm)" stroke-width="2" stroke-dasharray="7 5"/>';
+    s += label(Math.min(bx + 8, W - 4), 24, "one BDP = " + pk(m.bdpPkts) + " pkts = " +
+               bytes(m.bdpPkts * MSS), "var(--calm)", bx > W * 0.62 ? "end" : "start");
+    if (cx < W - 2) {
+      s += '<line x1="' + cx.toFixed(1) + '" y1="' + (yb - 4) + '" x2="' + cx.toFixed(1) + '" y2="' + (yb + hb + 6) +
+           '" stroke="var(--warm)" stroke-width="2" stroke-dasharray="7 5"/>';
+      s += label(Math.min(cx + 8, W - 4), H1 - 6, "+ buffer = " + pk(m.bdpPkts + m.bufPkts) + " pkts",
+                 "var(--warm)", cx > W * 0.62 ? "end" : "start");
+    }
+    s += label(4, H1 - 6, "window in force " + pk(m.winPkts) + " pkts", "var(--muted)", "start");
+    s += "</svg>";
+    return s;
+  }
+
+  // ---- panel 2: the whole window axis, measured --------------------------
+  function sweepChart(cfg, m, N) {
+    var T = sweepTime(cfg.rtt), pts = [], i, maxT = 0, maxR = 0;
+    for (i = 0; i <= N; i++) {
+      var w = sliderToWin(i / N * STEPS);
+      var s = simulate({ la: cfg.la, lb: cfg.lb, rtt: cfg.rtt, buf: cfg.buf, win: w }, T);
+      pts.push([w, s.thr, s.rtt]);
+      if (s.thr > maxT) maxT = s.thr;
+      if (s.rtt > maxR) maxR = s.rtt;
+    }
+    maxT = Math.max(maxT, m.cap) * 1.12;
+    maxR = Math.max(maxR, cfg.rtt) * 1.12;
+    var pad = 26;
+    var px = function (i2) { return pad + i2 / N * (W - pad * 2); };
+    var yt = function (v) { return H2 - 22 - Math.max(0, Math.min(1, v / maxT)) * (H2 - 46); };
+    var yr = function (v) { return H2 - 22 - Math.max(0, Math.min(1, v / maxR)) * (H2 - 46); };
+
+    var g = '<svg class="dc-trace" viewBox="0 0 ' + W + " " + H2 + '" role="img" aria-label="' +
+      esc("Goodput and round-trip time measured at " + (N + 1) + " window sizes from 16 KB to 64 MB. " +
+          "Goodput peaks at " + rate(maxT / 1.12) + " and round-trip time reaches " + ms(maxR / 1.12) +
+          ". The bandwidth-delay product on this path is " + bytes(m.bdpPkts * MSS) + ".") + '">';
+    g += '<line x1="' + pad + '" y1="' + (H2 - 22) + '" x2="' + (W - pad) + '" y2="' + (H2 - 22) +
+         '" stroke="var(--rule)" stroke-width="1.5"/>';
+
+    var bi = Math.log(m.bdpPkts * MSS / WMIN) / Math.LN2 / OCT * N;
+    if (bi >= 0 && bi <= N) {
+      g += '<line x1="' + px(bi).toFixed(1) + '" y1="8" x2="' + px(bi).toFixed(1) + '" y2="' + (H2 - 22) +
+           '" stroke="var(--calm)" stroke-width="2" stroke-dasharray="7 5"/>';
+      g += label(px(bi) + (bi > N * 0.6 ? -8 : 8), 24, "BDP " + bytes(m.bdpPkts * MSS),
+                 "var(--calm)", bi > N * 0.6 ? "end" : "start");
+    }
+    var ci = Math.log(m.winPkts * MSS / WMIN) / Math.LN2 / OCT * N;
+    ci = Math.max(0, Math.min(N, ci));
+    g += '<line x1="' + px(ci).toFixed(1) + '" y1="8" x2="' + px(ci).toFixed(1) + '" y2="' + (H2 - 22) +
+         '" stroke="var(--ink)" stroke-width="2"/>';
+    g += label(px(ci) + (ci > N * 0.6 ? -8 : 8), H2 - 30, "you are here",
+               "var(--ink)", ci > N * 0.6 ? "end" : "start");
+
+    var a = [], b = [];
+    for (i = 0; i <= N; i++) {
+      a.push(px(i).toFixed(1) + "," + yt(pts[i][1]).toFixed(1));
+      b.push(px(i).toFixed(1) + "," + yr(pts[i][2]).toFixed(1));
+    }
+    g += '<polyline points="' + b.join(" ") + '" fill="none" stroke="var(--hot)" stroke-width="2" stroke-dasharray="5 4"/>';
+    g += '<polyline points="' + a.join(" ") + '" fill="none" stroke="var(--calm)" stroke-width="2.5"/>';
+    g += label(pad, H2 - 4, "16 KB", "var(--muted)", "start");
+    g += label(W - pad, H2 - 4, "64 MB", "var(--muted)", "end");
+    g += label(W / 2, H2 - 4, "send window", "var(--muted)", "middle");
+    g += label(pad + 4, 48, "goodput, peak " + rate(maxT / 1.12), "var(--calm)", "start");
+    g += label(W - pad - 4, 48, "RTT, peak " + ms(maxR / 1.12), "var(--hot)", "end");
+    g += "</svg>";
+    return g;
+  }
+
+  // ---- the decision log ---------------------------------------------------
+  function narrowRow(cfg, m) {
+    if (m.narrow === "tie") {
+      return { kind: "ok", tag: "the path", html:
+        "Both hops run at <b>" + rate(cfg.la) + "</b>, so the bottleneck rate is that, and the " +
+        "bandwidth-delay product is <b>" + bytes(m.bdpPkts * MSS) + "</b>. Move either slider down and " +
+        "watch which number the BDP follows." };
+    }
+    if (m.narrow === "yours") {
+      return { kind: "ok", tag: "the path", html:
+        "Your own link at <b>" + rate(cfg.la) + "</b> is the narrowest thing on this path, so here — and only " +
+        "here — the rate you pay for is the rate that belongs in the product. The BDP is <b>" +
+        bytes(m.bdpPkts * MSS) + "</b>. Raise the far hop as high as you like; nothing changes. " +
+        "Now drop the far hop below " + rate(cfg.la) + " and the two stop being the same number." };
+    }
+    return { kind: "warn", tag: "the path", html:
+      "The narrow hop runs at <b>" + rate(cfg.lb) + "</b> while you are paying for <b>" + rate(cfg.la) +
+      "</b>. The product is built from the smaller one, so the BDP is <b>" + bytes(m.bdpPkts * MSS) +
+      "</b> and not the " + bytes(cfg.la * 1e6 / 8 * cfg.rtt / 1000) + " your link rate would suggest — " +
+      "a factor of " + (cfg.la / cfg.lb).toFixed(1) + " between the right answer and the popular one." };
+  }
+
+  function verdictRow(cfg, m) {
+    var ratio = m.winPkts / m.bdpPkts;
+    if (ratio < 0.92) {
+      var idle = 1 - m.thr / m.cap;
+      return { kind: "bad", tag: "binding", html:
+        "<b>the window</b> — it holds " + bytes(m.winPkts * MSS) + " against a BDP of <b>" +
+        bytes(m.bdpPkts * MSS) + "</b>, so the sender empties it and then waits. " +
+        bytes(m.winPkts * MSS) + " every " + ms(m.rtt) + " is <b>" + rate(m.thr) + "</b>, and the hop " +
+        "sits idle for " + pct(idle) + " of every round trip. Raising either link rate moves nothing, " +
+        "because neither appears in that division." };
+    }
+    if (m.loss > 0.02) {
+      return { kind: "bad", tag: "binding", html:
+        "<b>congestion collapse</b> — the window is " + ratio.toFixed(1) + " BDPs, which is more than the " +
+        "pipe (" + pk(m.bdpPkts) + " pkts) and the buffer (" + pk(m.bufPkts) + " pkts) can hold together. " +
+        "<b>" + pct(m.loss) + "</b> of everything offered is discarded, so the hop spends its capacity " +
+        "carrying the same bytes repeatedly and goodput has fallen to <b>" + rate(m.thr) + "</b> of a " +
+        "possible " + rate(m.cap) + ". Note what is <em>not</em> happening: the link is still 100% busy." };
+    }
+    if (ratio > 1.15) {
+      return { kind: "warn", tag: "binding", html:
+        "<b>the hop</b> — goodput is <b>" + rate(m.thr) + "</b>, which is all there is. But the window is " +
+        ratio.toFixed(2) + " BDPs, and the extra " + bytes((m.winPkts - m.bdpPkts) * MSS) + " is not in " +
+        "flight, it is parked in the buffer: <b>" + ms(m.qdel) + "</b> of standing queue on top of " +
+        ms(cfg.rtt) + " of propagation. You are buying nothing with it, and everything else behind that " +
+        "queue pays the same " + ms(m.qdel) + "." };
+    }
+    return { kind: "ok", tag: "binding", html:
+      "<b>the hop, cleanly</b> — the window is " + ratio.toFixed(2) + " BDPs, goodput is <b>" +
+      rate(m.thr) + "</b> of a possible " + rate(m.cap) + ", and the measured RTT is " + ms(m.rtt) +
+      " against a minimum of " + ms(cfg.rtt) + ". Every byte in the window is in the air rather than in a " +
+      "queue. This is the only window size on the whole slider that is both fast and not adding delay." };
+  }
+
+  // ---- sizing rules -------------------------------------------------------
+  // Each rule is applied to the model, not asserted about it: the log shows the
+  // inputs it used, the window it produced, and what that window then measured.
+  function applyRule(rule, cfg, T) {
+    var C = Math.min(cfg.la, cfg.lb) * 1e6 / 8 / WIRE / 1000;
+    var bdpBytes = C * cfg.rtt * MSS;
+    var rows = [], win = cfg.win, i;
+
+    if (rule === "mine") {
+      win = cfg.la * 1e6 / 8 * (cfg.rtt / 1000);
+      rows.push({ kind: "warn", tag: "rule", html:
+        "<b>" + rate(cfg.la) + " &times; " + ms(cfg.rtt) + " = " + bytes(win) + "</b>. This is the " +
+        "calculation in almost every tuning guide, and it is right exactly when your own link is the " +
+        "narrowest hop." });
+    } else if (rule === "bdp") {
+      win = bdpBytes;
+      rows.push({ kind: "ok", tag: "rule", html:
+        "<b>" + rate(Math.min(cfg.la, cfg.lb)) + " &times; " + ms(cfg.rtt) + " = " + bytes(win) +
+        "</b>, using the narrowest hop and the RTT measured with the path idle. Both inputs are " +
+        "properties of the path rather than of this transfer, which is what makes the answer a target " +
+        "instead of a description." });
+    } else if (rule === "drs") {
+      win = 2 * bdpBytes;
+      rows.push({ kind: "warn", tag: "rule", html:
+        "<b>2 &times; " + bytes(bdpBytes) + " = " + bytes(win) + "</b>. Linux's receive-buffer " +
+        "autotuning sets the advertised window to twice the bytes the application drained in the last " +
+        "round trip. The kernel's comment on the line above the doubling is the whole justification: " +
+        "<code>DRS is always one RTT late.</code> " +
+        "Watch what the doubling costs when the window is the only limit there is." });
+    } else if (rule === "loaded") {
+      for (i = 0; i < 3; i++) {
+        var s = simulate({ la: cfg.la, lb: cfg.lb, rtt: cfg.rtt, buf: cfg.buf, win: win }, T);
+        var next = s.thr * 1e6 / 8 * (s.rtt / 1000);
+        rows.push({ kind: i === 2 ? "bad" : "warn", tag: "pass " + (i + 1), html:
+          "measured <b>" + rate(s.thr) + "</b> at <b>" + ms(s.rtt) + "</b> with a " + bytes(win) +
+          " window, so the rule says the window should be " + rate(s.thr) + " &times; " + ms(s.rtt) +
+          " = <b>" + bytes(next) + "</b>." + (i === 2
+            ? " Three passes and it has not moved. It never will: rate times delay, both measured " +
+              "<em>during</em> the transfer, is the window you already had. The rule is an identity."
+            : "") });
+        win = next;
+      }
+    }
+    return { win: win, rows: rows };
+  }
+
+  // ---- wiring -------------------------------------------------------------
+  var manualBytes = sliderToWin(+input("win").value);
+  var winBytes = manualBytes;
+
+  function baseConfig() {
+    return {
+      la: RATES[+input("la").value],
+      lb: RATES[+input("lb").value],
+      rtt: +input("rtt").value,
+      buf: +input("buf").value,
+      win: manualBytes
+    };
+  }
+
+  function render() {
+    var cfg = baseConfig();
+    var rule = input("rule").value;
+    var T = runTime(cfg.rtt);
+    var ruleRows = [];
+    winBytes = manualBytes;
+
+    if (rule !== "manual") {
+      var r = applyRule(rule, cfg, T);
+      winBytes = Math.max(WMIN, Math.min(WMIN * Math.pow(2, OCT), r.win));
+      cfg.win = winBytes;
+      ruleRows = r.rows;
+      input("win").value = winToSlider(winBytes);
+    }
+
+    out.win.textContent = bytes(cfg.win);
+    out.la.textContent = rate(cfg.la);
+    out.lb.textContent = rate(cfg.lb);
+    out.rtt.textContent = ms(cfg.rtt);
+    out.buf.textContent = ms(cfg.buf);
+
+    var m = simulate(cfg, T);
+
+    out.thr.textContent = rate(m.thr);
+    out.util.textContent = pct(m.thr / m.cap);
+    out.util.parentNode.dataset.state = m.thr / m.cap < 0.5 ? "bad" : m.thr / m.cap < 0.9 ? "warn" : "";
+    out.ertt.textContent = ms(m.rtt);
+    out.qdel.textContent = ms(m.qdel);
+    out.qdel.parentNode.dataset.state = m.qdel > cfg.rtt ? "bad" : m.qdel > cfg.rtt * 0.25 ? "warn" : "";
+    out.ratio.textContent = (m.winPkts / m.bdpPkts).toFixed(2) + " ×";
+    out.ratio.parentNode.dataset.state =
+      m.winPkts / m.bdpPkts < 0.92 ? "bad" : m.winPkts / m.bdpPkts > 1.15 ? "warn" : "";
+    out.loss.textContent = m.loss > 0 ? pct(m.loss) : "none";
+    out.loss.parentNode.dataset.state = m.loss > 0.02 ? "bad" : m.loss > 0 ? "warn" : "";
+
+    out.c1.innerHTML = whereChart(m);
+    out.c2.innerHTML = sweepChart(cfg, m, 44);
+
+    var rows = [verdictRow(cfg, m), narrowRow(cfg, m)].concat(ruleRows);
+    out.log.innerHTML = rows.map(function (row) {
+      return '<div class="dc-log-row" data-kind="' + row.kind + '"><span class="dc-log-tag">' +
+        row.tag + '</span><span>' + row.html + "</span></div>";
+    }).join("");
+  }
+
+  var queued = false;
+  function schedule() {
+    if (queued) return;
+    queued = true;
+    (window.requestAnimationFrame || function (f) { setTimeout(f, 16); })(function () {
+      queued = false;
+      render();
+    });
+  }
+
+  input("win").addEventListener("input", function () {
+    manualBytes = sliderToWin(+input("win").value);
+    input("rule").value = "manual";      // touching the slider means you own it
+    schedule();
+  });
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    if (n === input("win")) return;
+    n.addEventListener("input", schedule);
+    n.addEventListener("change", schedule);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Rate times delay is not a measurement</h2>
+
+  <p>
+    The reason the third experiment fails is worth more than the arithmetic. Set
+    the sizing rule to <b>measured throughput &times; RTT during the
+    transfer</b> and the log runs the calculation three times. It returns the
+    same window every time, whatever window you started from. From a 1.49 MB
+    window it answers 1.49 MB, while the socket carries 50 ms of standing queue.
+    From 256 KB it answers 256 KB, while the hop is idle 73% of every round
+    trip.
+  </p>
+
+  <p>
+    That is not a bug in the rule. It is Little's Law. For any queueing system
+    in steady state, items in the system equals arrival rate times time in
+    system — and for a TCP flow the items in the system <em>are</em> the window.
+    So throughput measured during the transfer, multiplied by the RTT measured
+    during the same transfer, reconstructs the window that produced them. It is
+    an identity. It has no information in it about whether that window is the
+    right one.
+  </p>
+
+  <p>
+    A number you can act on has to come from something the transfer is not
+    currently doing to itself. That means both inputs must be properties of the
+    path:
+  </p>
+
+  <ul>
+    <li>The rate is the capacity of the <b>narrowest hop</b>, which is what the
+      flow could have if the window were right — not what it is achieving now.</li>
+    <li>The delay is the <b>minimum</b> RTT ever observed on the path, which is
+      propagation plus serialisation with no queue in it — not the RTT this
+      transfer is currently inflating.</li>
+  </ul>
+
+  <p>
+    This is exactly why <code>ss</code> reports <code>minrtt</code> alongside
+    <code>rtt</code>, and why the gap between them is the single most useful
+    number on a slow socket. It is also why [[tcp-bbr|BBR]] keeps a windowed
+    minimum of RTT over ten seconds and a windowed <em>maximum</em> of delivery
+    rate rather than averages of either: an average RTT is contaminated by the
+    queue the flow built, and an average delivery rate is contaminated by the
+    moments the flow was not trying.
+  </p>
+</section>
+
+<section>
+  <h2>Which bandwidth: the smallest number on the path, not the one on the invoice</h2>
+
+  <p>
+    A path is a chain of links and the flow can only go as fast as the slowest
+    one, so the bandwidth in the product is a minimum over hops. The simulation
+    puts that in front of you: with your link at 1 Gbps and the narrow hop at
+    100 Mbps, the BDP is 943 KB. Drag <b>the link you pay for</b> across its
+    whole range, from 10 Mbps to 10 Gbps, and above 100 Mbps nothing about the
+    result changes at all.
+  </p>
+
+  <p>
+    Sizing to your own link rate is not merely useless, it is actively harmful,
+    and the second experiment shows how much. Your link is 1 Gbps and your idle
+    ping is 80 ms, so the rule asks for 9.54 MB. That window is 10.4 times the
+    BDP, and four and a half times what the pipe and the whole buffer can hold
+    between them, so the hop discards 78%
+    of everything offered, the sender spends most of its capacity re-sending
+    bytes it already sent, and goodput lands at 21.8 Mbps — below the 26.2 Mbps
+    you had before you tuned anything. Meanwhile the measured RTT has gone from
+    80 ms to 179 ms, so every other flow sharing that hop now waits an extra
+    99 ms behind you. This is the shape of [[tcp-bufferbloat|bufferbloat]],
+    reached here by a spreadsheet rather than by a router vendor.
+  </p>
+
+  <p>
+    You will rarely be told the narrow hop's rate, so measure it. The cleanest
+    field test is to compare one stream against many:
+  </p>
+
+  <pre><code>iperf3 -c host -t 30          # one stream: limited by one window / RTT
+iperf3 -c host -t 30 -P 10    # ten streams: limited by the path</code></pre>
+
+  <p>
+    If ten streams get roughly ten times what one stream got, the path has
+    capacity that a single window is not reaching, and the aggregate is your
+    estimate of the narrow hop. If ten streams get the same total as one, you
+    have found the actual capacity and no amount of window tuning will move it.
+    That one comparison separates the two diagnoses that this whole lesson
+    exists to keep apart, and it takes a minute.
+  </p>
+
+  <p>
+    Note what the parallel-stream trick is really doing: <em>n</em> flows have
+    <em>n</em> windows, so the aggregate in flight is <em>n</em> times one
+    window. It is a way of getting the BDP filled by brute force when you cannot
+    change one socket's buffers. It is also why "just use more streams" quietly
+    makes bufferbloat worse when the window was not the problem.
+  </p>
+</section>
+
+<section>
+  <h2>One BDP is not what a real stack provisions, and buffer bytes are not payload bytes</h2>
+
+  <p>
+    So you have the right rate and the right delay, you multiply, and you set
+    <code>SO_SNDBUF</code> to the answer. You will still not get line rate, for
+    three reasons that live in the kernel rather than in the arithmetic.
+  </p>
+
+  <p>
+    <b>First, Linux deliberately provisions two BDPs, not one.</b> Receive
+    buffer autotuning — Dynamic Right-Sizing, controlled by
+    <code>net.ipv4.tcp_moderate_rcvbuf</code>, on by default — runs once per
+    round trip in <code>tcp_rcvbuf_grow()</code>, and the first thing that
+    function computes, once past the guard that skips it when autotuning is off,
+    is <code>rcvwin = newval &lt;&lt; 1</code>, where <code>newval</code> is the
+    number of bytes the application actually read in the last round trip. The
+    comment above it says why: <code>/* DRS is always one RTT late. */</code>
+    The measurement describes the round trip that has finished, and the window
+    it sets governs the one about to start, so the kernel doubles it to leave
+    room for the flow to have sped up in between. Try the <b>2 &times;
+    narrowest hop &times; minimum RTT</b> rule in the panel: goodput is the same
+    96.5 Mbps you got at one BDP, and the RTT is 160 ms instead of 80. The
+    doubled window is a <em>ceiling</em>, not an operating point — it exists so
+    that the receiver is never the thing that limits you, and it works only
+    because something else, the congestion window, stops the sender well below
+    it. Remove that, as the panel does, and the second BDP turns straight into
+    standing queue.
+  </p>
+
+  <p>
+    <b>Second, the send buffer is accounted in kernel memory, not in payload.</b>
+    <code>tcp_sndbuf_expand()</code> sizes the send buffer as
+    <code>sndbuf_expand &times; nr_segs &times; per_mss</code>, where
+    <code>per_mss</code> is the maximum segment size — MSS, the largest payload
+    TCP will put in one packet — plus <code>MAX_TCP_HEADER</code> plus the
+    shared-info struct, <em>rounded up to the next power of two</em>, plus an
+    aligned <code>sizeof(struct sk_buff)</code>. On a typical x86-64 build
+    <code>MAX_TCP_HEADER</code> is 256 and the shared-info struct is 320, so a
+    1448-byte segment reaches about 2,024 bytes before the rounding — just under
+    the power of two — rounds up to 2,048, and then gains another 256 for the
+    <code>sk_buff</code>. The socket is charged roughly 2.3 KB of buffer for
+    1.4 KB of data. Those two constants depend on build options, so treat the
+    ratio as the point and not the exact byte count. The multiplier
+    <code>sndbuf_expand</code> is 2 for CUBIC — the comment says CUBIC needs 1.7
+    and it is rounded up for cushion — and 3 for BBR, whose own
+    <code>bbr_sndbuf_expand()</code> returns 3 "since BBR may slow-start even
+    during recovery". A send buffer set to exactly one BDP of payload therefore
+    holds well under one BDP of outstanding segments.
+  </p>
+
+  <p>
+    <b>Third, the ceiling is much lower on the send side than the receive
+    side, and it is the send side that people forget.</b>
+    <code>tcp_init()</code> sets
+    <code>tcp_wmem[2] = max(64 KB, min(4 MB, limit))</code> and
+    <code>tcp_rmem[2] = max(128 KB, min(32 MB, limit))</code>, so on any machine
+    with real memory autotuning may grow a receive buffer to 32 MB and a send
+    buffer only to 4 MB. Four megabytes over a 180 ms London-to-Singapore path
+    is 186 Mbps, and that is the hard ceiling for one socket before congestion
+    control has said anything at all. Every tuning guide tells you to raise
+    <code>tcp_rmem</code>. The one that is eight times tighter is
+    <code>net.ipv4.tcp_wmem</code>, on the sending machine, which is frequently
+    not the machine anyone logged into.
+  </p>
+
+  <p>
+    There is a fourth item that used to be on this list and is not any more,
+    which matters because the advice outlived the mechanism. For twenty years
+    the rule was "double your <code>tcp_rmem</code>, because
+    <code>tcp_adv_win_scale</code> reserves half the buffer for packet
+    overhead". The kernel documentation now opens that parameter's entry with
+    one line — <code>tcp_adv_win_scale - INTEGER: Obsolete since
+    linux-6.6</code> — before describing what it used to do. Since
+    6.6 the split is measured per socket instead of assumed: the kernel keeps a
+    <code>scaling_ratio</code> in 256ths, updated in
+    <code>tcp_measure_rcv_mss()</code> from the actual
+    <code>skb-&gt;len / skb-&gt;truesize</code> of arriving packets, and
+    initialised to <code>TCP_DEFAULT_SCALING_RATIO</code>, which is 128 — the
+    old 50% assumption, kept only as a starting guess. A receiver taking
+    full-sized frames off a modern NIC settles well above 50% and gets more
+    window per byte of buffer than the old rule promised; a receiver taking a
+    stream of small segments settles far below it and gets much less.
+  </p>
+
+  <p>
+    Which is the honest summary of this whole section: the number of payload
+    bytes you get to have outstanding is not a number you can compute from the
+    outside. You set the ceilings and read back what the socket actually did.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    Run <code>ss -ti</code> against the live socket while the transfer is
+    moving. Everything you need is in one line.
+  </p>
+
+  <ul>
+    <li><code>minrtt:</code> is your delay input. It is the lowest RTT the
+      socket has ever seen, which is as close to an unloaded measurement as you
+      will get without stopping the transfer. Multiply it by your estimate of
+      the narrow hop's rate; that is the BDP, and it is the only version of the
+      calculation worth doing.</li>
+    <li>The gap between <code>rtt:</code> and <code>minrtt:</code> is the
+      standing queue you are currently causing.
+      <code>minrtt:18 rtt:214/6</code> is 196 ms of self-inflicted delay and a
+      window roughly twelve BDPs too large.</li>
+    <li><code>cwnd:</code> times <code>mss:</code> divided by
+      <code>minrtt:</code> is the ceiling [[tcp-congestion-control|the congestion
+      window]] is currently imposing. If that matches your measured throughput,
+      buffers are not your problem and you should be reading about loss, not
+      about window sizing.</li>
+    <li><code>rcv_space:</code> is what receive autotuning has settled on, and
+      <code>wscale:</code> shows the negotiated shifts. A
+      <code>wscale:0,0</code> on a long path means
+      [[tcp-window-scaling|window scaling]] never got negotiated and your window
+      cannot exceed 65,535 bytes no matter what any buffer is set to.</li>
+    <li><code>delivery_rate</code> is the kernel's own estimate of the narrow
+      hop, computed the way BBR computes it. It is usually a better input to the
+      product than anything you will get from a speed test, because it is
+      measured on the path this socket is actually using.</li>
+  </ul>
+
+  <p>
+    To reproduce any point on the sweep chart on real hardware, impose the path
+    with netem and then walk the buffers:
+  </p>
+
+  <pre><code>tc qdisc add dev eth0 root netem delay 40ms      # 80 ms RTT
+sysctl -w net.ipv4.tcp_wmem='4096 16384 8388608'  # raise the 4 MB ceiling
+ss -ti dst 10.0.0.5 | grep -o 'minrtt:[0-9.]*'  # your delay input</code></pre>
+
+  <p>
+    Two rules for the measurement itself. Never take the RTT input from a ping
+    run during the transfer — that is the identity again, and it will confirm
+    whatever you already have. And never set <code>SO_SNDBUF</code> or
+    <code>SO_RCVBUF</code> unless you intend to freeze the value: setting either
+    one takes the socket out of autotuning permanently, so a well-meaning line
+    of code that pins 256 KB has capped every long-haul transfer that process
+    will ever make at 256 KB divided by the RTT. Raising the sysctl ceilings and
+    letting the kernel tune inside them is almost always the better move.
+  </p>
+
+  <div class="dc-quiz" id="dc-bdp-quiz">
+    <p class="dc-quiz-q">
+      A backup pushes to a datacentre 180 ms away over a link the provider has
+      just upgraded from 1 Gbps to 10 Gbps. Throughput before and after:
+      186 Mbps. <code>ss -ti</code> on the sender shows
+      <code>cwnd:12000 mss:1448 minrtt:180 rtt:181/3</code>,
+      <code>wscale:9,9</code>, no retransmits, and
+      <code>sk_sndbuf</code> sitting at 4194304. What is the constraint?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="cwnd">The congestion window — 12000 segments is where loss has parked it</button>
+      <button type="button" data-choice="wmem" data-correct="1">The send buffer ceiling, <code>net.ipv4.tcp_wmem[2]</code></button>
+      <button type="button" data-choice="bloat">Bufferbloat somewhere on the path</button>
+      <button type="button" data-choice="wscale">Window scaling was not negotiated</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: the option that has to be negotiated in the SYN before any of this is
+    reachable, [[tcp-window-scaling|window scaling]]; what the window does
+    before it reaches the BDP at all, in [[tcp-slow-start|slow start]]; who
+    chose the buffer that decides how far above the BDP you sit, in
+    [[tcp-bufferbloat|bufferbloat]]; and the controller that measures the two
+    inputs to this product continuously instead of being told them once,
+    [[tcp-bbr|BBR]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-bdp-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    cwnd: "cwnd of 12000 segments at 1448 bytes is 17.4 MB, far more than the 4 MB the send buffer will hold, so cwnd is not what is binding — and with no retransmits it has had no reason to back off. The sender never gets to use the window its congestion controller is offering.",
+    wmem: "Right. 4194304 bytes is tcp_wmem[2]'s default of max(64 KB, min(4 MB, limit)), and the socket has grown to exactly it. 4 MB every 180 ms is 186 Mbps, which is the measured number. Buffer bytes include skb overhead so the payload ceiling is lower still. Raise net.ipv4.tcp_wmem on the sender; the receiver's tcp_rmem, which everyone raises first, defaults eight times higher and was never in the way.",
+    bloat: "rtt 181 against minrtt 180 is one millisecond of queueing across the entire path. There is no standing queue here. Bufferbloat inflates rtt far above minrtt and this socket shows the opposite, which is what you would expect from a flow that cannot fill the pipe in the first place.",
+    wscale: "wscale:9,9 means both directions negotiated a shift of 9, so the advertised window can reach 65535 << 9, or 32 MB. Scaling is working. It is the sender's own buffer, not the receiver's advertisement, that is 4 MB."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

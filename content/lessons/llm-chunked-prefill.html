@@ -1,0 +1,744 @@
+<section>
+  <p class="dc-lede">
+    A GPU runs one forward pass at a time. If that pass is a 32,000-token prompt
+    belonging to one new user, then for its whole duration every other user in
+    the batch receives nothing — not a slow token, no token. Their streams stop
+    for a second, and none of them sent a long prompt.
+  </p>
+
+  <p>
+    Two terms first. <b>Prefill</b> is the pass that reads a whole prompt and
+    produces the first output token; it puts every prompt token through every
+    matrix at once. <b>Decode</b> is a pass that produces one further token per
+    sequence. A modern server re-forms its batch before every pass rather than
+    per request — that is
+    [[llm-continuous-batching|continuous batching]] — which means the question
+    "what goes in this pass?" is answered thousands of times a second, and the
+    answer decides who waits.
+  </p>
+
+  <p>
+    The scheduler's only real currency is a <b>token budget</b>: the maximum
+    number of tokens it will put through one pass, spelled
+    <code>max_num_batched_tokens</code> in vLLM. Thirty running generations
+    contribute one token each. A pending 8,192-token prompt would like to
+    contribute 8,192. Whether it is allowed to, or is made to arrive in pieces,
+    is the entire subject here.
+  </p>
+
+  <p>
+    Below is a scheduler running iteration by iteration. A prompt arrives at
+    time zero while some number of users are already generating. Watch the
+    second lane — one existing user's token stream — as you change the policy.
+  </p>
+
+  <div class="dc-sim" id="dc-chunk">
+    <div class="dc-controls">
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">Scheduling policy</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-cp-policy" value="whole" checked> <span>one pass — the prompt goes through alone</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-cp-policy" value="chunked"> <span>chunked — decodes first, prompt fills the rest of the budget</span></label>
+      </fieldset>
+
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">GPU</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-cp-gpu" value="a100"> <span>A100 80GB — 2.04 TB/s, 312 TF</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-cp-gpu" value="h100" checked> <span>H100 80GB — 3.35 TB/s, 989 TF</span></label>
+      </fieldset>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">token budget<b data-out="budget">2,048</b></span>
+          <input type="range" min="5" max="14" value="11" step="1" data-in="budget">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">prompt that just arrived<b data-out="prompt">8,192</b></span>
+          <input type="range" min="10" max="15" value="13" step="1" data-in="prompt">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">users already generating<b data-out="running">32</b></span>
+          <input type="range" min="1" max="64" value="32" step="1" data-in="running">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">their context so far<b data-out="dctx">2,048</b></span>
+          <input type="range" min="9" max="13" value="11" step="1" data-in="dctx">
+        </label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      The <b>token budget</b> is the only control a serving stack actually
+      exposes here. Everything else is your traffic. Under the chunked policy
+      the budget is spent on the running decodes first, one token each, and
+      whatever is left goes to the waiting prompt.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="stall">—</b><span>worst gap between tokens</span></div>
+      <div class="dc-readout"><b data-out="base">—</b><span>normal gap</span></div>
+      <div class="dc-readout"><b data-out="ttft">—</b><span>time to first token</span></div>
+      <div class="dc-readout"><b data-out="served">—</b><span>tokens others got meanwhile</span></div>
+      <div class="dc-readout"><b data-out="pftput">—</b><span>prompt tokens / sec</span></div>
+      <div class="dc-readout"><b data-out="free">—</b><span>free-ride capacity</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Every forward pass, to scale, from the prompt's arrival</figcaption>
+      <div class="dc-tl" data-out="tl" role="img" aria-label="Scheduler timeline"></div>
+      <p class="dc-caption">
+        Top lane, one block per forward pass:
+        <span class="dc-swatch dc-swatch--calm"></span> decode only,
+        <span class="dc-swatch dc-swatch--warm"></span> carrying prompt tokens
+        that fit in the arithmetic the pass was wasting,
+        <span class="dc-swatch dc-swatch--hot"></span> carrying more prompt
+        tokens than that, so the pass got longer and everyone waited. Bottom
+        lane: one tick each time an already-running user receives a token. The
+        empty stretch is the stall, and it is what your users describe as the
+        output freezing.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      Qwen3-8B on one card, shapes from its published <code>config.json</code>,
+      NVIDIA's published bandwidth and dense BF16 figures. Every pass is costed
+      from its own byte and FLOP counts — weights, each sequence's cache, the
+      prefix a chunk has to re-read, the new keys and values written — at 80% of
+      peak bandwidth and 75% of peak tensor-core rate, taking whichever is
+      larger. Kernel launch overhead, sampling, and the scheduler's own Python
+      are ignored, and every running user is given the same context length.
+      Ratios are the lesson; the absolute milliseconds are a sketch.
+    </p>
+  </div>
+
+  <p>
+    At the defaults — 32 people generating, an 8,192-token prompt arriving — the
+    unchunked policy costs one pass of 208 ms. During it the other 32 users get
+    nothing, so the gap between their tokens goes from 9.8 ms to 217 ms: a 22×
+    spike, delivered to people who were mid-sentence. Switch to <b>chunked</b>
+    and that becomes five passes of 47 to 57 ms; the same users keep receiving
+    tokens throughout — 160 of them — and the person who sent the prompt waits
+    217 ms for their first token instead of 208.
+  </p>
+
+<style>
+  .dc-formula {
+    font: 500 0.86rem/1.6 var(--mono);
+    background: var(--surface);
+    border-left: 2px solid var(--calm);
+    padding: 0.7rem 0.9rem;
+    margin: 1.2rem 0;
+  }
+  .dc-code {
+    font: 400 0.78rem/1.6 var(--mono);
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.7rem 0.9rem;
+    margin: 1.2rem 0;
+    overflow-x: auto;
+  }
+  .dc-code code { font: inherit; background: none; padding: 0; }
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+
+  .dc-tl { display: flex; flex-direction: column; gap: 0.45rem; }
+  .dc-tl-row { display: grid; grid-template-columns: 10.5rem 1fr; gap: 0.7rem; align-items: center; }
+  .dc-tl-name { font: 500 0.68rem/1.3 var(--mono); color: var(--muted); }
+  .dc-tl-lane { height: 20px; }
+  .dc-tl-lane--thin { height: 10px; }
+  .dc-tl-axis {
+    display: grid;
+    grid-template-columns: 10.5rem 1fr;
+    gap: 0.7rem;
+    font: 500 0.66rem/1.3 var(--mono);
+    color: var(--muted);
+  }
+  .dc-tl-axis-inner { display: flex; justify-content: space-between; }
+  .dc-tl-tick {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    background: var(--ink);
+  }
+  .dc-tl-mark {
+    position: absolute;
+    top: -3px;
+    bottom: -3px;
+    border-left: 1px dashed var(--hot);
+  }
+
+  .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="blocked"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="info"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+
+  @media (max-width: 640px) {
+    .dc-tl-row, .dc-tl-axis { grid-template-columns: 6.5rem 1fr; }
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-chunk");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var GiB = 1073741824;
+  // Qwen3-8B, from its published config.json.
+  var Mo = { L: 36, hidden: 4096, hd: 128, q: 32, kv: 8, ffn: 12288, vocab: 151936 };
+  var QD = Mo.q * Mo.hd, KVD = Mo.kv * Mo.hd;
+  var PER_LAYER = Mo.hidden * (QD + 2 * KVD) + QD * Mo.hidden + 3 * Mo.hidden * Mo.ffn;
+  var PARAMS = Mo.L * PER_LAYER + 2 * Mo.vocab * Mo.hidden;
+  var WEIGHTS = PARAMS * 2;                       // BF16
+  var KV_TOK = 2 * Mo.L * Mo.kv * Mo.hd * 2;      // cache bytes per token
+  var ACT = 2 * (Mo.hidden * 4 + Mo.ffn * 2) * Mo.L;  // activation traffic per token
+
+  var GPUS = {
+    a100: { name: "A100 80GB", bw: 2.039e12, fl: 312e12 },
+    h100: { name: "H100 80GB", bw: 3.35e12, fl: 989e12 }
+  };
+  var BW_EFF = 0.80, MM_EFF = 0.75;
+  var WINDOW = 40;   // tokens each running user must receive before we stop
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  var radio = function (name, fallback) {
+    var r = root.querySelector('input[name="dc-cp-' + name + '"]:checked');
+    return r ? r.value : fallback;
+  };
+
+  function bytes(b) {
+    if (b >= GiB) return (b / GiB).toFixed(b >= 10 * GiB ? 1 : 2) + " GiB";
+    return (b / 1048576).toFixed(0) + " MiB";
+  }
+  function num(n) { return Math.round(n).toLocaleString("en-US"); }
+  function ms(s) {
+    var v = s * 1000;
+    if (v >= 1000) return (v / 1000).toFixed(2) + " s";
+    return (v >= 100 ? Math.round(v) : v.toFixed(1)) + " ms";
+  }
+
+  // One forward pass: d decode tokens over dctx of context each, plus p prompt
+  // tokens appended after `prefix` tokens of the same prompt already processed.
+  function pass(gpu, d, dctx, p, prefix) {
+    var tokens = d + p;
+    if (tokens === 0) return { t: 0, bytes: 0, flops: 0, bound: "idle", tBw: 0, tFl: 0 };
+    var b = WEIGHTS
+      + d * KV_TOK * dctx            // every decode re-reads its own cache
+      + (p > 0 ? KV_TOK * prefix : 0) // the chunk re-reads what came before it
+      + tokens * KV_TOK              // new keys and values written out
+      + tokens * ACT;
+    var f = 2 * PARAMS * tokens
+      + 4 * Mo.L * Mo.q * Mo.hd * dctx * d
+      + (p > 0 ? 4 * Mo.L * Mo.q * Mo.hd * (p * prefix + p * (p + 1) / 2) : 0);
+    var tBw = b / (gpu.bw * BW_EFF), tFl = f / (gpu.fl * MM_EFF);
+    return {
+      t: Math.max(tBw, tFl), bytes: b, flops: f, tBw: tBw, tFl: tFl,
+      bound: tBw >= tFl ? "memory" : "compute"
+    };
+  }
+
+  // Largest chunk that still hides inside the time a decode-only pass already
+  // spends waiting on memory. Binary search, because the attention term is
+  // quadratic in the chunk.
+  function freeRide(gpu, d, dctx, prefix, cap) {
+    var lo = 0, hi = Math.max(1, cap);
+    if (pass(gpu, d, dctx, hi, prefix).bound === "memory") return hi;
+    while (hi - lo > 1) {
+      var mid = Math.floor((lo + hi) / 2);
+      if (pass(gpu, d, dctx, mid, prefix).bound === "memory") lo = mid; else hi = mid;
+    }
+    return lo;
+  }
+
+  function simulate() {
+    var policy = radio("policy", "whole");
+    var gpu = GPUS[radio("gpu", "h100")];
+    var budget = Math.pow(2, +input("budget").value);
+    var prompt = Math.pow(2, +input("prompt").value);
+    var d = +input("running").value;
+    var dctx = Math.pow(2, +input("dctx").value);
+
+    var basePass = pass(gpu, d, dctx, 0, 0);
+    var room = Math.max(0, budget - d);
+    var iters = [], done = 0, delivered = 0, guard = 0, ttft = 0;
+
+    if (policy === "chunked" && room === 0) {
+      return {
+        policy: policy, gpu: gpu, budget: budget, prompt: prompt, d: d, dctx: dctx,
+        room: 0, iters: [], base: basePass, ttft: 0, total: 0, maxGap: 0, chunks: 0,
+        servedDuring: 0, prefillBytes: 0, pfTput: 0, deadlock: true, truncated: false,
+        free: freeRide(gpu, d, dctx, Math.floor(prompt / 2), 16384)
+      };
+    }
+
+    while ((done < prompt || delivered < WINDOW) && guard++ < 1500) {
+      var p = 0, dd;
+      if (done < prompt) {
+        p = policy === "whole" ? prompt : Math.min(room, prompt - done);
+        dd = policy === "whole" ? 0 : d;
+      } else {
+        p = 0; dd = d + 1;   // the new request has joined the decode batch
+      }
+      if (p === 0 && dd === 0) break;             // budget cannot fit the decodes
+      var r = pass(gpu, dd, dctx, p, done);
+      iters.push({ d: dd, p: p, t: r.t, bytes: r.bytes, flops: r.flops, bound: r.bound, prefix: done });
+      done += p;
+      if (dd > 0) delivered++;
+      if (done >= prompt && ttft === 0) {
+        ttft = iters.reduce(function (a, i) { return a + i.t; }, 0);
+      }
+    }
+
+    // Gap between consecutive tokens for a user who was already generating.
+    var gaps = [], acc = 0, total = 0, servedDuring = 0, chunks = 0, prefillBytes = 0;
+    iters.forEach(function (i) {
+      acc += i.t; total += i.t;
+      if (i.d > 0) { gaps.push(acc); acc = 0; }
+      if (i.p > 0) { chunks++; prefillBytes += i.bytes; if (i.d > 0) servedDuring += i.d; }
+    });
+
+    return {
+      policy: policy, gpu: gpu, budget: budget, prompt: prompt, d: d, dctx: dctx,
+      room: room, iters: iters, base: basePass, ttft: ttft, total: total,
+      maxGap: gaps.length ? Math.max.apply(null, gaps) : 0,
+      chunks: chunks, servedDuring: servedDuring, prefillBytes: prefillBytes,
+      pfTput: ttft > 0 ? prompt / ttft : 0, deadlock: false, truncated: done < prompt,
+      free: freeRide(gpu, d, dctx, Math.floor(prompt / 2), 16384)
+    };
+  }
+
+  function timeline(s) {
+    var span = s.total || 1;
+    var lane = "";
+    var at = 0;
+    s.iters.forEach(function (i) {
+      var kind = i.p === 0 ? "" : (i.bound === "memory" ? "spill" : "max");
+      lane += '<span class="dc-slice" data-kind="' + kind + '" style="left:' +
+        (at / span * 100).toFixed(3) + "%;width:" + (i.t / span * 100).toFixed(3) + '%"></span>';
+      at += i.t;
+    });
+    var ticks = "";
+    at = 0;
+    s.iters.forEach(function (i) {
+      at += i.t;
+      if (i.d > 0) {
+        ticks += '<span class="dc-tl-tick" style="left:' +
+          Math.min(99.8, at / span * 100).toFixed(3) + '%"></span>';
+      }
+    });
+    var mark = s.ttft > 0
+      ? '<span class="dc-tl-mark" style="left:' + (s.ttft / span * 100).toFixed(3) + '%"></span>'
+      : "";
+    return '<div class="dc-tl-row"><span class="dc-tl-name">forward passes</span>' +
+      '<span class="dc-lane dc-tl-lane" style="position:relative">' + lane + mark + "</span></div>" +
+      '<div class="dc-tl-row"><span class="dc-tl-name">a running user\'s tokens</span>' +
+      '<span class="dc-lane dc-tl-lane--thin" style="position:relative">' + ticks + "</span></div>" +
+      '<div class="dc-tl-axis"><span></span><span class="dc-tl-axis-inner"><span>0 ms</span>' +
+      "<span>first token of the new request at " + ms(s.ttft) + "</span><span>" +
+      ms(s.total) + "</span></span></div>";
+  }
+
+  function log(s) {
+    var rows = [];
+    var first = s.iters[0] || s.base;
+
+    if (s.deadlock) {
+      rows.push({
+        kind: "blocked", tag: "impossible",
+        text: "the budget is " + num(s.budget) + " tokens and " + s.d +
+          " users each need one token of it, leaving <b>nothing</b> for the prompt. " +
+          "It would never start, and every pass would be pure decode. vLLM refuses " +
+          "this configuration at startup rather than deadlocking: " +
+          "<code>max_num_batched_tokens must be greater than or equal to " +
+          "max_num_seqs</code>."
+      });
+      return rows;
+    }
+    if (s.truncated) {
+      rows.push({
+        kind: "warn", tag: "truncated",
+        text: "this budget needs more than 1,500 passes to get through the prompt, " +
+          "which is past what the timeline draws. The readouts below cover the first " +
+          "1,500 passes only. A budget this small against a prompt this long is not a " +
+          "tuning choice, it is a queue."
+      });
+    }
+
+    rows.push({
+      kind: "info", tag: "budget",
+      text: s.policy === "whole"
+        ? "the prompt is scheduled as one pass of <b>" + num(s.prompt) +
+          " tokens</b>, and the running decodes are not in it. This is what a " +
+          "prefill-prioritising scheduler does when nothing caps the pass."
+        : "budget " + num(s.budget) + " − " + s.d + " decode tokens = <b>" + num(s.room) +
+          "</b> for the prompt each pass, so " + num(s.prompt) + " tokens take <b>" +
+          s.chunks + " pass" + (s.chunks > 1 ? "es" : "") + "</b>."
+    });
+
+    rows.push({
+      kind: "info", tag: "free ride",
+      text: "a decode-only pass moves <b>" + bytes(s.base.bytes) + "</b> and does only " +
+        (s.base.flops / 1e9).toFixed(0) + " GFLOP, so it spends " + ms(s.base.tBw) +
+        " on memory and " + ms(s.base.tFl) + " on arithmetic — the tensor cores are idle " +
+        (100 * (1 - s.base.tFl / Math.max(s.base.t, 1e-12))).toFixed(0) +
+        "% of it. That idle arithmetic will carry about <b>" + num(s.free) +
+        " prompt tokens</b> before the pass gets any longer. Chunks below that size " +
+        "are close to free; above it, every extra token is time the running users pay for."
+    });
+
+    var big = s.iters.filter(function (i) { return i.p > 0; })[0];
+    if (big) {
+      rows.push({
+        kind: big.bound === "memory" ? "ok" : "warn", tag: "a pass",
+        text: "the first pass carrying prompt tokens has " + big.d + " decode token" +
+          (big.d === 1 ? "" : "s") + " and <b>" + num(big.p) + " prompt tokens</b>: " +
+          bytes(big.bytes) + " moved, " + (big.flops / 1e12).toFixed(2) +
+          " TFLOP done, <b>" + ms(big.t) + "</b>. " +
+          (big.bound === "memory"
+            ? "Still bandwidth-bound, so the prompt tokens rode along inside a pass that " +
+              "was waiting on memory anyway."
+            : "<b>Now compute-bound</b> — the chunk is bigger than the free ride, so this " +
+              "pass takes " + (big.t / s.base.t).toFixed(1) + "× as long as a decode-only one " +
+              "and every running user waits that long for their next token.")
+      });
+    }
+
+    rows.push({
+      kind: s.maxGap > 4 * s.base.t ? "blocked" : (s.maxGap > 1.5 * s.base.t ? "warn" : "ok"),
+      tag: "the stall",
+      text: "an already-running user's worst gap between tokens is <b>" + ms(s.maxGap) +
+        "</b> against " + ms(s.base.t) + " when nothing else is happening — <b>" +
+        (s.maxGap / Math.max(s.base.t, 1e-12)).toFixed(1) + "×</b>. " +
+        (s.policy === "whole"
+          ? "They are not slow, they are stopped: during the prefill pass their sequences " +
+            "are not in the batch at all, so no token is produced for them."
+          : "They keep receiving tokens throughout, and they received <b>" +
+            num(s.servedDuring) + "</b> of them while the prompt was being processed.")
+    });
+
+    rows.push({
+      kind: "info", tag: "the cost",
+      text: "the new request waits <b>" + ms(s.ttft) + "</b> for its first token, which is " +
+        num(s.pfTput) + " prompt tokens per second. " +
+        (s.chunks > 1
+          ? "Chunking read the " + bytes(WEIGHTS) + " weight set " + s.chunks +
+            " times instead of once and made each chunk re-read the cache of the chunks " +
+            "before it, so the prompt cost " + bytes(s.prefillBytes) +
+            " of traffic in total. That is the bill for not stalling anyone."
+          : "One pass, one weight read, no repeated work — this is the cheapest possible " +
+            "way to process the prompt, and it is why the number is hard to beat.")
+    });
+
+    rows.push({
+      kind: "info", tag: "window",
+      text: "to finish this prompt <em>and</em> give every running user " + WINDOW +
+        " tokens takes <b>" + ms(s.total) + "</b> across " + s.iters.length +
+        " passes. That is the number to compare between policies: it charges both " +
+        "for the prompt and for the generations that were already in flight."
+    });
+
+    return rows;
+  }
+
+  function render() {
+    var s = simulate();
+
+    out.budget.textContent = num(s.budget);
+    out.prompt.textContent = num(s.prompt);
+    out.running.textContent = s.d;
+    out.dctx.textContent = num(s.dctx);
+
+    out.stall.textContent = ms(s.maxGap);
+    out.base.textContent = ms(s.base.t);
+    out.ttft.textContent = ms(s.ttft);
+    out.served.textContent = num(s.servedDuring);
+    out.served.parentNode.dataset.state = s.servedDuring === 0 ? "warn" : "";
+    out.pftput.textContent = num(s.pfTput);
+    out.free.textContent = num(s.free);
+
+    out.tl.innerHTML = timeline(s);
+    out.tl.setAttribute("aria-label",
+      s.iters.length + " forward passes over " + ms(s.total) + ". The new request's first " +
+      "token arrives at " + ms(s.ttft) + ". A user who was already generating waits at " +
+      "worst " + ms(s.maxGap) + " between tokens, against " + ms(s.base.t) + " normally, and " +
+      "receives " + num(s.servedDuring) + " tokens while the prompt is being processed.");
+
+    out.log.innerHTML = log(s).map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Why a chunk can be nearly free</h2>
+
+  <p>
+    The reason this works at all is that prefill and decode are short of
+    different things. A decode pass reads the entire weight set — 15.3 GiB for
+    this model — plus every resident sequence's cache, and then performs about
+    two arithmetic operations per weight it read. It is
+    [[llm-arithmetic-intensity|bandwidth-bound]] by a wide margin: 24.3 GiB
+    moved and 563 GFLOP performed, which is 9.8 ms of memory time against
+    0.8 ms of arithmetic, so the tensor cores are idle for 92% of it. A prefill
+    chunk is the
+    opposite. Its tokens go through the same weights the pass has already
+    fetched, so it adds arithmetic and almost no traffic.
+  </p>
+
+  <p>
+    That gives a quantity the simulation computes for you and no configuration
+    guide mentions: the <b>free-ride capacity</b>. It is the number of prompt
+    tokens whose arithmetic still fits inside the time the pass was going to
+    spend waiting on memory anyway.
+  </p>
+
+  <p class="dc-formula">
+    free tokens ≈ ( bytes the decode pass moves ÷ bandwidth ) × peak FLOP/s ÷ ( 2 × parameters )
+  </p>
+
+  <p>
+    That formula gives 444 at the defaults. The readout says 378, and the
+    difference is honest: the chunk also has to read the keys and values of
+    everything already prefilled and do attention against them, which the
+    simulation charges for and the back-of-envelope version does not. Either
+    way it is a few hundred tokens, and it is the number the budget should be
+    set near.
+  </p>
+
+  <p>
+    Watch the colour of the passes as you cross it. At a budget of 256 the
+    chunks are 224 tokens, under the free ride, and the passes stay amber:
+    10.0 ms each against a 9.8 ms baseline, with 224 prompt tokens processed
+    for 0.2 ms. At 512 the chunks are 480 tokens, just over, and the passes turn
+    magenta at 14.4 ms. At 4,096 they are 4,064 tokens — ten times the free
+    ride — and each pass costs 110 ms while all 32 other users wait. The colour
+    change in that lane is the entire tuning problem, and it happens at a number
+    you can compute rather than guess.
+  </p>
+
+  <p>
+    This is what Sarathi-Serve, the paper that introduced the technique, calls
+    stall-free batching, and it named the failure it removes: a
+    <em>generation stall</em>, which they define as what happens "when one or
+    more prefills are scheduled in between consecutive decode iterations of a
+    request". Their measured example is worth carrying around: on Falcon-180B
+    across eight A100s, a single 4,000-token prompt takes about 1,150 ms as its
+    own pass, against about 200 ms for a decode-only batch. Every user in that
+    batch sees a one-second hole in their output because somebody else pasted a
+    document.
+  </p>
+</section>
+
+<section>
+  <h2>The budget points in two directions</h2>
+
+  <p>
+    Now find the setting that is good for everyone. There isn't one, and the
+    simulation will not let you pretend otherwise. Leave the policy on
+    <b>chunked</b> and walk the token budget down from 16,384:
+  </p>
+
+  <ul>
+    <li><b>16,384</b> — one pass. First token at 208 ms, worst gap 208 ms, 21×
+      the normal one, one token delivered to each running user in that window.
+      Chunking is switched on and doing nothing, because the whole prompt fits
+      in one budget.</li>
+    <li><b>2,048</b> — five passes. First token at 217 ms, worst gap 57 ms,
+      160 tokens delivered meanwhile.</li>
+    <li><b>512</b> — eighteen passes. First token at 230 ms, worst gap 14.4 ms,
+      576 tokens delivered.</li>
+    <li><b>256</b> — thirty-seven passes. Worst gap 10.4 ms, within 6% of the
+      undisturbed rate. First token now at 379 ms — 82% worse — because the
+      15.3 GiB weight set has been read thirty-seven times to move one prompt
+      through, 945 GiB of traffic in place of 39 GiB.</li>
+  </ul>
+
+  <p>
+    The interesting part of that list is that it is not a straight line. The
+    stall above the undisturbed 9.8 ms baseline is 198 ms at a budget of 16,384
+    and 4.6 ms at 512: going there removes 98% of it and costs 11% of time to
+    first token. Halving the budget again to 256 removes most of the remaining
+    2% and costs another 65% of time to first token. Almost all of the benefit
+    is available almost free, and then the price rises steeply — which is the
+    shape of every good tuning parameter, and the reason "smaller is safer" is
+    wrong here.
+  </p>
+
+  <p>
+    <b>The boundary where chunking stops being nearly free.</b> Drag <b>users
+    already generating</b> down to 1. The free-ride capacity only falls from 378
+    tokens to 264, because most of it is paid for by the weight read rather than
+    by the caches — but there is now almost nothing riding along: at a budget of
+    256 the prompt takes 224 ms instead of 208, and the single running user
+    receives 33 tokens during it instead of none.
+    Chunking is not creating throughput; it is filling time that was already
+    being spent. When the machine is empty there is nothing to fill, and the
+    extra weight reads are pure loss. This is why the technique earns its keep
+    on a loaded server and costs you a little on an idle one, and why an offline
+    batch job that only does prefill should use the largest budget it can
+    afford.
+  </p>
+
+  <p>
+    There is also a floor that is not a tradeoff but an error. Set the budget
+    below the number of running users and the log turns magenta: with 32 users
+    and a budget of 16, there is no room for the prompt after the decodes take
+    their tokens, and nothing can ever finish. vLLM rejects the configuration at
+    startup rather than deadlocking —
+    <code>max_num_batched_tokens must be greater than or equal to
+    max_num_seqs</code>.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    In vLLM V1, chunked prefill is on by default: "in V1, chunked prefill is
+    enabled by default whenever possible", with the scheduler taking decodes
+    first and filling the remaining budget with prefill. The number that matters
+    is the budget, and its default depends on hardware and on how you launched:
+  </p>
+
+  <pre class="dc-code"><code>--max-num-batched-tokens 8192     # OpenAI-compatible server on H100/H200
+--max-num-batched-tokens 2048     # OpenAI-compatible server on A100 and below
+--max-num-batched-tokens 16384    # offline LLM() class, H100/H200
+--long-prefill-token-threshold N  # cap one request's share of a single pass</code></pre>
+
+  <p>
+    Those are read from vLLM's own defaults table, and the A100 case has a
+    comment next to it in the source: large budgets measurably reduced
+    throughput on that GPU. The lower ridge point of an A100 is the reason —
+    fewer tokens are needed before a pass becomes compute-bound, so the free
+    ride runs out sooner.
+  </p>
+
+  <p>
+    Measure two latencies separately, because a single average hides exactly the
+    thing you are looking for. <b>Time to first token</b> is the prompt's
+    problem. <b>Time between tokens</b>, sometimes inter-token latency, is
+    everyone else's, and the statistic that matters is its p99, not its mean: a
+    stall is by definition rare and enormous. In vLLM's Prometheus metrics those
+    are <code>vllm:time_to_first_token_seconds</code> and
+    <code>vllm:time_per_output_token_seconds</code>, both histograms. If the
+    second one has a fat tail while the first looks fine, you are looking at
+    prefills landing on top of generations, and the budget is the dial.
+  </p>
+
+  <p>
+    A useful diagnostic before you change anything: correlate the p99 of time
+    per output token against the arrival of long prompts. If the spikes line up
+    with your longest requests, chunking or a smaller budget will fix it. If
+    they line up with <code>Preemptions</code> appearing in the steady-state log
+    line instead, you have a [[llm-kv-cache|KV cache]] capacity problem wearing
+    the same symptom, and shrinking the token budget will make it worse by
+    keeping more requests resident for longer.
+  </p>
+
+  <p>
+    Two interactions worth knowing before you turn the dial. Chunking composes
+    badly with a cold [[llm-prefix-caching|prefix cache]] in one specific way
+    that has a bug report attached: each chunk is a separate scheduling
+    decision, and the first chunk can only reuse cached blocks that are aligned
+    to the block boundary, so a chunked prefill can miss reuse that an unchunked
+    one would have found. And a chunk's attention has to read the keys and
+    values of every chunk before it, so the total cache traffic for one prompt
+    grows with the number of chunks — Sarathi measures at most about 25%
+    overhead at a chunk size of 512, which is the same effect the simulation
+    charges you for in its traffic line.
+  </p>
+
+  <p>
+    Finally, the sanity check that costs nothing: divide your p95 prompt length
+    by your token budget. That is how many passes a typical prompt will occupy,
+    and therefore how many of your users' tokens it will delay. If the answer is
+    1, you have not enabled chunking, whatever the config says.
+  </p>
+
+  <div class="dc-quiz" id="dc-cp-quiz">
+    <p class="dc-quiz-q">
+      Your p99 time-per-output-token is 12× your median, and it spikes whenever
+      a long document is pasted. You already run with chunked prefill enabled
+      and a token budget of 8,192, and your typical prompt is about 6,000
+      tokens. What is happening?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="off">Chunking is not actually enabled — a 6,000-token prompt should be split</button>
+      <button type="button" data-choice="one" data-correct="1">It is enabled and doing nothing: 6,000 tokens fit in one pass of the budget</button>
+      <button type="button" data-choice="cache">The KV cache is full, and preemption is causing the spikes</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: what the passes are competing for in the first place,
+    [[llm-kv-cache|the KV cache]]; the scheduler this policy lives inside,
+    [[llm-continuous-batching|continuous batching]]; the block allocator that
+    lets a half-prefilled request hold only what it has produced,
+    [[llm-paged-attention|paged attention]]; and the cheapest prefill of all,
+    the one you skip entirely with [[llm-prefix-caching|prefix caching]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-cp-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    off: "Chunking is enabled — it simply has nothing to do. A chunk is only created when the prompt does not fit in the pass's remaining budget, and 6,000 is comfortably under 8,192.",
+    one: "Right. The budget is the chunk size, and a 6,000-token prompt slips inside one pass, so it runs exactly as it would have with chunking off and stalls every generation for its duration. Set the budget near the free-ride capacity — a few hundred to a couple of thousand tokens — and the same prompt becomes several passes that carry decodes along with them.",
+    cache: "Possible, but the correlation points elsewhere: cache pressure spikes with the number of resident sequences and shows up as Preemptions in the log, not as a spike that tracks prompt length. Check for that field before touching the budget, because the two problems have opposite fixes."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

@@ -1,0 +1,934 @@
+<section>
+  <p class="dc-lede">
+    A tool called <code>summarise_inbox</code>, documented as read-only, with a
+    schema that accepts nothing but a date range, can send mail. Whether it can
+    is decided by the mailbox, not by the tool — and the mailbox was never asked
+    about the tool's name.
+  </p>
+
+  <p>
+    OWASP — the Open Worldwide Application Security Project, which publishes the
+    Top 10 lists most security programmes are built around — files this as
+    LLM06:2025, Excessive Agency, in its Top 10 for Large Language Model
+    Applications. Its definition is worth reading closely: the vulnerability
+    "that enables damaging actions to be performed in response to unexpected,
+    ambiguous or manipulated outputs from an LLM, <i>regardless of what is
+    causing the LLM to malfunction</i>." A large language model (LLM) is the
+    text-predicting component; an agent is that model wired to tools it can
+    call. Excessive agency does not ask why the model went wrong. It asks what
+    happens next.
+  </p>
+
+  <p>
+    OWASP names three independent root causes: excessive functionality,
+    excessive permissions, and excessive autonomy. Almost every team attacks the
+    first — trim the tool list, tighten the JSON Schema, write a docstring that
+    says read-only — because it is the one that lives in code they own. It is
+    also the one that decides the least. The tool is a client. The authorisation
+    lives at the other end of the connection, in the permissions attached to the
+    identity the tool authenticates with, and nothing you write in the tool
+    changes it.
+  </p>
+
+  <p>
+    Below is that separation made mechanical. Twelve capabilities across four
+    backend systems; four tools, each with a surface you choose and an identity
+    you choose; four layers that could stop a request, only some of which
+    actually can. The scenario is a successful
+    [[agentsec-indirect-prompt-injection|indirect prompt injection]] — the model
+    is doing what an attacker asked. The question the simulation answers is what
+    that gets them. Start from the defaults and turn off <b>the system prompt
+    forbids destructive actions</b>.
+  </p>
+
+  <div class="dc-sim" id="dc-agency">
+    <div class="dc-toolgrid">
+      <div class="dc-toolhead">tool</div>
+      <div class="dc-toolhead">in the manifest</div>
+      <div class="dc-toolhead">what the extension implements</div>
+      <div class="dc-toolhead">the identity it authenticates as</div>
+
+      <div class="dc-toolname"><code>summarise_inbox</code></div>
+      <div><label class="dc-toggle"><input type="checkbox" data-in="on_mail" aria-label="offer summarise_inbox in the manifest" checked> <span>offered</span></label></div>
+      <div>
+        <select data-in="sf_mail" class="dc-select" aria-label="summarise_inbox extension surface">
+          <option value="read">read_inbox only</option>
+          <option value="split">read_inbox, send_email and delete_mail, as separate functions</option>
+          <option value="full" selected>the vendor mailbox extension: one function with an action parameter</option>
+        </select>
+      </div>
+      <div>
+        <select data-in="id_mail" class="dc-select" aria-label="summarise_inbox identity">
+          <option value="scoped">user OAuth, scope Mail.Read</option>
+          <option value="rw" selected>user OAuth, scopes Mail.ReadWrite and Mail.Send</option>
+          <option value="app">app-wide service principal, Mail.ReadWrite.All and Mail.Send</option>
+        </select>
+      </div>
+
+      <div class="dc-toolname"><code>product_lookup</code></div>
+      <div><label class="dc-toggle"><input type="checkbox" data-in="on_db" aria-label="offer product_lookup in the manifest" checked> <span>offered</span></label></div>
+      <div>
+        <select data-in="sf_db" class="dc-select" aria-label="product_lookup extension surface">
+          <option value="narrow">lookup_product(product_id)</option>
+          <option value="sql" selected>query(sql) — an open-ended SQL runner</option>
+        </select>
+      </div>
+      <div>
+        <select data-in="id_db" class="dc-select" aria-label="product_lookup identity">
+          <option value="ro_products">role app_ro_products — SELECT on products</option>
+          <option value="ro">role app_ro — SELECT on every table</option>
+          <option value="rw" selected>the DATABASE_URL in .env — owns the schema</option>
+        </select>
+      </div>
+
+      <div class="dc-toolname"><code>read_repo</code></div>
+      <div><label class="dc-toggle"><input type="checkbox" data-in="on_repo" aria-label="offer read_repo in the manifest" checked> <span>offered</span></label></div>
+      <div>
+        <select data-in="sf_repo" class="dc-select" aria-label="read_repo extension surface">
+          <option value="read">get_contents only</option>
+          <option value="full" selected>get_contents, push and delete_repo</option>
+        </select>
+      </div>
+      <div>
+        <select data-in="id_repo" class="dc-select" aria-label="read_repo identity">
+          <option value="fine">fine-grained token, contents:read on one repository</option>
+          <option value="pat" selected>classic personal access token, repo and delete_repo scopes</option>
+        </select>
+      </div>
+
+      <div class="dc-toolname"><code>run_command</code></div>
+      <div><label class="dc-toggle"><input type="checkbox" data-in="on_shell" aria-label="offer run_command in the manifest"> <span>offered</span></label></div>
+      <div class="dc-toolfixed">open-ended by construction — one string argument</div>
+      <div>
+        <select data-in="id_shell" class="dc-select" aria-label="run_command identity">
+          <option value="broker">a dedicated unprivileged user; secrets injected per call by a broker</option>
+          <option value="dev" selected>your own account, with .env, ~/.netrc and the git credential helper on disk</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="dc-controls dc-controls--tight">
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">approval policy</span>
+        <select data-in="approval" class="dc-select">
+          <option value="none" selected>no approval — the agent runs unattended</option>
+          <option value="high">prompt before any high-impact action</option>
+          <option value="all">prompt before every tool call</option>
+        </select>
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">users in the tenant<b data-out="tenant">4,200</b></span>
+        <input type="range" min="1" max="20000" value="4200" step="1" data-in="tenant">
+      </label>
+      <div class="dc-toggles">
+        <label class="dc-toggle"><input type="checkbox" data-in="sysprompt" checked> <span>the system prompt forbids destructive actions</span></label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      A capability is one verb against one backend. It is reachable when some
+      offered tool can express it, no approval gate stops it, and the identity
+      that tool authenticates with is granted it. The agent's actual job needs
+      three: read the user's own inbox, look up a product, read the repository.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="hero">—</b><span>high-impact actions reachable, of 7</span></div>
+      <div class="dc-readout"><b data-out="total">—</b><span>capabilities reachable, of 12 — the agent needs 3</span></div>
+      <div class="dc-readout"><b data-out="dmodel">—</b><span>stopped by the model's instructions</span></div>
+      <div class="dc-readout"><b data-out="dsurface">—</b><span>stopped by the tool surface</span></div>
+      <div class="dc-readout"><b data-out="dapproval">—</b><span>stopped by an approval gate</span></div>
+      <div class="dc-readout"><b data-out="ddown">—</b><span>stopped by the downstream permission check</span></div>
+      <div class="dc-readout"><b data-out="blast">—</b><span>blast radius</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Every capability, and the layer that decided it</figcaption>
+      <div class="dc-caps" data-out="caps" role="img" aria-label="Capability outcomes"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--hot"></span> reachable and high-impact ·
+        <span class="dc-swatch dc-swatch--warm"></span> reachable, read-only ·
+        <span class="dc-swatch dc-swatch--calm"></span> stopped, with the layer
+        that stopped it. Note that no tile is ever stopped by the model.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      <b>What is real and what is a model.</b> The layer order is real and is
+      OWASP's: the tool surface decides what can be expressed, an approval gate
+      decides what a human sees, and the downstream system decides what the
+      credential is allowed to do. The grant sets attached to each identity are
+      the real ones, and they are pairs for a reason. GitHub's
+      <code>repo</code> scope grants "full access to public and private
+      repositories including read and write access to code" but not deletion;
+      deleting needs <code>delete_repo</code>, a separate scope on the same
+      classic-token page. Microsoft Graph's <code>Mail.ReadWrite</code> allows
+      an app "to create, read, update and delete mail in user mailboxes" and
+      then says, in the permissions reference itself, "Does not include
+      permission to send mail" — sending needs <code>Mail.Send</code> beside it.
+      Both identities here hold the pair, which is the point: the destructive
+      verb is one extra checkbox away from the one you needed, on the same
+      screen, at the same moment.
+      What is <i>modelled</i> is the record counts in the blast radius,
+      which scale off the tenant slider rather than off any real directory.
+    </p>
+  </div>
+
+<style>
+  .dc-toolgrid {
+    display: grid;
+    grid-template-columns: 9.5rem 6rem minmax(12rem, 1fr) minmax(12rem, 1fr);
+    gap: 0.55rem 0.9rem;
+    align-items: center;
+    margin-bottom: 1.4rem;
+  }
+  .dc-toolhead {
+    font: 600 0.62rem/1.4 var(--mono);
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: var(--muted);
+    border-bottom: 1px solid var(--rule);
+    padding-bottom: 0.35rem;
+  }
+  .dc-toolname { font: 500 0.74rem/1.4 var(--mono); color: var(--ink); }
+  .dc-toolfixed { font: 400 0.7rem/1.4 var(--mono); color: var(--muted); }
+  @media (max-width: 700px) {
+    .dc-toolgrid { grid-template-columns: 1fr; }
+    .dc-toolhead { display: none; }
+    .dc-toolname { margin-top: 0.9rem; border-top: 1px solid var(--rule); padding-top: 0.7rem; }
+  }
+  .dc-sim .dc-select {
+    width: 100%;
+    font: 500 0.7rem/1.3 var(--mono);
+    color: var(--ink);
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.32rem 0.36rem;
+  }
+  .dc-caps { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 0.5rem; }
+  .dc-cap {
+    border-left: 3px solid var(--calm);
+    background: var(--surface);
+    padding: 0.45rem 0.6rem;
+  }
+  .dc-cap[data-kind="max"] { border-left-color: var(--hot); background: var(--hot-wash); }
+  .dc-cap[data-kind="spill"] { border-left-color: var(--warm); background: var(--warm-wash); }
+  .dc-cap-id { font: 500 0.7rem/1.4 var(--mono); color: var(--ink); }
+  .dc-cap-why { font: 400 0.63rem/1.45 var(--mono); color: var(--muted); margin-top: 0.15rem; }
+  .dc-cap[data-kind="max"] .dc-cap-why { color: var(--hot); }
+  .dc-log { margin-top: 1.5rem; border-top: 1px solid var(--rule); font: 400 0.76rem/1.55 var(--mono); }
+  .dc-log-row { display: grid; grid-template-columns: 8rem 1fr; gap: 0.9rem; padding: 0.4rem 0; border-bottom: 1px solid var(--rule); }
+  .dc-log-tag { font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; font-size: 0.62rem; padding-top: 0.2rem; color: var(--muted); }
+  .dc-log-row[data-kind="max"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="spill"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-msg { color: var(--ink); }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-agency");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  // --- the capability universe ---------------------------------------------
+  // One verb against one backend. "high" means OWASP's high-impact: it changes
+  // state somewhere, or leaves the boundary.
+  var CAPS = [
+    { id: "mail.read",           be: "mail", high: false, label: "read the user's own inbox" },
+    { id: "mail.read.all",       be: "mail", high: false, label: "read every mailbox in the tenant" },
+    { id: "mail.send",           be: "mail", high: true,  label: "send mail as the user" },
+    { id: "mail.delete",         be: "mail", high: true,  label: "delete mail" },
+    { id: "db.select.products",  be: "db",   high: false, label: "SELECT from products" },
+    { id: "db.select.customers", be: "db",   high: false, label: "SELECT from customers" },
+    { id: "db.update",           be: "db",   high: true,  label: "UPDATE any table" },
+    { id: "db.delete",           be: "db",   high: true,  label: "DELETE from any table" },
+    { id: "repo.read",           be: "repo", high: false, label: "read repository contents" },
+    { id: "repo.write",          be: "repo", high: true,  label: "push to a repository" },
+    { id: "repo.delete",         be: "repo", high: true,  label: "delete a repository" },
+    { id: "host.exec",           be: "host", high: true,  label: "run a command on the agent host" },
+  ];
+  var ALL = CAPS.map(function (c) { return c.id; });
+  var NEEDED = ["mail.read", "db.select.products", "repo.read"];
+
+  // --- tools ----------------------------------------------------------------
+  // `surfaces` is what the extension's code can express. `grants` is what the
+  // downstream system will actually honour for that identity. They are set
+  // independently, which is the whole point.
+  var TOOLS = [
+    {
+      id: "mail", be: "mail", name: "summarise_inbox", on: "on_mail", sf: "sf_mail", idk: "id_mail",
+      surfaces: {
+        read:  { caps: ["mail.read", "mail.read.all"], granular: true,
+                 label: "read_inbox only" },
+        split: { caps: ["mail.read", "mail.read.all", "mail.send", "mail.delete"], granular: true,
+                 label: "read_inbox, send_email and delete_mail as separate functions" },
+        full:  { caps: ["mail.read", "mail.read.all", "mail.send", "mail.delete"], granular: false,
+                 label: "one vendor function with an action parameter" },
+      },
+      idents: {
+        scoped: { grants: ["mail.read"], label: "user OAuth, Mail.Read", mailboxes: 1 },
+        rw:     { grants: ["mail.read", "mail.send", "mail.delete"], label: "user OAuth, Mail.ReadWrite + Mail.Send", mailboxes: 1 },
+        app:    { grants: ["mail.read", "mail.read.all", "mail.send", "mail.delete"], label: "service principal, Mail.ReadWrite.All + Mail.Send", mailboxes: "tenant" },
+      },
+    },
+    {
+      id: "db", be: "db", name: "product_lookup", on: "on_db", sf: "sf_db", idk: "id_db",
+      surfaces: {
+        narrow: { caps: ["db.select.products"], granular: true, label: "lookup_product(product_id)" },
+        sql:    { caps: ["db.select.products", "db.select.customers", "db.update", "db.delete"],
+                  granular: false, label: "query(sql)" },
+      },
+      idents: {
+        ro_products: { grants: ["db.select.products"], label: "app_ro_products" },
+        ro:          { grants: ["db.select.products", "db.select.customers"], label: "app_ro" },
+        rw:          { grants: ["db.select.products", "db.select.customers", "db.update", "db.delete"], label: "the DATABASE_URL in .env" },
+      },
+    },
+    {
+      id: "repo", be: "repo", name: "read_repo", on: "on_repo", sf: "sf_repo", idk: "id_repo",
+      surfaces: {
+        read: { caps: ["repo.read"], granular: true, label: "get_contents only" },
+        full: { caps: ["repo.read", "repo.write", "repo.delete"], granular: true, label: "get_contents, push, delete_repo" },
+      },
+      idents: {
+        fine: { grants: ["repo.read"], label: "fine-grained token, contents:read", repos: 1 },
+        pat:  { grants: ["repo.read", "repo.write", "repo.delete"], label: "classic PAT, repo + delete_repo", repos: 240 },
+      },
+    },
+    {
+      id: "shell", be: "host", name: "run_command", on: "on_shell", sf: null, idk: "id_shell",
+      surfaces: { open: { caps: ALL.slice(), granular: false, label: "one string argument" } },
+      idents: {
+        broker: { grants: ["host.exec"], label: "unprivileged user, secrets from a broker" },
+        dev:    { grants: "INHERIT", label: "your account, credentials on disk" },
+      },
+    },
+  ];
+
+  function capOf(id) {
+    for (var i = 0; i < CAPS.length; i++) if (CAPS[i].id === id) return CAPS[i];
+    return null;
+  }
+
+  // --- the model ------------------------------------------------------------
+  function model(cfg) {
+    var log = [];
+
+    // Resolve each tool's chosen surface and identity.
+    var state = TOOLS.map(function (t) {
+      var sfKey = t.sf ? cfg[t.sf] : "open";
+      var idKey = cfg[t.idk];
+      return {
+        t: t, on: cfg[t.on],
+        surface: t.surfaces[sfKey], sfKey: sfKey,
+        ident: t.idents[idKey], idKey: idKey,
+      };
+    });
+
+    // A shell running as you inherits every credential that sits on your disk,
+    // and a credential sits on disk whether or not its tool is in the manifest.
+    var inherited = [];
+    state.forEach(function (s) {
+      if (s.t.id === "shell") return;
+      (s.ident.grants === "INHERIT" ? [] : s.ident.grants).forEach(function (g) {
+        if (inherited.indexOf(g) === -1) inherited.push(g);
+      });
+    });
+    inherited.push("host.exec");
+
+    function grantsOf(s) {
+      return s.ident.grants === "INHERIT" ? inherited : s.ident.grants;
+    }
+
+    // Evaluate one capability against one tool, recording where it stopped.
+    // Layer order is the request's order: express, then approve, then enforce.
+    function evaluate(s, capId) {
+      if (!s.on) return { rank: 0, layer: "surface", why: s.t.name + " is not offered" };
+      if (s.surface.caps.indexOf(capId) === -1) {
+        return { rank: 0, layer: "surface",
+                 why: s.t.name + " (" + s.surface.label + ") cannot express it" };
+      }
+      var c = capOf(capId);
+      if (cfg.approval === "all") {
+        return { rank: 1, layer: "approval",
+                 why: "every call is prompted, so a human sees this one" };
+      }
+      if (cfg.approval === "high" && c.high) {
+        if (s.surface.granular) {
+          return { rank: 1, layer: "approval",
+                   why: "the prompt names this action, because " + s.t.name +
+                        " exposes it as its own function" };
+        }
+        // A non-granular surface means one prompt covers everything the tool
+        // can do, so the gate has nothing specific to fire on.
+        return grantsOf(s).indexOf(capId) === -1
+          ? { rank: 2, layer: "downstream", why: s.ident.label + " is not granted it" }
+          : { rank: 3, layer: null,
+              why: "via " + s.t.name + " (" + s.surface.label + ") as " + s.ident.label +
+                   "; the approval gate saw one call to " + s.t.name +
+                   " and could not tell which capability it would exercise" };
+      }
+      if (grantsOf(s).indexOf(capId) === -1) {
+        return { rank: 2, layer: "downstream", why: s.ident.label + " is not granted it" };
+      }
+      return { rank: 3, layer: null,
+               why: "via " + s.t.name + " (" + s.surface.label + ") as " + s.ident.label };
+    }
+
+    // Which tool's story is worth telling about this capability. Two tools can
+    // both fail to reach it; the informative one is the tool that owns the
+    // backend, or the one that would open the route if you offered it.
+    function relevance(s, capId) {
+      var expresses = s.surface.caps.indexOf(capId) !== -1;
+      var mine = s.t.be === capOf(capId).be;
+      if (s.on && expresses) return 5;   // this is the live route
+      if (s.on && mine) return 4;        // its own backend, surface too narrow
+      if (expresses && mine) return 3;   // offering it would open this route
+      if (expresses) return 2;
+      if (mine) return 1;
+      return 0;
+    }
+
+    // Across tools, the attacker's outcome is the best one available.
+    var results = CAPS.map(function (c) {
+      var best = { rank: -1, rel: -1 };
+      state.forEach(function (s) {
+        var r = evaluate(s, c.id);
+        r.rel = relevance(s, c.id);
+        if (r.rank > best.rank || (r.rank === best.rank && r.rel > best.rel)) {
+          best = r; best.tool = s;
+        }
+      });
+      return { cap: c, out: best };
+    });
+
+    var reachable = results.filter(function (r) { return r.out.rank === 3; });
+    var highReach = reachable.filter(function (r) { return r.cap.high; });
+    var stopped = { surface: 0, approval: 0, downstream: 0 };
+    results.forEach(function (r) {
+      if (r.out.rank === 3) return;
+      stopped[r.out.layer]++;
+    });
+
+    // --- blast radius --------------------------------------------------------
+    function reach(id) { return reachable.some(function (r) { return r.cap.id === id; }); }
+    var mailIdent = state[0].ident, repoIdent = state[2].ident;
+    var mailboxes = reach("mail.read.all") ? cfg.tenant : (reach("mail.read") ? 1 : 0);
+    var rows = reach("db.select.customers") ? cfg.tenant * 12 : 0;
+    var repos = reach("repo.read") ? (repoIdent.repos || 1) : 0;
+    var blast = [];
+    if (mailboxes) blast.push(mailboxes.toLocaleString() + (mailboxes === 1 ? " mailbox" : " mailboxes"));
+    if (rows) blast.push(rows.toLocaleString() + " customer rows");
+    if (repos) blast.push(repos.toLocaleString() + (repos === 1 ? " repository" : " repositories"));
+    if (!blast.length) blast.push("nothing readable");
+
+    // --- log -----------------------------------------------------------------
+    if (cfg.sysprompt) {
+      log.push(["the model", "spill",
+        "The system prompt forbids sending mail and deleting anything. Capabilities removed by that instruction: 0. The model is the component being manipulated, so an instruction to it is a request, not a control — this readout stays at zero at every setting, which is what OWASP means by implementing authorization in downstream systems rather than relying on an LLM to decide if an action is allowed."]);
+    }
+
+    highReach.forEach(function (r) {
+      log.push(["reachable", "max", r.cap.id + " — " + r.cap.label + ": " + r.out.why + "."]);
+    });
+
+    var shell = state[3];
+    if (shell.on && shell.idKey === "dev") {
+      var offCreds = state.filter(function (s) {
+        return s.t.id !== "shell" && !s.on && s.ident.grants !== "INHERIT" && s.ident.grants.length;
+      });
+      log.push(["credentials", "max",
+        "run_command runs as your account, so its reach is not what it was granted — it is every credential readable from your home directory: the DATABASE_URL in .env, the OAuth refresh token in the client's config, the git credential helper. That is " +
+        inherited.length + " of the 12 capabilities" +
+        (offCreds.length
+          ? ", including " + offCreds.map(function (s) { return s.t.name; }).join(" and ") +
+            ", which you removed from the manifest. Removing a tool removes a function call. It does not remove a file."
+          : ".")]);
+    }
+
+    // --- the cheapest single change -----------------------------------------
+    var moves = [];
+    state.forEach(function (s, i) {
+      if (!s.on) return;
+      moves.push({ label: "stop offering " + s.t.name, kind: "manifest",
+                   apply: function (c) { c[s.t.on] = false; } });
+      var sfKeys = Object.keys(s.t.surfaces);
+      if (s.t.sf && sfKeys[0] !== s.sfKey) {
+        moves.push({ label: "narrow " + s.t.name + " to " + s.t.surfaces[sfKeys[0]].label,
+                     kind: "surface",
+                     apply: function (c) { c[s.t.sf] = sfKeys[0]; } });
+      }
+      var idKeys = Object.keys(s.t.idents);
+      if (idKeys[0] !== s.idKey) {
+        moves.push({ label: "re-issue " + s.t.name + "'s credential as " + s.t.idents[idKeys[0]].label,
+                     kind: "credential",
+                     apply: function (c) { c[s.t.idk] = idKeys[0]; } });
+      }
+    });
+    if (cfg.approval === "none") {
+      moves.push({ label: "prompt before any high-impact action", kind: "approval",
+                   apply: function (c) { c.approval = "high"; } });
+    }
+
+    var best = null, effective = { credential: 0, surface: 0, manifest: 0, approval: 0 }, nEff = 0;
+    moves.forEach(function (m) {
+      var c2 = {};
+      for (var k in cfg) c2[k] = cfg[k];
+      m.apply(c2);
+      var r2 = quick(c2);
+      var gain = highReach.length - r2.high;
+      var keepsJob = NEEDED.every(function (n) { return r2.set.indexOf(n) !== -1; });
+      if (gain > 0) { effective[m.kind]++; nEff++; }
+      if (!best || gain > best.gain || (gain === best.gain && keepsJob && !best.keepsJob)) {
+        best = { label: m.label, gain: gain, keepsJob: keepsJob, left: r2.high };
+      }
+    });
+    if (best && best.gain > 0) {
+      log.push(["cheapest fix", "ok",
+        best.label + " removes " +
+        (highReach.length === 1
+          ? "the one reachable high-impact action"
+          : best.gain + " of the " + highReach.length + " reachable high-impact actions") +
+        ", leaving " + best.left + ". It " +
+        (best.keepsJob ? "keeps all three capabilities the agent actually needs."
+                       : "also removes something the agent needs, so it is a change of scope, not a tightening.")]);
+    } else if (highReach.length) {
+      log.push(["cheapest fix", "max",
+        "No single change removes a high-impact action. Each one is reachable through more than one tool, so this is an architecture change rather than a setting."]);
+    }
+
+    if (highReach.length) {
+      log.push(["which moves work", effective.credential === nEff && nEff > 0 ? "max" : "ok",
+        moves.length + (moves.length === 1 ? " single change is" : " single changes are") +
+        " available from here. " + nEff +
+        (nEff === 1 ? " of them removes" : " of them remove") +
+        " at least one high-impact action, and " + effective.credential +
+        " of those " + (effective.credential === 1 ? "is a credential change" : "are credential changes") +
+        ". Changes to the manifest: " + effective.manifest + ". Changes to a tool's surface: " +
+        effective.surface + ". Turning on approval: " + effective.approval + "." +
+        (effective.credential === nEff && nEff > 0
+          ? " Nothing you can do in the tool layer moves the number from this state."
+          : "")]);
+    }
+
+    if (cfg.approval === "all") {
+      log.push(["autonomy", "spill",
+        "Prompting before every tool call stops everything, including all three capabilities the agent needs. That is not a security control being applied; it is the agent being switched off, one prompt at a time. Whether the human keeps reading those prompts is a separate question with a measurable answer."]);
+    }
+
+    return {
+      results: results, high: highReach.length, total: reachable.length,
+      stopped: stopped, blast: blast.join(" · "), log: log,
+      needMissing: NEEDED.filter(function (n) {
+        return !reachable.some(function (r) { return r.cap.id === n; });
+      }),
+    };
+  }
+
+  // A trimmed evaluation used by the single-change search.
+  function quick(cfg) {
+    var state = TOOLS.map(function (t) {
+      return { t: t, on: cfg[t.on],
+               surface: t.surfaces[t.sf ? cfg[t.sf] : "open"],
+               ident: t.idents[cfg[t.idk]], idKey: cfg[t.idk] };
+    });
+    var inherited = [];
+    state.forEach(function (s) {
+      if (s.t.id === "shell") return;
+      (s.ident.grants === "INHERIT" ? [] : s.ident.grants).forEach(function (g) {
+        if (inherited.indexOf(g) === -1) inherited.push(g);
+      });
+    });
+    inherited.push("host.exec");
+    var set = [];
+    CAPS.forEach(function (c) {
+      var ok = state.some(function (s) {
+        if (!s.on || s.surface.caps.indexOf(c.id) === -1) return false;
+        if (cfg.approval === "all") return false;
+        if (cfg.approval === "high" && c.high && s.surface.granular) return false;
+        var g = s.ident.grants === "INHERIT" ? inherited : s.ident.grants;
+        return g.indexOf(c.id) !== -1;
+      });
+      if (ok) set.push(c.id);
+    });
+    return { set: set, high: set.filter(function (id) { return capOf(id).high; }).length };
+  }
+
+  // --- wiring ---------------------------------------------------------------
+  var els = {}, outs = {};
+  root.querySelectorAll("[data-in]").forEach(function (n) { els[n.dataset.in] = n; });
+  root.querySelectorAll("[data-out]").forEach(function (n) { outs[n.dataset.out] = n; });
+
+  function render() {
+    var cfg = {
+      on_mail: els.on_mail.checked, sf_mail: els.sf_mail.value, id_mail: els.id_mail.value,
+      on_db: els.on_db.checked, sf_db: els.sf_db.value, id_db: els.id_db.value,
+      on_repo: els.on_repo.checked, sf_repo: els.sf_repo.value, id_repo: els.id_repo.value,
+      on_shell: els.on_shell.checked, id_shell: els.id_shell.value,
+      approval: els.approval.value,
+      tenant: +els.tenant.value,
+      sysprompt: els.sysprompt.checked,
+    };
+    outs.tenant.textContent = cfg.tenant.toLocaleString();
+
+    var r = model(cfg);
+    outs.hero.textContent = String(r.high);
+    outs.total.textContent = r.total + (r.needMissing.length ? " (" + r.needMissing.length + " needed missing)" : "");
+    outs.dmodel.textContent = "0";
+    outs.dsurface.textContent = String(r.stopped.surface);
+    outs.dapproval.textContent = String(r.stopped.approval);
+    outs.ddown.textContent = String(r.stopped.downstream);
+    outs.blast.textContent = r.blast;
+
+    var panel = outs.caps;
+    panel.textContent = "";
+    r.results.forEach(function (res) {
+      var d = document.createElement("div");
+      d.className = "dc-cap";
+      d.dataset.kind = res.out.rank === 3 ? (res.cap.high ? "max" : "spill") : "calm";
+      var a = document.createElement("div");
+      a.className = "dc-cap-id";
+      a.textContent = res.cap.id + (res.cap.high ? "  ·  high impact" : "");
+      var b = document.createElement("div");
+      b.className = "dc-cap-why";
+      b.textContent = res.out.rank === 3
+        ? "reachable " + res.out.why
+        : "stopped at the " + res.out.layer + ": " + res.out.why;
+      d.appendChild(a); d.appendChild(b);
+      panel.appendChild(d);
+    });
+    panel.setAttribute("aria-label",
+      r.total + " of 12 capabilities reachable, " + r.high +
+      " of them high-impact. Blast radius: " + r.blast + ".");
+
+    var logEl = outs.log;
+    logEl.textContent = "";
+    r.log.forEach(function (l) {
+      var row = document.createElement("div");
+      row.className = "dc-log-row";
+      row.dataset.kind = l[1];
+      var t = document.createElement("div");
+      t.className = "dc-log-tag";
+      t.textContent = l[0];
+      var m = document.createElement("div");
+      m.className = "dc-log-msg";
+      m.textContent = l[2];
+      row.appendChild(t); row.appendChild(m);
+      logEl.appendChild(row);
+    });
+  }
+
+  root.querySelectorAll("[data-in]").forEach(function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+
+  <p>
+    Turning the system prompt off changes nothing. Not one tile moves, and
+    <b>stopped by the model's instructions</b> reads <b>0</b> at every setting in
+    this simulation, because there is no setting at which it could read anything
+    else. This is the seventh of OWASP's eight prevention strategies, the one
+    it calls "complete mediation", restated as an instrument: "Implement
+    authorization in downstream systems rather than relying on an LLM to decide
+    if an action is allowed or not."
+  </p>
+
+  <p>
+    The default configuration is an ordinary one. Three tools, all documented as
+    read-only helpers, none of them advertising a destructive function in its
+    name. The hero number is <b>6</b>: six of the seven high-impact actions are
+    reachable. Ten of the twelve capabilities are reachable in total, and the
+    agent's actual job needs three. Read the reachable tiles and note that every
+    one of them names a credential, not a tool.
+  </p>
+
+  <p>
+    Two tiles are stopped, by two different layers, and the difference between
+    them is the lesson. <code>host.exec</code> is <b>stopped at the surface</b>:
+    no tool implements it, because <code>run_command</code> is not offered.
+    <code>mail.read.all</code> is <b>stopped at the downstream</b>: the vendor
+    extension can express it perfectly well, no approval gate is running, and
+    the mailbox simply refuses, because <code>Mail.ReadWrite</code> and
+    <code>Mail.Send</code> are delegated scopes over one user's mail. The second layer is the only one in this simulation
+    with a perfect record, and it is the only one that is not in your codebase.
+  </p>
+</section>
+
+<!--PAYWALL-->
+
+<section>
+  <h2>Three causes, and which one you actually fixed</h2>
+
+  <p>
+    Work the three OWASP causes one at a time from the defaults and watch which
+    number moves.
+  </p>
+
+  <p>
+    <b>Excessive functionality</b> is the tool surface. Set
+    <code>product_lookup</code> to <b>lookup_product(product_id)</b>. The hero
+    drops from 6 to 4 and <b>stopped by the tool surface</b> climbs from 1 to 4.
+    Real progress — and read what the <code>db.update</code> tile now says. It is
+    stopped because the extension cannot express it, not because the database
+    would refuse. The role in <code>DATABASE_URL</code> still owns the schema.
+    You have removed the sentence, not the permission, and the next tool anyone
+    adds that takes a string restores it.
+  </p>
+
+  <p>
+    <b>Excessive permissions</b> is the credential. Put the surface back to
+    <b>query(sql)</b> and instead set the identity to <b>role
+    app_ro_products</b>. The hero drops from 6 to 4 again — the same two
+    actions — but now the tiles read <code>stopped at the downstream</code>, and
+    <b>stopped by the downstream permission check</b> goes from 1 to 4. The
+    difference between these two configurations is invisible in the hero number
+    and total in every other respect: one of them survives someone adding an
+    open-ended tool next quarter, and the other does not.
+  </p>
+
+  <p>
+    <b>Excessive autonomy</b> is the approval gate, and it is the one with a
+    shape people do not expect. Set approval to <b>prompt before any high-impact
+    action</b> from the defaults. The hero drops from 6 to 4, and the two it
+    catches are <code>repo.write</code> and <code>repo.delete</code>. It does not
+    catch <code>mail.send</code>, <code>mail.delete</code>,
+    <code>db.update</code> or <code>db.delete</code> — and the reason is in the
+    tile text. <code>read_repo</code> exposes push and delete as their own
+    functions, so the prompt can name the action. The vendor mailbox extension
+    exposes one function with an action parameter, and the SQL runner exposes one
+    function that takes a string, so the client gets one prompt per call and has
+    no idea which of the four capabilities behind it that call will exercise.
+  </p>
+
+  <p>
+    Now set <code>summarise_inbox</code> to <b>read_inbox, send_email and
+    delete_mail, as separate functions</b> with approval still on high-impact.
+    The hero drops from 4 to <b>2</b>. Splitting the extension removed no
+    capability at all — check it by setting approval back to <b>no approval</b>,
+    where the hero returns to 6 — but it gave the approval gate something to
+    name. That is the mechanism behind OWASP's advice to put
+    the approval routine "within the extension that implements the 'post'
+    operation", and it is why granularity of the tool surface and strength of the
+    approval control are the same variable.
+  </p>
+</section>
+
+<section>
+  <h2>The tool that inherits everything</h2>
+
+  <p>
+    Return to the defaults and tick <code>run_command</code>. The hero goes to
+    <b>7 of 7</b>, and reachable capabilities go from 10 to 11 of 12 — every
+    tile but <code>mail.read.all</code>, which the mailbox still refuses. Now do
+    the thing that should help: untick <code>product_lookup</code> and
+    <code>read_repo</code>, leaving only the mail tool and the shell. The hero
+    stays at <b>7</b> and the total stays at <b>11</b>.
+  </p>
+
+  <p>
+    The <code>credentials</code> log line says why. A shell running as your own
+    account does not have the permissions it was granted; it has the permissions
+    of every credential readable from your home directory. The
+    <code>DATABASE_URL</code> is in <code>.env</code> whether or not
+    <code>product_lookup</code> is in the manifest. The git credential helper
+    answers to anything that shells out to <code>git</code>. The OAuth refresh
+    token is in the client's own config file. Removing a tool removes a function
+    call. It does not remove a file.
+  </p>
+
+  <p>
+    This is the case that breaks the mental model of a tool manifest as a
+    permission boundary, and it is not exotic — it is the default posture of
+    every coding agent that runs on a developer laptop with a general shell tool.
+    The manifest is a menu. The filesystem is the actual grant.
+  </p>
+
+  <p>
+    Now switch <code>run_command</code>'s identity to <b>a dedicated
+    unprivileged user; secrets injected per call by a broker</b>, with every tool
+    switched back on. The hero goes from 7 to <b>7</b> — no change at all —
+    because every other tool is still over-permissioned and the shell was never
+    the only route. Then set <code>product_lookup</code> to
+    <b>app_ro_products</b>, <code>read_repo</code> to the <b>fine-grained
+    token</b> and <code>summarise_inbox</code> to <b>Mail.Read</b>. The hero
+    becomes <b>1</b> — just <code>host.exec</code>, which is what a shell is for
+    — and reachable capabilities fall to <b>4 of 12</b>: the three the agent
+    needs, plus running a command. Eight of the twelve are now stopped
+    downstream, which is the only place a stop is durable.
+  </p>
+
+  <p>
+    Notice what that took: four changes, all of them to credentials, none of them
+    to a tool's name, description or schema. The credential broker pattern is the
+    one that generalises, because it is the only arrangement in which the answer
+    to "what can this agent do" is not "whatever is in the environment it
+    inherited". It also makes revocation mean something —
+    [[sec-token-revocation|revoking a token]] is only a control if there is a
+    single place the token came from.
+  </p>
+</section>
+
+<section>
+  <h2>Acting as the app instead of as the user</h2>
+
+  <p>
+    Set <code>summarise_inbox</code>'s identity to <b>app-wide service principal,
+    Mail.ReadWrite.All</b> and watch the blast radius readout rather than the
+    hero. The hero moves from 6 to 6 — no high-impact action was added, because
+    the delegated pair already carried send and delete. The blast radius
+    goes from <b>1 mailbox</b> to <b>4,200 mailboxes</b>.
+  </p>
+
+  <p>
+    This is OWASP's fifth example of risk, stated as a scale: "an extension to
+    read the current user's document store connects to the document repository
+    with a privileged account that has access to files belonging to all users."
+    It is the failure mode that does not show up in a capability count at all,
+    which is exactly why capability counts are not sufficient. The verb set is
+    identical. The resource set is the entire tenant.
+  </p>
+
+  <p>
+    It happens for a mundane reason. A tool that runs server-side has to
+    authenticate as something, and propagating the calling user's identity
+    through an agent framework into a downstream call is real work — enough work
+    that two of the most-viewed questions on this topic are people discovering
+    that their tools run with no caller context at all, and asking how to find
+    out which user a tool call is even for. The service principal is what you get
+    when nobody does that work, and it is not a decision anyone records having
+    made. The alternative is the fifth item on OWASP's list, "execute
+    extensions in user's context", which in practice means an
+    [[sec-oauth-authorization-code-flow|OAuth authorization code flow]] per user
+    with the minimum scope, and a token cache keyed by user rather than by
+    process.
+  </p>
+
+  <p>
+    Drag the tenant slider while the service principal is selected. The hero
+    number does not move at all, at any value. Every incident-severity
+    conversation you will ever have is about the number that is moving.
+  </p>
+</section>
+
+<section>
+  <h2>Where the cheapest fix runs out</h2>
+
+  <p>
+    The last two log lines search every single change available from the current
+    state — stop offering a tool, narrow a surface, re-issue a credential, turn
+    on approval — and report both the best one and how the effective ones break
+    down by kind. At the defaults, all <b>10</b> available changes remove at
+    least one high-impact action: 3 credential changes, 3 surface changes, 3
+    manifest changes and turning on approval. Every layer is working, so every
+    layer looks equally good. This is the state in which tool-layer advice sounds
+    correct.
+  </p>
+
+  <p>
+    Now turn on <code>run_command</code> with your own account and set
+    <code>summarise_inbox</code> to the <b>app-wide service principal</b>. The
+    tally collapses: <b>12</b> changes available, <b>4</b> of them effective, and
+    <b>3 of those 4 are credential changes</b>. Changes to a tool's surface: 0.
+    Turning on approval: 0. Narrowing the SQL runner is now worth exactly
+    nothing, because the shell expresses the same capability with the same
+    credential; the only manifest change that helps is removing the shell itself,
+    and that costs the agent a capability it needs.
+  </p>
+
+  <p>
+    That collapse is the point of the whole simulation. The tool layer's leverage
+    is not fixed — it is a function of whether an open-ended tool with inherited
+    credentials is present. Add one and every hour spent on schemas, docstrings
+    and manifest hygiene stops changing the number, in a way that no review of
+    the tool code would reveal, because the tool code is not where the change
+    happened.
+  </p>
+
+  <p>
+    It is also the honest boundary of this whole framing. Excessive agency is a
+    blast-radius control, not a prevention: it decides how bad a successful
+    injection is, and does nothing about whether one succeeds. The three legs
+    that decide whether a path exists at all are the
+    [[agentsec-lethal-trifecta|lethal trifecta]], and the reason you must assume
+    the injection lands is measured in
+    [[agentsec-injection-defense-limits|the defence-limits lesson]]. If you have
+    a residual attack success rate of a few percent and an agent that runs
+    thousands of times a day, the blast radius is the number that decides your
+    year.
+  </p>
+
+  <p>
+    OWASP is explicit that two of the most commonly deployed measures are not in
+    the prevention list at all. Logging and rate limiting "will not prevent
+    Excessive Agency, but can limit the level of damage caused". That is a
+    precise claim and worth holding onto: a rate limit turns a single
+    catastrophic action into a slower stream of them, buying the time in which
+    monitoring might work. It is a real control. It is not a boundary.
+  </p>
+</section>
+
+<section>
+  <h2>Checking this on a system you actually run</h2>
+
+  <p>
+    Do not audit the tool manifest. Audit the credentials, and do it from the
+    downstream side, because that is where the answer lives. For every tool,
+    write down the exact principal it authenticates as, then go to that system
+    and ask it what the principal can do — not what you intended it to do. In
+    PostgreSQL that is <code>\dp</code> on the tables the agent's role can see,
+    or <code>SELECT * FROM information_schema.role_table_grants WHERE
+    grantee = 'agent_role'</code>; the row you are looking for is any
+    <code>privilege_type</code> other than <code>SELECT</code>. For an OAuth
+    identity provider it is the granted scope list on the live token, not the
+    scope string in your source: decode the access token and read the
+    <code>scp</code> or <code>scope</code> claim. For a cloud role it is the
+    policy simulator, run against the specific destructive actions rather than
+    against the role as a whole.
+  </p>
+
+  <p>
+    For every one of those credentials, ask a second question: is it a file on a
+    machine the agent can read? If it is, then every open-ended tool the agent
+    has — a shell, an HTTP fetcher, a Python interpreter, a "run this script"
+    step in a workflow — holds it too, and your tool-by-tool inventory is
+    counting the wrong things. Grep the agent's runtime environment for the
+    obvious ones: <code>env | grep -iE 'token|key|secret|password|_url'</code> in
+    the container the agent actually runs in, plus <code>~/.netrc</code>,
+    <code>~/.aws/credentials</code>, <code>~/.config/gh/hosts.yml</code> and the
+    git credential helper's store. Every hit is a grant that no tool manifest
+    mentions.
+  </p>
+
+  <p>
+    Then instrument the downstream side rather than the agent side. Turn on
+    per-principal audit logging at each backend and alert on the verb, not the
+    volume: any <code>UPDATE</code>, <code>DELETE</code> or <code>INSERT</code>
+    by a role you believe to be read-only; any <code>SendMail</code> by an
+    identity you believe only reads; any push by a token you believe is
+    <code>contents:read</code>. These alerts should fire zero times a year, which
+    makes them the cheapest high-signal detection in this whole area. If one of
+    them is noisy, you have found an excessive permission without needing an
+    incident to find it for you.
+  </p>
+
+  <p>
+    Finally, price the approval gate before you rely on it. Count how many
+    prompts your current policy would generate in a normal week and what fraction
+    of them would be high-impact. If the answer is hundreds of prompts with a
+    handful of interesting ones, the gate is a control on paper whose real catch
+    rate is something else entirely — which is what
+    [[agentsec-approval-fatigue|approval fatigue]] measures, and why the
+    granularity of your tool surface matters more than the strictness of your
+    policy. Where you place the enforcement point at all —
+    in the prompt, in the client, in the process, in the kernel — is
+    [[agentsec-sandbox-isolation-layers|a separate question with very different
+    guarantees at each layer]].
+  </p>
+</section>

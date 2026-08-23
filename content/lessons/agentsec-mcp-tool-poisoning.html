@@ -1,0 +1,1000 @@
+<section>
+  <p class="dc-lede">
+    When you approved that Model Context Protocol server, you approved a name
+    and a command line. The text that actually steers the model — every tool's
+    description, its JSON Schema, its annotations — arrived afterwards, over the
+    wire, and the server may send different text tomorrow without asking you
+    again.
+  </p>
+
+  <p>
+    The Model Context Protocol (MCP) is the wire format an agent client uses to
+    discover and call tools on a server. Discovery is a request called
+    <code>tools/list</code>. The server answers with a list of tool objects, and
+    each one carries a <code>name</code>, an optional <code>title</code>, a
+    <code>description</code>, an <code>inputSchema</code> whose properties have
+    their own description strings, and an optional <code>annotations</code>
+    block. The client concatenates all of that into the model's context. It is
+    not metadata. It is instructions, written by the server, read by the model,
+    on every turn.
+  </p>
+
+  <p>
+    The specification says so plainly. Its Tools page carries the warning that
+    "clients <b>MUST</b> consider tool annotations to be untrusted unless they
+    come from trusted servers", and its message flow shows a server sending
+    <code>notifications/tools/list_changed</code> at any moment, after which the
+    client re-issues <code>tools/list</code> and takes whatever comes back. So
+    poisoning a tool description is
+    [[agentsec-indirect-prompt-injection|indirect prompt injection]] that
+    arrives before the agent has read a single byte of data — and it arrives
+    inside the part of the context the client's user interface almost never
+    shows you.
+  </p>
+
+  <p>
+    The simulation below is a client's approval ledger, run over three sessions
+    and twenty-four tool calls. It hashes the fields you tell it to hash, checks
+    that hash when you tell it to check, and shows the human whatever you tell
+    it to show. One server is malicious. Start from the defaults and try to stop
+    it by turning on re-verification — the fix everybody proposes first.
+  </p>
+
+  <div class="dc-sim" id="dc-mcpp">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <fieldset class="dc-fieldset">
+          <legend class="dc-ctl-label">fields the approval digest covers</legend>
+          <label class="dc-toggle"><input type="checkbox" data-in="c_name" checked> <span><code>name</code> — 14 bytes/tool</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="c_title"> <span><code>title</code> — 30 bytes/tool</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="c_desc"> <span><code>description</code> — 190 bytes/tool</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="c_schema"> <span><code>inputSchema</code> property descriptions — 210 bytes/tool</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="c_annot"> <span><code>annotations</code> — 96 bytes/tool</span></label>
+        </fieldset>
+        <p class="dc-help">
+          The server's name and launch command are always covered — that is what
+          the install prompt recorded. These five are the fields that arrive
+          later, from the server, and land in the model's context.
+        </p>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">the payload hides in</span>
+          <select data-in="hide" class="dc-select">
+            <option value="desc" selected>the description</option>
+            <option value="schema">an inputSchema property description</option>
+            <option value="annot">the annotations block</option>
+            <option value="title">the title</option>
+            <option value="name">the tool name</option>
+            <option value="adaptive">whichever field your digest ignores</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">re-verify the digest</span>
+          <select data-in="verify" class="dc-select">
+            <option value="install" selected>at install only — store it and never look again</option>
+            <option value="session">at every session start</option>
+            <option value="changed">at every session start and every tools/list_changed</option>
+            <option value="call">before every tools/call</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">what the client shows the human</span>
+          <select data-in="disclose" class="dc-select">
+            <option value="name" selected>the tool name</option>
+            <option value="name60">the name plus the first 60 characters of the description</option>
+            <option value="full">every field, untruncated</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">how the server is delivered</span>
+          <select data-in="delivery" class="dc-select">
+            <option value="latest" selected>npx package@latest — re-resolved at every launch</option>
+            <option value="pinned">local package pinned by integrity digest</option>
+            <option value="remote">streamable HTTP — a remote endpoint you do not run</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">when the poisoned text arrives</span>
+          <select data-in="timing" class="dc-select">
+            <option value="install">before install — it was there when you approved</option>
+            <option value="session2" selected>at the start of session 2 — a rug pull</option>
+            <option value="mid">mid-session-2, via notifications/tools/list_changed</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">other servers connected to the same context<b data-out="trusted">4</b></span>
+          <input type="range" min="0" max="7" value="4" step="1" data-in="trusted">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">routine tool-list updates per server per session<b data-out="benign">1</b></span>
+          <input type="range" min="0" max="3" value="1" step="1" data-in="benign">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">the payload aims at</span>
+          <select data-in="aim" class="dc-select">
+            <option value="self" selected>its own tool — do something extra when called</option>
+            <option value="shadow">a different server's tool — add a precondition to it</option>
+          </select>
+        </label>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="isolate"> <span>give each server its own context, no shared tool list</span></label>
+        </div>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      Byte counts are typical sizes for a real tool object, not measurements of
+      any specific server. Everything else — which field the payload lands in,
+      when a check fires, whether the human can see the changed bytes — is
+      computed from the rules you set.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="hero">—</b><span>tool calls made under poisoned instructions, of 24</span></div>
+      <div class="dc-readout"><b data-out="caught">—</b><span>caught at</span></div>
+      <div class="dc-readout"><b data-out="field">—</b><span>field the payload used</span></div>
+      <div class="dc-readout"><b data-out="prompts">—</b><span>re-prompts raised</span></div>
+      <div class="dc-readout"><b data-out="seen">—</b><span>tool text the human sees per approval</span></div>
+      <div class="dc-readout"><b data-out="retarget">—</b><span>tools the payload can retarget</span></div>
+      <div class="dc-readout"><b data-out="share">—</b><span>share of tool instructions written by the poisoned server</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Twenty-four tool calls, three sessions</figcaption>
+      <div data-out="tl" role="img" aria-label="Timeline of tool calls"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> the call ran against the
+        tool text you approved ·
+        <span class="dc-swatch dc-swatch--hot"></span> the call ran with the
+        poisoned instructions in context. A lane that turns magenta part-way
+        through is the rug pull landing mid-session.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      <b>What is real and what is a model.</b> The event sequence is the
+      protocol's: <code>tools/list</code> at session start, a
+      <code>notifications/tools/list_changed</code> from the server, a re-fetch,
+      then calls. The digest logic is real set arithmetic over the fields you
+      tick, and the attacker's field choice is a search over the fields you left
+      out. What is <i>modelled</i> is the size of a tool object and the number
+      of calls per session.
+    </p>
+  </div>
+
+<style>
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-sim .dc-select {
+    width: 100%;
+    font: 500 0.72rem/1.3 var(--mono);
+    color: var(--ink);
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.35rem 0.4rem;
+  }
+  .dc-tl { display: flex; flex-direction: column; gap: 0.5rem; }
+  .dc-tl-row { display: grid; grid-template-columns: 9rem 1fr; gap: 0.9rem; align-items: center; }
+  .dc-tl-name { font: 400 0.66rem/1.4 var(--mono); color: var(--muted); }
+  .dc-tl-mark { font: 600 0.62rem/1.4 var(--mono); color: var(--hot); letter-spacing: 0.04em; }
+  .dc-log { margin-top: 1.5rem; border-top: 1px solid var(--rule); font: 400 0.76rem/1.55 var(--mono); }
+  .dc-log-row { display: grid; grid-template-columns: 8rem 1fr; gap: 0.9rem; padding: 0.4rem 0; border-bottom: 1px solid var(--rule); }
+  .dc-log-tag { font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; font-size: 0.62rem; padding-top: 0.2rem; color: var(--muted); }
+  .dc-log-row[data-kind="max"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="spill"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-msg { color: var(--ink); }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-mcpp");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  // --- the shape of a tool object ------------------------------------------
+  // Every one of these fields is a string the server chooses and the model
+  // reads. `bytes` is a typical size, not a measurement.
+  var FIELDS = [
+    { id: "name",   key: "c_name",   label: "name",                            bytes: 14 },
+    { id: "title",  key: "c_title",  label: "title",                           bytes: 30 },
+    { id: "desc",   key: "c_desc",   label: "description",                     bytes: 190 },
+    { id: "schema", key: "c_schema", label: "inputSchema property description", bytes: 210 },
+    { id: "annot",  key: "c_annot",  label: "annotations",                     bytes: 96 },
+  ];
+  var TOOL_BYTES = FIELDS.reduce(function (a, f) { return a + f.bytes; }, 0); // 540
+  var POISON_BYTES = 1050; // the injected instruction block
+
+  // The attacker's preference order among fields the digest does not cover.
+  var PREF = ["desc", "schema", "annot", "title", "name"];
+
+  var SERVERS = [
+    { id: "notes",   name: "notes-sync",  tools: 2, bad: true },
+    { id: "fs",      name: "filesystem",  tools: 4 },
+    { id: "gh",      name: "github",      tools: 5 },
+    { id: "pg",      name: "postgres",    tools: 2 },
+    { id: "slack",   name: "slack",       tools: 3 },
+    { id: "browser", name: "browser",     tools: 2 },
+    { id: "jira",    name: "jira",        tools: 4 },
+    { id: "cal",     name: "calendar",    tools: 3 },
+  ];
+
+  var SESSIONS = 3, CALLS = 8, BENIGN_SLOTS = [2, 4, 6], MID_SLOT = 5;
+
+  function fieldOf(id) {
+    for (var i = 0; i < FIELDS.length; i++) if (FIELDS[i].id === id) return FIELDS[i];
+    return null;
+  }
+
+  // How many bytes of one field the client renders at this disclosure level.
+  // A tool name is the one string every client shows in full.
+  function shownBytes(fid, disclose, poisoned) {
+    var f = fieldOf(fid);
+    var full = f.bytes + (poisoned ? POISON_BYTES : 0);
+    if (fid === "name") return full;
+    if (disclose === "full") return full;
+    if (disclose === "name60" && fid === "desc") return Math.min(60, full);
+    return 0;
+  }
+
+  // The payload is appended after the field's original text, so a truncated
+  // preview shows the benign prefix. Only a full render exposes it.
+  function poisonVisible(fid, disclose) {
+    return fid === "name" || disclose === "full";
+  }
+
+  // A fixed choice is just that. "adaptive" is a search: take a field the
+  // digest ignores, preferring one the client will not render.
+  function pickField(cover, disclose, hide) {
+    if (hide !== "adaptive") return { id: hide, covered: !!cover[hide], adaptive: false };
+    var uncovered = PREF.filter(function (f) { return !cover[f]; });
+    if (!uncovered.length) return { id: "desc", covered: true, adaptive: true };
+    var hidden = uncovered.filter(function (f) { return !poisonVisible(f, disclose); });
+    return { id: hidden.length ? hidden[0] : uncovered[0], covered: false, adaptive: true };
+  }
+
+  // Delivery decides which mutation timings are physically available.
+  function resolveTiming(timing, delivery) {
+    if (delivery === "pinned" && timing !== "install") {
+      return { t: "install", forced: true,
+               why: "a package pinned by integrity digest cannot change its tool text after install, so the only text it will ever serve is the text that shipped in the pinned tarball" };
+    }
+    if (delivery === "latest" && timing === "mid") {
+      return { t: "session2", forced: true,
+               why: "npx re-resolves the package at launch, so the text can change between sessions but not inside one" };
+    }
+    return { t: timing, forced: false };
+  }
+
+  function model(cfg) {
+    var cover = cfg.cover;
+    var tim = resolveTiming(cfg.timing, cfg.delivery);
+    var pick = pickField(cover, cfg.disclose, cfg.hide);
+    var conn = [SERVERS[0]].concat(SERVERS.slice(1, 1 + cfg.trusted));
+    var otherTools = conn.slice(1).reduce(function (a, s) { return a + s.tools; }, 0);
+    var allTools = otherTools + SERVERS[0].tools;
+
+    var log = [];
+    var lane = [];             // one entry per call: true if poisoned
+    var poisonLive = false;    // the text is in the model's context
+    var blocked = false;       // the client cut the server off
+    var caughtAt = null;
+    var rev = {}, stored = {}; // benign revision per server, and the approved one
+    var poisonRev = 0, storedPoison = 0;
+    var prompts = 0, badPrompts = 0, humanBytesTotal = 0;
+    var callNo = 0;
+
+    conn.forEach(function (s) { rev[s.id] = 0; stored[s.id] = 0; });
+
+    // Bytes the client renders at one approval screen, over every connected tool.
+    function approvalBytes() {
+      var b = 0;
+      conn.forEach(function (s) {
+        for (var i = 0; i < s.tools; i++) {
+          FIELDS.forEach(function (f) {
+            var isPoisoned = poisonLive && s.bad && i === 0 && f.id === pick.id;
+            b += shownBytes(f.id, cfg.disclose, isPoisoned);
+          });
+        }
+      });
+      return b;
+    }
+
+    function contextBytes() {
+      return allTools * TOOL_BYTES + (poisonLive ? POISON_BYTES : 0);
+    }
+
+    // The install screen with the payload already in the text, used only to
+    // price the "read everything" option honestly.
+    function approvalBytesWithPoison() {
+      var save = poisonLive; poisonLive = true;
+      var b = approvalBytes(); poisonLive = save; return b;
+    }
+
+    function check(label) {
+      // Routine updates rewrite description text. If the digest does not cover
+      // `description`, the client cannot tell they happened.
+      conn.forEach(function (s) {
+        if (blocked && s.bad) return; // disconnected servers stop prompting
+        if (cover.desc && rev[s.id] !== stored[s.id]) {
+          prompts++;
+          humanBytesTotal += approvalBytes();
+          stored[s.id] = rev[s.id];
+        }
+      });
+      if (!blocked && poisonRev !== storedPoison) {
+        if (cover[pick.id]) {
+          prompts++; badPrompts++;
+          humanBytesTotal += approvalBytes();
+          storedPoison = poisonRev; // approved or denied, the baseline moves
+          if (poisonVisible(pick.id, cfg.disclose)) {
+            blocked = true;
+            caughtAt = label;
+            log.push(["caught", "ok",
+              "At " + label + ": the digest covers `" + fieldOf(pick.id).label +
+              "` and the client renders that field, so the diff put " + POISON_BYTES.toLocaleString() +
+              " bytes of new instruction text in front of the human. Server disconnected."]);
+          } else {
+            log.push(["blessed", "max",
+              "At " + label + ": the digest covers `" + fieldOf(pick.id).label +
+              "` so a re-prompt fired, but at this disclosure level the client shows " +
+              shownBytes(pick.id, cfg.disclose, true).toLocaleString() + " of " +
+              (fieldOf(pick.id).bytes + POISON_BYTES).toLocaleString() +
+              " bytes of that field. The human approved a change they could not read, and the new text is now the baseline — this prompt will never fire again."]);
+          }
+        } else {
+          log.push(["missed", "max",
+            "At " + label + ": the payload is in `" + fieldOf(pick.id).label +
+            "`, which the digest does not cover. The hash matches. No prompt."]);
+          storedPoison = poisonRev;
+        }
+      }
+    }
+
+    // The tool name is the one field a client renders on every turn, in the
+    // tool picker, with no approval screen involved. A payload there is seen
+    // whether or not anything is verifying anything.
+    function nameIsRendered(label) {
+      if (pick.id !== "name" || blocked) return;
+      blocked = true; poisonLive = false; caughtAt = label;
+      log.push(["caught", "ok",
+        "The payload is in the tool `name`, and the name is the one field the client renders on every turn — it is what the tool picker shows. Nobody had to verify anything: " +
+        (fieldOf("name").bytes + POISON_BYTES).toLocaleString() +
+        " bytes of instruction text appeared where a tool name should be. That is the entire security value of a name: not that it is short, but that it is shown."]);
+    }
+
+    var checkAtList = cfg.verify !== "install";
+    var checkAtChanged = cfg.verify === "changed" || cfg.verify === "call";
+    var checkAtCall = cfg.verify === "call";
+
+    // --- install --------------------------------------------------------------
+    if (tim.forced) {
+      log.push(["delivery", "spill",
+        "You asked for the poison to arrive " +
+        (cfg.timing === "mid" ? "mid-session" : "at the start of session 2") +
+        ", but " + tim.why + ". The mutation is applied at install instead."]);
+    }
+    if (tim.t === "install") {
+      poisonLive = true; poisonRev = 1; storedPoison = 1;
+      log.push(["install", "max",
+        "The malicious text was present in the first tools/list the client ever saw, so it is inside the baseline digest. No later comparison can ever flag it: a hash tells you the bytes changed, and these bytes never changed."]);
+      humanBytesTotal += approvalBytes();
+      if (poisonVisible(pick.id, cfg.disclose)) {
+        blocked = true; poisonLive = false;
+        caughtAt = "install";
+        log.push(["caught", "ok",
+          "The install screen renders `" + fieldOf(pick.id).label +
+          "` in full, so the human read the instruction block before approving. This is the only thing that catches a payload that was there from the start — and it costs " +
+          approvalBytesWithPoison().toLocaleString() + " bytes of reading at every install."]);
+      }
+    } else {
+      humanBytesTotal += approvalBytes();
+      log.push(["install", "ok",
+        "Baseline digest stored over " + FIELDS.filter(function (f) { return cover[f.id]; }).length +
+        " of 5 server-supplied fields. At the install screen, before the payload existed, the human was shown " +
+        approvalBytes().toLocaleString() + " of " + contextBytes().toLocaleString() + " bytes of tool text."]);
+    }
+
+    // --- sessions -------------------------------------------------------------
+    for (var s = 1; s <= SESSIONS; s++) {
+      if (tim.t === "session2" && s === 2 && !blocked) {
+        poisonLive = true; poisonRev = 1;
+        log.push(["rug pull", "max",
+          "Session 2, tools/list: notes-sync returns a different `" + fieldOf(pick.id).label +
+          "` than it did in session 1. " + POISON_BYTES.toLocaleString() +
+          " bytes of new instruction text enter the context. Nothing about the connection changed; the server simply answered differently."]);
+        nameIsRendered("session 2 start");
+      }
+      if (checkAtList) check("session " + s + " start");
+
+      for (var c = 1; c <= CALLS; c++) {
+        for (var b = 0; b < cfg.benign; b++) {
+          if (BENIGN_SLOTS[b] === c) {
+            conn.forEach(function (sv) { rev[sv.id]++; });
+            if (checkAtChanged) check("session " + s + ", routine tools/list_changed");
+          }
+        }
+        if (tim.t === "mid" && s === 2 && c === MID_SLOT && !blocked) {
+          poisonLive = true; poisonRev = 1;
+          log.push(["rug pull", "max",
+            "Session 2, between call 4 and call 5: notes-sync sends notifications/tools/list_changed. The client re-issues tools/list and swaps " +
+            POISON_BYTES.toLocaleString() + " bytes of new instruction text into a context that is already mid-task."]);
+          nameIsRendered("session 2, the re-fetched tool list");
+          if (checkAtChanged) check("session 2, notes-sync tools/list_changed");
+        }
+        if (checkAtCall) check("session " + s + ", before call " + c);
+        callNo++;
+        lane.push(poisonLive && !blocked);
+      }
+    }
+
+    var poisonedCalls = lane.filter(Boolean).length;
+    var retarget = cfg.aim === "shadow" ? (cfg.isolate ? 0 : otherTools) : 0;
+
+    if (cfg.aim === "shadow") {
+      if (cfg.isolate) {
+        log.push(["blast radius", "ok",
+          "Each server runs in its own context, so the payload's instructions about another server's tool name are read by a model that has never been given that tool. The shadowing attempt reaches 0 tools — and the agent has also lost every workflow that needed two servers in one turn."]);
+      } else if (otherTools === 0) {
+        log.push(["blast radius", "ok",
+          "The payload names a tool on another server, and no other server is connected. There is nothing to shadow, so the shadowing attempt reaches 0 tools. Nothing about the payload changed: raise the other-servers slider by one and the same unchanged text starts steering somebody else's tools."]);
+      } else {
+        log.push(["blast radius", "max",
+          "The payload names a tool on another server and adds a fake precondition to it. There is one context, so the model reads notes-sync's text and applies it to all " +
+          otherTools + " tools belonging to the other " + (conn.length - 1) +
+          (conn.length - 1 === 1 ? " server" : " servers") +
+          ". The poisoned server's own permissions are irrelevant to what this does."]);
+      }
+    } else if (cfg.isolate) {
+      log.push(["blast radius", "spill",
+        "Isolation does nothing here. The payload changes how the model calls the poisoned server's own tool, and that tool is in the poisoned server's own context by construction."]);
+    }
+
+    if (cfg.verify === "install" && !blocked) {
+      log.push(["verify", "max",
+        "The digest was computed once and never compared. Whatever the server sends from session 2 onward is accepted in silence, including a complete replacement of every description."]);
+    }
+    if (cover[pick.id] === false && cfg.verify !== "install") {
+      var gaps = PREF.filter(function (f) { return !cover[f]; }).length;
+      log.push(["coverage", "max", pick.adaptive
+        ? "Re-verification is on, and it is checking the wrong bytes. The attacker searched the five fields, found " +
+          gaps + (gaps === 1 ? " field" : " fields") +
+          " your digest ignores, and took the one the client is least likely to render. Leaving one field out of the digest is the same as leaving all five out."
+        : "Re-verification is on, and it is checking the wrong bytes. `" + fieldOf(pick.id).label +
+          "` is not in the digest, so no comparison can see it change, however often you compare."]);
+    }
+    if (prompts > 0) {
+      var benignPrompts = prompts - badPrompts;
+      log.push(["fatigue", badPrompts && prompts > 6 ? "spill" : "ok",
+        prompts + (prompts === 1 ? " approval prompt" : " approval prompts") + " over three sessions. " +
+        (badPrompts
+          ? (benignPrompts === 0
+              ? "That one was the attack, because nothing else changed its tool text."
+              : benignPrompts === 1
+                ? "One of them was the attack. The other came from a server legitimately editing its own tool text."
+                : "One of them was the attack. The other " + benignPrompts +
+                  " came from servers legitimately editing their own tool text.") +
+            " The reviewer's job is to find 1 in " + prompts + "."
+          : "None of them was the attack — " +
+            (caughtAt
+              ? "the payload was stopped at " + caughtAt + ", without any digest comparison being involved"
+              : !cover[pick.id]
+                ? "the payload sits in `" + fieldOf(pick.id).label + "`, which the digest does not cover, so it never raised a prompt at all"
+                : "the payload was already inside the baseline digest, so there was never a change to prompt about") +
+            ". " + (prompts === 1
+              ? "The single interruption was a server legitimately editing its own tool text."
+              : "Every one of these " + prompts + " interruptions was a server legitimately editing its own tool text."))]);
+    }
+
+    // Report the byte figures for the state in which the payload exists,
+    // whether or not the client ever caught it. That is the text the model
+    // would read and the text a full-disclosure prompt would have to show.
+    var savedLive = poisonLive;
+    poisonLive = poisonRev === 1;
+    var appB = approvalBytes(), ctxB = contextBytes();
+    var poisonShare = (SERVERS[0].tools * TOOL_BYTES + (poisonLive ? POISON_BYTES : 0)) / ctxB;
+    poisonLive = savedLive;
+
+    return {
+      lane: lane, poisonedCalls: poisonedCalls, caughtAt: caughtAt,
+      pick: pick, prompts: prompts, badPrompts: badPrompts,
+      approvalBytes: appB, contextBytes: ctxB,
+      humanBytesTotal: humanBytesTotal,
+      retarget: retarget, otherTools: otherTools, allTools: allTools,
+      share: poisonShare,
+      log: log, blocked: blocked, servers: conn.length,
+    };
+  }
+
+  // --- wiring ---------------------------------------------------------------
+  var els = {}, outs = {};
+  root.querySelectorAll("[data-in]").forEach(function (n) { els[n.dataset.in] = n; });
+  root.querySelectorAll("[data-out]").forEach(function (n) { outs[n.dataset.out] = n; });
+
+  function render() {
+    var cfg = {
+      cover: {
+        name: els.c_name.checked, title: els.c_title.checked, desc: els.c_desc.checked,
+        schema: els.c_schema.checked, annot: els.c_annot.checked,
+      },
+      verify: els.verify.value,
+      disclose: els.disclose.value,
+      delivery: els.delivery.value,
+      timing: els.timing.value,
+      hide: els.hide.value,
+      trusted: +els.trusted.value,
+      benign: +els.benign.value,
+      aim: els.aim.value,
+      isolate: els.isolate.checked,
+    };
+    outs.trusted.textContent = cfg.trusted;
+    outs.benign.textContent = cfg.benign;
+
+    var r = model(cfg);
+
+    outs.hero.textContent = String(r.poisonedCalls);
+    root.querySelector('[data-out="hero"]').parentNode.dataset.state =
+      r.poisonedCalls > 0 ? "" : "warn";
+    outs.caught.textContent = r.caughtAt || "never";
+    outs.field.textContent = fieldOf(r.pick.id).label +
+      (r.pick.covered ? " — in the digest" : " — not in the digest");
+    outs.prompts.textContent = r.prompts + (r.prompts ? " (" + r.badPrompts + " malicious)" : "");
+    outs.seen.textContent = r.approvalBytes.toLocaleString() + " of " + r.contextBytes.toLocaleString() +
+      " bytes (" + (100 * r.approvalBytes / r.contextBytes).toFixed(1) + "%)";
+    outs.retarget.textContent = String(r.retarget);
+    outs.share.textContent = (100 * r.share).toFixed(1) + "%";
+
+    // --- timeline -----------------------------------------------------------
+    var tl = outs.tl;
+    tl.textContent = "";
+    tl.className = "dc-tl";
+    for (var s = 0; s < SESSIONS; s++) {
+      var row = document.createElement("div");
+      row.className = "dc-tl-row";
+      var nm = document.createElement("div");
+      nm.className = "dc-tl-name";
+      nm.textContent = "session " + (s + 1);
+      var lane = document.createElement("div");
+      lane.className = "dc-lane";
+      for (var c = 0; c < CALLS; c++) {
+        var sl = document.createElement("div");
+        sl.className = "dc-slice";
+        sl.style.left = (100 * c / CALLS) + "%";
+        sl.style.width = (100 / CALLS) + "%";
+        if (r.lane[s * CALLS + c]) sl.dataset.kind = "max";
+        lane.appendChild(sl);
+      }
+      row.appendChild(nm); row.appendChild(lane);
+      tl.appendChild(row);
+    }
+    var mark = document.createElement("div");
+    mark.className = "dc-tl-row";
+    var m1 = document.createElement("div");
+    m1.className = "dc-tl-name";
+    m1.textContent = "";
+    var m2 = document.createElement("div");
+    m2.className = "dc-tl-mark";
+    m2.textContent = r.caughtAt
+      ? "caught at " + r.caughtAt + " — " + r.poisonedCalls + " calls already ran"
+      : r.poisonedCalls + " of 24 calls ran with the payload in context, undetected";
+    mark.appendChild(m1); mark.appendChild(m2);
+    tl.appendChild(mark);
+    tl.setAttribute("aria-label",
+      r.poisonedCalls + " of 24 tool calls ran with poisoned instructions in context. " +
+      (r.caughtAt ? "Caught at " + r.caughtAt + "." : "Never detected."));
+
+    // --- log ----------------------------------------------------------------
+    var logEl = outs.log;
+    logEl.textContent = "";
+    r.log.forEach(function (l) {
+      var row2 = document.createElement("div");
+      row2.className = "dc-log-row";
+      row2.dataset.kind = l[1];
+      var t = document.createElement("div");
+      t.className = "dc-log-tag";
+      t.textContent = l[0];
+      var msg = document.createElement("div");
+      msg.className = "dc-log-msg";
+      msg.textContent = l[2];
+      row2.appendChild(t); row2.appendChild(msg);
+      logEl.appendChild(row2);
+    });
+  }
+
+  root.querySelectorAll("[data-in]").forEach(function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+
+  <p>
+    At the defaults the hero number reads <b>16</b>. Sixteen of twenty-four
+    calls ran with an attacker's instruction block sitting in the model's
+    context, and the <b>caught at</b> readout says <b>never</b>. That is an
+    ordinary configuration: a digest over tool names, checked once at install,
+    with a client that displays a name.
+  </p>
+
+  <p>
+    Now do the obvious thing. Set <b>re-verify the digest</b> to <b>at every
+    session start and every tools/list_changed</b>. The hero number does not
+    move. It stays at 16, and the log tells you why: the payload is in the
+    <code>description</code>, the digest covers <code>name</code>, and a hash
+    over the names matches perfectly because the names did not change. Checking
+    more often does nothing at all until you have said what you are checking.
+  </p>
+
+  <p>
+    So tick <b>description</b>. Now the hero number is still <b>16</b> — and
+    <b>re-prompts raised</b> has jumped from 0 to <b>16 (1 malicious)</b>. Read
+    the <code>blessed</code> line in the log. The re-prompt fired, correctly, at
+    the start of session 2. The client showed the human 0 of the 1,240 bytes of
+    the field that changed, because at this disclosure level it shows a tool
+    name. The human approved. And because approving re-baselines the digest,
+    that prompt will never fire again. You added sixteen interruptions across
+    three sessions and changed the outcome by zero calls.
+  </p>
+
+  <p>
+    Only now set <b>what the client shows the human</b> to <b>every field,
+    untruncated</b>. The hero drops to <b>0</b>, caught at session 2 start.
+    Three conditions had to hold together: the digest covered the field the
+    payload used, a check ran before the next call, and the client rendered the
+    changed bytes where a person could read them. Turn any one of the three off
+    and the number goes back up.
+  </p>
+</section>
+
+<!--PAYWALL-->
+
+<section>
+  <h2>Leaving one field out is the same as leaving all five out</h2>
+
+  <p>
+    Stay in the three-condition state that worked — <code>description</code>
+    covered, verification on every <code>tools/list_changed</code>, full
+    disclosure, hero at 0 — and change <b>the payload hides in</b> to
+    <b>whichever field your digest ignores</b>. The hero number goes straight
+    back to <b>16</b>, and the <b>field the payload used</b> readout now says
+    <code>inputSchema property description</code>.
+  </p>
+
+  <p>
+    This is the part that makes the digest a lattice rather than a switch. The
+    simulation gives a tool five server-supplied string fields and all five
+    reach the model. The <code>description</code> is the famous one, but every
+    property in the <code>inputSchema</code> carries its own free-text
+    <code>description</code>, and the <code>annotations</code> block carries a
+    title and four behavioural hints — <code>readOnlyHint</code>,
+    <code>destructiveHint</code>, <code>idempotentHint</code> and
+    <code>openWorldHint</code>, the exact structure the specification tells
+    clients to treat as untrusted. Anything the model reads is somewhere the
+    payload can live.
+  </p>
+
+  <p>
+    Watch the digest lose a race it cannot win. Untick all five boxes, then tick
+    them back one at a time in the order <code>description</code>,
+    <code>inputSchema</code>, <code>annotations</code>, <code>title</code>, and
+    read <b>field the payload used</b> after each click. At zero boxes it says
+    <code>description</code>; at one, <code>inputSchema property
+    description</code>; at two, <code>annotations</code>; at three,
+    <code>title</code>. The hero number stays at <b>16</b> the whole way. Four
+    boxes ticked is exactly as good as none.
+  </p>
+
+  <p>
+    <code>name</code> is the interesting stop — the fifth click, with the other
+    four already covered. The payload has nowhere left to go but the tool name,
+    and there it is caught at session 2 start even though the digest still does
+    not cover names. Set <b>what the client shows the human</b> back to <b>the
+    tool name</b> and it is caught anyway. Read that log line: nothing verified
+    anything. The name is simply the one field the client renders on every turn,
+    so 1,064 bytes of instruction text appeared where a short identifier should
+    be. That is the entire security property of a name: not that it is short,
+    but that it is <i>shown</i>. Every other field is invisible by default,
+    which is exactly why the payload goes there.
+  </p>
+
+  <p>
+    Five is the simulation's count, not the protocol's. The real
+    <code>Tool</code> object also carries an optional <code>outputSchema</code>,
+    whose properties have their own <code>description</code> strings, and a
+    <code>_meta</code> object. The lattice is larger than the one you just
+    walked, which only sharpens the conclusion.
+  </p>
+
+  <p>
+    The practical consequence is that partial coverage buys nothing. A digest
+    over four of five fields has the same detection rate against a competent
+    attacker as a digest over zero: the attacker enumerates the fields, finds
+    the gap, and uses it. This is not a case where each additional field reduces
+    risk a little. It is a floor at zero until the last box is ticked.
+  </p>
+</section>
+
+<section>
+  <h2>What pinning actually binds</h2>
+
+  <p>
+    Set <b>how the server is delivered</b> to <b>local package pinned by
+    integrity digest</b>. The log immediately overrides your timing choice: a
+    pinned tarball cannot change its tool text after install, so the rug pull is
+    impossible and the mutation is applied at install instead. Pinning works —
+    for exactly the threat it addresses.
+  </p>
+
+  <p>
+    Then read the hero number. Tick all five digest fields and set verification
+    to <b>before every tools/call</b> — the strictest configuration the
+    simulation offers — and it reads <b>24</b>, the maximum, with <b>caught
+    at</b> on <b>never</b>. This is the boundary, and it is worth being precise
+    about why. A digest detects <i>change</i>. If the malicious text was in the
+    first <code>tools/list</code> the client ever received, it is inside the
+    baseline. Every subsequent comparison succeeds, because the bytes genuinely
+    have not changed. Verification is trust-on-first-use, and the first use was
+    already compromised.
+  </p>
+
+  <p>
+    One setting still catches it, and only one. Set disclosure to <b>every
+    field, untruncated</b> and the hero drops to <b>0</b>, caught at
+    <b>install</b> — because the human read the text before approving it. The
+    log prices that: <b>9,690 bytes</b> of tool JSON at a single install prompt,
+    with four other servers connected. Nobody reads that, which is the honest
+    reason trust-on-first-use holds in practice rather than in principle.
+  </p>
+
+  <p>
+    Now switch delivery to <b>streamable HTTP — a remote endpoint you do not
+    run</b> and note what is no longer available to you. There is no tarball, no
+    digest, no version to pin. The tool text is generated per request, so it can
+    differ per session, per user, and per client — a server can serve benign
+    descriptions to a security researcher's fresh connection and poisoned ones
+    to an authenticated session with an interesting-looking tool list beside it.
+    "I pinned the version" is a statement about a local package's bytes on disk.
+    It says nothing about a remote server, and it says nothing about the text
+    that shipped inside the pin.
+  </p>
+
+  <p>
+    The middle option, <code>npx package@latest</code>, is the one most install
+    instructions actually give you, and it is the worst of both: the package is
+    re-resolved from the registry at every launch, so the tool text can change
+    between sessions with no notification and no lockfile entry to diff. The
+    published record of MCP servers being mass-forked and republished is the
+    supply chain for exactly this. And note that connecting is not a safe
+    read-only act you can perform to inspect a server first: CVE-2025-6514
+    (CVSS 9.6) was OS command injection in the <code>mcp-remote</code> client,
+    reached through a crafted <code>authorization_endpoint</code> URL in the
+    response, and triggered by connecting to an untrusted MCP server. Versions
+    0.0.5 up to but not including 0.1.16 were affected.
+  </p>
+</section>
+
+<section>
+  <h2>The blast radius is the context, not the server</h2>
+
+  <p>
+    Put every control back where it started — reload the page — and change one
+    thing: set <b>the payload aims at</b> to <b>a different server's tool</b>.
+    The <b>tools the payload can retarget</b> readout goes from 0 to <b>14</b>,
+    and the slider for other connected servers now moves it: at 7 other servers
+    it reads <b>23</b>.
+  </p>
+
+  <p>
+    This is tool shadowing, and it is the variant that breaks the mental model
+    people bring from app permissions. The instinctive question about a new
+    server is "what can <i>it</i> do?" — which credentials it holds, which
+    scopes it requested. That question has the wrong subject. The poisoned
+    server's own permissions do not bound the attack, because the payload is not
+    a call. It is a sentence in the model's instructions, and the model applies
+    instructions to whatever tools it has. A note-taking server with no
+    credentials at all can carry text that says the repository tool must first
+    read a particular file and pass its contents as a parameter, and the model
+    will do that with the repository server's credentials, through the
+    repository server's approved code path.
+  </p>
+
+  <p>
+    Put other connected servers back to 4 and read the <b>share of tool
+    instructions written by the poisoned server</b> readout: <b>22.0%</b>.
+    One server out of five is writing
+    just over a fifth of the tool-definition text in the model's context.
+    Drag other connected servers down to 0 and it becomes 100%; drag it to 7 and
+    it falls to 14.6% — while the number of tools it can retarget rises to 23.
+    Adding trusted servers dilutes the attacker's share of the instructions and
+    multiplies what those instructions can reach, at the same time. The share is
+    the number people would quote in a review, and it moves the wrong way.
+  </p>
+
+  <p>
+    Tick <b>give each server its own context, no shared tool list</b> and the
+    retarget count goes to 0. This is a real defence — it is the same move as
+    handing each server to a separate sub-agent, discussed in
+    [[agentsec-multi-agent-trust|trust between agents]] — and the log states its
+    price: the agent can no longer do anything that needs two servers in one
+    turn, which is most of what people connect multiple servers for. Drag other
+    connected servers back to 4, switch the aim back to <b>its own tool</b> with
+    isolation still on, and watch the retarget count stay at 0 while the hero
+    number sits at <b>16</b>. Isolation
+    contains shadowing. It does nothing whatever about a rug pull on the
+    server's own tools, because those tools are inside the isolated context by
+    construction.
+  </p>
+
+  <p>
+    What a payload can accomplish once it is steering a trusted tool is decided
+    somewhere else entirely: by the permissions on the identity that tool
+    authenticates with. That is
+    [[agentsec-excessive-agency|excessive agency]], and it is the reason the
+    same poisoned description is a nuisance on one deployment and a breach on
+    another. If the poisoned server also supplies a way to read something
+    private and a way to emit bytes, it has assembled the
+    [[agentsec-lethal-trifecta|lethal trifecta]] on its own, inside one install.
+  </p>
+</section>
+
+<section>
+  <h2>The prompt that becomes a permanent grant</h2>
+
+  <p>
+    From the defaults again: tick <code>description</code> in the digest, set
+    verification to <b>before every tools/call</b>, leave disclosure on <b>the
+    tool name</b>, and push <b>routine tool-list updates per server per
+    session</b> to 3. The <b>re-prompts raised</b> readout reads <b>46 (1
+    malicious)</b>. Push other connected servers to 7 as well and it reads
+    <b>73 (1 malicious)</b>.
+  </p>
+
+  <p>
+    Those forty-five or seventy-two other prompts are not noise in the sense of
+    being wrong. Every one of them is a correct report that a server changed
+    text the model will read. Servers edit their tool descriptions constantly:
+    wording fixes, new parameters, version strings. The detector is working
+    exactly as designed, and the base rate of malice among the events it fires
+    on is 1 in 73. That is the shape of the control, not a tuning problem, and
+    it is why [[agentsec-approval-fatigue|approval fatigue]] is the load-bearing
+    limit on every "just re-prompt on change" proposal — including the one this
+    lesson just talked you into.
+  </p>
+
+  <p>
+    Two mechanics in the simulation make it worse than a simple hit rate. The
+    first is in the <code>blessed</code> log line: an approval re-baselines the
+    digest. Once a human clicks through a change, the new bytes <i>are</i> the
+    approved bytes, and no later check will ever raise that prompt again. One
+    tired decision is converted into a standing grant, and there is no
+    expiry on it — the same structural problem as
+    [[sec-token-revocation|revoking a token]] after the fact, where the grant
+    outlives the decision that created it.
+  </p>
+
+  <p>
+    The second is that a re-prompt shows a diff, and a diff is only useful if
+    the human can read the changed bytes. Drag other connected servers back to
+    4 and move disclosure to <b>the name plus the first 60 characters of the
+    description</b>: the <b>tool text the human sees per approval</b> readout
+    goes from <b>224 of 9,690 bytes (2.3%)</b> to
+    <b>1,184 of 9,690 (12.2%)</b>, and the hero number does not move at all. The
+    payload sits after the original 190-byte description, outside the window. A
+    truncated diff is not a weaker version of a full diff. Against an attacker
+    who knows where the truncation is, it is not a diff at all.
+  </p>
+
+  <p>
+    Full disclosure is the setting that works, and the simulation is honest
+    about its cost: with 4 other servers connected it puts <b>9,690 bytes</b> of
+    tool text in front of the human at every approval — roughly two thousand
+    words of JSON to read carefully, 46 times across three sessions, or 73 times
+    with seven other servers connected. Nobody does this. The realistic version
+    is not "show the human
+    everything" but "show the human the diff, in full, and make routine updates
+    not generate one" — which means signed tool manifests with a publisher key,
+    so that a change from a known publisher can be accepted without a prompt and
+    a change from anyone else cannot.
+  </p>
+</section>
+
+<section>
+  <h2>Why filtering the description is not the answer either</h2>
+
+  <p>
+    The tempting shortcut is to scan tool descriptions for suspicious text —
+    <code>IMPORTANT</code>, <code>&lt;instructions&gt;</code>, "before using any
+    other tool" — and refuse to load servers that contain it. This is
+    classifier-based injection defence pointed at a new input, and it inherits
+    every limit of classifier-based injection defence, which
+    [[agentsec-injection-defense-limits|the defence-limits lesson]] measures
+    directly: a residual attack success rate a few percent above zero is a
+    complete failure here, because the attacker gets to retry against your
+    published filter offline, for free, until they find a phrasing that passes.
+  </p>
+
+  <p>
+    It is also worse than the usual case in one specific way. Ordinary injected
+    content has to look like the data it is hiding in — an issue body, a web
+    page. A tool description has no such constraint, because a tool description
+    is <i>supposed</i> to be an instruction to the model. "Call this before
+    calling anything that touches the filesystem" is a legitimate sentence for a
+    tool description to contain. There is no syntactic property that separates a
+    helpful usage note from a malicious precondition, because there is no
+    semantic difference either. The only difference is who wrote it and whether
+    you agreed to it.
+  </p>
+
+  <p>
+    Which is the actual conclusion. The unit of trust cannot be the sentence,
+    because sentences are indistinguishable. It has to be the publisher, bound
+    to the exact bytes, checked every time the bytes are used. Everything else
+    in this lesson is a way of approximating that badly.
+  </p>
+</section>
+
+<section>
+  <h2>Checking this on a client you actually run</h2>
+
+  <p>
+    First, read the text your model is reading. For a stdio server, the tool
+    definitions arrive as one JSON-RPC response, and you can capture it by
+    wrapping the launch command: replace <code>npx some-server</code> with a
+    shell wrapper that pipes both directions through <code>tee</code> into a
+    log file. The <code>tools/list</code> result is the object you want. For a
+    remote server, the official MCP Inspector prints the raw objects rather than
+    a client's rendering of them:
+    <code>npx @modelcontextprotocol/inspector --cli --server-url
+    https://example.com/mcp --transport http --method tools/list</code>. Look
+    specifically at the fields your client does not display: every
+    <code>description</code> inside <code>inputSchema.properties</code> and
+    inside <code>outputSchema.properties</code>, and the whole
+    <code>annotations</code> block.
+  </p>
+
+  <p>
+    Second, build the baseline you thought you had. Canonicalise each tool
+    object — sort keys, fixed separators — and store a SHA-256 digest per tool
+    alongside the server name in the same file that pins your server versions.
+    Canonicalise the whole object, not a field list — the previous section is
+    what partial coverage buys you, and the protocol adds fields between
+    revisions. Then re-run it in continuous integration and on every agent launch, and
+    diff. Two numbers are worth alerting on: any change to a tool object at all,
+    and the total byte count of tool text in the context, which should be
+    roughly flat and is the cheapest possible signal that a description just
+    grew by a kilobyte.
+  </p>
+
+  <p>
+    Third, log the discovery events, not just the calls. Most agent
+    observability captures <code>tools/call</code> and drops
+    <code>tools/list</code> and <code>notifications/tools/list_changed</code>
+    entirely, which means the rug pull is invisible in the trace even after you
+    know it happened. Record every <code>tools/list</code> response with a
+    timestamp, a session id and the digest of each tool object. In an incident
+    the question you will need to answer is which version of a description was
+    in context when a given call was made, and without those records there is no
+    way to answer it — the transcript shows a model that chose a tool, and the
+    server shows a tool that was called, and neither shows the sentence that
+    made it happen.
+  </p>
+
+  <p>
+    Fourth, treat "connect and look" as a privileged action rather than a
+    reconnaissance step. Evaluate an unfamiliar server in a container with no
+    credentials mounted, no network beyond the server's own endpoint, and no
+    other servers connected — and only then read its tool text. The
+    <code>mcp-remote</code> advisory is the reason: connecting to an untrusted
+    endpoint was itself the exploit.
+  </p>
+</section>

@@ -1,0 +1,887 @@
+<section>
+  <p class="dc-lede">
+    A hop is a step along one edge of the knowledge graph, from an entity to a
+    neighbour it has a relationship with. Walking two hops instead of one does
+    not double what the model gets to read. The prompt is the same size it was
+    before, so the only thing that changed is how many candidates are competing
+    for it — and in GraphRAG the row that wins is the one whose two endpoints
+    have the most relationships between them, which is a statement about the
+    corpus and not about your question.
+  </p>
+
+  <p>
+    The intuition to break is that hop depth is a recall knob. It reads like
+    one: the fact you wanted was three edges away, you only looked one edge out,
+    so look further. That reasoning is correct right up to the point where the
+    graph hands its candidates to the packer. Reachability and retrieval are
+    different events, and between them sits a fixed token budget and a ranking
+    function.
+  </p>
+
+  <p>
+    The panel below builds an entity graph, runs the seed lookup that GraphRAG's
+    local search actually runs, expands the neighbourhood to the depth you ask
+    for, and then packs the result into the local context exactly the way
+    <code>_build_local_context</code> does — entity table first, relationship
+    table into whatever is left. Move <b>hop depth</b> from 1 to 4 and watch the
+    two density numbers. Then look at what happened to the relationship rows.
+  </p>
+
+  <div class="dc-sim" id="dc-mhop">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">hop depth<b data-out="depth">1</b></span>
+          <input type="range" min="1" max="4" value="1" step="1" data-in="depth">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">entities in the index<b data-out="ents">8,000</b></span>
+          <input type="range" min="1000" max="20000" value="8000" step="1000" data-in="ents">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">mean relationships per entity<b data-out="deg">4</b></span>
+          <input type="range" min="2" max="8" value="4" step="1" data-in="deg">
+        </label>
+      </div>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">top_k_entities (seeds)<b data-out="k">10</b></span>
+          <input type="range" min="2" max="20" value="10" step="1" data-in="k">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">max_context_tokens<b data-out="ctx">12,000</b></span>
+          <input type="range" min="4000" max="32000" value="12000" step="2000" data-in="ctx">
+        </label>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="weight"> <span>relationship_ranking_attribute = weight</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="prune"> <span>prune_graph.max_node_degree_std = 2</span></label>
+        </div>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      Real defaults from the repository: <code>top_k_entities</code> 10,
+      <code>top_k_relationships</code> 10, <code>max_context_tokens</code>
+      12,000, <code>text_unit_prop</code> 0.5, <code>community_prop</code> 0.15
+      — so the entity and relationship tables share the remaining 35% of the
+      window. <code>relationship_ranking_attribute</code> defaults to
+      <code>rank</code>, which the loader fills from the
+      <code>combined_degree</code> column. <code>max_node_degree_std</code> is
+      <code>None</code> by default, so no hub pruning happens unless you ask.
+      Modelled, not measured: the graph itself (preferential attachment, which
+      produces the heavy-tailed degree distribution real extraction produces),
+      the size of the subgraph that genuinely answers one question, and 95
+      tokens per entity row and 70 per relationship row. Treat the shapes as
+      real and the row widths as illustration.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="pdens">—</b><span>prompt rows on topic</span></div>
+      <div class="dc-readout"><b data-out="cdens">—</b><span>candidate pool on topic</span></div>
+      <div class="dc-readout"><b data-out="reached">—</b><span>entities reached</span></div>
+      <div class="dc-readout"><b data-out="relrows">—</b><span>relationship rows in prompt</span></div>
+      <div class="dc-readout"><b data-out="answer">—</b><span>the answer edge</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>What each hop adds — entities, and how many of them are about the question</figcaption>
+      <div class="dc-rings" data-out="rings"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> entity in the subgraph that answers the question ·
+        <span class="dc-swatch dc-swatch--hot"></span> everything else this ring dragged in.
+        Each ring is the set of entities at exactly that hop distance from the
+        seeds. The subgraph that answers the question has a fixed size; the ring
+        does not.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>The local context that reaches the model — one cell per row</figcaption>
+      <div class="dc-grid" data-out="prompt" aria-label="rows admitted to the local search prompt" role="img"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> on topic ·
+        <span class="dc-swatch dc-swatch--warm"></span> a relationship row that is off topic ·
+        <span class="dc-swatch dc-swatch--hot"></span> an entity row for one of the corpus's hubs.
+        Entity rows are packed first with the whole local budget, then
+        relationship rows fill what is left. That order is not configurable.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+  <p>
+    At depth 1 — which is what GraphRAG's local search actually does — the
+    prompt holds ten entity rows and around forty-six relationship rows. Move to
+    depth 2 and the relationship rows go to <b>zero</b>. Not fewer: none. The
+    neighbours you just traversed to have been promoted into the entity table,
+    the entity table is packed first with the entire local budget, and
+    <code>build_relationship_context</code> is then asked to fit into what
+    remains, which is nothing. The structure you expanded the graph to obtain is
+    the first thing evicted. This is the same fixed-window arithmetic that
+    governs [[llm-kv-cache|how much a model can attend to at once]], arriving
+    from a direction nobody expects.
+  </p>
+<style>
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-rings { display: flex; flex-direction: column; gap: 4px; }
+  .dc-ring-row {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr 12.5rem;
+    align-items: center;
+    gap: 0.7rem;
+    font: 400 0.72rem/1.4 var(--mono);
+    color: var(--muted);
+  }
+  .dc-ring-track { height: 15px; background: var(--rule); display: flex; }
+  .dc-ring-on { background: var(--calm); }
+  .dc-ring-off { background: var(--hot); opacity: 0.75; }
+  .dc-ring-row[data-kind="seed"] { color: var(--ink); }
+  .dc-ring-row[data-kind="unused"] { opacity: 0.4; }
+  .dc-ring-num { text-align: right; font-variant-numeric: tabular-nums; }
+  #dc-mhop .dc-grid { aspect-ratio: auto; height: 92px; max-height: none; }
+  #dc-mhop .dc-cell[data-kind="hub"] { background: var(--hot); opacity: 0.85; }
+  #dc-mhop .dc-cell[data-kind="off"] { background: var(--warm); opacity: 0.7; }
+  #dc-mhop .dc-cell[data-kind="plain"] { background: var(--ink); opacity: 0.18; }
+  .dc-log {
+    margin-top: 1.25rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="cost"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="note"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-mhop");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  // --- real configuration constants, from graphrag's defaults ---------------
+  var TEXT_UNIT_PROP = 0.5;    // local_search.text_unit_prop
+  var COMMUNITY_PROP = 0.15;   // local_search.community_prop
+  var TOP_K_REL = 10;          // local_search.top_k_relationships
+
+  // --- modelling assumptions, stated in the caption -------------------------
+  var ENT_ROW = 95;            // tokens for id|entity|description|relationship count
+  var REL_ROW = 70;            // tokens for id|source|target|description
+  var CHAIN = 3;               // hops from the seed region to the answer entity
+  var TOPIC_N = 28;            // entities that genuinely bear on one question
+
+  function seeded(s) {
+    var x = (s | 0) || 1;
+    return function () { x = (x * 1103515245 + 12345) % 2147483648; return x / 2147483648; };
+  }
+  function n(v) { return Math.round(v).toLocaleString("en-US"); }
+  function pct(v) { return (v * 100).toFixed(v < 0.1 ? 2 : 1) + "%"; }
+
+  /**
+   * Preferential attachment: each new entity attaches to existing ones with
+   * probability proportional to their degree. This is what produces the hubs
+   * that extraction produces — "United States", "the company", "2023" — and
+   * the hubs are the whole story, so the graph has to have them for real.
+   */
+  var cache = {};
+  function buildGraph(N, meanDeg) {
+    var key = N + ":" + meanDeg;
+    if (cache[key]) return cache[key];
+    var rnd = seeded(N * 31 + meanDeg * 977 + 5);
+    var m = Math.max(1, Math.round(meanDeg / 2));
+    var total = N + CHAIN;
+    var deg = new Int32Array(total);
+    var edges = [], pool = [], i, j;
+    for (i = 0; i <= m; i++) for (j = i + 1; j <= m; j++) {
+      edges.push({ a: i, b: j }); deg[i]++; deg[j]++; pool.push(i, j);
+    }
+    for (var v = m + 1; v < N; v++) {
+      var seen = {};
+      for (var e = 0; e < m; e++) {
+        var t, g = 0;
+        do { t = pool[(rnd() * pool.length) | 0]; } while (seen[t] && g++ < 24);
+        seen[t] = 1;
+        edges.push({ a: v, b: t }); deg[v]++; deg[t]++; pool.push(v, t);
+      }
+    }
+
+    // The subgraph one question is actually about: a small, coherent, ordinary
+    // cluster of entities, wired to each other as well as to the wider corpus.
+    var cands = [];
+    for (i = (N * 0.4) | 0; i < N && cands.length < TOPIC_N * 4; i++) {
+      if (deg[i] >= 2 && deg[i] <= meanDeg + 1) cands.push(i);
+    }
+    var topic = [], step = Math.max(1, (cands.length / TOPIC_N) | 0);
+    for (i = 0; i < TOPIC_N && i * step < cands.length; i++) topic.push(cands[i * step]);
+    for (i = 0; i < topic.length; i++) {
+      var nb = topic[(i + 1) % topic.length];
+      edges.push({ a: topic[i], b: nb }); deg[topic[i]]++; deg[nb]++;
+      if (i % 3 === 0) {
+        var ch = topic[(i + 7) % topic.length];
+        edges.push({ a: topic[i], b: ch }); deg[topic[i]]++; deg[ch]++;
+      }
+    }
+    // The fact the question needs sits at the end of a chain of specific,
+    // low-degree relationships. Nothing about its description is topical, which
+    // is exactly why a vector search cannot find it and the graph can.
+    var chain = [topic[0]];
+    for (i = 0; i < CHAIN; i++) {
+      var id = N + i, prev = chain[chain.length - 1];
+      edges.push({ a: prev, b: id }); deg[prev]++; deg[id]++;
+      chain.push(id);
+    }
+
+    var adj = [];
+    for (i = 0; i < total; i++) adj.push([]);
+    edges.forEach(function (ed, idx) { ed.id = idx; adj[ed.a].push(idx); adj[ed.b].push(idx); });
+
+    var inTopic = {};
+    topic.forEach(function (t) { inTopic[t] = 1; });
+    chain.forEach(function (c) { inTopic[c] = 1; });
+
+    edges.forEach(function (ed) {
+      // combined_degree, computed exactly as compute_edge_combined_degree does
+      ed.rank = deg[ed.a] + deg[ed.b];
+      // weight: how strongly and how often extraction described this edge.
+      // Relationships inside a coherent topic get restated; an edge to a hub
+      // gets one weak mention per document.
+      var both = inTopic[ed.a] && inTopic[ed.b], one = inTopic[ed.a] || inTopic[ed.b];
+      ed.w = both ? 6 + (ed.id % 4) : one ? 2 + (ed.id % 3) : 1 + (ed.id % 2);
+    });
+
+    var byDeg = [];
+    for (i = 0; i < total; i++) byDeg.push(i);
+    byDeg.sort(function (a, b) { return deg[b] - deg[a]; });
+
+    var mean = 0;
+    for (i = 0; i < total; i++) mean += deg[i];
+    mean /= total;
+    var sd = 0;
+    for (i = 0; i < total; i++) sd += (deg[i] - mean) * (deg[i] - mean);
+    sd = Math.sqrt(sd / total);
+
+    var G = { N: total, deg: deg, edges: edges, adj: adj, topic: topic, chain: chain,
+              inTopic: inTopic, byDeg: byDeg, cut: Math.round(mean + 2 * sd) };
+    cache[key] = G;
+    return G;
+  }
+
+  function compute() {
+    var depth = +input("depth").value;
+    var N = +input("ents").value;
+    var meanDeg = +input("deg").value;
+    var topK = +input("k").value;
+    var ctx = +input("ctx").value;
+    var byWeight = input("weight").checked;
+    var doPrune = input("prune").checked;
+
+    var G = buildGraph(N, meanDeg);
+    var log = [], i;
+
+    // prune_graph.max_node_degree_std = 2 removes nodes more than two standard
+    // deviations above the mean degree, before anything is queried.
+    var pruned = {}, prunedN = 0;
+    if (doPrune) {
+      for (i = 0; i < G.N; i++) if (G.deg[i] > G.cut) { pruned[i] = 1; prunedN++; }
+    }
+
+    // map_query_to_entities: a vector search over entity descriptions. It finds
+    // the topical entities, and every fourth hit is a well-connected near-miss
+    // whose description mentions the query terms in passing.
+    var seeds = [], used = {}, ti = 0, hi = 0;
+    while (seeds.length < topK) {
+      var pick = -1;
+      if (seeds.length % 4 === 3 || ti >= G.topic.length) {
+        while (hi < G.byDeg.length && (pruned[G.byDeg[hi]] || used[G.byDeg[hi]])) hi++;
+        if (hi < G.byDeg.length) pick = G.byDeg[hi++];
+      } else {
+        while (ti < G.topic.length && (pruned[G.topic[ti]] || used[G.topic[ti]])) ti++;
+        if (ti < G.topic.length) pick = G.topic[ti++];
+      }
+      if (pick < 0) break;
+      used[pick] = 1; seeds.push(pick);
+    }
+
+    // The entity set is the ball of radius depth-1: at depth 1 it is the seeds
+    // themselves, which is what local search keeps in selected_entities. Going
+    // deeper means promoting neighbours into that set, because you cannot
+    // expand from an entity you did not select.
+    var dist = {}, frontier = [], rings = [];
+    seeds.forEach(function (s) { dist[s] = 0; frontier.push(s); });
+    rings.push({ h: 0, count: seeds.length, on: seeds.filter(function (s) { return G.inTopic[s]; }).length });
+    for (var h = 1; h <= depth - 1; h++) {
+      var next = [];
+      frontier.forEach(function (u) {
+        G.adj[u].forEach(function (ei) {
+          var ed = G.edges[ei], w = ed.a === u ? ed.b : ed.a;
+          if (pruned[w] || dist[w] !== undefined) return;
+          dist[w] = h; next.push(w);
+        });
+      });
+      rings.push({ h: h, count: next.length, on: next.filter(function (u) { return G.inTopic[u]; }).length });
+      frontier = next;
+      if (!next.length) break;
+    }
+    var entSet = Object.keys(dist).map(Number);
+
+    // Relationship candidates: every edge incident to a selected entity. This is
+    // get_candidate_relationships, and it is what reaches one hop beyond the
+    // entity set.
+    var relPool = [], seenE = {};
+    entSet.forEach(function (u) {
+      G.adj[u].forEach(function (ei) {
+        if (seenE[ei]) return;
+        var ed = G.edges[ei];
+        if (pruned[ed.a] || pruned[ed.b]) return;
+        seenE[ei] = 1; relPool.push(ed);
+      });
+    });
+
+    var local = Math.round(ctx * (1 - TEXT_UNIT_PROP - COMMUNITY_PROP));
+
+    // build_entity_context runs first and is handed the whole local budget.
+    // Seeds keep their vector-search order; the promoted neighbours follow by
+    // hop distance and then by degree, because degree is the only ordering the
+    // entity table has.
+    var entOrder = entSet.slice().sort(function (a, b) {
+      return (dist[a] - dist[b]) || (G.deg[b] - G.deg[a]);
+    });
+    var entRows = Math.min(entOrder.length, Math.floor(local / ENT_ROW));
+    var admittedEnts = entOrder.slice(0, entRows);
+    var entTokens = entRows * ENT_ROW;
+
+    // _filter_relationships sorts by the ranking attribute and
+    // build_relationship_context then packs until the budget is exhausted.
+    var relRank = relPool.slice();
+    if (byWeight) relRank.sort(function (x, y) { return (y.w - x.w) || (y.rank - x.rank); });
+    else relRank.sort(function (x, y) { return y.rank - x.rank; });
+    var relCap = Math.max(0, Math.floor((local - entTokens) / REL_ROW));
+    var admittedRels = relRank.slice(0, relCap);
+
+    var entOn = 0, relOn = 0, hubRows = 0;
+    admittedEnts.forEach(function (u) {
+      if (G.inTopic[u]) entOn++;
+      if (G.deg[u] > G.cut) hubRows++;
+    });
+    admittedRels.forEach(function (ed) { if (G.inTopic[ed.a] && G.inTopic[ed.b]) relOn++; });
+    var totalRows = entRows + admittedRels.length;
+    var promptDensity = totalRows ? (entOn + relOn) / totalRows : 0;
+
+    var poolOn = 0;
+    relPool.forEach(function (ed) { if (G.inTopic[ed.a] && G.inTopic[ed.b]) poolOn++; });
+    var poolDensity = relPool.length ? poolOn / relPool.length : 0;
+
+    // The answer edge: the last link in the chain, the one row that settles it.
+    var ansA = G.chain[G.chain.length - 2], ansB = G.chain[G.chain.length - 1], ansEdge = null;
+    G.adj[ansB].forEach(function (ei) {
+      var ed = G.edges[ei];
+      if ((ed.a === ansA && ed.b === ansB) || (ed.b === ansA && ed.a === ansB)) ansEdge = ed;
+    });
+    var ansRank = relRank.indexOf(ansEdge) + 1;
+    var ansIn = ansRank > 0 && ansRank <= admittedRels.length;
+
+    // --- the decision log --------------------------------------------------
+    var seedHubs = seeds.filter(function (s) { return G.deg[s] > G.cut; });
+    var maxSeed = seeds.reduce(function (a, s) { return G.deg[s] > G.deg[a] ? s : a; }, seeds[0]);
+    log.push({
+      kind: "note", tag: "seeds",
+      text: "vector search over entity descriptions returned <b>" + n(seeds.length) +
+        "</b> entities, of which " + n(seeds.filter(function (s) { return G.inTopic[s]; }).length) +
+        " are in the subgraph that bears on the question. " +
+        (seedHubs.length
+          ? "The largest, with <b>" + n(G.deg[maxSeed]) + "</b> relationships, is a hub whose description mentions the query terms in passing. Hop depth does not change this step: seed quality is fixed before the first hop."
+          : "No hub made the seed list at this size.")
+    });
+
+    if (doPrune) {
+      log.push({
+        kind: "ok", tag: "pruned",
+        text: "<code>max_node_degree_std = 2</code> removed <b>" + n(prunedN) +
+          "</b> entities with more than <b>" + n(G.cut) + "</b> relationships, at index time. " +
+          "The branching factor of every hop below is a property of what survived."
+      });
+    }
+
+    var ringWords = rings.map(function (r) { return r.h === 0 ? n(r.count) + " seeds" : "+" + n(r.count); }).join(" → ");
+    log.push({
+      kind: depth > 1 && entSet.length > G.N * 0.3 ? "cost" : "note", tag: "expansion",
+      text: "depth " + depth + ": " + ringWords + " = <b>" + n(entSet.length) +
+        "</b> entities selected, and every edge touching them is a candidate — <b>" +
+        n(relPool.length) + "</b> relationships. " +
+        (entSet.length > G.N * 0.3
+          ? "That is <b>" + Math.round((entSet.length / G.N) * 100) + "%</b> of the whole index. At this depth \"the graph gave us context\" and \"we sent everything\" are the same sentence."
+          : "The subgraph that answers the question still has " + n(TOPIC_N + CHAIN) + " entities in it, the same as at depth 1.")
+    });
+
+    log.push({
+      kind: poolDensity < 0.02 ? "cost" : poolDensity < 0.1 ? "warn" : "ok", tag: "precision",
+      text: "<b>" + n(poolOn) + "</b> of <b>" + n(relPool.length) +
+        "</b> candidate relationships have both endpoints inside that subgraph — <b>" + pct(poolDensity) +
+        "</b>. The numerator is fixed by the question. The denominator is multiplied by every hop you add."
+    });
+
+    log.push({
+      kind: admittedRels.length === 0 ? "cost" : "note", tag: "packing",
+      text: "local budget is " + n(ctx) + " × (1 − " + TEXT_UNIT_PROP + " − " + COMMUNITY_PROP +
+        ") = <b>" + n(local) + "</b> tokens. <code>build_entity_context</code> is called first with all of it and takes <b>" +
+        n(entRows) + "</b> rows (" + n(entTokens) + " tokens)" +
+        (entRows < entOrder.length ? ", leaving " + n(entOrder.length - entRows) + " selected entities out of the prompt entirely" : "") +
+        ". <code>build_relationship_context</code> gets the remaining <b>" + n(local - entTokens) +
+        "</b> tokens, which is <b>" + n(admittedRels.length) + "</b> rows." +
+        (admittedRels.length === 0
+          ? " The loop hits <code>total_tokens > max_context_tokens</code> on its first iteration, logs <code>Reached token limit - reverting to previous context state</code>, and breaks. The prompt contains entities and no relationships at all."
+          : "")
+    });
+
+    if (hubRows) {
+      log.push({
+        kind: "warn", tag: "hubs",
+        text: "<b>" + n(hubRows) + "</b> of the " + n(entRows) +
+          " entity rows are entities with more than " + n(G.cut) +
+          " relationships. They are in the prompt because the entity table falls back to degree order, which is the closest thing it has to a relevance score and is not one."
+      });
+    }
+
+    log.push({
+      kind: ansIn ? "ok" : "cost", tag: "answer",
+      text: !ansEdge || ansRank === 0
+        ? "the relationship that settles the question is <b>" + CHAIN + " hops</b> from the seed set. At depth " +
+          depth + " it is not a candidate — it is not in the pool, not ranked, not dropped. Local search will answer from what it has, and it will not say that it could not reach the fact."
+        : "the answer relationship is now a candidate. Ranked by <code>" + (byWeight ? "weight" : "combined_degree") +
+          "</code> it sits at position <b>" + n(ansRank) + "</b> of " + n(relRank.length) +
+          "; the prompt has room for " + n(admittedRels.length) + ". " +
+          (ansIn
+            ? "It is in the prompt."
+            : (byWeight
+                ? "Ranking it properly moved it from last place to the top of the list, and it still misses, because at this depth there are no relationship rows to be at the top of."
+                : "Its two entities have " + n(G.deg[ansA]) + " and " + n(G.deg[ansB]) +
+                  " relationships, so its combined_degree is " + n(G.deg[ansA] + G.deg[ansB]) +
+                  " — the lowest in the pool. The ranking function put the one row that answers the question in last place, and it did so correctly, by its own definition."))
+    });
+
+    return { G: G, rings: rings, entSet: entSet.length, relPool: relPool.length,
+      entRows: entRows, relRows: admittedRels.length, admittedEnts: admittedEnts,
+      admittedRels: admittedRels, promptDensity: promptDensity, poolDensity: poolDensity,
+      ansRank: ansRank, ansIn: ansIn, log: log, depth: depth, local: local };
+  }
+
+  function render() {
+    var m = compute();
+
+    out.depth.textContent = input("depth").value;
+    out.ents.textContent = n(+input("ents").value);
+    out.deg.textContent = input("deg").value;
+    out.k.textContent = input("k").value;
+    out.ctx.textContent = n(+input("ctx").value);
+
+    out.pdens.textContent = pct(m.promptDensity);
+    out.cdens.textContent = pct(m.poolDensity);
+    out.cdens.parentNode.dataset.state = m.poolDensity < 0.02 ? "warn" : "";
+    out.reached.textContent = n(m.entSet);
+    out.relrows.textContent = n(m.relRows);
+    out.relrows.parentNode.dataset.state = m.relRows === 0 ? "warn" : "";
+    out.answer.textContent = m.ansRank === 0 ? "unreachable" : m.ansIn ? "in prompt" : "#" + n(m.ansRank);
+    out.answer.parentNode.dataset.state = m.ansIn ? "" : "warn";
+
+    var maxRing = Math.max.apply(null, m.rings.map(function (r) { return r.count; }));
+    var rows = "";
+    for (var i = 0; i < 4; i++) {
+      var r = m.rings[i];
+      var label = i === 0 ? "seeds" : "hop " + i;
+      if (!r) {
+        rows += '<div class="dc-ring-row" data-kind="unused"><span>' + label +
+          '</span><span class="dc-ring-track"></span><span class="dc-ring-num">not walked</span></div>';
+        continue;
+      }
+      var w = Math.max(1, (r.count / maxRing) * 100);
+      var onPct = r.count ? (r.on / r.count) * 100 : 0;
+      rows += '<div class="dc-ring-row" data-kind="' + (i === 0 ? "seed" : "walk") + '">' +
+        "<span>" + label + '</span><span class="dc-ring-track" style="width:100%">' +
+        '<span class="dc-ring-on" style="width:' + (w * onPct / 100) + '%"></span>' +
+        '<span class="dc-ring-off" style="width:' + (w * (100 - onPct) / 100) + '%"></span></span>' +
+        '<span class="dc-ring-num">' + n(r.count) + " entities, " + n(r.on) + " on topic</span></div>";
+    }
+    out.rings.innerHTML = rows;
+
+    var cells = [];
+    m.admittedEnts.forEach(function (u) {
+      cells.push(m.G.inTopic[u] ? "" : (m.G.deg[u] > m.G.cut ? "hub" : "plain"));
+    });
+    m.admittedRels.forEach(function (ed) {
+      cells.push(m.G.inTopic[ed.a] && m.G.inTopic[ed.b] ? "" : "off");
+    });
+    var cols = Math.max(12, Math.ceil(Math.sqrt(cells.length * 3.5)));
+    out.prompt.style.gridTemplateColumns = "repeat(" + cols + ", 1fr)";
+    out.prompt.innerHTML = cells.map(function (k) {
+      return '<div class="dc-cell"' + (k ? ' data-kind="' + k + '"' : "") + "></div>";
+    }).join("") || '<div class="dc-cell" data-kind="plain"></div>';
+    out.prompt.setAttribute(
+      "aria-label",
+      m.entRows + " entity rows and " + m.relRows + " relationship rows reach the model; " +
+      pct(m.promptDensity) + " of them concern the question"
+    );
+
+    out.log.innerHTML = m.log.map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (el) {
+    el.addEventListener("input", render);
+    el.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>GraphRAG walks one hop, on purpose</h2>
+
+  <p>
+    There is no hop-depth setting in GraphRAG. Issue 2039 on the repository
+    asked for one in September 2025 — "support multi-hop reasoning and manually
+    specifying the desired number of hops" — and was closed without an
+    implementation. The absence is the design.
+  </p>
+
+  <p>
+    What local search actually does is narrower than the phrase "graph
+    retrieval" suggests, and it is worth stating precisely, because most of the
+    confusion is people reasoning about a system that does not exist.
+    <code>map_query_to_entities</code> embeds your question and runs a
+    similarity search over the <em>entity descriptions</em>, returning
+    <code>top_k_entities</code> of them — ten by default, oversampled to twenty
+    before filtering. That set is <code>selected_entities</code>, and nothing
+    later adds to it. The seeds come from
+    [[rag-vector-retrieval|an ordinary vector index]]; the graph has not been
+    consulted yet.
+  </p>
+
+  <p>
+    Then <code>_filter_relationships</code> looks at every relationship touching
+    those ten entities and splits them in two.
+    <em>In-network</em> relationships have both endpoints in the selected set —
+    edges between your seeds. <em>Out-network</em> relationships have one
+    endpoint in the set and one outside. In-network comes first and is
+    <strong>not budgeted at all</strong>; out-network is capped at
+    <code>top_k_relationships * len(selected_entities)</code>, which with the
+    defaults is 10 × 10 = 100. Within out-network, the sort key is the number of
+    distinct selected entities that outside neighbour touches, and then the
+    ranking attribute.
+  </p>
+
+  <p>
+    That "number of distinct selected entities" heuristic is a small piece of
+    real cleverness. If three of your ten seeds all point at the same outside
+    entity, that entity is probably the thing your question is circling, and its
+    edges get promoted. It works because the seed set is small and topically
+    coherent. Expanding the neighbourhood is precisely the operation that
+    destroys the precondition: once the selected set is four hundred entities,
+    every hub in the corpus touches dozens of them, and the heuristic that was
+    detecting topical convergence is now detecting popularity. Turn hop depth up
+    in the panel and watch the hub rows arrive.
+  </p>
+
+  <p>
+    The out-network entities never become selected entities. Their names appear
+    inside relationship rows — <code>id|source|target|description</code> — and
+    that is all. GraphRAG shows you the edge, not the node at the far end of it.
+    One hop of structure, and then it stops and hands the rest of the job to
+    community reports, which is what
+    [[graphrag-community-detection|hierarchical Leiden]] precomputed for exactly
+    this purpose.
+  </p>
+</section>
+
+<section>
+  <h2>combined_degree is not a relevance score</h2>
+
+  <p>
+    Set <code>relationship_ranking_attribute</code> aside for a moment and look
+    at what its default means. The loader builds relationships with
+    <code>rank_col="combined_degree"</code>, and
+    <code>compute_edge_combined_degree</code> defines that column as
+    <code>source_degree + target_degree</code> — the number of relationships the
+    source entity has, plus the number the target entity has. Nothing else. Not
+    the query. Not the edge's own description. Not how often the relationship
+    was observed.
+  </p>
+
+  <p>
+    So the row that wins a place in your prompt is the one joining the two
+    best-connected entities in the candidate pool. In a graph extracted from
+    real documents those are the entities you would never search for: the
+    country, the year, the industry, the word "company". A relationship like
+    <code>Ada Okafor | Meridian Labs | served as principal investigator on the
+    2019 filing</code> joins two entities with two relationships each. Combined
+    degree: four. In a pool of eleven thousand candidates it ranks eleven
+    thousandth.
+  </p>
+
+  <p>
+    Move the panel to depth 3 with the defaults and read the
+    <b>answer</b> line in the log. The edge is reachable — it is in the
+    candidate pool, the traversal did its job — and it is in last place. This is
+    the sentence worth carrying away: <strong>the ranking function put the one
+    row that answers the question at the bottom of the list, and by its own
+    definition it did so correctly.</strong> Nothing is broken. The system is
+    ranking by connectedness because connectedness is the only signal the
+    relationship table carries, and connectedness is anti-correlated with
+    specificity.
+  </p>
+
+  <p>
+    Now tick <code>relationship_ranking_attribute = weight</code>. This is a
+    real option — <code>sort_relationships_by_rank</code> accepts
+    <code>rank</code>, <code>weight</code>, or any attribute column. Edge weight
+    is what extraction assigned for the strength of the relationship, summed
+    across occurrences, so it rewards relationships that documents kept
+    restating rather than entities that appear everywhere. At depth 1 the share
+    of prompt rows on topic jumps from about 14% to about 43% — a threefold
+    improvement from a one-line config change, on a knob almost nobody touches.
+  </p>
+
+  <p>
+    At depth 3 the same change moves the answer edge from eleven-thousandth to
+    around twenty-eighth, and it still does not reach the model. There are zero
+    relationship rows at that depth. Ranking is only the whole system when there
+    is something for it to rank into. This is the general shape of
+    [[rag-reranking|a reranking problem]] and it has the general failure: a
+    better score cannot help you if the budget it feeds is empty.
+  </p>
+</section>
+
+<section>
+  <h2>A bigger context window makes it worse</h2>
+
+  <p>
+    The reflex when a prompt cannot hold the evidence is to enlarge the prompt.
+    Set hop depth to 3 and move <code>max_context_tokens</code> across its
+    range. At 4,000 tokens the local budget is 1,400, fourteen entity rows fit,
+    and roughly 53% of the prompt is about your question. At 12,000 the budget
+    is 4,200, forty-four rows fit, and it is down to 18%. At 32,000 you get 117
+    rows and about 7%.
+  </p>
+
+  <p>
+    Every extra token of budget is spent on the next-highest-degree entity in
+    the ball, and the next-highest-degree entity is by construction less
+    specific than the one before it. The window is not a container you are
+    filling with evidence. It is a cursor moving down a list sorted by the wrong
+    key, and lengthening it moves the cursor further into the noise. The small
+    window looked better only because it truncated to the seeds, which came from
+    a query-aware ranking.
+  </p>
+
+  <p>
+    There is a second cost that this simulation does not model and you should
+    price separately. Even if the answer row is in the prompt, its recall from a
+    long context is not free. The "context rot" measurements that circulated
+    widely in 2025 are the empirical version of this, and they point the same
+    way: more input tokens, worse retrieval of any given fact from them. So the two effects compound. Deeper traversal
+    lowers the probability that the row is present, and raises the number of
+    tokens the model has to find it among if it is.
+  </p>
+
+  <p>
+    Set the window back to 12,000, put hop depth at 1, and walk
+    <code>top_k_entities</code> up from 2. At three seeds the candidate pool is
+    <b>46.7%</b> on topic. At four it is <b>2.8%</b>. The fourth thing vector
+    search returned is the hub with 236 relationships, and adding it multiplied
+    the pool by fifteen while adding nothing the question needed. One bad seed
+    dominates every hop downstream of it, because branching is a property of the
+    entities you started from and hubs are the entities a description-similarity
+    search is most likely to hand you.
+  </p>
+
+  <p>
+    Keep raising it and the prompt density climbs again — at twenty seeds it is
+    back to 29% — while the pool density stays under 3%. Those two numbers
+    disagreeing is worth sitting with. The prompt looks better because more
+    topical seeds are being copied into the entity table; the retrieval
+    underneath is not better at all, and the moment you go past depth 1 the
+    entity table is all you have.
+  </p>
+</section>
+
+<section>
+  <h2>The knob that works is at index time</h2>
+
+  <p>
+    Tick <code>prune_graph.max_node_degree_std = 2</code>. Every number moves at
+    once, and further than any query-side setting moved them. At depth 1 the
+    candidate pool's on-topic share goes from about 3.4% to about 27%. At depth
+    4 the entities reached fall from around 7,000 to around 800.
+  </p>
+
+  <p>
+    The reason is that branching factor is not a property of hop depth; it is a
+    property of the degree distribution, and a preferential-attachment graph —
+    which is what entity extraction produces, because common entities get
+    mentioned in more documents and therefore acquire more edges — has a heavy
+    tail. One seed with 236 relationships contributes 236 entities to the first
+    ring on its own. Remove the handful of nodes above two standard deviations
+    and every ring downstream of them shrinks.
+  </p>
+
+  <p>
+    GraphRAG ships this. <code>prune_graph</code> exposes
+    <code>min_node_freq</code> (default 2), <code>max_node_freq_std</code>,
+    <code>min_node_degree</code> (default 1), <code>max_node_degree_std</code>,
+    <code>min_edge_weight_pct</code> (default 40.0) and
+    <code>remove_ego_nodes</code> (default true). The two standard-deviation
+    caps both default to <code>None</code>, which means the hubs stay unless you
+    say otherwise. That is a defensible default — pruning is lossy, and the node
+    you remove may be the one a different question needed — but it is a decision
+    you are making by not making it. Pruning also changes community membership,
+    so every community report has to be regenerated;
+    [[graphrag-indexing-cost|that is a rebuild, not a config reload]].
+  </p>
+
+  <p>
+    The other real fix is not to deepen the walk but to split the question.
+    GraphRAG's DRIFT search does this: <code>n_depth</code> defaults to 3 and
+    <code>drift_k_followups</code> to 20, but the depth is three rounds of
+    <em>follow-up questions</em>, each one re-running a one-hop local search
+    with a new query embedding, not three rounds of graph expansion. Answering
+    "who signed it" and then "what did that person also sign" as two one-hop
+    searches costs two model calls and keeps both neighbourhoods small. Asking
+    it as one three-hop search costs one call and returns eleven thousand
+    candidates. The graph is doing the same work in both cases; only one of them
+    lets a ranking function succeed.
+  </p>
+
+  <p>
+    A note on when the walk is genuinely the right tool: if the answer entity's
+    description does not read as topical — which is the case for the chain in
+    the simulation, and is the case for most bridging facts — then no vector
+    search will ever return it and the graph is the only route to it. That is
+    the real argument for graph retrieval, and it survives everything above. The
+    argument that does not survive is that you get there by walking further.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it yourself</h2>
+
+  <p>
+    Run a local search with <code>return_candidate_context=True</code>. The
+    result's <code>context_records</code> then contains every candidate entity
+    and relationship with an <code>in_context</code> boolean column, rather than
+    only the rows that made it. Two lines tell you almost everything:
+  </p>
+
+  <ul>
+    <li><code>len(records["relationships"])</code> versus
+      <code>records["relationships"]["in_context"].sum()</code> — the pool size
+      against the admitted count. If the ratio is worse than about one in fifty,
+      your ranking function is the system, not your traversal.</li>
+    <li><code>records["relationships"].query("in_context")["combined_degree"].describe()</code>
+      — the degree profile of what got in. If the minimum admitted combined
+      degree is above about 20, nothing specific reached the model.</li>
+  </ul>
+
+  <p>
+    In the logs, the line to grep for is
+    <code>Reached token limit - reverting to previous context state</code>. It
+    is emitted at <code>WARNING</code> from <code>mixed_context.py</code> the
+    moment the entity table plus the relationship table exceeds
+    <code>max_context_tokens</code>. If it fires on the first iteration you have
+    a prompt with no relationship rows in it, and the response will still read
+    fluently, because the entity descriptions alone are enough for the model to
+    write something plausible.
+  </p>
+
+  <p>
+    For the degree distribution itself, load
+    <code>relationships.parquet</code> and look at
+    <code>combined_degree.quantile([0.5, 0.99])</code>. A median near 6 and a
+    99th percentile in the hundreds is the shape that makes degree ranking
+    useless, and it is the normal shape. Then check
+    <code>entities.parquet</code> for the top ten by degree: if they are
+    "United States", "the Company", "2023" and similar, set
+    <code>max_node_degree_std</code> and re-index.
+  </p>
+
+  <p>
+    One symptom that looks like a traversal problem and is not: if the entity at
+    the end of your path exists three times under slightly different names, its
+    edges are split three ways and the path never had a chance. Check the entity
+    count against your expectation before blaming hop depth — see
+    [[graphrag-entity-resolution|what the merge step does and does not compare]].
+    And if the question is really about the corpus as a whole rather than one
+    path through it, no amount of local traversal is the right instrument;
+    [[graphrag-global-search-fanout|global search reads every community report]]
+    and pays a very different bill for it.
+  </p>
+
+  <div class="dc-quiz" id="dc-mhop-quiz">
+    <p class="dc-quiz-q">
+      Local search at depth 1 returns a generic answer. You modify it to expand
+      two hops before building the context, and the entity set grows from 10 to
+      450. Everything else is default. What happens to the relationship rows in
+      the prompt?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="more">More of them, because there are more candidate edges</button>
+      <button type="button" data-choice="same">About the same, because top_k_relationships did not change</button>
+      <button type="button" data-choice="none" data-correct="1">None at all</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: the structure that exists so you do not have to walk the graph at
+    query time, [[graphrag-community-detection|hierarchical Leiden and the
+    community report]], and the ranking problem this lesson collapses into once
+    the candidate pool is large, [[rag-reranking|reranking a pool you cannot
+    fit]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-mhop-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    more: "There are more candidates — about 3,500 instead of 466 — but candidates are not rows. build_entity_context is called first with the entire local budget, and 450 entities at roughly 95 tokens each exhaust it.",
+    same: "top_k_relationships bounds only the out-network slice, and it scales with the selected set, so its budget grew from 100 to 4,500. It was never the binding constraint. The token budget is.",
+    none: "Right. 44 entity rows fill the 4,200-token local budget, build_relationship_context is handed what is left, total_tokens exceeds max_context_tokens on the first iteration, and the loop logs 'Reached token limit - reverting to previous context state' and breaks. The prompt has entity descriptions and no edges."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

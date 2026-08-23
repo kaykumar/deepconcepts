@@ -1,0 +1,712 @@
+<section>
+  <p class="dc-lede">
+    A model's context limit is not stored anywhere. Rotary position embedding —
+    RoPE, the scheme almost every current open-weight model uses — has no
+    per-position parameters to run out of. What runs out is experience: each pair
+    of dimensions inside a head spins at its own speed, and the slow ones never
+    finish a single turn during training. Ask them about position 100,000 and
+    they will hand back an angle the model has never had to interpret.
+  </p>
+
+  <p>
+    Here is the whole mechanism in two lines. A head of size <code>d</code> —
+    the <code>head_dim</code> that
+    [[llm-multi-head-attention|the head count decides]] — is cut into
+    <code>d/2</code> pairs of dimensions. Pair <var>j</var> gets a
+    frequency <code>θ_j = base<sup>−2j/d</sup></code>, where <code>base</code> is
+    the <code>rope_theta</code> in your config. A token at position <var>m</var>
+    has its query and key rotated within pair <var>j</var> by the angle
+    <code>m·θ_j</code>. Because rotating both by the same amount cancels, the
+    dot product between two tokens depends only on the difference of their
+    positions — that is the property the RoPE paper was written to obtain.
+  </p>
+
+  <p>
+    So a dimension pair has a <b>wavelength</b>: the distance
+    <code>λ_j = 2π/θ_j</code> over which it makes one complete turn. Pair 0 has a
+    wavelength of about 6 tokens. Pair 63 has a wavelength of tens of thousands.
+    The panel lays out that ladder and shows what each of the four things people
+    do to it actually does.
+  </p>
+
+  <p>
+    Pick <b>Llama 2 7B</b>, drag the target context to <b>131,072</b>, and leave
+    the method on <b>just raise the number</b>.
+  </p>
+
+  <div class="dc-sim" id="dc-rope">
+    <div class="dc-controls">
+      <div>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Model</span>
+          <select data-in="model">
+            <option value="0" selected>Llama 2 7B — head_dim 128, rope_theta 10000, trained to 4,096</option>
+            <option value="1">Llama 3 8B — head_dim 128, rope_theta 500000, trained to 8,192</option>
+            <option value="2">Qwen3 8B — head_dim 128, rope_theta 1000000, trained to 40,960</option>
+          </select>
+        </label>
+        <p class="dc-help">
+          Read from each model's own <code>config.json</code>, with one caveat
+          worth knowing: Llama 2's config has no <code>rope_theta</code> field at
+          all. The 10,000 is a library default, and even the default has moved —
+          transformers 4.x carried <code>rope_theta=10000.0</code> on
+          <code>LlamaConfig</code>, and current transformers has dropped that
+          field for <code>rope_parameters</code>, reaching the same number
+          through <code>RotaryEmbeddingConfigMixin.default_theta = 10_000.0</code>.
+          Checked 2026-08-21. It is exactly the kind of number people quote
+          without checking where it came from.
+        </p>
+      </div>
+
+      <div>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Target context <b data-out="tv">131,072</b> tokens</span>
+          <input type="range" data-in="target" min="0" max="5" step="1" value="5">
+        </label>
+        <p class="dc-help">Scale factor <b data-out="sv">32</b>× the trained window.</p>
+      </div>
+
+      <div>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">What you do about it</span>
+          <select data-in="method">
+            <option value="none" selected>Just raise the number — leave every frequency alone</option>
+            <option value="pi">Position interpolation — divide every frequency by the scale</option>
+            <option value="ntk">NTK-aware — raise the base instead</option>
+            <option value="yarn">YaRN — interpolate the slow half, leave the fast half alone</option>
+          </select>
+        </label>
+      </div>
+    </div>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="unseen">—</b><span>pairs rotated past anything trained</span></div>
+      <div class="dc-readout"><b data-out="sep">—</b><span>adjacent-position separation</span></div>
+      <div class="dc-readout"><b data-out="exc">—</b><span>worst angular excursion</span></div>
+      <div class="dc-readout"><b data-out="mscale">—</b><span>mscale, YaRN&rsquo;s &radic;(1/t)</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>The frequency ladder — one bar per dimension pair, fastest on the left</figcaption>
+      <div class="dc-bars" data-out="bars" role="img"
+           aria-label="Frequency ladder: turns each dimension pair completes inside the training window"></div>
+      <div class="dc-rticks" data-out="ticks" aria-hidden="true"></div>
+      <p class="dc-caption">
+        Height is how many complete turns that pair makes inside the
+        <em>training</em> window, on a log scale; the horizontal rule nearest the
+        bottom is one turn. <span class="dc-swatch dc-swatch--hot"></span> this
+        pair is being rotated past every angle it saw in training &middot;
+        <span class="dc-swatch dc-swatch--warm"></span> partly corrected by the
+        method &middot; <span class="dc-swatch dc-swatch--calm"></span> fine.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>How alike RoPE makes a vector to itself, Δ positions away</figcaption>
+      <div class="dc-bars" data-out="kern" role="img"
+           aria-label="Similarity between a vector and itself at increasing position distances"></div>
+      <div class="dc-rticks" data-out="kticks" aria-hidden="true"></div>
+      <p class="dc-caption">
+        The average of <code>cos(Δ·θ_j)</code> over the pairs — the exact
+        quantity behind RoPE's long-term decay, and a property of the rotation
+        alone, with no trained model in it. The leftmost bar is Δ=1: if it
+        reaches the top, the model can no longer tell a neighbour from the token
+        itself.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>What happens to individual pairs</figcaption>
+      <div class="dc-rlog" data-out="log" aria-live="polite"></div>
+    </figure>
+
+    <p class="dc-rsays" data-out="effect" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Eighteen of the sixty-four pairs come up magenta, and the worst-case
+    excursion reads <b>32.0×</b>. Read the last row of the third panel: pair 63
+    has been rotated through <b>27.1°</b> in total across the entire training run —
+    less than a twelfth of a circle, ever — and you have just asked it about
+    <b>867.2°</b>, which is nearly two and a half revolutions it has no
+    experience of.
+    Now
+    switch to <b>position interpolation</b>. Every magenta bar goes green — no
+    pair is asked anything new — and the adjacent-position separation readout
+    falls to <b>0.1%</b>. The first bar of the second chart goes to the top. The
+    model has stopped being able to tell adjacent tokens apart.
+  </p>
+
+<style>
+  .dc-sim select {
+    width: 100%;
+    font: inherit;
+    font-size: 0.85rem;
+    padding: 0.35rem 0.4rem;
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+  }
+  .dc-rticks {
+    display: flex;
+    gap: 2px;
+    margin-top: 0.3rem;
+    font: 400 0.6rem/1.3 var(--mono);
+    color: var(--muted);
+  }
+  .dc-rticks span { flex: 1 1 0; min-width: 0; text-align: center; overflow: hidden; }
+  .dc-rlog { border-top: 1px solid var(--rule); font: 400 0.78rem/1.55 var(--mono); }
+  .dc-rrow {
+    display: grid;
+    grid-template-columns: 5.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.45rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-rtag {
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    font-size: 0.66rem;
+    padding-top: 0.2rem;
+    color: var(--muted);
+  }
+  .dc-rrow[data-kind="ok"] .dc-rtag { color: var(--calm); }
+  .dc-rrow[data-kind="warn"] .dc-rtag { color: var(--warm); }
+  .dc-rrow[data-kind="bad"] .dc-rtag { color: var(--hot); }
+  .dc-rrow[data-kind="bad"] { background: var(--hot-wash); }
+  .dc-rsays { margin: 1.25rem 0 0; font-size: 0.9rem; line-height: 1.6; color: var(--muted); min-height: 1.2em; }
+  .dc-readout--hero[data-state="ok"] b { color: var(--calm); }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-rope");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var MODELS = [
+    { name: "Llama 2 7B", base: 10000, train: 4096, d: 128 },
+    { name: "Llama 3 8B", base: 500000, train: 8192, d: 128 },
+    { name: "Qwen3 8B", base: 1000000, train: 40960, d: 128 }
+  ];
+  var TARGETS = [1, 2, 4, 8, 16, 32];
+  var TAU = Math.PI * 2;
+
+  function run(cfg) {
+    var M = MODELS[cfg.model];
+    var d = M.d, P = d / 2, base = M.base, L = M.train;
+    var s = TARGETS[cfg.tIdx];
+    var target = L * s;
+    var theta = [], j;
+    for (j = 0; j < P; j++) theta.push(Math.pow(base, -2 * j / d));
+
+    function corr(r) { return d * Math.log(L / (r * TAU)) / (2 * Math.log(base)); }
+    var low = Math.max(0, Math.floor(corr(32)));
+    var high = Math.min(d - 1, Math.ceil(corr(1)));
+    var mscale = 1;
+    var thetaP = [];
+
+    if (cfg.method === "none") {
+      thetaP = theta.slice();
+    } else if (cfg.method === "pi") {
+      thetaP = theta.map(function (t) { return t / s; });
+    } else if (cfg.method === "ntk") {
+      var nb = base * Math.pow(s, d / (d - 2));
+      for (j = 0; j < P; j++) thetaP.push(Math.pow(nb, -2 * j / d));
+    } else {
+      var lo = low, hi = high;
+      if (lo === hi) hi += 0.001;
+      for (j = 0; j < P; j++) {
+        var ramp = Math.min(1, Math.max(0, (j - lo) / (hi - lo)));
+        var mask = 1 - ramp;
+        thetaP.push((theta[j] / s) * (1 - mask) + theta[j] * mask);
+      }
+      mscale = 0.1 * Math.log(s) + 1;
+    }
+
+    var dims = [], unseen = 0, maxExc = 1;
+    for (j = 0; j < P; j++) {
+      var lam = TAU / theta[j];
+      var rotTrain = L / lam;
+      var trainedAngle = L * theta[j];
+      var targetAngle = target * thetaP[j];
+      var everySeen = rotTrain >= 1;
+      var isUnseen = !everySeen && targetAngle > trainedAngle * 1.0000001;
+      if (isUnseen) unseen++;
+      var exc = trainedAngle > 0 ? targetAngle / trainedAngle : 1;
+      if (!everySeen && exc > maxExc) maxExc = exc;
+      var band;
+      if (cfg.method === "yarn") band = j <= low ? "left alone" : j >= high ? "interpolated" : "ramped";
+      else if (cfg.method === "none") band = "left alone";
+      else if (cfg.method === "pi") band = "interpolated";
+      else band = "rescaled";
+      dims.push({
+        j: j, lambda: lam, rotTrain: rotTrain, everySeen: everySeen,
+        unseen: isUnseen, band: band, exc: exc,
+        trainedDeg: trainedAngle * 180 / Math.PI, targetDeg: targetAngle * 180 / Math.PI
+      });
+    }
+
+    function kernel(th, delta) {
+      var a = 0;
+      for (var k = 0; k < th.length; k++) a += Math.cos(delta * th[k]);
+      return a / th.length;
+    }
+    var sep = 1 - kernel(thetaP, 1);
+    var sep0 = 1 - kernel(theta, 1);
+    var deltas = [1];
+    while (deltas[deltas.length - 1] * 4 < target) deltas.push(deltas[deltas.length - 1] * 4);
+    if (deltas[deltas.length - 1] !== target - 1) deltas.push(target - 1);
+
+    return {
+      model: M, scale: s, target: target, low: low, high: high, mscale: mscale,
+      dims: dims, unseen: unseen, maxExc: maxExc,
+      sepPct: sep0 > 0 ? (sep / sep0) * 100 : 100,
+      curve: deltas.map(function (dd) { return { d: dd, g: kernel(thetaP, dd) }; }),
+      neverRotate: dims.filter(function (x) { return !x.everySeen; }).length,
+      method: cfg.method
+    };
+  }
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  function el(n) { return root.querySelector('[data-in="' + n + '"]'); }
+  function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;"); }
+  function num(n) { return n.toLocaleString("en-US"); }
+  function sig(n) {
+    if (n >= 1000) return num(Math.round(n));
+    if (n >= 10) return n.toFixed(1);
+    if (n >= 1) return n.toFixed(2);
+    return n.toFixed(3);
+  }
+
+  function render() {
+    var cfg = { model: +el("model").value, tIdx: +el("target").value, method: el("method").value };
+    var r = run(cfg);
+
+    out.tv.textContent = num(r.target);
+    out.sv.textContent = r.scale;
+    out.unseen.textContent = r.unseen + " / " + r.dims.length;
+    out.sep.textContent = (r.sepPct > 99 && r.sepPct < 100)
+      // Floor, not round: 99.96% must not present itself as a flat 100%.
+      ? (Math.floor(r.sepPct * 10) / 10).toFixed(1) + "%"
+      : (r.sepPct >= 10 ? r.sepPct.toFixed(0) + "%" : r.sepPct.toFixed(1) + "%");
+    out.exc.textContent = r.maxExc > 1.0001 ? sig(r.maxExc) + "×" : "none";
+    out.mscale.textContent = r.mscale.toFixed(4);
+    out.unseen.parentNode.setAttribute("data-state", r.unseen === 0 ? "ok" : "");
+
+    out.bars.innerHTML = r.dims.map(function (x) {
+      var h = Math.min(1, Math.max(0.02, (Math.log(x.rotTrain) / Math.LN10 + 1.5) / 4.5));
+      var kind = x.unseen ? "max" : x.band === "ramped" ? "spill" : "";
+      return '<div class="dc-bar"' + (kind ? ' data-kind="' + kind + '"' : "") +
+        ' style="height:' + (h * 100).toFixed(1) + '%" title="pair ' + x.j +
+        ": wavelength " + sig(x.lambda) + " tokens, " + sig(x.rotTrain) + ' turns in training"></div>';
+    }).join("");
+    out.bars.setAttribute("aria-label",
+      "Frequency ladder for " + r.model.name + ": " + r.neverRotate + " of " + r.dims.length +
+      " pairs never complete a turn inside the training window, and " + r.unseen +
+      " are being rotated past angles seen in training");
+    out.ticks.innerHTML = r.dims.map(function (x) {
+      return "<span>" + (x.j % 8 === 0 ? x.j : "") + "</span>";
+    }).join("");
+
+    var kmin = -0.3;
+    out.kern.innerHTML = r.curve.map(function (c) {
+      var h = Math.min(1, Math.max(0.02, (c.g - kmin) / (1 - kmin)));
+      var kind = c.d === 1 && c.g > 0.995 ? "max" : "";
+      return '<div class="dc-bar"' + (kind ? ' data-kind="' + kind + '"' : "") +
+        ' style="height:' + (h * 100).toFixed(1) + '%" title="delta ' + num(c.d) + ": " + c.g.toFixed(3) + '"></div>';
+    }).join("");
+    out.kern.setAttribute("aria-label",
+      "Similarity by distance: " + r.curve.map(function (c) { return num(c.d) + " apart, " + c.g.toFixed(2); }).join("; "));
+    out.kticks.innerHTML = r.curve.map(function (c) {
+      return "<span>" + (c.d >= 1000 ? Math.round(c.d / 1000) + "k" : c.d) + "</span>";
+    }).join("");
+
+    var boundary = -1;
+    r.dims.forEach(function (x) { if (x.everySeen) boundary = x.j; });
+    var picks = [0, r.low, boundary, r.dims.length - 1].filter(function (v, i, a) {
+      return v >= 0 && v < r.dims.length && a.indexOf(v) === i;
+    }).sort(function (a, b) { return a - b; });
+
+    var rows = picks.map(function (j) {
+      var x = r.dims[j];
+      var kind = x.unseen ? "bad" : x.band === "ramped" ? "warn" : "ok";
+      var t = "wavelength " + sig(x.lambda) + " tokens, so it makes " + sig(x.rotTrain) +
+        " turns inside the " + num(r.model.train) + "-token training window. ";
+      if (x.everySeen) {
+        t += "Every angle it can produce was seen, repeatedly. Nothing you do to it can surprise it.";
+      } else {
+        t += "It has only ever been rotated through " + x.trainedDeg.toFixed(1) + "° in total. ";
+        t += x.unseen
+          ? "At " + num(r.target) + " tokens this method takes it to " + x.targetDeg.toFixed(1) +
+            "° — " + sig(x.exc) + " times further than training ever went."
+          : "This method holds it at " + x.targetDeg.toFixed(1) + "°, inside what training covered.";
+      }
+      return '<div class="dc-rrow" data-kind="' + kind + '"><span class="dc-rtag">pair ' + j +
+        "</span><span>" + esc(t) + "</span></div>";
+    });
+
+    var summary;
+    if (r.method === "yarn") {
+      summary = "YaRN's split for this model: pairs 0 to " + r.low + " are left alone because they turn at " +
+        "least 32 times in training, pairs " + r.high + " and up are fully interpolated because they turn " +
+        "less than once, and the ones between are ramped. The cosine and sine tables are then multiplied by " +
+        r.mscale.toFixed(4) + ", which both the query and the key carry, so the logit between them is " +
+        "multiplied by " + (r.mscale * r.mscale).toFixed(4) + ".";
+    } else if (r.method === "pi") {
+      summary = "Every frequency is divided by " + r.scale + ", so position " + num(r.target) +
+        " lands exactly where position " + num(r.model.train) + " used to. No angle is new — and no two " +
+        "nearby positions are far apart any more.";
+    } else if (r.method === "ntk") {
+      summary = "The base is raised to " + sig(r.model.base * Math.pow(r.scale, r.model.d / (r.model.d - 2))) +
+        ", which barely moves the fast pairs and almost fully interpolates the slow ones. It is a blend, " +
+        "chosen by a formula rather than by measuring where the one-turn boundary is.";
+    } else {
+      summary = "Nothing is changed. " + r.neverRotate + " of " + r.dims.length +
+        " pairs never completed a turn during training, and every one of them is now being asked about " +
+        "angles beyond the arc it has seen.";
+    }
+    rows.push('<div class="dc-rrow" data-kind="' + (r.unseen ? "warn" : "ok") +
+      '"><span class="dc-rtag">summary</span><span>' + esc(summary) + "</span></div>");
+    out.log.innerHTML = rows.join("");
+
+    var says;
+    if (r.scale === 1) says = "At the trained length nothing is out of range, whatever method you pick. Drag the target context up.";
+    else if (r.method === "none") says = "Two numbers to hold together: the hero readout is how many pairs are out of their depth, and the separation readout is still 100%. Nothing has been degraded — some of it has simply been made up.";
+    else if (r.method === "pi") says = "The opposite failure. Nothing is out of range and everything local has been flattened. Compare the first bar of the second chart against what it was.";
+    else if (r.method === "ntk") says = "A compromise with no boundary in it: the fast pairs keep most of their separation and the slow ones are still slightly past their arc.";
+    else says = "Both readouts good at once, which is the point of measuring where the one-turn boundary is instead of scaling everything by the same factor.";
+    out.effect.textContent = says;
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+<section>
+  <h2>Why there is nothing to run out of</h2>
+
+  <p>
+    The original Transformer added a fixed sinusoidal vector to the token
+    embedding at the bottom of the stack. Vaswani et al. gave the reason in
+    §3.5: <q>We chose this function because we hypothesized it would allow the
+    model to easily learn to attend by relative positions, since for any fixed
+    offset k, PE<sub>pos+k</sub> can be represented as a linear function of
+    PE<sub>pos</sub>.</q> A hypothesis is what it stayed. Adding a position vector to a content vector means the
+    [[llm-attention|attention score]] mixes content-content, content-position and
+    position-position terms, and nothing forces the result to depend only on the
+    distance.
+  </p>
+
+  <p>
+    RoPE does not add anything. It <em>rotates</em>, and it rotates the query and
+    the key inside the attention computation of every layer — not the embedding,
+    and never the value. Pair <var>j</var> of a head is treated as a point in a
+    plane, and a token at position <var>m</var> turns that point by
+    <code>m·θ_j</code>. When the score for positions <var>m</var> and <var>n</var>
+    is computed, the two rotations compose into a single rotation by
+    <code>(m−n)·θ_j</code>. The absolute positions cancel. That is not a
+    hypothesis; it is what a rotation matrix does, and it is the whole reason
+    the paper exists.
+  </p>
+
+  <p>
+    The frequencies come from one line. vLLM's base implementation reads
+    <code>inv_freq = 1.0 / (base ** (arange(0, rotary_dim, 2) / rotary_dim))</code>,
+    which is <code>θ_j = base<sup>−2j/d</sup></code> for
+    <code>j = 0, 1, … d/2−1</code>. With <code>d = 128</code> and
+    <code>base = 10000</code> the fastest pair turns once every 6.3 tokens and
+    the slowest once every 54,410. There is no table of positions, no learned
+    embedding matrix, nothing indexed by <var>m</var>. Nothing can overflow.
+  </p>
+
+  <p>
+    Which is exactly why the failure is invisible until you look at it the way
+    the panel does. Feed position 100,000 into the formula and you get a
+    perfectly well-formed rotation. It is a rotation the model has no experience
+    of, and the model has no way to signal that.
+  </p>
+</section>
+<section>
+  <h2>Two different things you can break</h2>
+
+  <p>
+    Look at the frequency ladder for Llama 2. Pair 0 makes 651.9 turns inside the
+    training window; pair 63 makes 0.075 of one. The boundary — the last pair
+    that manages a full turn — is pair 45, which the panel rounds to 1.00 turns,
+    with a wavelength of 4,080 tokens against a 4,096-token window. Below that line, 18 pairs have
+    never seen a complete circle.
+  </p>
+
+  <p>
+    That number is a property of the model, not of what you do to it. Put the
+    method back to <b>just raise the number</b> — the summary row only counts
+    pairs for you there — and switch the model to <b>Llama 3 8B</b>: it becomes
+    29 of 64, because
+    <code>rope_theta</code> went from 10,000 to 500,000 and every wavelength grew
+    with it. This is the part that reads backwards at first: raising the base
+    makes <em>more</em> pairs slow, not fewer. That is deliberate. A pair whose
+    wavelength is shorter than the context wraps around, so it cannot by itself
+    distinguish two tokens 5,000 apart from two tokens
+    <code>5,000 − λ</code> apart. The pairs with wavelengths longer than the
+    whole window are the only ones that give an unambiguous long-range signal —
+    and they are, necessarily, the same pairs that never complete a turn in
+    training. The property you want at long range and the property that breaks
+    under extrapolation are the same property.
+  </p>
+
+  <p>
+    So there are two distinct ways to be wrong, and each method picks one.
+  </p>
+
+  <p>
+    <b>Leave the frequencies alone.</b> Switch the model back to
+    <b>Llama 2 7B</b> for the rest of this. Adjacent-position separation stays at
+    100% — nothing local is harmed at all — and 18 pairs are rotated past their
+    arc, the worst by a factor of <b>32</b>. The YaRN paper puts the
+    consequence in its abstract without hedging: <q>these models fail to
+    generalize past the sequence length they were trained on.</q>
+  </p>
+
+  <p>
+    <b>Divide every frequency by the scale.</b> Position interpolation, from
+    Chen et al. Position 131,072 now lands where 4,096 used to, so the unseen
+    count is <b>0</b> at every scale. The price is in the second chart: at
+    scale 32 the adjacent-position separation is <b>0.1%</b> of what it was, and
+    the similarity between a token and its immediate neighbour is 1.000 to three
+    decimal places. Positions 1, 4 and 16 apart have become nearly the same
+    position. This is why the paper reports fine-tuning as part of the method
+    rather than as an optional extra — <q>within 1000 steps</q> — and why an
+    interpolated model can get worse at short prompts, where nothing needed
+    extending in the first place.
+  </p>
+
+  <p>
+    <b>Raise the base instead.</b> The NTK-aware variant multiplies the base by
+    <code>s<sup>d/(d−2)</sup></code>, which leaves pair 0 untouched and
+    interpolates the last pair by almost exactly <var>s</var>. At scale 32 the
+    readouts say <b>17</b> unseen pairs and <b>76%</b> separation. It is a
+    genuine compromise, and it is a compromise chosen by an exponent rather than
+    by asking where the boundary actually is.
+  </p>
+</section>
+<section>
+  <h2>What YaRN is, exactly</h2>
+
+  <p>
+    Switch the method to <b>YaRN</b> at scale 32 and both readouts are good at
+    once: <b>0</b> unseen pairs, <b>99.9%</b> separation. That is not a better
+    formula. It is the same two formulas, applied to different parts of the
+    ladder, with the split decided by counting turns.
+  </p>
+
+  <p>
+    vLLM's implementation is short enough to quote in structure. It computes both
+    candidate frequency sets — <code>inv_freq_extrapolation</code>, the original,
+    and <code>inv_freq_interpolation</code>, the original divided by the scaling
+    factor — then blends them per dimension with a mask from
+    <code>yarn_find_correction_range(beta_fast, beta_slow, …)</code>. The
+    defaults in that file are <code>beta_fast: int = 32</code> and
+    <code>beta_slow: int = 1</code>, and the correction function is
+  </p>
+
+  <p>
+    <code>dim · ln(L / (r · 2π)) / (2 · ln base)</code>
+  </p>
+
+  <p>
+    which is exactly <q>the pair index whose wavelength fits into the training
+    window <var>r</var> times</q>, solved for the index. So <code>beta_slow = 1</code>
+    is <em>one full turn</em> and <code>beta_fast = 32</code> is thirty-two of
+    them. For Llama 2 those come out at pair 20 and pair 46 — and the boundary
+    the panel finds by direct measurement, the last pair that completes a turn,
+    is pair 45. The threshold is not a tuned constant. It is the same line the
+    ladder already had in it.
+  </p>
+
+  <p>
+    Everything at or below pair 20 keeps its original frequency: those pairs turn
+    at least 32 times in training, so they have seen every angle and can be
+    trusted to extrapolate. Everything at or above pair 46 is fully interpolated:
+    those pairs have never seen a full circle, so they must be compressed into
+    the arc they know. Between them is a linear ramp. That is the entire method,
+    plus one correction: because interpolating frequencies changes the typical
+    magnitude of attention scores, YaRN rescales by
+    <code>yarn_get_mscale(scale) = 0.1 · ln(scale) + 1.0</code>, which at scale
+    32 is the <b>1.3466</b> in the fourth readout.
+  </p>
+
+  <p>
+    Where that factor is applied is worth being exact about, because the obvious
+    reading of it is wrong. vLLM does not multiply the logits by 1.3466. It
+    multiplies the rotation tables — <code>cos = freqs.cos() * self.mscale</code>
+    and the same for <code>sin</code> — so the factor is carried by the rotated
+    query <em>and</em> by the rotated key, and the dot product between them comes
+    out multiplied by <code>mscale²</code>, which is <b>1.8133</b> at scale 32.
+    The squaring is not an accident. YaRN defines an attention temperature
+    <var>t</var> and multiplies logits by <code>1/t</code>; what it gives you a
+    formula for is <code>√(1/t)</code>, and that is the number in the readout.
+    Scaling the embeddings by <code>√(1/t)</code> is how you get <code>1/t</code>
+    onto the logit without touching the softmax at all.
+  </p>
+
+  <p>
+    None of this makes the extension free. YaRN is a re-parameterisation that
+    keeps the model's existing angles meaningful; the paper still trains, and
+    reports needing <q>10x less tokens and 2.5x less training steps than previous
+    methods</q> — which is a comparison between amounts of training, not an
+    absence of it. The panel shows the geometry, not the loss curve. A
+    configuration with zero unseen pairs and full local separation is a
+    configuration that <em>could</em> work, not one that does.
+  </p>
+</section>
+<section>
+  <h2>The boundary</h2>
+
+  <p>
+    <b>Nothing here fixes attention itself.</b> Every method in the panel changes
+    which angles the rotation produces. None of them changes the fact that
+    scoring 131,072 keys costs 32 times what scoring 4,096 does, or that
+    [[llm-kv-cache|the key-value cache]] for that context is 32 times larger.
+    Extending the window is a positional problem and a memory problem, and
+    solving the first one does not touch the second.
+  </p>
+
+  <p>
+    <b>Dynamic scaling changes the answer per request.</b> vLLM ships a
+    <code>dynamic_ntk_scaling_rope</code> alongside the fixed one, which computes
+    the scaling factor from the actual sequence length rather than from a
+    configured maximum. That keeps short prompts at scale 1 and avoids the
+    short-prompt regression, at the cost of the frequency table changing
+    underneath a running sequence.
+  </p>
+
+  <p>
+    <b>The whole family is one answer to the question, not the only one.</b>
+    Press, Smith and Lewis asked it directly in <q>Train Short, Test Long</q>:
+    how does a model extrapolate at all? Their answer, ALiBi, adds a linear
+    penalty to attention scores in proportion to distance and has no rotation and
+    no frequencies to run out of. It is a different trade — a fixed
+    recency bias in exchange for extrapolation — and it is worth knowing about
+    precisely because it shows the problem this lesson describes is a property of
+    RoPE's design rather than of transformers. A third answer leaves position
+    alone and rewrites the score function instead, which is what
+    [[llm-linear-attention|linear attention]] does.
+  </p>
+
+  <p>
+    <b>The simulation is geometry, not quality.</b> It computes real frequencies,
+    real angles and the real long-term-decay quantity, and it will tell you which
+    dimension pairs are being asked something new. It cannot tell you whether a
+    given model survives it, because that depends on training the panel knows
+    nothing about. Treat a magenta bar as <q>this needs fine-tuning or a
+    different method</q>, never as a prediction of perplexity.
+  </p>
+</section>
+<section>
+  <h2>Checking it in a real system</h2>
+
+  <p>
+    <b>1. Read three fields, in this order.</b> <code>rope_theta</code>,
+    <code>max_position_embeddings</code>, and <code>rope_scaling</code>. The
+    first two tell you where the one-turn boundary sits. The third tells you
+    whether anybody has already done something about it. If
+    <code>rope_scaling</code> is <code>null</code> and someone has raised
+    <code>max_position_embeddings</code>, that is the configuration this whole
+    lesson is about.
+  </p>
+
+  <p>
+    <b>2. Find out what the model was actually trained on, not what its config
+    says.</b> When a scaling method is applied, the training length lives in
+    <code>rope_scaling.original_max_position_embeddings</code>, and
+    <code>max_position_embeddings</code> becomes the extended figure. The
+    Megatron-LM issue titled <q>Dual meaning of max_position_embeddings,
+    computing both embedding shape &amp; yarn scaling base</q> exists because the
+    same field is read for two purposes in the same codebase. If the two numbers
+    disagree, the smaller one is the one your intuition should use.
+  </p>
+
+  <p>
+    <b>3. Compute the boundary yourself; it is four lines.</b>
+    <code>lambda_j = 2*pi*base**(2*j/d)</code> for
+    <code>j</code> in <code>range(d//2)</code>, and count how many exceed the
+    training length. That count is the number of dimension pairs with no
+    experience of a full rotation, and it is the number that decides whether you
+    can extrapolate at all. For a 128-dimensional head the answer is a single
+    integer and takes a second to produce.
+  </p>
+
+  <p>
+    <b>4. Test at the boundary, not in the middle.</b> A model extended to 128k
+    that is evaluated on 8k prompts is being asked nothing hard. Put the fact you
+    need at position 120,000 and ask for it — the passkey-retrieval setup the
+    position interpolation paper used — and separately re-run your <em>short</em>
+    prompt evaluations, because interpolation degrades exactly there and nobody
+    thinks to check.
+  </p>
+
+  <p>
+    <b>5. If you must extend without training, prefer the method that respects
+    the boundary.</b> YaRN over NTK-aware over linear over nothing, and expect to
+    fine-tune anyway. If the serving stack offers dynamic scaling and your
+    traffic is mostly short, that is usually the cheaper trade than a fixed
+    factor applied to every request.
+  </p>
+
+  <p>
+    <b>6. Do not compare the base across models as if it were a quality
+    setting.</b> Llama 2's 10,000, Llama 3's 500,000 and Qwen3's 1,000,000 are
+    each paired with a different training length, and it is the ratio that means
+    anything. Switch the model in the panel and watch both the base and the
+    trained window change together — the useful comparison is the shape of the
+    ladder against the window, which is the picture, not either number alone.
+  </p>
+
+  <div class="dc-quiz" id="dc-rope-quiz">
+    <p class="dc-quiz-q">
+      You take a model trained to 4,096 tokens, set
+      <code>max_position_embeddings</code> to 131,072, change nothing else, and
+      serve it. In the RoPE geometry, what exactly has gone wrong?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-q="a">The positional embedding table is indexed out of bounds.</button>
+      <button type="button" data-q="b">Nothing in the geometry; only attention cost and cache size changed.</button>
+      <button type="button" data-q="c">The 18 dimension pairs whose wavelength exceeds 4,096 are rotated up to 32× beyond the arc they saw in training, while local resolution is untouched.</button>
+      <button type="button" data-q="d">Every dimension pair is now aliased, because all wavelengths are shorter than the context.</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="fb" aria-live="polite"></p>
+  </div>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-rope-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var fb = root.querySelector('[data-out="fb"]');
+  var TEXT = {
+    a: "No — there is no table. RoPE computes a rotation from the position, so there is no index and nothing to overflow. That is what makes the failure silent.",
+    b: "Both of those did change, but the geometry changed too: the slow pairs are being asked about angles training never covered.",
+    c: "Correct. Run the panel on Llama 2 at 131,072 with the method left alone: the hero readout says 18 / 64, the worst excursion reads 32.0x, and adjacent-position separation is still 100%.",
+    d: "The reverse. The pairs that cause trouble are the ones whose wavelengths are *longer* than the training window, so they never completed a turn."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("[data-q]"), function (b) {
+    b.addEventListener("click", function () {
+      var k = b.getAttribute("data-q");
+      Array.prototype.forEach.call(root.querySelectorAll("[data-q]"), function (o) { o.removeAttribute("data-state"); });
+      b.setAttribute("data-state", k === "c" ? "right" : "wrong");
+      fb.textContent = TEXT[k];
+    });
+  });
+})();
+</script>
+</section>

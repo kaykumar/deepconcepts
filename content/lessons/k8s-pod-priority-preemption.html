@@ -1,0 +1,914 @@
+<section>
+  <p class="dc-lede">
+    A PriorityClass does not buy your pod a node. It buys your pod one extra
+    question, asked once per node, in isolation: "if I delete every pod on this
+    node with a lower priority than you, would you fit <em>here</em>?" If the
+    answer is no on every node, nothing is deleted and your pod stays Pending —
+    and it will stay Pending with a cluster that has plenty of low-priority work
+    in it, because the scheduler never adds up free space across two machines.
+  </p>
+
+  <p>
+    Preemption is the <code>PostFilter</code> phase of the ordinary scheduling
+    cycle. It runs only after filtering has already failed on every node, and its
+    job is to find a single node it can make room on. It is not a cluster-wide
+    negotiation, it does not move pods, and it does not defragment anything. It
+    is the same greedy, one-node-at-a-time reasoning as
+    [[k8s-scheduling|the filter and score phases]], with one extra step.
+  </p>
+
+  <p>
+    Below is a five-node cluster. Each node has 4 CPUs of allocatable capacity
+    and is completely full: five batch pods at priority 100 requesting 500m each,
+    and two web pods at priority 1000 requesting 750m each. A new web pod arrives
+    — priority 1000, requesting 3 CPUs. Read the readouts before you touch
+    anything. The cluster holds <b>12.5 CPUs</b> of preemptible batch work. The
+    incoming pod wants 3. It is Pending.
+  </p>
+
+  <p>
+    Then move <b>incoming pod priority</b> one notch, from 1000 to 10000, and
+    watch what has to die.
+  </p>
+
+  <div class="dc-sim" id="dc-k8p">
+    <div class="dc-controls">
+      <div class="dc-k8p-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">incoming pod requests.cpu<b data-out="pcpu">3000m</b></span>
+          <input type="range" min="250" max="8000" value="3000" step="250" data-in="pcpu">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">incoming pod priority<b data-out="ppri">1000 — same as web</b></span>
+          <input type="range" min="0" max="6" value="2" step="1" data-in="ppri">
+        </label>
+      </div>
+
+      <div class="dc-k8p-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">nodes<b data-out="nodes">5</b></span>
+          <input type="range" min="1" max="10" value="5" step="1" data-in="nodes">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">allocatable CPU per node<b data-out="alloc">4000m</b></span>
+          <input type="range" min="1000" max="16000" value="4000" step="500" data-in="alloc">
+        </label>
+      </div>
+
+      <div class="dc-k8p-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">batch pods · priority 100 · 500m<b data-out="batchn">25</b></span>
+          <input type="range" min="0" max="40" value="25" step="1" data-in="batchn">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">web pods · priority 1000 · 750m<b data-out="webn">10</b></span>
+          <input type="range" min="0" max="40" value="10" step="1" data-in="webn">
+        </label>
+      </div>
+
+      <div class="dc-k8p-stack">
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="pdbon" checked> <span>a PodDisruptionBudget covers the batch pods</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="never"> <span><code>preemptionPolicy: Never</code></span></label>
+        </div>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">PDB status.disruptionsAllowed<b data-out="pdbn">1</b></span>
+          <input type="range" min="0" max="6" value="1" step="1" data-in="pdbn">
+        </label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      The pods already running were placed round-robin so that every node holds a
+      mix; a real cluster's layout comes from scoring, but the preemption
+      algorithm below does not care how the pods got there. Everything from
+      "for each node, remove all eligible victims" onwards is
+      <code>SelectVictimsOnNode</code> and <code>pickOneNodeForPreemption</code>
+      as written in Kubernetes v1.36, including the order the victims are put
+      back in and the five tie-breaks that choose the node. CPU is the only
+      resource modelled, and the model schedules one pod, not a queue.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="killed">—</b><span>pods killed to make room</span></div>
+      <div class="dc-readout"><b data-out="outcome">—</b><span>incoming pod</span></div>
+      <div class="dc-readout"><b data-out="pdbv">—</b><span>PDB disruptions over budget</span></div>
+      <div class="dc-readout"><b data-out="clusterfree">—</b><span>preemptible CPU, cluster-wide</span></div>
+      <div class="dc-readout"><b data-out="nodefree">—</b><span>CPU reachable on one node</span></div>
+      <div class="dc-readout"><b data-out="cands">—</b><span>nodes preemption could use</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Every node — CPU requested, and what preemption would do to it</figcaption>
+      <div class="dc-k8p-nodes" data-out="nodes-view" role="img" aria-label="cluster node occupancy and preemption victims"></div>
+      <p class="dc-caption">
+        The full width of a bar is the node's allocatable CPU.
+        <span class="dc-swatch dc-k8p-sw-web"></span> web pod, priority 1000 ·
+        <span class="dc-swatch dc-swatch--calm"></span> batch pod, priority 100 ·
+        <span class="dc-swatch dc-swatch--hot"></span> chosen as a victim ·
+        <span class="dc-swatch dc-swatch--warm"></span> victim whose PodDisruptionBudget
+        this violates. A node name in <span class="dc-k8p-inline-calm">this colour</span>
+        is the one the scheduler picked.
+      </p>
+    </figure>
+
+    <div class="dc-k8p-event" data-out="event" aria-live="polite"></div>
+    <div class="dc-k8p-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+<style>
+  .dc-sim .dc-k8p-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-swatch.dc-k8p-sw-web { background: var(--ink); opacity: 0.7; }
+  .dc-caption .dc-k8p-inline-calm { color: var(--calm); }
+
+  .dc-k8p-code {
+    border: 1px solid var(--rule);
+    background: var(--surface);
+    padding: 0.7rem 0.85rem;
+    overflow-x: auto;
+    font-size: 0.78rem;
+    line-height: 1.55;
+  }
+  .dc-k8p-code code { background: none; padding: 0; font-size: inherit; }
+
+  .dc-k8p-nodes { display: flex; flex-direction: column; gap: 0.6rem; }
+  .dc-k8p-node {
+    display: grid;
+    grid-template-columns: minmax(5.5rem, 7rem) minmax(0, 1fr) minmax(8rem, 11rem);
+    gap: 0.5rem 0.9rem;
+    align-items: center;
+    font: 400 0.72rem/1.35 var(--mono);
+  }
+  .dc-k8p-name { color: var(--muted); }
+  .dc-k8p-name b { font-weight: 600; color: var(--ink); }
+  .dc-k8p-node[data-kind="picked"] .dc-k8p-name b { color: var(--calm); }
+  .dc-k8p-node[data-kind="rejected"] .dc-k8p-name b { color: var(--muted); }
+  .dc-k8p-track { position: relative; height: 15px; background: var(--rule); display: flex; }
+  .dc-k8p-seg { height: 100%; background: var(--calm); box-shadow: inset -1px 0 0 var(--surface); }
+  .dc-k8p-seg[data-kind="web"] { background: var(--ink); opacity: 0.7; }
+  .dc-k8p-seg[data-kind="victim"] { background: var(--hot); }
+  .dc-k8p-seg[data-kind="pdbvictim"] { background: var(--warm); }
+  .dc-k8p-seg[data-kind="incoming"] { background: var(--calm); box-shadow: inset 0 0 0 2px var(--surface); }
+  .dc-k8p-num { color: var(--muted); text-align: right; }
+  .dc-k8p-num b { font-weight: 600; color: var(--ink); }
+
+  .dc-k8p-event {
+    margin-top: 1.4rem;
+    border: 1px solid var(--rule);
+    padding: 0.8rem 0.9rem;
+    font: 400 0.76rem/1.6 var(--mono);
+    overflow-x: auto;
+  }
+  .dc-k8p-event[data-kind="bad"] { border-color: var(--hot); background: var(--hot-wash); }
+  .dc-k8p-event[data-kind="ok"] { border-color: var(--calm); background: var(--calm-wash); }
+  .dc-k8p-event b { font-weight: 600; }
+  .dc-k8p-event .dc-k8p-head {
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    font-size: 0.62rem;
+    color: var(--muted);
+    margin-bottom: 0.35rem;
+  }
+
+  .dc-k8p-log {
+    margin-top: 1.4rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-k8p-log .dc-k8p-row {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.42rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-k8p-log .dc-k8p-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+    color: var(--muted);
+  }
+  .dc-k8p-log .dc-k8p-row[data-kind="reject"] .dc-k8p-tag { color: var(--hot); }
+  .dc-k8p-log .dc-k8p-row[data-kind="victim"] .dc-k8p-tag { color: var(--hot); }
+  .dc-k8p-log .dc-k8p-row[data-kind="pdb"] .dc-k8p-tag { color: var(--warm); }
+  .dc-k8p-log .dc-k8p-row[data-kind="criterion"] .dc-k8p-tag { color: var(--muted); }
+  .dc-k8p-log .dc-k8p-row[data-kind="reprieve"] .dc-k8p-tag { color: var(--calm); }
+  .dc-k8p-log .dc-k8p-row[data-kind="pick"] .dc-k8p-tag { color: var(--calm); }
+  .dc-k8p-log b { font-weight: 600; }
+
+  @media (max-width: 640px) {
+    .dc-k8p-node { grid-template-columns: 1fr; }
+    .dc-k8p-num { text-align: left; }
+    .dc-k8p-log .dc-k8p-row { grid-template-columns: 1fr; gap: 0.2rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-k8p");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  // HighestUserDefinablePriority is 1000000000; SystemCriticalPriority is twice that.
+  var PRIOS = [
+    { v: 0, label: "0 — no priorityClassName" },
+    { v: 100, label: "100 — same as batch" },
+    { v: 1000, label: "1000 — same as web" },
+    { v: 10000, label: "10000" },
+    { v: 100000, label: "100000" },
+    { v: 1000000000, label: "1000000000 — the user maximum" },
+    { v: 2000000000, label: "2000000000 — system-cluster-critical" }
+  ];
+  var BATCH_CPU = 500, WEB_CPU = 750, BATCH_PRIO = 100, WEB_PRIO = 1000;
+
+  function params() {
+    var pi = Math.max(0, Math.min(PRIOS.length - 1, +input("ppri").value));
+    return {
+      pcpu: +input("pcpu").value,
+      prio: PRIOS[pi].v,
+      prioLabel: PRIOS[pi].label,
+      nodes: +input("nodes").value,
+      alloc: +input("alloc").value,
+      batchN: +input("batchn").value,
+      webN: +input("webn").value,
+      pdbOn: input("pdbon").checked,
+      pdbAllowed: +input("pdbn").value,
+      never: input("never").checked
+    };
+  }
+
+  // MoreImportantPod: higher priority first; on a tie, the older pod is more important.
+  function moreImportant(a, b) {
+    if (a.prio !== b.prio) return a.prio > b.prio;
+    return a.start < b.start;
+  }
+
+  function build(p) {
+    var nodes = [], i;
+    for (i = 0; i < p.nodes; i++) {
+      nodes.push({ name: "node-" + (i < 9 ? "0" : "") + (i + 1), alloc: p.alloc, pods: [], used: 0 });
+    }
+    // Interleave the two workloads so every node ends up holding a mix.
+    var queue = [], b = 0, w = 0, order = 0;
+    while (b < p.batchN || w < p.webN) {
+      if (b < p.batchN) { queue.push({ kind: "batch", cpu: BATCH_CPU, prio: BATCH_PRIO, name: "batch-" + (b + 1) }); b++; }
+      if (w < p.webN) { queue.push({ kind: "web", cpu: WEB_CPU, prio: WEB_PRIO, name: "web-" + (w + 1) }); w++; }
+    }
+    var unplaced = 0;
+    queue.forEach(function (pod, idx) {
+      pod.start = idx;   // earlier index = older pod
+      var placed = false;
+      for (var k = 0; k < nodes.length; k++) {
+        var n = nodes[(idx + k) % nodes.length];
+        if (n.alloc - n.used >= pod.cpu) {
+          n.pods.push(pod);
+          n.used += pod.cpu;
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) unplaced++;
+      order++;
+    });
+    return { nodes: nodes, unplaced: unplaced };
+  }
+
+  // filterPodsWithPDBViolation: walk the victim candidates in importance order,
+  // decrementing the budget; once it goes below zero the pod is "violating".
+  function splitPdb(cands, p) {
+    var allowed = p.pdbOn ? p.pdbAllowed : Infinity;
+    var violating = [], ok = [];
+    cands.forEach(function (pod) {
+      if (pod.kind === "batch" && p.pdbOn) {
+        allowed--;
+        if (allowed < 0) { violating.push(pod); return; }
+      }
+      ok.push(pod);
+    });
+    return { violating: violating, ok: ok };
+  }
+
+  function selectVictimsOnNode(node, p, log) {
+    var cands = node.pods.filter(function (x) { return x.prio < p.prio; });
+    if (!cands.length) {
+      log.push({ kind: "reject", text: node.name + ": No preemption victims found for incoming pod. Every pod here is at priority " + Math.min.apply(null, node.pods.length ? node.pods.map(function (x) { return x.prio; }) : [0]) + " or above, and a victim must have strictly lower priority than the preemptor." });
+      return null;
+    }
+    var freedAll = 0;
+    cands.forEach(function (x) { freedAll += x.cpu; });
+    var freeWithout = node.alloc - node.used + freedAll;
+    if (freeWithout < p.pcpu) {
+      log.push({ kind: "reject", text: node.name + ": removing all " + cands.length + " eligible pod" + (cands.length === 1 ? "" : "s") + " frees " + freeWithout + "m and the pod requests " + p.pcpu + "m. The node is discarded — the scheduler does not look at what any other node could have freed." });
+      return null;
+    }
+    // Sort by descending importance, then try to reprieve as many as possible,
+    // PDB-violating candidates first.
+    var sorted = cands.slice().sort(function (a, b) { return moreImportant(a, b) ? -1 : 1; });
+    var split = splitPdb(sorted, p);
+    var victims = [], numViolating = 0;
+    var freed = freedAll;   // start with everything removed
+    var reprieve = function (pod, isViolating) {
+      // Put the pod back; if the incoming pod still fits, it is reprieved.
+      var fits = (node.alloc - node.used + freed - pod.cpu) >= p.pcpu;
+      if (fits) {
+        freed -= pod.cpu;
+        return true;
+      }
+      victims.push({ pod: pod, pdb: isViolating });
+      if (isViolating) numViolating++;
+      return false;
+    };
+    split.violating.forEach(function (pod) { reprieve(pod, true); });
+    split.ok.forEach(function (pod) { reprieve(pod, false); });
+    return { node: node, victims: victims, numViolating: numViolating, freedAll: freedAll, cands: cands.length };
+  }
+
+  function simulate(p) {
+    var built = build(p);
+    var nodes = built.nodes;
+    var log = [];
+
+    var totalPreemptible = 0, bestNodePreemptible = 0;
+    nodes.forEach(function (n) {
+      var s = 0;
+      n.pods.forEach(function (x) { if (x.prio < p.prio) s += x.cpu; });
+      var free = n.alloc - n.used + s;
+      totalPreemptible += s;
+      if (free > bestNodePreemptible) bestNodePreemptible = free;
+    });
+
+    // 1) Ordinary filtering first. Preemption is PostFilter: it only runs if this fails.
+    var fitting = nodes.filter(function (n) { return n.alloc - n.used >= p.pcpu; });
+    if (fitting.length) {
+      var best = fitting[0];
+      fitting.forEach(function (n) { if (n.alloc - n.used > best.alloc - best.used) best = n; });
+      best.incoming = true;
+      log.push({ kind: "pick", text: "filtering succeeded on " + fitting.length + " node" + (fitting.length === 1 ? "" : "s") + ", so PostFilter never runs and nothing is preempted. Priority did nothing here except decide where this pod sat in the scheduling queue." });
+      return {
+        nodes: nodes, log: log, outcome: "SCHEDULED", picked: best, victims: [],
+        numViolating: 0, candidates: fitting.length,
+        totalPreemptible: totalPreemptible, bestNodePreemptible: bestNodePreemptible,
+        event: { kind: "ok", head: "Scheduled", text: "Successfully assigned default/incoming to <b>" + best.name + "</b> without preemption." },
+        unplaced: built.unplaced
+      };
+    }
+
+    if (p.never) {
+      nodes.forEach(function (n) { n.rejected = true; });
+      log.push({ kind: "reject", text: "PodEligibleToPreemptOthers returns false: “not eligible due to preemptionPolicy=Never.” The priority still put this pod at the front of the scheduling queue; it just may not evict anything to get in." });
+      return {
+        nodes: nodes, log: log, outcome: "PENDING", picked: null, victims: [],
+        numViolating: 0, candidates: 0,
+        totalPreemptible: totalPreemptible, bestNodePreemptible: bestNodePreemptible,
+        event: { kind: "bad", head: "FailedScheduling", text: "0/" + nodes.length + " nodes are available: " + nodes.length + " Insufficient cpu. preemption: not eligible due to preemptionPolicy=Never." },
+        unplaced: built.unplaced
+      };
+    }
+
+    // 2) PostFilter: dry-run preemption on every node.
+    var candidates = [];
+    nodes.forEach(function (n) {
+      var c = selectVictimsOnNode(n, p, log);
+      if (c) candidates.push(c); else n.rejected = true;
+    });
+
+    if (!candidates.length) {
+      return {
+        nodes: nodes, log: log, outcome: "PENDING", picked: null, victims: [],
+        numViolating: 0, candidates: 0,
+        totalPreemptible: totalPreemptible, bestNodePreemptible: bestNodePreemptible,
+        event: { kind: "bad", head: "FailedScheduling", text: "0/" + nodes.length + " nodes are available: " + nodes.length + " Insufficient cpu. preemption: 0/" + nodes.length + " nodes are available: " + nodes.length + " Preemption is not helpful for scheduling." },
+        unplaced: built.unplaced
+      };
+    }
+
+    // 3) pickOneNodeForPreemption: five score functions, in order, each used only
+    // to break the tie the previous one left.
+    candidates.forEach(function (c) {
+      var names = c.victims.map(function (v) { return v.pod.name + " (" + v.pod.prio + ")"; }).join(", ");
+      var v = c.numViolating;
+      log.push({
+        kind: v ? "pdb" : "victim",
+        text: c.node.name + ": candidate. Removing all " + c.cands + " eligible pod" + (c.cands === 1 ? "" : "s") +
+          " frees " + c.freedAll + "m; putting them back one at a time leaves a minimum victim set of " +
+          c.victims.length + " — " + names + "." +
+          (v ? " " + v + " of them " + (v === 1 ? "is" : "are") + " past their PodDisruptionBudget. The scheduler tried to reprieve those first and could not." : "")
+      });
+    });
+
+    var pool = candidates.slice();
+    var criteria = [
+      { name: "fewest PodDisruptionBudget violations", f: function (c) { return -c.numViolating; }, show: function (c) { return c.numViolating + " violation" + (c.numViolating === 1 ? "" : "s"); } },
+      { name: "lowest highest-priority victim", f: function (c) { return -(c.victims.length ? Math.max.apply(null, c.victims.map(function (v) { return v.pod.prio; })) : 0); }, show: function (c) { return "top victim priority " + (c.victims.length ? Math.max.apply(null, c.victims.map(function (v) { return v.pod.prio; })) : 0); } },
+      { name: "smallest sum of victim priorities", f: function (c) { var s2 = 0; c.victims.forEach(function (v) { s2 += v.pod.prio + 2147483648; }); return -s2; }, show: function (c) { var s2 = 0; c.victims.forEach(function (v) { s2 += v.pod.prio; }); return "priority sum " + s2; } },
+      { name: "fewest victims", f: function (c) { return -c.victims.length; }, show: function (c) { return c.victims.length + " victim" + (c.victims.length === 1 ? "" : "s"); } },
+      { name: "latest-started victims", f: function (c) { var e = Infinity; c.victims.forEach(function (v) { if (v.pod.start < e) e = v.pod.start; }); return e === Infinity ? -1 : e; }, show: function (c) { var e = Infinity; c.victims.forEach(function (v) { if (v.pod.start < e) e = v.pod.start; }); return "oldest victim is #" + (e === Infinity ? "-" : e + 1) + " to start"; } }
+    ];
+    var decidedBy = "no criterion separated them — the first node in the list wins";
+    for (var ci = 0; ci < criteria.length; ci++) {
+      var bestScore = -Infinity, keep = [];
+      var fn = criteria[ci].f;
+      pool.forEach(function (c) {
+        var sc = fn(c);
+        if (sc > bestScore) { bestScore = sc; keep = []; }
+        if (sc === bestScore) keep.push(c);
+      });
+      var eliminated = pool.length - keep.length;
+      if (eliminated > 0 || pool.length > 1) {
+        log.push({
+          kind: "criterion",
+          text: "tie-break " + (ci + 1) + " — " + criteria[ci].name + ": " +
+            (eliminated > 0
+              ? "drops " + eliminated + " node" + (eliminated === 1 ? "" : "s") + ", leaving " +
+                keep.map(function (c) { return c.node.name + " (" + criteria[ci].show(c) + ")"; }).join(", ")
+              : "all " + pool.length + " nodes tie at " + criteria[ci].show(pool[0]) + ", so it decides nothing")
+        });
+      }
+      pool = keep;
+      if (pool.length === 1) { decidedBy = criteria[ci].name; break; }
+    }
+    var winner = pool[0];
+    winner.node.picked = true;
+    winner.victims.forEach(function (v) { v.pod.victim = true; v.pod.pdbViolated = v.pdb; });
+    nodes.forEach(function (n) { if (n !== winner.node) n.rejected = true; });
+
+    log.push({ kind: "pick", text: "chose <b>" + winner.node.name + "</b> from " + candidates.length + " candidate node" + (candidates.length === 1 ? "" : "s") + " on " + decidedBy + ". The pod's status.nominatedNodeName is set to " + winner.node.name + " — a hint for the next scheduling cycle, not a reservation, and the victims still get their full terminationGracePeriodSeconds to leave." });
+
+    return {
+      nodes: nodes, log: log, outcome: "PREEMPTED", picked: winner.node,
+      victims: winner.victims, numViolating: winner.numViolating, candidates: candidates.length,
+      totalPreemptible: totalPreemptible, bestNodePreemptible: bestNodePreemptible,
+      event: {
+        kind: "bad",
+        head: "Preempted",
+        text: winner.victims.map(function (v) { return v.pod.name; }).join(", ") +
+          " &rarr; Preempted by Pod default/incoming on node <b>" + winner.node.name + "</b>" +
+          ", condition DisruptionTarget / PreemptionByScheduler."
+      },
+      unplaced: built.unplaced
+    };
+  }
+
+  function render() {
+    var p = params();
+    out.pcpu.textContent = p.pcpu + "m";
+    out.ppri.textContent = p.prioLabel;
+    out.nodes.textContent = String(p.nodes);
+    out.alloc.textContent = p.alloc + "m";
+    out.batchn.textContent = String(p.batchN);
+    out.webn.textContent = String(p.webN);
+    out.pdbn.textContent = p.pdbOn ? String(p.pdbAllowed) : "n/a";
+
+    var r = simulate(p);
+
+    out.killed.textContent = String(r.victims.length);
+    out.outcome.textContent = r.outcome;
+    out.outcome.parentNode.setAttribute("data-state", r.outcome === "PENDING" ? "warn" : "");
+    out.pdbv.textContent = String(r.numViolating);
+    out.pdbv.parentNode.setAttribute("data-state", r.numViolating ? "warn" : "");
+    out.clusterfree.textContent = (r.totalPreemptible / 1000).toFixed(1) + " CPU";
+    out.nodefree.textContent = (r.bestNodePreemptible / 1000).toFixed(1) + " CPU";
+    out.cands.textContent = r.candidates + " / " + p.nodes;
+
+    var html = "";
+    r.nodes.forEach(function (n) {
+      var kind = n.picked ? "picked" : (n.rejected ? "rejected" : "");
+      var segs = "";
+      n.pods.forEach(function (pod) {
+        var k = pod.victim ? (pod.pdbViolated ? "pdbvictim" : "victim") : pod.kind;
+        segs += '<span class="dc-k8p-seg" data-kind="' + k + '" style="width:' +
+          (pod.cpu / n.alloc * 100).toFixed(3) + '%" title="' + pod.name + ' priority ' + pod.prio + '"></span>';
+      });
+      if (n.incoming) {
+        segs += '<span class="dc-k8p-seg" data-kind="incoming" style="width:' +
+          (p.pcpu / n.alloc * 100).toFixed(3) + '%" title="incoming"></span>';
+      }
+      var freed = 0;
+      n.pods.forEach(function (pod) { if (pod.victim) freed += pod.cpu; });
+      html += '<div class="dc-k8p-node" data-kind="' + kind + '">' +
+        '<span class="dc-k8p-name"><b>' + n.name + "</b></span>" +
+        '<span class="dc-k8p-track">' + segs + "</span>" +
+        '<span class="dc-k8p-num"><b>' + n.used + "m</b> / " + n.alloc + "m" +
+        (freed ? " · frees <b>" + freed + "m</b>" : "") + "</span></div>";
+    });
+    out["nodes-view"].innerHTML = html;
+    out["nodes-view"].setAttribute(
+      "aria-label",
+      p.nodes + " nodes; incoming pod " + p.pcpu + "m at priority " + p.prio + "; outcome " +
+      r.outcome + "; " + r.victims.length + " pods killed; " + (r.totalPreemptible / 1000).toFixed(1) +
+      " CPU of preemptible work cluster-wide but only " + (r.bestNodePreemptible / 1000).toFixed(1) +
+      " CPU reachable on any one node"
+    );
+
+    out.event.setAttribute("data-kind", r.event.kind);
+    out.event.innerHTML = '<div class="dc-k8p-head">' + r.event.head + "</div>" + r.event.text;
+
+    var logHtml = "";
+    r.log.forEach(function (l) {
+      logHtml += '<div class="dc-k8p-row" data-kind="' + l.kind + '"><span class="dc-k8p-tag">' +
+        l.kind + '</span><span>' + l.text + "</span></div>";
+    });
+    out.log.innerHTML = logHtml;
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (el) {
+    el.addEventListener("input", render);
+    el.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Why 12.5 free CPUs were unreachable</h2>
+
+  <p>
+    At the defaults every node reports the same thing:
+  </p>
+
+  <pre class="dc-k8p-code"><code>node-01: removing all 5 eligible pods frees 2500m and the pod requests 3000m.</code></pre>
+
+  <p>
+    Five times over. The scheduler never adds those five 2500m figures together,
+    and there is no place in the code where it could. This is
+    <code>SelectVictimsOnNode</code>, which takes exactly one node:
+  </p>
+
+  <pre class="dc-k8p-code"><code>// As the first step, remove all pods eligible for preemption from the node and
+// check if the given pod can be scheduled without them present.
+for _, pi := range nodeInfo.GetPods() {
+    if pl.isPreemptionAllowed(nodeInfo, pi, pod) {
+        potentialVictims = append(potentialVictims, pi)
+    }
+}
+…
+if status := pl.fh.RunFilterPluginsWithNominatedPods(ctx, state, pod, nodeInfo); !status.IsSuccess() {
+    return nil, 0, status
+}</code></pre>
+
+  <p>
+    That <code>return</code> is the whole story. If emptying this node of every
+    lower-priority pod is not enough, the node is discarded and the loop moves to
+    the next one. A node is either sufficient on its own or it is worthless.
+    Because that is true of all five nodes here, the pod's event is:
+  </p>
+
+  <pre class="dc-k8p-code"><code>0/5 nodes are available: 5 Insufficient cpu.
+preemption: 0/5 nodes are available: 5 Preemption is not helpful for scheduling.</code></pre>
+
+  <p>
+    "Preemption is not helpful for scheduling" is the string worth memorising. It
+    does not mean "the cluster is full". It means "there is no single node I
+    could clear that would hold this pod". They are very different diagnoses with
+    very different fixes: the first calls for more nodes, the second calls for
+    <em>bigger</em> nodes, or a smaller pod, or a higher priority that widens the
+    victim pool.
+  </p>
+
+  <p>
+    Try the last of those. Move <b>incoming pod priority</b> from 1000 to 10000.
+    The web pods, at priority 1000, are now eligible victims too — preemptible
+    CPU cluster-wide goes from 12.5 to 20.0, the reachable figure on one node goes
+    from 2.5 to 4.0, and the pod schedules. That is what raising a priority
+    actually does: it enlarges the set of pods the scheduler is allowed to kill on
+    each node, one node at a time. It never makes two nodes into one.
+  </p>
+
+  <p>
+    Now move it the other way, to 100 — the same priority as the batch pods. Every
+    node reports <code>No preemption victims found for incoming pod</code> and
+    preemptible CPU cluster-wide reads <b>0.0</b>. The rule in
+    <code>isPreemptionAllowed</code> is strict inequality:
+  </p>
+
+  <pre class="dc-k8p-code"><code>return corev1helpers.PodPriority(victim.GetPod()) &lt; corev1helpers.PodPriority(preemptor) &amp;&amp;
+    pl.IsEligiblePod(nodeInfo, victim, preemptor)</code></pre>
+
+  <p>
+    Equal priority is not enough. A cluster where every workload shares one
+    PriorityClass — which is what you get if someone set
+    <code>globalDefault: true</code> on a class and stopped there — has preemption
+    switched off in practice, and the only symptom is Pending pods.
+  </p>
+</section>
+
+<section>
+  <h2>The PodDisruptionBudget got your web tier killed</h2>
+
+  <p>
+    Set <b>incoming pod priority</b> to 10000 and leave everything else alone. The
+    scheduler kills five pods: three batch and <em>two web pods at priority
+    1000</em>, and the readout says two of the five were past their
+    PodDisruptionBudget anyway.
+  </p>
+
+  <p>
+    Now untick <b>a PodDisruptionBudget covers the batch pods</b>. The scheduler
+    kills six pods: five batch and one web. Zero PDB violations, obviously, since
+    there is no PDB.
+  </p>
+
+  <p>
+    Read those two results next to each other. With the PDB in place, two
+    production web pods died that would otherwise have lived, two batch pods died
+    in violation of the budget that was supposed to protect them, and the total
+    body count went down by one. The budget did not prevent a disruption. It
+    <em>redirected</em> it onto a workload with a higher priority and no budget of
+    its own.
+  </p>
+
+  <p>
+    This is not a bug in the model; it falls straight out of the order the victims
+    are put back in. After the scheduler has emptied the node, it reprieves as
+    many pods as it can, and it tries the PDB-violating candidates <em>first</em>:
+  </p>
+
+  <pre class="dc-k8p-code"><code>violatingVictims, nonViolatingVictims := filterPodsWithPDBViolation(potentialVictims, pdbs)
+…
+for _, p := range violatingVictims {
+    if fits, err := reprievePod(p); err != nil { … } else if !fits {
+        numViolatingVictim++
+    }
+}
+// Now we try to reprieve non-violating victims.
+for _, p := range nonViolatingVictims { … }</code></pre>
+
+  <p>
+    Reprieving is first-come, first-served against a shrinking slack: the node has
+    4000m of eligible pods and the incoming pod needs 3000m, so only 1000m worth
+    can be handed back. Whoever is offered a reprieve first gets one. Putting the
+    PDB-violating batch pods at the front of that queue means they consume the
+    slack, and the pods still standing when the slack runs out — the web pods, in
+    the non-violating list — become the victims.
+  </p>
+
+  <p>
+    Two more properties of that code are worth knowing before you rely on a PDB
+    to survive a preemption.
+  </p>
+
+  <p>
+    <b>The budget is counted per node, from scratch, on every dry run.</b>
+    <code>filterPodsWithPDBViolation</code> starts each node's evaluation by
+    copying <code>pdb.Status.DisruptionsAllowed</code> into a local counter. Five
+    nodes are dry-run with the same budget of one. Nothing reconciles them, and
+    the number the scheduler read may already be stale — that race between the
+    scheduler and the disruption controller is the mechanism behind
+    <a href="https://github.com/kubernetes/kubernetes/issues/91492">kubernetes/kubernetes#91492</a>,
+    open since 2020 with forty-one comments.
+  </p>
+
+  <p>
+    <b>A violated budget is a tie-break, not a veto.</b> In
+    <code>pickOneNodeForPreemption</code> the PDB count is the first of five score
+    functions, in this order: fewest PDB violations, then lowest highest-priority
+    victim, then smallest sum of victim priorities, then fewest victims, then
+    latest-started victims. Watch the <code>criterion</code> rows in the
+    simulation's log as you move the controls — each one only runs to break the
+    tie the one above it left. When every candidate node violates the budget
+    equally, criterion one drops out entirely and the choice is made on priority.
+    Nothing anywhere refuses to preempt. The Kubernetes documentation is explicit
+    about this, and it is a section heading rather than a footnote:
+    "PodDisruptionBudget is supported, but not guaranteed."
+  </p>
+</section>
+
+<section>
+  <h2>What the scheduler picked, and why it picked that</h2>
+
+  <p>
+    The victim set on a node is minimal, not arbitrary. Having emptied the node,
+    <code>reprievePod</code> adds each candidate back and re-runs the filters; if
+    the incoming pod still fits with that candidate restored, the candidate lives.
+    So the scheduler kills the fewest pods that clear the space, and within the
+    PDB split it offers reprieve in descending order of importance —
+    <code>MoreImportantPod</code>, which is higher priority first and, on a tie,
+    the older pod first.
+  </p>
+
+  <p>
+    Between nodes, the five tie-breaks in <code>pickOneNodeForPreemption</code>
+    decide. Two of them surprise people:
+  </p>
+
+  <p>
+    <b>Criterion four is "fewest victims", not "least CPU".</b> Given a choice
+    between killing one 4-CPU pod and four 1-CPU pods with the same priorities,
+    the scheduler kills the one big pod. It is counting objects, not resources.
+  </p>
+
+  <p>
+    <b>Criterion five prefers to kill the pods that started most recently.</b>
+    <code>latestStartTimeScoreFunc</code> takes the earliest start time among each
+    node's victims and picks the node where that is latest. The intent is to
+    preserve long-running work; the effect on a cluster that deploys frequently is
+    that the freshest replica of whatever you just rolled out is the one selected.
+  </p>
+
+  <p>
+    Notice what is not on that list. Nothing considers whether a victim will be
+    able to reschedule somewhere else, which is the substance of the open issue
+    <a href="https://github.com/kubernetes/kubernetes/issues/141227">kubernetes/kubernetes#141227</a>:
+    a DaemonSet pod and a Deployment pod look identical to the victim chooser, and
+    preempting a pod that has nowhere else to go simply relocates the Pending pod
+    rather than resolving it.
+  </p>
+
+  <p>
+    And nothing rolls. All the victims on the chosen node are deleted together, in
+    parallel, as soon as the decision is made —
+    <a href="https://github.com/kubernetes/kubernetes/issues/133102">kubernetes/kubernetes#133102</a>
+    is that report. If four replicas of one
+    [[k8s-deployments-replicasets|Deployment]] happen to share a node, preemption
+    takes all four at once regardless of what its rolling update strategy says,
+    because a rolling update is a controller's behaviour and this is a delete.
+  </p>
+</section>
+
+<section>
+  <h2>What preemption does not give you</h2>
+
+  <p>
+    <b>It does not reserve the space it freed.</b> The successful return value is
+    <code>NewPostFilterResultWithNominatedNode(bestCandidate.Name())</code>, which
+    writes <code>status.nominatedNodeName</code> on your pod. That is a hint. The
+    pod then goes back through an ordinary scheduling cycle and competes for the
+    node it just cleared, against every other pending pod, and the space is
+    accounted for as if the pod were already there only through the
+    <code>NominatedPods</code> mechanism the filters consult. A pod that sits with
+    <code>nominatedNodeName</code> populated for minutes is usually waiting for
+    the victims to actually die, and it will not preempt anywhere else while that
+    is true —
+    <code>PodEligibleToPreemptOthers</code> returns
+    <code>"not eligible due to a terminating pod on the nominated node."</code>
+  </p>
+
+  <p>
+    <b>It does not shorten a graceful shutdown.</b> The victims are deleted with
+    <code>util.DeletePod</code> and a normal delete, so each one gets its full
+    <code>terminationGracePeriodSeconds</code>. A batch job with a 30-minute grace
+    period is a 30-minute delay on the pod that preempted it, and there is nothing
+    in the scheduler that overrides this.
+  </p>
+
+  <p>
+    <b>It does not protect a running pod from anything else.</b> Priority is a
+    scheduling input. Once the pod is running, what matters under node pressure is
+    the [[k8s-qos-classes|QoS class and the kubelet's eviction ranking]], which is
+    a different mechanism with a different order — the kubelet considers whether a
+    container has exceeded its requests before it considers priority. Nor does
+    priority affect [[k8s-cpu-limits-throttling|CFS throttling or the cgroup CPU
+    weight]]: that comes from the request. Every number preemption reasons about
+    is a request, and limits are as invisible here as they are in filtering.
+  </p>
+
+  <p>
+    <b>On a large cluster, it does not even look at every node.</b>
+    <code>GetOffsetAndNumCandidates</code> picks a random starting offset and dry-runs
+    at most <code>calculateNumCandidates(numNodes)</code> nodes, which is
+    <code>MinCandidateNodesPercentage</code> (default 10) percent of the nodes,
+    floored at <code>MinCandidateNodesAbsolute</code> (default 100). Below 100
+    feasible nodes every node is examined and this does nothing. Above it, two
+    identical pods can get different victim sets on different nodes, and a node
+    that would have been the best candidate may simply not have been in the
+    sample.
+  </p>
+</section>
+
+<section>
+  <h2>Reading it on a real cluster</h2>
+
+  <p>
+    <b>Start with the second half of the FailedScheduling event.</b>
+    <code>kubectl describe pod</code> gives you both halves, and only the second
+    is about preemption:
+  </p>
+
+  <pre class="dc-k8p-code"><code>Warning  FailedScheduling  ...  0/40 nodes are available: 3 node(s) had untolerated
+taint, 37 Insufficient cpu. preemption: 0/40 nodes are available:
+37 Preemption is not helpful for scheduling.</code></pre>
+
+  <p>
+    Three readings. <code>Preemption is not helpful for scheduling</code> on every
+    node means no single node can be cleared enough — right-size the pod or get
+    bigger nodes. <code>No preemption victims found for incoming pod</code> means
+    everything on those nodes is at your priority or above — the fix is priority,
+    or realising that your "high priority" class is the same one everything else
+    uses. And note that the taint-failing nodes are excluded from the preemption
+    count entirely: <code>findCandidates</code> only considers nodes whose filter
+    status was <code>Unschedulable</code>, never
+    <code>UnschedulableAndUnresolvable</code>, so preemption can only ever fix a
+    resource-shaped failure. It will not evict anything to get you past a
+    <code>nodeSelector</code>, a taint or a volume-zone conflict.
+  </p>
+
+  <p>
+    <b>Find out what you actually preempted.</b> The event is written on the
+    victim, not the preemptor:
+  </p>
+
+  <pre class="dc-k8p-code"><code>kubectl get events --field-selector reason=Preempted -A --sort-by=.lastTimestamp
+# Preempted by Pod default/indexer-7c9 on node ip-10-0-3-14</code></pre>
+
+  <p>
+    The victim also carries a pod condition — type
+    <code>DisruptionTarget</code>, reason <code>PreemptionByScheduler</code>,
+    message "&lt;scheduler&gt;: preempting to accommodate a higher priority pod". If
+    something in your fleet is restarting for no reason you can find, that
+    condition on the terminated pod is the answer, and it is the one signal that
+    distinguishes preemption from a node-pressure eviction or an
+    [[k8s-memory-limits-oomkill|OOM kill]].
+  </p>
+
+  <p>
+    <b>Watch the two scheduler metrics that matter.</b>
+    <code>scheduler_preemption_attempts_total</code> counting up while
+    <code>scheduler_preemption_victims</code> stays flat is the signature of the
+    default state in this simulation: the scheduler is trying and failing on every
+    cycle. A histogram of <code>scheduler_preemption_victims</code> with a long
+    tail means single pods are clearing whole nodes, which is usually a pod that
+    is too large for the node shape you bought.
+  </p>
+
+  <p>
+    <b>Audit your PriorityClasses before you audit anything else.</b>
+    <code>kubectl get priorityclass</code> and look at three things: whether any
+    class has <code>globalDefault: true</code> (only one may, and it silently
+    becomes the priority of every pod that does not name a class), whether the
+    values are spread out enough to be meaningful, and whether anything
+    user-defined is close to <code>1000000000</code>, which is
+    <code>HighestUserDefinablePriority</code>. Above that are the two reserved
+    system classes — <code>system-cluster-critical</code> at 2000000000 and
+    <code>system-node-critical</code> at 2000001000 — and you want a real gap
+    between your workloads and them, because a workload that can preempt
+    <code>kube-proxy</code> will eventually preempt <code>kube-proxy</code>.
+  </p>
+
+  <p>
+    <b>If you want the priority without the killing, say so.</b>
+    <code>preemptionPolicy: Never</code> on the PriorityClass keeps the queue
+    ordering — a high-priority pod is still considered before low-priority ones,
+    which is the whole benefit for a workload that can afford to wait — and turns
+    off PostFilter for it entirely. Tick it in the simulation: the reason string
+    changes to <code>not eligible due to preemptionPolicy=Never</code> and nothing
+    dies. This is the right setting for most "important" batch work, and almost
+    nobody sets it.
+  </p>
+
+  <div class="dc-quiz" id="dc-k8p-quiz">
+    <p class="dc-quiz-q">
+      A 3-CPU pod with <code>priorityClassName: critical</code> (value 100000) has
+      been Pending for an hour on a 40-node cluster of 4-CPU nodes. The event ends
+      with <code>preemption: 0/40 nodes are available: 40 Preemption is not
+      helpful for scheduling.</code> Every node is running a DaemonSet at
+      <code>system-node-critical</code> plus a mix of ordinary pods at priority 0.
+      Which change actually places the pod?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="prio">Raise the PriorityClass value to 1000000000</button>
+      <button type="button" data-choice="nodes">Add ten more 4-CPU nodes</button>
+      <button type="button" data-choice="pdb">Delete the PodDisruptionBudgets on the priority-0 workloads</button>
+      <button type="button" data-choice="shape" data-correct="1">Find out how much of each node the <code>system-node-critical</code> DaemonSet and the kube-reserved allocation are taking, and either shrink the pod or buy a node shape where 3 CPUs of clearable space exists</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    The next question this raises is what happens when preemption genuinely cannot
+    help and the honest answer is "buy a node" —
+    [[k8s-cluster-autoscaler|which is a decision made by a completely separate
+    component, with its own reasons for saying no]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-k8p-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    prio: "The message already tells you this will not help. \"Preemption is not helpful for scheduling\" is returned after the scheduler removed every pod it was allowed to remove and the pod still did not fit. At priority 100000 the priority-0 pods were already eligible; raising the number adds nothing to the victim pool except the DaemonSet, which is at system-node-critical — above 1000000000, so still out of reach.",
+    nodes: "New nodes come up with the same DaemonSet and the same kube-reserved allocation, so each one has the same clearable space as the forty that already failed: not enough. Ten more identical nodes give you ten more identical rejections. This is the difference between 'the cluster is full' and 'no single node can be cleared', and the event told you which one you have.",
+    pdb: "PodDisruptionBudgets were never the obstacle. They steer which victims are chosen and which node is picked; they cannot cause a node to be discarded, because they are consulted only after the node has already been shown to be able to hold the pod. A node that reports 'Preemption is not helpful' never got as far as looking at a PDB.",
+    shape: "Right. The failure is per-node arithmetic and the only inputs are the pod's request and the node's clearable capacity. A 4-CPU node minus kube-reserved minus a system-node-critical DaemonSet may only have 3.2 CPUs of allocatable space and 2.9 of it clearable, and a 3-CPU pod misses by 100 millicores on all forty. Measure allocatable, subtract what you are not allowed to preempt, and compare that to the request."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

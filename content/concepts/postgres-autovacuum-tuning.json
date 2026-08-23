@@ -1,0 +1,153 @@
+{
+  "slug": "postgres-autovacuum-tuning",
+  "title": "Autovacuum Tuning and the Cost Budget Every Worker Shares",
+  "aliases": [
+    "autovacuum_max_workers",
+    "autovacuum_vacuum_cost_limit",
+    "autovacuum_vacuum_cost_delay",
+    "cost-based vacuum delay",
+    "autovacuum launcher",
+    "autovacuum worker",
+    "vacuum_cost_limit",
+    "autovacuum_naptime",
+    "per-table autovacuum settings"
+  ],
+  "technology": "Postgres",
+  "subsystem": [
+    "storage",
+    "vacuum",
+    "autovacuum"
+  ],
+  "difficulty": 4,
+  "readMinutes": 17,
+  "status": "published",
+  "tier": "pro",
+  "summary": "Autovacuum's throughput is one cluster-wide rate — autovacuum_vacuum_cost_limit divided by autovacuum_vacuum_cost_delay — and that rate is split among the workers currently running, so the number of workers decides which tables get cleaned first and never how much cleaning happens per second.",
+  "misconception": "That autovacuum_max_workers is a throughput setting, so a table that autovacuum cannot keep up with needs more workers. The cost limit is divided among the running workers: three workers each move at a third of the speed of one, the total I/O per second is unchanged, and on a large table adding workers makes each individual vacuum take proportionally longer and the table's peak bloat worse.",
+  "symptoms": [
+    "autovacuum not keeping up",
+    "n_dead_tup keeps growing even though autovacuum runs",
+    "autovacuum: VACUUM public.orders running for hours",
+    "ERROR:  canceling autovacuum task",
+    "should I increase autovacuum_max_workers",
+    "postgres autovacuum too slow on large table",
+    "small table not vacuumed for hours while a big one is being vacuumed",
+    "table bloat despite autovacuum running constantly",
+    "how long will a vacuum take",
+    "LOG:  automatic vacuum of table \"app.public.orders\": index scans: 1",
+    "autovacuum_vacuum_cost_limit what value should I use",
+    "vacuum uses 100% of one CPU but only 3 MB/s of disk"
+  ],
+  "edges": [
+    {
+      "slug": "postgres-mvcc-vacuum",
+      "kind": "prerequisite",
+      "note": "What a vacuum round removes, and why it sometimes removes nothing. This lesson is about how fast it is allowed to do it."
+    },
+    {
+      "slug": "postgres-index-only-scans",
+      "kind": "next",
+      "note": "The visibility map that these vacuum rounds maintain is also what makes index-only scans possible."
+    },
+    {
+      "slug": "postgres-transaction-id-wraparound",
+      "kind": "mentions",
+      "note": "The failsafe drops the cost delay entirely once relfrozenxid gets old enough, which is autovacuum admitting the throttle was the problem."
+    },
+    {
+      "slug": "postgres-replication-slots",
+      "kind": "mentions",
+      "note": "A pinned xmin horizon makes every one of these rounds remove nothing, at any speed."
+    },
+    {
+      "slug": "postgres-index-bloat",
+      "kind": "mentions",
+      "note": "Index vacuuming reads the whole index every pass, which is what makes frequent small vacuums expensive."
+    },
+    {
+      "slug": "postgres-hot-updates",
+      "kind": "mentions",
+      "note": "HOT updates and page pruning reduce the work a vacuum round has to do in the first place."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://dba.stackexchange.com/questions/35814/how-to-view-the-current-settings-of-autovacuum-in-postgres",
+      "source": "stackoverflow",
+      "signal": "66 votes, 85,792 views, 2 answers",
+      "weight": 85792,
+      "note": "The most-viewed autovacuum question on the site is people not being able to find out what the settings currently are, because per-table storage parameters live somewhere else entirely.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/44657/how-much-time-will-a-vacuum-autovacuum-operation-take",
+      "source": "stackoverflow",
+      "signal": "34 votes, 71,025 views, 4 answers",
+      "weight": 71025,
+      "note": "Asks the question the cost budget actually answers, and none of the answers derive it from cost_limit and cost_delay.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/21068/aggressive-autovacuum-on-postgresql",
+      "source": "stackoverflow",
+      "signal": "51 votes, 58,469 views, 5 answers",
+      "weight": 58469,
+      "note": "The canonical 'make autovacuum work harder' thread; the accepted advice mixes trigger settings and throughput settings as if they did the same thing.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/159647/does-cancelling-an-autovacuum-process-in-postgresql-make-all-the-work-done-usele",
+      "source": "stackoverflow",
+      "signal": "23 votes, 39,380 views, 1 answer",
+      "weight": 39380,
+      "note": "The boundary case: a vacuum long enough to be worth cancelling is a vacuum that has to start over, which is how a big table can never finish one.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/159639/postgres-long-autovacuum-halting-database",
+      "source": "stackoverflow",
+      "signal": "8 votes, 6,944 views, 1 answer",
+      "weight": 6944,
+      "note": "A single autovacuum running for hours, with the reporter assuming it is a bug rather than the configured rate.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/73960/busy-table-is-not-getting-vacuumed",
+      "source": "stackoverflow",
+      "signal": "12 votes, 2,809 views, 1 answer",
+      "weight": 2809,
+      "note": "The starvation case exactly: a small hot table goes unvacuumed while the workers are occupied elsewhere.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/278407/auto-vacuuming-high-write-high-update-and-mostly-read-table-types",
+      "source": "stackoverflow",
+      "signal": "5 votes, 3,116 views, 2 answers",
+      "weight": 3116,
+      "note": "Someone trying to pick per-table settings by table shape, with no model of what the settings cost.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=12876256",
+      "source": "hackernews",
+      "signal": "77 points, 15 comments",
+      "weight": 15,
+      "note": "'Postgres Autovacuum is Not the Enemy' reaching the front page is itself the evidence: the default assumption is that autovacuum is something to be restrained rather than fed.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/18/runtime-config-autovacuum.html",
+      "source": "docs",
+      "signal": "official reference, PostgreSQL 18",
+      "note": "States that the cost limit is distributed proportionally among running workers, in one sentence, under a setting most people never change.",
+      "capturedAt": "2026-08-13"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-13",
+  "review": {
+    "passedAt": "2026-08-13",
+    "reviewer": "self-verified (author)",
+    "accuracyNotes": "Verified against PostgreSQL 18 documentation and REL_18_STABLE source; no claim rests on a blog post. DEFAULTS, all from runtime-config-autovacuum.html and runtime-config-resource.html for PG 18: autovacuum_max_workers 3, autovacuum_worker_slots typically 16 (new in 18, and the reason max_workers is now reloadable), autovacuum_naptime 1min, autovacuum_vacuum_threshold 50, autovacuum_vacuum_scale_factor 0.2, autovacuum_vacuum_max_threshold 100,000,000 (new in 18), autovacuum_vacuum_cost_delay 2ms, autovacuum_vacuum_cost_limit -1 meaning vacuum_cost_limit 200, vacuum_cost_page_hit 1, vacuum_cost_page_miss 2, vacuum_cost_page_dirty 20, log_autovacuum_min_duration 10min, vacuum_buffer_usage_limit 2MB. VERSION CHANGES CHECKED IN THE RELEASE NOTES: the 2ms cost delay dates from PG 12 (12.0 notes, 'Reduce the default value of autovacuum_vacuum_cost_delay to 2ms'), so the 20ms the lesson calls an inherited setting really was the default through PG 11; vacuum_cost_page_miss was reduced (from 10 to 2) in PG 14; the index-vacuum bypass arrived in PG 14; delay_time / track_cost_delay_timing and autovacuum_worker_slots are PG 18. BALANCING, the spine of the lesson, verified in source rather than only in prose: AutoVacuumUpdateCostLimit() in src/backend/postmaster/autovacuum.c does vacuum_cost_limit = Max(vacuum_cost_limit / nworkers_for_balance, 1), and autovac_recalculate_workers_for_balance() counts only running workers whose wi_dobalance flag is set, i.e. those without cost-related storage parameters. Both quoted sentences are verbatim: 'distributed proportionally among the running autovacuum workers ... does not exceed the value of this variable' (runtime-config-autovacuum.html) and 'the total I/O impact on the system is the same regardless of the number of workers actually running. However, any workers processing tables whose per-table autovacuum_vacuum_cost_delay or autovacuum_vacuum_cost_limit storage parameters have been set are not considered in the balancing algorithm' (routine-vacuuming.html 24.1.6). The launcher model — one worker per database per naptime, at most autovacuum_max_workers at once, other tables waiting when they are all occupied — is 24.1.6's own description, as is the ANALYZE-cancels-autovacuum warning quoted at the end. BYPASS RULE from vacuumlazy.c: BYPASS_THRESHOLD_PAGES is 0.02 and the condition is lpdead_item_pages < 2% of rel_pages AND TidStoreMemoryUsage(dead_items) < 32MB; the lesson states both halves. The sample autovacuum log block is assembled from the actual format strings in vacuumlazy.c (PG 18 wording, including 'eagerly scanned', 'removable cutoff', 'index scan needed:' vs 'index scan bypassed:'), with plausible values substituted for this table. MODELLED, disclosed in the panel caption: every heap page vacuum touches is charged a disk read plus a dirty (2+20) with one page-hit for the second heap pass, updates are spread uniformly so pages-with-a-dead-row follows 1-exp(-D/P), the heap grows by one row slot per unreclaimed dead version, index pages are charged 2 plus 20 times the fraction estimated to hold a removed pointer, and one index pass is charged per vacuum. NOT MODELLED and named as such: freezing and relfrozenxid advancement, PG 18's eager scanning of some all-visible pages, the wraparound failsafe dropping the delay, TOAST tables, autovacuum cancelled by a conflicting lock, multiple index passes when maintenance_work_mem is exhausted (called out in prose as a thing to check in pg_stat_progress_vacuum instead), and any pinned xmin horizon — the last is explicitly handed off to postgres-mvcc-vacuum. Absolute durations are therefore illustrative; the invariant the lesson turns on, that total spend equals cost_limit/cost_delay times the time any worker is awake, follows from the real balancing rule rather than from the cost estimates. Every figure quoted in the prose was read out of the shipped simulation code, not estimated: 44.4M vs 42.5M peak dead rows at 8 vs 1 worker, 60.1M/56min vs 74.9M/97min at triple write rate, 41.4M/3min at cost_limit 2000, 132M and one 10-hour pass at a 20ms delay, zero completed passes and 172M at 20ms with 8 workers, 855M vs 856M vs 1,337M total cost units, and 3,004M vs 7,360M vs 8,603M at scale factors 0.2, 0.01 and 0.002. Every control was swept through its full range in a DOM harness with no runtime errors."
+  }
+}

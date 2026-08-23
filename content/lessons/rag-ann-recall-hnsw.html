@@ -1,0 +1,1001 @@
+<section>
+  <p class="dc-lede">
+    Your vector index does not return the nearest chunks. It returns the chunks
+    a greedy graph walk happened to reach before it ran out of budget, and when
+    the closest chunk in your corpus is not one of them, nothing anywhere says
+    so. The query succeeds. It returns ten rows. Four of them are the wrong
+    four.
+  </p>
+
+  <p>
+    This is not a bug and it is not a tuning failure. It is what the letter A in
+    <b>ANN</b> means. Approximate nearest neighbour search is the deal every
+    production vector index makes: it will look at a small fraction of your
+    vectors instead of all of them, and in exchange it gives up the guarantee
+    that what it found is what you asked for. <b>Recall</b> — the fraction of
+    the true k nearest chunks that actually came back — is the name of the part
+    it gave up. At pgvector's shipped defaults that fraction is not 1.0, and
+    there is no field in the response that tells you what it was.
+  </p>
+
+  <p>
+    The structure doing the walking is <b>HNSW</b>, Hierarchical Navigable Small
+    World: a graph in which every chunk is a node linked to roughly its
+    <em>M</em> nearest neighbours, stacked into layers so that the top layer is
+    a sparse sketch of the whole corpus and the bottom layer holds everything.
+    A search enters at one node in the top layer, walks downhill toward the
+    query, drops a layer, walks downhill again, and finishes at the bottom with
+    a candidate list of size <b>ef</b>. Two numbers decide everything: <em>M</em>,
+    fixed when the index was built, and <em>ef</em>, chosen per query. pgvector
+    calls the second one <code>hnsw.ef_search</code> and defaults it to 40.
+    FAISS calls it <code>efSearch</code> and defaults it to 16.
+  </p>
+
+  <p>
+    Below is that graph, built for real from the algorithms in the HNSW paper
+    over 300 synthetic vectors. Every number in it is measured, including the
+    ground truth: the panel also computes the exact nearest neighbours by
+    brute-force comparison against all 300, so recall is a real comparison and
+    not an estimate. Start by dragging <b>ef_search</b> from 10 down to 1, and
+    watch <em>rows returned</em> — not recall — first.
+  </p>
+
+  <div class="dc-sim" id="dc-hnsw">
+    <div class="dc-controls">
+      <div class="dc-hn-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">ef_search — size of the candidate list<b data-out="ef">10</b></span>
+          <input type="range" min="1" max="120" value="10" step="1" data-in="ef" aria-describedby="dc-hnsw-help">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">k — rows your query asks for<b data-out="k">10</b></span>
+          <input type="range" min="1" max="20" value="10" step="1" data-in="k">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">M — links per node, fixed at build time<b data-out="m">8</b></span>
+          <input type="range" min="3" max="16" value="8" step="1" data-in="m">
+        </label>
+      </div>
+
+      <div class="dc-hn-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">embedding dimensions</span>
+          <select data-in="dim" class="dc-hn-select">
+            <option value="2">2 — a picture you can draw</option>
+            <option value="8">8</option>
+            <option value="24">24</option>
+            <option value="64">64</option>
+            <option value="128" selected>128</option>
+            <option value="256">256</option>
+            <option value="384">384 — all-MiniLM-L6-v2</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">WHERE clause matches</span>
+          <select data-in="sel" class="dc-hn-select">
+            <option value="100" selected>100% of chunks — no filter</option>
+            <option value="50">50% of chunks</option>
+            <option value="25">25% of chunks</option>
+            <option value="10">10% of chunks</option>
+            <option value="5">5% of chunks</option>
+          </select>
+        </label>
+        <fieldset class="dc-hn-fieldset">
+          <legend class="dc-ctl-label">how build time picks each node's links</legend>
+          <label class="dc-toggle"><input type="radio" name="dc-hnsw-sel" value="heur" checked> <span>the paper's heuristic (alg. 4) — diverse directions</span></label>
+          <label class="dc-toggle"><input type="radio" name="dc-hnsw-sel" value="simple"> <span>simple (alg. 3) — just the M closest</span></label>
+        </fieldset>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="clustered" checked> <span>clustered corpus (12 topics) rather than uniform</span></label>
+        </div>
+      </div>
+    </div>
+
+    <p class="dc-help" id="dc-hnsw-help">
+      <b>ef_search</b> is the only control your application code can change per
+      query. Everything else is decided when the index is built, and changing
+      any of it here rebuilds the graph from scratch, exactly as
+      <code>CREATE INDEX</code> would.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="recall">—</b><span>recall@k, mean of 12 queries</span></div>
+      <div class="dc-readout"><b data-out="rows">—</b><span>rows returned for query 10</span></div>
+      <div class="dc-readout"><b data-out="nearest">—</b><span>true nearest chunk found?</span></div>
+      <div class="dc-readout"><b data-out="dc">—</b><span>vectors compared, of 300</span></div>
+      <div class="dc-readout"><b data-out="conc">—</b><span>nearest ÷ 100th distance</span></div>
+      <div class="dc-readout"><b data-out="layers">—</b><span>graph layers</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>The true top-k for query 10, and what the index did with each one</figcaption>
+      <div class="dc-hn-truth" data-out="truth" role="img" aria-label="Comparison of the true nearest neighbours against the index result"></div>
+      <p class="dc-caption">
+        One row per chunk in the <em>real</em> answer, computed by comparing the
+        query against all 300 vectors.
+        <span class="dc-swatch dc-swatch--calm"></span> came back ·
+        <span class="dc-swatch dc-swatch--warm"></span> the walk reached it and
+        then lost it — either pushed out of the candidate list to stay within
+        ef, or cut afterwards by the WHERE clause; the label on the right says
+        which ·
+        <span class="dc-swatch dc-swatch--hot"></span> the walk never visited it
+        at all, so no value of ef below the one that changes the walk could have
+        returned it. Bar length is the distance to the query, drawn on the range
+        of these rows only — in high dimensions they are nearly equal, which is
+        the point.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>The walk, layer by layer</figcaption>
+      <div class="dc-hn-walk" data-out="walk" role="img" aria-label="Per-layer trace of the graph traversal"></div>
+      <p class="dc-caption">
+        The descent through the upper layers always runs with ef = 1 — a plain
+        greedy walk, one node at a time, no candidate list — because the paper
+        fixes it there "to avoid introduction of additional parameters". Only
+        the bottom layer uses your ef.
+      </p>
+    </figure>
+
+    <div class="dc-hn-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      <b>The corpus is synthetic and illustrative.</b> 300 vectors are drawn
+      from a fixed pseudo-random generator, either uniformly or around 12
+      cluster centres, and 12 more are drawn the same way to act as queries;
+      distance is Euclidean. What is <em>not</em> synthetic is the algorithm.
+      Insertion assigns each node a level with
+      <code>l = floor(-ln(unif(0,1)) &middot; mL)</code> where
+      <code>mL = 1/ln(M)</code>, links it with either algorithm 3 or algorithm 4
+      from the paper, caps layer 0 at <code>2M</code> links and every higher
+      layer at <code>M</code>; search runs algorithm 5, descending with ef = 1
+      and searching layer 0 with your ef, terminating when the nearest remaining
+      candidate is further away than the furthest kept result. Recall is
+      measured against a brute-force scan of all 300 vectors performed on every
+      render. Absolute recall figures depend on this corpus; the mechanisms and
+      the direction of every effect do not.
+    </p>
+  </div>
+
+  <p>
+    At <code>ef_search = 1</code> the query asked for 10 rows and got
+    <b>1</b>. Not one relevant row out of ten — one row, total. The candidate
+    list <em>is</em> the result set, so a database asked for
+    <code>LIMIT 10</code> hands back a single row and reports no error. This is
+    documented behaviour, and it is the single most common way people first
+    notice that their index is approximate. pgvector's own FAQ has an entry
+    titled "Why are there less results for a query after adding an HNSW index?",
+    and the answer is one sentence: "Results are limited by the size of the
+    dynamic candidate list (<code>hnsw.ef_search</code>), which is 40 by
+    default."
+  </p>
+
+  <p>
+    Now put <code>ef_search</code> back to 10 and read the hero number:
+    <b>0.900</b>. Nine of every ten chunks that should have come back did.
+    The tenth did not, and the tenth is not a random tenth. Look at query 10 in
+    the first panel: the chunk missing from its results is
+    <b>the single closest vector in the entire corpus</b> — true rank 1, and the
+    walk never visited it. The query returned ten rows, all plausible, all
+    genuinely nearby, and the best one silently absent. Every stage after this
+    point — [[rag-hybrid-retrieval-fusion|fusion]],
+    [[rag-reranking|a cross-encoder reranker]], the prompt, the model — is
+    operating on a candidate set that already lost the answer.
+  </p>
+
+  <p>
+    That is the whole lesson in one number, and it is why this page sits before
+    the ranking ones rather than after them. A reranker reorders a list. It
+    cannot conjure a row the index did not return.
+  </p>
+
+<style>
+  .dc-hn-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-hn-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-hn-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-sim .dc-hn-select {
+    width: 100%;
+    font: 500 0.72rem/1.3 var(--mono);
+    color: var(--ink);
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.35rem 0.4rem;
+  }
+
+  .dc-hn-formula {
+    font: 500 0.86rem/1.7 var(--mono);
+    background: var(--surface);
+    border-left: 2px solid var(--calm);
+    padding: 0.7rem 0.9rem;
+    margin: 1.2rem 0;
+  }
+  .dc-hn-formula b { color: var(--hot); font-weight: 600; }
+
+  .dc-hn-truth { display: flex; flex-direction: column; gap: 0.3rem; }
+  .dc-hn-row {
+    display: grid;
+    grid-template-columns: 2.6rem 5.4rem 1fr 8.5rem;
+    gap: 0.7rem;
+    align-items: center;
+  }
+  .dc-hn-rank { font: 500 0.68rem/1.3 var(--mono); color: var(--muted); text-align: right; }
+  .dc-hn-name { font: 500 0.72rem/1.3 var(--mono); color: var(--ink); }
+  .dc-hn-track { height: 14px; background: var(--rule); }
+  .dc-hn-fill { height: 100%; background: var(--ink); opacity: 0.35; transition: width 140ms ease; }
+  .dc-hn-fill[data-kind="got"] { background: var(--calm); opacity: 1; }
+  .dc-hn-fill[data-kind="evicted"] { background: var(--warm); opacity: 1; }
+  .dc-hn-fill[data-kind="unseen"] { background: var(--hot); opacity: 1; }
+  .dc-hn-state {
+    font: 500 0.68rem/1.3 var(--mono);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+  .dc-hn-row[data-kind="got"] .dc-hn-state { color: var(--muted); }
+  .dc-hn-row[data-kind="evicted"] .dc-hn-state { color: var(--warm); }
+  .dc-hn-row[data-kind="unseen"] .dc-hn-state { color: var(--hot); }
+
+  .dc-hn-walk { display: flex; flex-direction: column; gap: 0.3rem; }
+  .dc-hn-lane {
+    display: grid;
+    grid-template-columns: 5.2rem 4.2rem 1fr 7rem;
+    gap: 0.7rem;
+    align-items: center;
+    font: 500 0.7rem/1.4 var(--mono);
+    color: var(--ink);
+    padding: 0.25rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-hn-lane span:first-child { color: var(--muted); }
+  .dc-hn-hops { display: flex; gap: 2px; align-items: center; }
+  .dc-hn-hop { width: 9px; height: 9px; background: var(--calm); opacity: 0.75; }
+  .dc-hn-hop[data-kind="ef1"] { background: var(--ink); opacity: 0.35; }
+  .dc-hn-num { text-align: right; font-variant-numeric: tabular-nums; }
+
+  .dc-hn-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-hn-log-row {
+    display: grid;
+    grid-template-columns: 7.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-hn-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-hn-log-row[data-kind="ok"] .dc-hn-log-tag { color: var(--calm); }
+  .dc-hn-log-row[data-kind="warn"] .dc-hn-log-tag { color: var(--warm); }
+  .dc-hn-log-row[data-kind="blocked"] .dc-hn-log-tag { color: var(--hot); }
+  .dc-hn-log-row[data-kind="info"] .dc-hn-log-tag { color: var(--muted); }
+  .dc-hn-log b { font-weight: 600; }
+
+  @media (max-width: 640px) {
+    .dc-hn-row { grid-template-columns: 2rem 3.6rem 1fr 5.6rem; gap: 0.4rem; }
+    .dc-hn-name, .dc-hn-state { font-size: 0.62rem; }
+    .dc-hn-lane { grid-template-columns: 4rem 3.4rem 1fr 5rem; gap: 0.4rem; font-size: 0.62rem; }
+    .dc-hn-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+  }
+</style><script>
+(function () {
+  var root = document.getElementById("dc-hnsw");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var N = 300;            // chunks in the synthetic corpus
+  var NQ = 12;            // queries used to average recall
+  var FOLLOW = 9;         // the query traced in the panels (displayed as #10)
+  var EF_CONSTRUCTION = 64;   // pgvector's default
+
+  // Deterministic generator, so the same controls always give the same graph.
+  function lcg(seed) {
+    var s = seed >>> 0;
+    return function () { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+  }
+
+  function makeCorpus(n, d, clustered, seed) {
+    var r = lcg(seed);
+    function gauss() {
+      var u = 0, v = 0;
+      while (u === 0) u = r();
+      while (v === 0) v = r();
+      return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+    }
+    var pts = [], centres = [], NC = 12, c, j, i, v;
+    for (c = 0; c < NC; c++) {
+      v = new Array(d);
+      for (i = 0; i < d; i++) v[i] = gauss();
+      centres.push(v);
+    }
+    for (j = 0; j < n; j++) {
+      v = new Array(d);
+      if (clustered) {
+        var cc = centres[j % NC];
+        for (i = 0; i < d; i++) v[i] = cc[i] + 0.35 * gauss();
+      } else {
+        for (i = 0; i < d; i++) v[i] = gauss();
+      }
+      pts.push(v);
+    }
+    return pts;
+  }
+
+  function dist(a, b) {
+    var s = 0;
+    for (var i = 0; i < a.length; i++) { var t = a[i] - b[i]; s += t * t; }
+    return Math.sqrt(s);
+  }
+
+  // --- HNSW, algorithms 1-5 of Malkov & Yashunin ---------------------------
+  function build(pts, M, heuristic, seed) {
+    var r = lcg(seed);
+    var mL = 1 / Math.log(M);
+    var Mmax = M, Mmax0 = 2 * M;
+    var n = pts.length;
+    var level = new Array(n), links = new Array(n);
+    var ep = -1, L = -1;
+
+    function searchLayer(qv, eps, ef, lc, Dq) {
+      var visited = {}, C = [], W = [], i, d0;
+      for (i = 0; i < eps.length; i++) {
+        visited[eps[i]] = 1;
+        d0 = Dq(eps[i]);
+        C.push([d0, eps[i]]);
+        W.push([d0, eps[i]]);
+      }
+      C.sort(byDist); W.sort(byDist);
+      while (C.length) {
+        var c = C.shift();
+        if (c[0] > W[W.length - 1][0]) break;   // alg. 2, line 7-8
+        var nb = (links[c[1]] || [])[lc] || [];
+        for (i = 0; i < nb.length; i++) {
+          var e = nb[i];
+          if (visited[e]) continue;
+          visited[e] = 1;
+          var de = Dq(e);
+          if (de < W[W.length - 1][0] || W.length < ef) {
+            insertSorted(C, [de, e]);
+            insertSorted(W, [de, e]);
+            if (W.length > ef) W.pop();
+          }
+        }
+      }
+      return { W: W, visited: visited };
+    }
+
+    // alg. 3 (simple) and alg. 4 (heuristic, no extendCandidates)
+    function selectNeighbors(cand, m) {
+      var sorted = cand.slice().sort(byDist), i, j;
+      if (!heuristic) {
+        var out = [];
+        for (i = 0; i < sorted.length && i < m; i++) out.push(sorted[i][1]);
+        return out;
+      }
+      var R = [];
+      for (i = 0; i < sorted.length && R.length < m; i++) {
+        var dq = sorted[i][0], e = sorted[i][1], ok = true;
+        for (j = 0; j < R.length; j++) {
+          if (dist(pts[e], pts[R[j]]) < dq) { ok = false; break; }
+        }
+        if (ok) R.push(e);
+      }
+      return R;
+    }
+
+    for (var q = 0; q < n; q++) {
+      var l = Math.floor(-Math.log(Math.max(1e-12, r())) * mL);
+      level[q] = l;
+      links[q] = [];
+      for (var z = 0; z <= l; z++) links[q][z] = [];
+      if (ep === -1) { ep = q; L = l; continue; }
+      var Dq = (function (qq) { return function (x) { return dist(pts[qq], pts[x]); }; })(q);
+      var cur = [ep], lc;
+      for (lc = L; lc > l; lc--) cur = [searchLayer(pts[q], cur, 1, lc, Dq).W[0][1]];
+      for (lc = Math.min(L, l); lc >= 0; lc--) {
+        var W = searchLayer(pts[q], cur, EF_CONSTRUCTION, lc, Dq).W;
+        var nbrs = selectNeighbors(W, M);
+        for (var a = 0; a < nbrs.length; a++) {
+          var e2 = nbrs[a];
+          links[q][lc].push(e2);
+          links[e2][lc].push(q);
+          var cap = lc === 0 ? Mmax0 : Mmax;
+          if (links[e2][lc].length > cap) {
+            var cands = links[e2][lc].map(function (x) { return [dist(pts[e2], pts[x]), x]; });
+            links[e2][lc] = selectNeighbors(cands, cap);
+          }
+        }
+        cur = W.map(function (x) { return x[1]; });
+      }
+      if (l > L) { L = l; ep = q; }
+    }
+    return { links: links, level: level, ep: ep, L: L, mL: mL, M: M };
+  }
+
+  function byDist(a, b) { return a[0] - b[0]; }
+  function insertSorted(arr, item) {
+    var i = 0;
+    while (i < arr.length && arr[i][0] < item[0]) i++;
+    arr.splice(i, 0, item);
+  }
+
+  // alg. 5
+  function knnSearch(pts, g, qv, ef) {
+    var dc = 0, seen = {}, trace = [];
+    function Dq(x) { dc++; return dist(qv, pts[x]); }
+    function searchLayer(eps, ef, lc) {
+      var visited = {}, C = [], W = [], i, hops = 0, d0;
+      for (i = 0; i < eps.length; i++) {
+        visited[eps[i]] = 1; seen[eps[i]] = 1;
+        d0 = Dq(eps[i]);
+        C.push([d0, eps[i]]); W.push([d0, eps[i]]);
+      }
+      C.sort(byDist); W.sort(byDist);
+      while (C.length) {
+        var c = C.shift();
+        if (c[0] > W[W.length - 1][0]) break;
+        hops++;
+        var nb = (g.links[c[1]] || [])[lc] || [];
+        for (i = 0; i < nb.length; i++) {
+          var e = nb[i];
+          if (visited[e]) continue;
+          visited[e] = 1; seen[e] = 1;
+          var de = Dq(e);
+          if (de < W[W.length - 1][0] || W.length < ef) {
+            insertSorted(C, [de, e]);
+            insertSorted(W, [de, e]);
+            if (W.length > ef) W.pop();
+          }
+        }
+      }
+      return { W: W, hops: hops, visited: Object.keys(visited).length };
+    }
+    var cur = [g.ep];
+    seen[g.ep] = 1;
+    for (var lc = g.L; lc >= 1; lc--) {
+      var res = searchLayer(cur, 1, lc);
+      trace.push({ layer: lc, ef: 1, hops: res.hops, visited: res.visited, best: res.W[0][0] });
+      cur = [res.W[0][1]];
+    }
+    var res0 = searchLayer(cur, ef, 0);
+    trace.push({ layer: 0, ef: ef, hops: res0.hops, visited: res0.visited, best: res0.W[0][0] });
+    return { W: res0.W, seen: seen, dc: dc, trace: trace };
+  }
+
+  function exactTop(pts, qv, k) {
+    var all = [];
+    for (var i = 0; i < pts.length; i++) all.push([dist(qv, pts[i]), i]);
+    all.sort(byDist);
+    return all.slice(0, k);
+  }
+
+  // A stable per-chunk attribute, so the WHERE clause is deterministic.
+  function passesFilter(id, pct) {
+    if (pct >= 100) return true;
+    return ((id * 2654435761) % 1000) / 1000 * 100 < pct;
+  }
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  function selection() {
+    var r = root.querySelector('input[name="dc-hnsw-sel"]:checked');
+    return r ? r.value : "heur";
+  }
+  function f(x, n) { return x.toFixed(n === undefined ? 3 : n); }
+
+  var cache = {};
+  function corpusAndGraph(d, clustered, M, heur) {
+    var key = d + "|" + (clustered ? 1 : 0) + "|" + M + "|" + heur;
+    if (!cache[key]) {
+      var pts = makeCorpus(N, d, clustered, 7);
+      cache[key] = {
+        pts: pts,
+        queries: makeCorpus(NQ, d, clustered, 99),
+        g: build(pts, M, heur === "heur", 42)
+      };
+    }
+    return cache[key];
+  }
+
+  function compute() {
+    var ef = +input("ef").value;
+    var k = +input("k").value;
+    var M = +input("m").value;
+    var d = +input("dim").value;
+    var pct = +input("sel").value;
+    var clustered = input("clustered").checked;
+    var heur = selection();
+
+    var cg = corpusAndGraph(d, clustered, M, heur);
+    var pts = cg.pts, queries = cg.queries, g = cg.g;
+
+    var recallSum = 0, dcSum = 0, concSum = 0, i, j;
+    for (i = 0; i < queries.length; i++) {
+      var ex = exactTop(pts, queries[i], Math.max(k, 100));
+      var truth = {};
+      for (j = 0; j < k; j++) truth[ex[j][1]] = 1;
+      var r = knnSearch(pts, g, queries[i], ef);
+      var hit = 0;
+      for (j = 0; j < Math.min(k, r.W.length); j++) if (truth[r.W[j][1]]) hit++;
+      recallSum += hit / k;
+      dcSum += r.dc;
+      concSum += ex[0][0] / ex[Math.min(99, ex.length - 1)][0];
+    }
+
+    // The traced query, in detail.
+    var qv = queries[FOLLOW];
+    var ex = exactTop(pts, qv, k);
+    var res = knnSearch(pts, g, qv, ef);
+    var returned = {}, kept = [];
+    for (i = 0; i < res.W.length && kept.length < k; i++) {
+      if (passesFilter(res.W[i][1], pct)) { kept.push(res.W[i]); returned[res.W[i][1]] = 1; }
+    }
+    var inW = {};
+    for (i = 0; i < res.W.length; i++) inW[res.W[i][1]] = 1;
+
+    var rows = ex.map(function (e, idx) {
+      var id = e[1], kind;
+      if (returned[id]) kind = "got";
+      else if (inW[id]) kind = "filtered";
+      else if (res.seen[id]) kind = "evicted";
+      else kind = "unseen";
+      return { rank: idx + 1, id: id, d: e[0], kind: kind };
+    });
+
+    var levels = {};
+    for (i = 0; i < g.level.length; i++) levels[g.level[i]] = (levels[g.level[i]] || 0) + 1;
+
+    var missed = rows.filter(function (r) { return r.kind !== "got"; });
+    var unseen = missed.filter(function (r) { return r.kind === "unseen"; }).length;
+    var evicted = missed.filter(function (r) { return r.kind === "evicted"; }).length;
+    var filtered = missed.filter(function (r) { return r.kind === "filtered"; }).length;
+
+    var log = [];
+    log.push({ kind: "info", tag: "graph", text:
+      N + " chunks in " + d + " dimensions, M = " + M + " (layer 0 caps at " + (2 * M) +
+      " links), ef_construction = " + EF_CONSTRUCTION + ". Levels are drawn with mL = 1/ln(" + M +
+      ") = <b>" + f(g.mL, 3) + "</b>, giving " +
+      Object.keys(levels).sort().map(function (l) { return levels[l] + " topping out at layer " + l; }).join(", ") +
+      ". Every search enters at node <b>" + g.ep + "</b>, the one that drew the highest level." });
+
+    log.push({ kind: "info", tag: "descent", text:
+      "layers " + g.L + " down to 1 are walked with ef = 1 — no candidate list, just the single " +
+      "nearest neighbour each step — which is what makes the descent cheap and what makes the " +
+      "entry point matter." });
+
+    var stop = res.trace[res.trace.length - 1];
+    log.push({ kind: "info", tag: "layer 0", text:
+      "for query 10, ef = " + ef + ": " + stop.hops + " nodes expanded, " + stop.visited +
+      " distinct nodes measured, <b>" + res.dc + "</b> distance comparisons against a corpus of " +
+      N + " (the readout above is the mean across all twelve queries). " +
+      "The walk stopped because the nearest unexplored candidate was further from the query " +
+      "than the worst of the " + res.W.length + " results it was already holding." });
+
+    if (ef < k) {
+      log.push({ kind: "blocked", tag: "ef < k", text:
+        "the candidate list holds <b>" + ef + "</b> nodes and you asked for <b>" + k +
+        "</b> rows. The result set cannot be larger than the candidate list, so this query returns at " +
+        "most " + ef + " rows however much data you have. No error is raised." });
+    }
+
+    if (pct < 100) {
+      log.push({ kind: filtered > 0 ? "blocked" : "warn", tag: "post-filter", text:
+        "your WHERE clause matches " + pct + "% of chunks and is applied <b>after</b> the graph scan. " +
+        "Of the " + res.W.length + " candidates the walk produced, <b>" + kept.length +
+        "</b> survived the predicate" + (filtered > 0 ? ", including " + filtered + " of the true top " + k +
+        " that were found and then discarded" : "") + ". The graph never knew about the column." });
+    }
+
+    if (unseen > 0) {
+      var worst = missed.filter(function (r) { return r.kind === "unseen"; })[0];
+      log.push({ kind: "blocked", tag: "unreachable", text:
+        unseen + " of the true top " + k + " were <b>never visited</b> — the closest is true rank <b>" +
+        worst.rank + "</b> (chunk " + worst.id + ", distance " + f(worst.d, 4) +
+        "). It is not a layer-0 neighbour of anything the walk touched, so it was never measured at all. " +
+        (worst.rank === 1 ? "That is the single nearest vector in the corpus, and the query returned without it."
+                          : "Raising ef only reaches it by keeping enough mediocre candidates alive that one of them links to it.") });
+    }
+    if (evicted > 0) {
+      log.push({ kind: "warn", tag: "evicted", text:
+        evicted + " of the true top " + k + " were found and then pushed out of the candidate list when it " +
+        "hit its limit of " + ef + ". This is the part of recall that raising ef_search fixes directly." });
+    }
+    if (unseen === 0 && evicted === 0 && filtered === 0) {
+      log.push({ kind: "ok", tag: "exact", text:
+        "for this query the approximate search returned the exact top " + k + ". It paid " + res.dc +
+        " distance comparisons out of a possible " + N + " (" + f(res.dc / N * 100, 0) + "%) to do it" +
+        (res.dc / N > 0.5 ? " — at that fraction of the corpus the index is barely saving anything." : ".") });
+    }
+
+    return {
+      ef: ef, k: k, M: M, d: d, pct: pct,
+      recall: recallSum / queries.length,
+      dc: dcSum / queries.length,
+      conc: concSum / queries.length,
+      rows: rows, kept: kept, trace: res.trace, log: log,
+      layers: g.L + 1, levels: levels
+    };
+  }
+
+  function truthHtml(s) {
+    var lo = Infinity, hi = -Infinity;
+    s.rows.forEach(function (r) { lo = Math.min(lo, r.d); hi = Math.max(hi, r.d); });
+    var span = Math.max(1e-9, hi - lo);
+    var label = { got: "returned", evicted: "evicted at ef", unseen: "never visited", filtered: "cut by WHERE" };
+    var barKind = { got: "got", evicted: "evicted", unseen: "unseen", filtered: "evicted" };
+    return s.rows.map(function (r) {
+      var w = ((r.d - lo) / span) * 55 + 45;
+      return '<div class="dc-hn-row" data-kind="' + r.kind + '">' +
+        '<span class="dc-hn-rank">#' + r.rank + "</span>" +
+        '<span class="dc-hn-name">chunk ' + r.id + "</span>" +
+        '<span class="dc-hn-track"><span class="dc-hn-fill" data-kind="' + barKind[r.kind] +
+        '" style="width:' + w.toFixed(1) + '%"></span></span>' +
+        '<span class="dc-hn-state">' + label[r.kind] + " &middot; " + f(r.d, 3) + "</span></div>";
+    }).join("");
+  }
+
+  function walkHtml(s) {
+    return s.trace.map(function (t) {
+      var dots = "";
+      var n = Math.min(t.hops, 40);
+      for (var i = 0; i < n; i++) dots += '<span class="dc-hn-hop" data-kind="' + (t.ef === 1 ? "ef1" : "ef") + '"></span>';
+      return '<div class="dc-hn-lane">' +
+        "<span>layer " + t.layer + "</span>" +
+        "<span>ef = " + t.ef + "</span>" +
+        '<span class="dc-hn-hops">' + dots + "</span>" +
+        '<span class="dc-hn-num">' + t.visited + " seen &middot; " + f(t.best, 2) + "</span></div>";
+    }).join("");
+  }
+
+  function render() {
+    var s = compute();
+
+    out.ef.textContent = s.ef;
+    out.k.textContent = s.k;
+    out.m.textContent = s.M;
+
+    out.recall.textContent = f(s.recall, 3);
+    out.rows.textContent = s.kept.length + " of " + s.k;
+    out.rows.parentNode.dataset.state = s.kept.length < s.k ? "warn" : "";
+
+    var top1 = s.rows[0];
+    out.nearest.textContent = top1 && top1.kind === "got" ? "yes" : "no";
+    out.nearest.parentNode.dataset.state = top1 && top1.kind === "got" ? "" : "warn";
+
+    out.dc.textContent = f(s.dc, 0);
+    out.conc.textContent = f(s.conc, 3);
+    out.conc.parentNode.dataset.state = s.conc > 0.85 ? "warn" : "";
+    out.layers.textContent = s.layers;
+
+    out.truth.innerHTML = truthHtml(s);
+    var missing = s.rows.filter(function (r) { return r.kind !== "got"; }).length;
+    out.truth.setAttribute("aria-label",
+      "Of the true " + s.k + " nearest chunks for query 10, " + (s.k - missing) +
+      " were returned and " + missing + " were not. Mean recall across all twelve queries is " +
+      f(s.recall, 3) + ".");
+
+    out.walk.innerHTML = walkHtml(s);
+    out.walk.setAttribute("aria-label",
+      "The search descended " + s.layers + " layers, using a candidate list of one until the bottom layer, " +
+      "where it used ef equal to " + s.ef + ".");
+
+    out.log.innerHTML = s.log.map(function (l) {
+      return '<div class="dc-hn-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-hn-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Why the walk stops while the answer is still out there</h2>
+
+  <p>
+    The termination rule is three lines of the paper's algorithm 2, and it
+    explains every recall number on this page. The search keeps two collections:
+    <em>C</em>, the candidates it still intends to visit, and <em>W</em>, the
+    best <em>ef</em> nodes it has found. On each step it takes the nearest
+    candidate from C, and:
+  </p>
+
+  <p class="dc-hn-formula">
+    if distance(nearest candidate, q) &gt; distance(furthest kept result, q)<br>
+    &nbsp;&nbsp;&nbsp;&nbsp;<b>break</b> — "all elements in W are evaluated"
+  </p>
+
+  <p>
+    So the walk halts as soon as the closest thing left to explore is worse than
+    the worst thing already held. That is a sensible local rule and it is not a
+    global one. It stops at a point where no <em>neighbour of anything visited</em>
+    looks promising — which says nothing about the chunk sitting three hops away
+    through a node the walk never had a reason to enter.
+  </p>
+
+  <p>
+    This gives recall loss exactly two causes, and the first panel labels every
+    missing row with which one it was.
+  </p>
+
+  <ul>
+    <li>
+      <b>Evicted.</b> The walk found the chunk, put it in W, and later threw it
+      out because W was full at <em>ef</em> and something closer arrived. Raising
+      ef fixes this directly and cheaply. In the default configuration this is
+      rare: drop ef to 4 and query 10 shows one evicted row against five that
+      were never seen.
+    </li>
+    <li>
+      <b>Never visited.</b> The chunk was never a neighbour of any node the walk
+      touched, so it was never even measured. Raising ef fixes this only
+      indirectly — a larger W keeps more mediocre candidates alive, each of
+      which contributes its own neighbours, so the explored region grows. This
+      is the dominant cause, and it is why recall improves so much more slowly
+      than ef grows.
+    </li>
+  </ul>
+
+  <p>
+    Watch the cost column while you do it. At <code>ef = 10</code> the search
+    compares the query against 79 of the 300 vectors. At
+    <code>ef = 20</code> recall reaches 0.992 and the count is 99. At
+    <code>ef = 64</code> recall is 1.000 and it is comparing against 204 of 300
+    — the index is now reading 68% of the corpus to avoid reading 100% of it.
+    <b>Perfect recall from an approximate index costs about as much as not
+    having the index.</b> That is the trade in its final form, and there is no
+    setting that escapes it; there is only a place on the curve you have chosen,
+    knowingly or otherwise.
+  </p>
+
+  <p>
+    One more structural fact worth having in mind. Open the layers readout: 264
+    of the 300 nodes exist only in layer 0, 34 reach layer 1, and 2 reach layer
+    2. That distribution is not tuned — it falls out of
+    <code>l = floor(-ln(unif(0,1)) &middot; mL)</code> with
+    <code>mL = 1/ln(8) = 0.481</code>. FAISS implements the same thing in
+    <code>set_default_probas</code>, called with
+    <code>levelMult = 1.0 / log(M)</code>, and allocates <code>M * 2</code>
+    neighbour slots in layer 0 against <code>M</code> above it. The whole search
+    begins at whichever single node happened to draw the highest level. There is
+    one entry point, and every query starts there.
+  </p>
+</section>
+
+<section>
+  <h2>Dimension is why your test corpus lied to you</h2>
+
+  <p>
+    Set <b>embedding dimensions</b> to 2 and leave everything else alone: recall
+    is <b>1.000</b>. Set it to 384 — the width of
+    <code>all-MiniLM-L6-v2</code>, still the most common embedding model in
+    tutorials — and the same graph, the same M, the same ef gives <b>0.800</b>.
+    Nothing about the algorithm changed. Nothing about the corpus size changed.
+  </p>
+
+  <p>
+    The <em>nearest ÷ 100th distance</em> readout is the reason, and it is
+    computed from the brute-force ground truth on every render. It divides the
+    distance from the query to its true nearest chunk by the distance to its
+    100th nearest. In 2 dimensions that ratio is <b>0.140</b>: the best match is
+    seven times closer than the hundredth, so "walk downhill" is a strong
+    instruction and any greedy method finds it. In 384 dimensions the ratio is
+    <b>0.948</b>. The best chunk in the corpus and the hundredth-best are within
+    5% of each other in distance.
+  </p>
+
+  <p>
+    A greedy walk is a hill-climbing algorithm, and hill-climbing needs a hill.
+    When the true top 100 form a nearly flat plateau, every step the walk takes
+    is a coin flip between candidates that differ in the fourth decimal place,
+    and the termination rule fires while the walk is standing on a slightly
+    wrong part of the plateau. Run the dimension selector upward and watch the
+    ratio climb — 0.140, 0.587, 0.771, 0.856, 0.893, 0.924, 0.948 — while recall
+    falls across the same range from 1.000 to 0.800. The ratio is monotonic and
+    the recall is not: it reads 0.875 at 64 dimensions and 0.900 at 128, because
+    twelve queries against 300 chunks is a small sample and the wobble is real
+    sampling noise. The trend is the finding, not any single pair of numbers.
+    This is the concentration of distances in high dimensions, measured rather
+    than asserted.
+  </p>
+
+  <p>
+    The practical consequence is unpleasant. You prototyped on 500 documents
+    with a small model, saw the retriever behave, and shipped. The property that
+    made it behave was not the corpus size. It was that your distances were
+    still spread out. Nothing in your test suite changes when that stops being
+    true.
+  </p>
+
+  <p>
+    <b>Where the build-time fix helps, and where it does not.</b> Switch
+    <b>how build time picks each node's links</b> to <em>simple</em>. Recall
+    falls from 0.90 to 0.61 on the clustered corpus, because taking a node's M
+    closest neighbours as its links means a node inside a tight topic cluster
+    spends every link on its own cluster and keeps none pointing anywhere else.
+    The walk arrives in a cluster and cannot leave. The paper's algorithm 4
+    fixes this by refusing to link a candidate that is closer to an
+    already-chosen neighbour than it is to the node itself, which forces the
+    links to fan out in different directions; the paper reports the same effect,
+    saying the heuristic "significantly increases performance at high recall and
+    in case of highly clustered data". Now untick <b>clustered corpus</b> and
+    switch between the two rules again: on uniform data the difference nearly
+    vanishes. This is a repair for a specific pathology, not a general win —
+    and your corpus, split by topic into chunks that were written by the same
+    team about the same product, is the clustered case.
+  </p>
+</section>
+
+<section>
+  <h2>The filter is applied after the walk, not during it</h2>
+
+  <p>
+    Set <b>WHERE clause matches</b> to 10%. Rows returned drops from 10 to
+    <b>2</b>, and at 5% it drops to 1 — without ef changing at all, and without
+    recall changing at all, because recall is measured before the predicate
+    runs.
+  </p>
+
+  <p>
+    The reason is an ordering that most people assume runs the other way. The
+    graph knows nothing about your <code>tenant_id</code>, your
+    <code>language</code> column or your <code>published = true</code> flag. It
+    walks by distance alone, produces its ef candidates, and only then does the
+    database throw away the ones that fail the predicate. pgvector states the
+    arithmetic explicitly: "filtering is applied <em>after</em> the index is
+    scanned. If a condition matches 10% of rows, with HNSW and the default
+    <code>hnsw.ef_search</code> of 40, only 4 rows will match on average."
+  </p>
+
+  <p>
+    Four rows. Not four bad rows out of forty — four rows, returned to an
+    application that asked for the top 20 and will now answer from whatever it
+    got. This is the failure mode behind every "it works in dev and returns
+    almost nothing in the multi-tenant staging environment" report, and the
+    smaller the tenant, the worse it gets.
+  </p>
+
+  <p>
+    The fix in pgvector 0.8.0 and later is <code>hnsw.iterative_scan</code>,
+    which keeps scanning more of the index until it has enough rows that pass
+    the filter, bounded by <code>hnsw.max_scan_tuples</code>. It has two modes,
+    and the difference matters: <code>strict_order</code> returns rows in exact
+    distance order, while <code>relaxed_order</code> allows them to come back
+    slightly out of order and, in the README's own words, "provides better
+    recall". If you are reranking afterwards, relaxed order costs you nothing
+    you were going to keep anyway.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on your own system</h2>
+
+  <p>
+    Index recall is measurable in about fifteen minutes and almost nobody
+    measures it. You do not need a labelled dataset, because the ground truth is
+    free: it is your own database with the index turned off.
+  </p>
+
+  <p>
+    In Postgres, run the same query twice — once forcing the exact scan, once
+    normally — and intersect the two id lists. pgvector documents the mechanism
+    under Monitoring, and it is two settings:
+  </p>
+
+  <p class="dc-hn-formula">
+    BEGIN;<br>
+    SET LOCAL enable_indexscan = off;&nbsp;&nbsp;-- exact search, the ground truth<br>
+    SELECT id FROM items ORDER BY embedding &lt;=&gt; $1 LIMIT 10;<br>
+    COMMIT;
+  </p>
+
+  <p>
+    Do that for 100 real queries taken from your logs, then run the same 100
+    with the index enabled, and compute the mean overlap. That single number is
+    your index recall, and it is the ceiling on every retrieval metric you
+    report downstream. If it is 0.85, then your
+    [[rag-evaluation-recall-at-k|recall@10]] cannot exceed 0.85 no matter how
+    good your embedding model is, and 15% of the effort you are about to spend
+    on [[rag-chunking-boundaries|chunking strategy]] and
+    [[rag-cosine-similarity-relevance|similarity thresholds]] is being spent on
+    the wrong layer of the stack.
+  </p>
+
+  <p>
+    Then set the two parameters deliberately rather than by default:
+  </p>
+
+  <ul>
+    <li>
+      <b>ef_search must be at least k, and that is a floor, not a
+      recommendation.</b> FAISS ships <code>efSearch = 16</code>. Asking a
+      freshly constructed FAISS HNSW index for 20 neighbours without touching it
+      is asking for something it structurally cannot give you.
+    </li>
+    <li>
+      <b>Raise ef_search per query, not globally.</b> In Postgres it is
+      <code>SET LOCAL hnsw.ef_search = 100</code> inside the transaction, so a
+      user-facing autocomplete can stay at 40 while the retrieval path that
+      feeds an LLM runs at 200. They have different recall requirements and
+      wildly different latency budgets.
+    </li>
+    <li>
+      <b>M is a rebuild.</b> pgvector defaults to <code>m = 16</code> and
+      <code>ef_construction = 64</code>; the paper says "a reasonable range of M
+      is from 5 to 48", with larger M better for high recall and high
+      dimensional data, and memory use proportional to M. You cannot change it
+      with a <code>SET</code>, so decide it against the dimensionality you
+      actually have.
+    </li>
+    <li>
+      <b>Re-measure after bulk updates.</b> pgvector issue #244 is titled "HNSW
+      + dead tuples: recall loss/usability issues" — deleted rows still occupy
+      graph nodes, so recall on a heavily churned table is not the recall you
+      measured on the day you built it.
+    </li>
+  </ul>
+
+  <p>
+    And when you report a retrieval number to anyone, say which one it is. "Our
+    retriever gets 0.85" is three different claims: the fraction of true
+    neighbours the graph returned, the fraction of answer-bearing chunks in the
+    top k, and the fraction of questions the system answered correctly. They
+    are measured against three different ground truths and they fail for
+    unrelated reasons. This page is only about the first one, and it is the one
+    that is invisible from the application.
+  </p>
+
+  <div class="dc-quiz" id="dc-hnsw-quiz">
+    <p class="dc-quiz-q">
+      Your retrieval evaluation says recall@10 is 0.72. You switch to a better
+      embedding model and it stays at 0.72. You add a cross-encoder reranker over
+      the top 10 and it stays at 0.72. What is the first thing to check?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="chunk">Chunk size — the answers are being split across chunk boundaries</button>
+      <button type="button" data-choice="index" data-correct="1">Index recall — run the same queries with the index disabled and compare</button>
+      <button type="button" data-choice="prompt">The prompt — the model is not using the retrieved context</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+</section>
+
+
+
+
+
+<script>
+(function () {
+  var root = document.getElementById("dc-hnsw-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    chunk: "Possible, but you have evidence against it: a better embedding model moved nothing. A chunking problem changes what the vectors mean, so a different encoder would normally move the number at least a little. A number that refuses to move under two unrelated interventions usually means both interventions are downstream of the constraint.",
+    index: "Right, and it costs one query. Disable the index scan, get the true nearest neighbours for the same queries, and intersect. If index recall is 0.72 then retrieval recall of 0.72 is not a coincidence — it is the same number, and the reranker could not move it because the missing chunks were never in the candidate list it was handed.",
+    prompt: "The prompt cannot be the cause of a retrieval metric. recall@10 is computed from the retrieved chunk ids before the model is called at all — nothing in the prompt can change it."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

@@ -1,0 +1,969 @@
+<section>
+  <p class="dc-lede">
+    Generating a token does almost no arithmetic. It reads a very large amount of
+    memory and then does almost no arithmetic. That single fact decides how many
+    users your GPU can serve, and it is why a card with three times the FLOPs
+    can hand you no extra tokens per second at all.
+  </p>
+
+  <p>
+    A decoder-only transformer never recomputes the past. At every layer it
+    projects each token once into a key and a value, and keeps them. When the
+    next token arrives, its query attends over every key and value produced so
+    far — see [[llm-attention|scaled dot-product attention]] for the step itself.
+    Those retained tensors are the KV cache, and their size is fixed by the
+    architecture:
+  </p>
+
+  <p class="dc-formula">
+    bytes per token = 2 (K and V) × layers × <b>kv_heads</b> × head_dim × bytes_per_element
+  </p>
+
+  <p>
+    <b>kv_heads</b>, not query heads. That distinction is the whole of
+    [[llm-grouped-query-attention|grouped-query attention]] and it is worth a
+    factor of eight on a modern model. Multiply by context length, multiply again
+    by the number of concurrent sequences, and you have the number that actually
+    sets your concurrency limit.
+  </p>
+
+  <p>
+    The panel below is a serving engine's admission decision and its per-step
+    memory traffic. Pick a model and a GPU, then push the prompt length up and
+    watch what stops you.
+  </p>
+
+  <div class="dc-sim" id="dc-kv">
+    <div class="dc-controls">
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">Model — real shipped configs</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-kv-model" value="qwen3-8b" checked> <span>Qwen3-8B — 36L, 32 q / 8 kv heads</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-kv-model" value="qwen3-14b"> <span>Qwen3-14B — 40L, 40 q / 8 kv heads</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-kv-model" value="qwen3-32b"> <span>Qwen3-32B — 64L, 64 q / 8 kv heads</span></label>
+      </fieldset>
+
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">GPU — one card, no parallelism</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-kv-gpu" value="a100"> <span>A100 80GB — 2.04 TB/s, 312 TF</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-kv-gpu" value="h100" checked> <span>H100 80GB — 3.35 TB/s, 989 TF</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-kv-gpu" value="h200"> <span>H200 141GB — 4.8 TB/s, 989 TF</span></label>
+      </fieldset>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">prompt tokens<b data-out="prompt">4,096</b></span>
+          <input type="range" min="7" max="16" value="12" step="1" data-in="prompt">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">tokens generated<b data-out="gen">256</b></span>
+          <input type="range" min="4" max="13" value="8" step="1" data-in="gen">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">concurrent requests<b data-out="conc">32</b></span>
+          <input type="range" min="1" max="256" value="32" step="1" data-in="conc">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">gpu_memory_utilization<b data-out="util">0.90</b></span>
+          <input type="range" min="70" max="98" value="90" step="2" data-in="util">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">weight precision</span>
+          <select data-in="wprec" class="dc-select">
+            <option value="2" selected>BF16 — 2 bytes</option>
+            <option value="1">FP8 — 1 byte</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">kv cache precision</span>
+          <select data-in="kprec" class="dc-select">
+            <option value="2" selected>BF16 — 2 bytes</option>
+            <option value="1">FP8 — 1 byte</option>
+          </select>
+        </label>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="mha"> <span>force multi-head attention</span></label>
+        </div>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      <b>force multi-head attention</b> sets kv_heads equal to query heads — the
+      ungrouped [[llm-multi-head-attention|multi-head attention]] of the
+      pre-2023 architecture. Nothing else changes. It is the fastest way to see
+      what the cache costs.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="tput">—</b><span>decode tokens / sec</span></div>
+      <div class="dc-readout"><b data-out="admitted">—</b><span>sequences resident</span></div>
+      <div class="dc-readout"><b data-out="kvtok">—</b><span>kv bytes / token</span></div>
+      <div class="dc-readout"><b data-out="itl">—</b><span>inter-token latency</span></div>
+      <div class="dc-readout"><b data-out="ttft">—</b><span>time to first token</span></div>
+      <div class="dc-readout"><b data-out="limiter">—</b><span>what limits decode</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>HBM budget — one card</figcaption>
+      <div class="dc-budget" data-out="budget" role="img" aria-label="GPU memory budget"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--merged"></span> model weights ·
+        <span class="dc-swatch dc-swatch--reserve"></span> runtime and
+        activations ·
+        <span class="dc-swatch dc-swatch--calm"></span> KV cache in use, turning
+        <span class="dc-swatch dc-swatch--warm"></span> past 80% of the pool and
+        <span class="dc-swatch dc-swatch--hot"></span> once requests are being
+        turned away · unfilled is KV pool left over. The figures under the bar
+        say the same thing without colour. The dashed line is
+        <code>gpu_memory_utilization</code>; everything past it belongs to the
+        driver and the CUDA context.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Where each phase spends its time</figcaption>
+      <div class="dc-roof" data-out="roof" role="img" aria-label="Time limits per phase"></div>
+      <p class="dc-caption">
+        Each phase takes the <em>larger</em> of the two: the time to move its
+        bytes over HBM, or the time to do its arithmetic. The taller bar is what
+        you are paying for; the shorter one is idle hardware. Rows are scaled
+        independently.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      Model and GPU parameters are real: Qwen3 layer counts and head counts come
+      from the published <code>config.json</code>, and the memory bandwidth and
+      dense BF16 tensor-core figures from NVIDIA's datasheets — 989 TFLOP/s, not
+      the 1,979 the datasheet prints, which is the with-sparsity number.
+      Capacities are what the driver reports, in binary units: the H200's
+      "141 GB" comes back as roughly 140 GiB. The timings are
+      <em>illustrative, not benchmarked</em> — they assume 80% of peak HBM
+      bandwidth and 55% of peak dense FLOPs, hold every resident sequence at full
+      length, and ignore kernel launch overhead, sampling and communication.
+      Treat the ratios as the lesson and the absolute milliseconds as a sketch.
+    </p>
+  </div>
+
+  <p>
+    Start at the defaults and drag <b>prompt tokens</b> from 4k to 32k. Nothing
+    about the model changed and the GPU still has the same FLOPs, but the number
+    of sequences the engine can hold falls from 93 to 12 and throughput follows
+    it down, 2,300 tokens per second to 430. Now set <b>kv cache precision</b> to
+    FP8: the bytes moved per decode step do not change at all — the step still
+    takes 27.9 ms — yet throughput doubles, because the same traffic is now
+    serving 24 sequences instead of 12. That is the shape of the whole
+    problem — you are not buying arithmetic, you are buying sequences per byte.
+  </p>
+
+<style>
+  .dc-formula {
+    font: 500 0.86rem/1.6 var(--mono);
+    background: var(--surface);
+    border-left: 2px solid var(--calm);
+    padding: 0.7rem 0.9rem;
+    margin: 1.2rem 0;
+  }
+  .dc-formula b { color: var(--hot); font-weight: 600; }
+  .dc-code {
+    font: 400 0.78rem/1.6 var(--mono);
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.7rem 0.9rem;
+    margin: 1.2rem 0;
+    overflow-x: auto;
+  }
+  .dc-code code { font: inherit; background: none; padding: 0; }
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-sim .dc-select {
+    width: 100%;
+    font: 500 0.76rem/1.3 var(--mono);
+    color: var(--ink);
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.35rem 0.4rem;
+  }
+
+  .dc-budget { position: relative; }
+  .dc-budget-track {
+    display: flex;
+    height: 42px;
+    border: 1px solid var(--ink);
+    background: repeating-linear-gradient(
+      to right, transparent, transparent 39px, var(--rule) 39px, var(--rule) 40px
+    );
+    overflow: hidden;
+  }
+  .dc-budget-seg { height: 100%; transition: width 140ms ease, background-color 140ms ease; }
+  .dc-budget-seg[data-kind="weights"] { background: var(--ink); opacity: 0.35; }
+  .dc-budget-seg[data-kind="kv"] { background: var(--calm); }
+  .dc-budget-seg[data-kind="kv-tight"] { background: var(--warm); }
+  .dc-budget-seg[data-kind="kv-full"] { background: var(--hot); }
+  .dc-budget-seg[data-kind="reserve"] { background: var(--ink); opacity: 0.18; }
+  .dc-swatch--reserve { background: var(--ink); opacity: 0.18; }
+  .dc-budget-mark {
+    position: absolute;
+    top: -4px;
+    bottom: -4px;
+    border-left: 1px dashed var(--muted);
+  }
+  .dc-budget-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1.2rem;
+    margin-top: 0.55rem;
+    font: 500 0.7rem/1.4 var(--mono);
+    color: var(--muted);
+  }
+  .dc-budget-legend b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+  .dc-roof { display: flex; flex-direction: column; gap: 1rem; }
+  .dc-roof-phase { display: flex; flex-direction: column; gap: 0.35rem; }
+  .dc-roof-title {
+    font: 600 0.68rem/1 var(--mono);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink);
+  }
+  .dc-roof-row { display: grid; grid-template-columns: 8.5rem 1fr 6rem; gap: 0.7rem; align-items: center; }
+  .dc-roof-name { font: 500 0.7rem/1.3 var(--mono); color: var(--muted); }
+  .dc-roof-track { height: 14px; background: var(--rule); }
+  .dc-roof-fill { height: 100%; background: var(--calm); opacity: 0.45; transition: width 140ms ease; }
+  .dc-roof-fill[data-kind="max"] { background: var(--hot); opacity: 1; }
+  .dc-roof-none {
+    margin: 0;
+    font: 400 0.78rem/1.55 var(--mono);
+    color: var(--muted);
+    max-width: 62ch;
+  }
+  .dc-roof-val {
+    font: 500 0.72rem/1.3 var(--mono);
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+
+  .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="blocked"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="info"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+
+  @media (max-width: 640px) {
+    .dc-roof-row { grid-template-columns: 6.5rem 1fr 5rem; }
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-kv");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var GiB = 1073741824;
+
+  // Architecture from each model's published config.json. head_dim is stated
+  // explicitly by Qwen3 and is not always hidden_size / num_attention_heads.
+  var MODELS = {
+    "qwen3-8b":  { name: "Qwen3-8B",  L: 36, hidden: 4096, headDim: 128, qHeads: 32, kvHeads: 8, ffn: 12288, vocab: 151936 },
+    "qwen3-14b": { name: "Qwen3-14B", L: 40, hidden: 5120, headDim: 128, qHeads: 40, kvHeads: 8, ffn: 17408, vocab: 151936 },
+    "qwen3-32b": { name: "Qwen3-32B", L: 64, hidden: 5120, headDim: 128, qHeads: 64, kvHeads: 8, ffn: 25600, vocab: 151936 }
+  };
+
+  // Nominal HBM capacity, quoted memory bandwidth, dense BF16 tensor-core rate.
+  var GPUS = {
+    a100: { name: "A100 80GB", cap: 80 * GiB,  bw: 2.039e12, flops: 312e12 },
+    h100: { name: "H100 80GB", cap: 80 * GiB,  bw: 3.35e12,  flops: 989e12 },
+    h200: { name: "H200 141GB", cap: 140 * GiB, bw: 4.8e12,  flops: 989e12 }
+  };
+
+  // Efficiency factors. Nothing reaches peak; these keep the absolute numbers in
+  // the right neighbourhood without pretending to be a benchmark.
+  var BW_EFF = 0.80;
+  var MFU = 0.55;
+  // Activation headroom is sized for the largest forward pass the scheduler will
+  // launch. A chunked-prefill budget of 2048 tokens is a common default.
+  var CHUNK = 2048;
+  var RUNTIME = 1 * GiB;
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  var radio = function (name, fallback) {
+    var r = root.querySelector('input[name="dc-kv-' + name + '"]:checked');
+    return r ? r.value : fallback;
+  };
+
+  function bytes(b) {
+    if (b >= GiB) return (b / GiB).toFixed(b >= 10 * GiB ? 1 : 2) + " GiB";
+    if (b >= 1048576) return (b / 1048576).toFixed(b >= 100 * 1048576 ? 0 : 1) + " MiB";
+    return Math.round(b / 1024) + " KiB";
+  }
+  function num(n) { return Math.round(n).toLocaleString("en-US"); }
+  function ms(s) {
+    var v = s * 1000;
+    if (v >= 1000) return (v / 1000).toFixed(2) + " s";
+    return (v >= 100 ? Math.round(v) : v.toFixed(1)) + " ms";
+  }
+  function pct(x) { return Math.round(x * 100) + "%"; }
+
+  function compute() {
+    var m = MODELS[radio("model", "qwen3-8b")];
+    var gpu = GPUS[radio("gpu", "h100")];
+    var promptTok = Math.pow(2, +input("prompt").value);
+    var genTok = Math.pow(2, +input("gen").value);
+    var requested = +input("conc").value;
+    var util = +input("util").value / 100;
+    var wBytes = +input("wprec").value;
+    var kBytes = +input("kprec").value;
+    var mha = input("mha").checked;
+
+    var kvHeads = mha ? m.qHeads : m.kvHeads;
+    var qDim = m.qHeads * m.headDim;
+    var kvDim = kvHeads * m.headDim;
+
+    // Parameter count from the config, so changing kv_heads moves the weights too.
+    var perLayer = m.hidden * qDim          // q_proj
+      + 2 * m.hidden * kvDim                // k_proj, v_proj
+      + qDim * m.hidden                     // o_proj
+      + 3 * m.hidden * m.ffn;               // gate, up, down
+    var params = m.L * perLayer + 2 * m.vocab * m.hidden; // embeddings + untied lm_head
+    var weightBytes = params * wBytes;
+
+    var kvPerToken = 2 * m.L * kvHeads * m.headDim * kBytes;
+    var ctx = promptTok + genTok;
+    var perSeq = kvPerToken * ctx;
+
+    var usable = gpu.cap * util;
+    var reserve = RUNTIME + CHUNK * m.ffn * 2 * 2;
+    var pool = usable - weightBytes - reserve;
+
+    var log = [];
+    log.push({
+      kind: "info", tag: "budget",
+      text: m.name + " on " + gpu.name + ". <b>" + bytes(gpu.cap) + "</b> nominal, " +
+        "gpu_memory_utilization " + util.toFixed(2) + " leaves <b>" + bytes(usable) +
+        "</b> for the engine."
+    });
+    log.push({
+      kind: weightBytes > usable ? "blocked" : "info", tag: "weights",
+      text: (params / 1e9).toFixed(2) + "B parameters × " + wBytes + " byte" +
+        (wBytes > 1 ? "s" : "") + " = <b>" + bytes(weightBytes) + "</b>, " +
+        pct(weightBytes / usable) + " of the engine's budget. Paid once, whether one " +
+        "request is in flight or two hundred." +
+        (mha ? " Multi-head attention widened k_proj and v_proj, so this is larger than the shipped model too." : "")
+    });
+
+    if (pool <= 0) {
+      log.push({
+        kind: "blocked", tag: "no pool",
+        text: "weights (" + bytes(weightBytes) + ") plus runtime and activation reserve (" +
+          bytes(reserve) + ") exceed the " + bytes(usable) + " budget. There is no KV pool, " +
+          "so the engine cannot admit a single request. Raise gpu_memory_utilization, quantise " +
+          "the weights, or shard the model across GPUs."
+      });
+      return {
+        m: m, gpu: gpu, log: log, admitted: 0, requested: requested, pool: 0,
+        weightBytes: weightBytes, reserve: reserve, usable: usable, kvPerToken: kvPerToken,
+        perSeq: perSeq, ctx: ctx, promptTok: promptTok, genTok: genTok,
+        kvUsed: 0, tput: 0, itl: 0, ttft: 0, limiter: "weights fill card",
+        noPool: true,
+        pfBw: 0, pfFl: 0, dcBw: 0, dcFl: 0, weightShare: 1, rejected: requested
+      };
+    }
+
+    log.push({
+      kind: "info", tag: "kv/token",
+      text: "2 (K and V) × " + m.L + " layers × <b>" + kvHeads + " kv heads</b> × " +
+        m.headDim + " head_dim × " + kBytes + " byte" + (kBytes > 1 ? "s" : "") +
+        " = <b>" + bytes(kvPerToken) + " per token</b>. " +
+        (mha
+          ? "Query heads and kv heads are equal, so this is the full multi-head cost."
+          : "The model has " + m.qHeads + " query heads sharing " + m.kvHeads +
+            " kv heads, so the cache is " + (m.qHeads / m.kvHeads) +
+            "× smaller than multi-head would be. Query heads do not appear in this formula at all.")
+    });
+    log.push({
+      kind: "info", tag: "pool",
+      text: bytes(usable) + " − " + bytes(weightBytes) + " weights − " + bytes(reserve) +
+        " runtime and activations = <b>" + bytes(pool) + "</b> of KV pool."
+    });
+
+    // Admission. Each resident sequence reserves its full final context.
+    var admitted = 0, kvUsed = 0, firstReject = -1;
+    for (var i = 0; i < requested; i++) {
+      if (kvUsed + perSeq <= pool) { kvUsed += perSeq; admitted++; }
+      else if (firstReject < 0) { firstReject = i; }
+    }
+
+    log.push({
+      kind: "info", tag: "admit",
+      text: "each request reserves " + num(ctx) + " tokens (" + num(promptTok) +
+        " prompt + " + num(genTok) + " generated) × " + bytes(kvPerToken) + " = <b>" +
+        bytes(perSeq) + "</b>. That is " + pct(perSeq / weightBytes) +
+        " of what the entire model costs, for one user."
+    });
+
+    if (firstReject >= 0) {
+      log.push({
+        kind: "blocked", tag: "reject",
+        text: "request " + (firstReject + 1) + " needs " + bytes(perSeq) + "; the pool has <b>" +
+          bytes(pool - kvUsed) + "</b> free. <b>" + (requested - admitted) + " of " + requested +
+          "</b> requests queue behind the pool, not behind the GPU's arithmetic. This is where " +
+          "your concurrency limit really lives — max_num_seqs never entered the calculation."
+      });
+    } else {
+      log.push({
+        kind: kvUsed / pool > 0.8 ? "warn" : "ok", tag: "resident",
+        text: (admitted === 1 ? "the single request fits" : "all " + admitted + " requests fit") +
+          ", using " + pct(kvUsed / pool) +
+          " of the pool. Room for about <b>" + Math.floor(pool / perSeq) +
+          "</b> at this context length" +
+          (kvUsed / pool > 0.8 ? " — close enough to the edge that a few longer prompts will start preemption." : ".")
+      });
+    }
+
+    // Decode step: read every weight once, plus every resident sequence's cache.
+    var dcBytes = weightBytes + kvUsed;
+    var dcFlops = 2 * params * admitted
+      + 4 * m.L * m.qHeads * m.headDim * ctx * admitted;
+    var dcBw = dcBytes / (gpu.bw * BW_EFF);
+    var dcFl = dcFlops / (gpu.flops * MFU);
+    var itl = Math.max(dcBw, dcFl);
+    var tput = admitted > 0 ? admitted / itl : 0;
+    var weightShare = dcBytes > 0 ? weightBytes / dcBytes : 1;
+
+    // Prefill: one request's whole prompt in a single parallel pass.
+    var pfFlops = 2 * params * promptTok
+      + 2 * m.L * m.qHeads * m.headDim * promptTok * promptTok;
+    var pfBytes = weightBytes + kvPerToken * promptTok;
+    var pfBw = pfBytes / (gpu.bw * BW_EFF);
+    var pfFl = pfFlops / (gpu.flops * MFU);
+    var ttft = Math.max(pfBw, pfFl);
+
+    var limiter = admitted === 0
+      ? "cache capacity"
+      : (dcBw >= dcFl ? "bandwidth" : "compute");
+
+    if (admitted === 0) {
+      log.push({
+        kind: "blocked", tag: "decode",
+        text: "nothing to decode. The pool holds " + bytes(pool) +
+          " and one sequence at this context needs " + bytes(perSeq) +
+          ". The GPU's arithmetic never entered the question — shorten the context, " +
+          "cut kv heads, quantise the cache, or add cards."
+      });
+    } else log.push({
+      kind: dcBw >= dcFl ? "warn" : "ok", tag: "decode",
+      text: "one step moves <b>" + bytes(dcBytes) + "</b> (" + bytes(weightBytes) +
+        " of weights + " + bytes(kvUsed) + " of cache) and does " +
+        (dcFlops / 1e9).toFixed(0) + " GFLOP. At " + (gpu.bw / 1e12).toFixed(2) +
+        " TB/s that is " + ms(dcBw) + "; at " + (gpu.flops / 1e12).toFixed(0) +
+        " TFLOP/s it is " + ms(dcFl) + ". <b>" +
+        (dcBw >= dcFl
+          ? "Bandwidth wins by " + (dcBw / Math.max(dcFl, 1e-12)).toFixed(0) + "×"
+          : "Compute wins") +
+        "</b>, so the step costs " + ms(itl) + " and the tensor cores idle at " +
+        pct(Math.min(1, dcFl / itl)) + " duty."
+    });
+
+    log.push({
+      kind: pfFl >= pfBw ? "ok" : "warn", tag: "prefill",
+      text: "the same hardware, the other way round: " + num(promptTok) +
+        " prompt tokens go through every matmul at once, so " +
+        (pfFlops / 1e12).toFixed(1) + " TFLOP against only " + bytes(pfBytes) +
+        " read. <b>" + (pfFl >= pfBw ? "Compute-bound" : "Bandwidth-bound") +
+        "</b> at " + ms(ttft) + ". Prefill is " +
+        pct(ttft / Math.max(ttft + genTok * itl, 1e-12)) +
+        " of this request's wall clock; the other " +
+        pct(1 - ttft / Math.max(ttft + genTok * itl, 1e-12)) + " is " + num(genTok) +
+        " decode steps."
+    });
+
+    if (admitted > 0) {
+      log.push({
+        kind: weightShare < 0.35 ? "blocked" : "ok", tag: "batching",
+        text: weightShare >= 0.35
+          ? "the weight read is <b>" + pct(weightShare) + "</b> of the step and is " +
+            (admitted === 1 ? "carried by the single resident sequence" : "shared by all " + admitted + " sequences") +
+            ". Each extra sequence adds only its own " + bytes(perSeq) +
+            " — nearly free. Batching is buying you throughput here; admit more."
+          : "the weight read has fallen to <b>" + pct(weightShare) +
+            "</b> of the step. KV traffic now dominates, so there is nothing left to amortise: " +
+            "every additional sequence adds a full " + bytes(perSeq) +
+            " to every token, inter-token latency rises with the batch, and aggregate throughput " +
+            "has flattened. More batching is not the lever any more — shorter contexts, fewer kv " +
+            "heads, a smaller kv dtype or more aggregate bandwidth are."
+      });
+    }
+
+    return {
+      m: m, gpu: gpu, log: log, admitted: admitted, requested: requested, pool: pool,
+      weightBytes: weightBytes, reserve: reserve, usable: usable, kvPerToken: kvPerToken,
+      perSeq: perSeq, ctx: ctx, promptTok: promptTok, genTok: genTok,
+      kvUsed: kvUsed, tput: tput, itl: itl, ttft: ttft, limiter: limiter, noPool: false,
+      pfBw: pfBw, pfFl: pfFl, dcBw: dcBw, dcFl: dcFl, weightShare: weightShare,
+      rejected: requested - admitted
+    };
+  }
+
+  function budget(s) {
+    var cap = s.gpu.cap;
+    var kvKind = s.rejected > 0 ? "kv-full" : (s.pool > 0 && s.kvUsed / s.pool > 0.8 ? "kv-tight" : "kv");
+    var segs = [
+      { kind: "weights", w: s.weightBytes },
+      { kind: "reserve", w: Math.max(0, s.reserve) },
+      { kind: kvKind, w: s.kvUsed }
+    ];
+    var html = '<div class="dc-budget-track">';
+    segs.forEach(function (g) {
+      html += '<div class="dc-budget-seg" data-kind="' + g.kind + '" style="width:' +
+        (Math.max(0, g.w) / cap * 100).toFixed(3) + '%"></div>';
+    });
+    html += "</div>";
+    html += '<div class="dc-budget-mark" style="left:' +
+      (s.usable / cap * 100).toFixed(2) + '%"></div>';
+    html += '<div class="dc-budget-legend">' +
+      "<span>weights <b>" + bytes(s.weightBytes) + "</b></span>" +
+      "<span>kv in use <b>" + bytes(s.kvUsed) + "</b></span>" +
+      "<span>runtime <b>" + bytes(s.reserve) + "</b></span>" +
+      "<span>pool free <b>" + bytes(Math.max(0, s.pool - s.kvUsed)) + "</b></span>" +
+      "</div>";
+    return html;
+  }
+
+  function roofRow(name, width, isMax, value) {
+    return '<div class="dc-roof-row">' +
+      '<span class="dc-roof-name">' + name + "</span>" +
+      '<span class="dc-roof-track"><span class="dc-roof-fill" data-kind="' +
+      (isMax ? "max" : "") + '" style="width:' + width + '%"></span></span>' +
+      '<span class="dc-roof-val">' + value + "</span></div>";
+  }
+
+  // With nothing resident there is no step to time, and drawing zero-length bars
+  // would claim otherwise. Say so instead.
+  function roofNone(title, why) {
+    return '<div class="dc-roof-phase"><span class="dc-roof-title">' + title +
+      '</span><p class="dc-roof-none">' + why + "</p></div>";
+  }
+
+  function roof(s) {
+    if (s.noPool) {
+      return roofNone("No step to measure",
+        "The weights do not leave room for a KV pool, so the engine never " +
+        "launches a forward pass. Neither bandwidth nor arithmetic is the limit " +
+        "yet — capacity is.");
+    }
+    var pfMax = Math.max(s.pfBw, s.pfFl, 1e-12);
+    var dcMax = Math.max(s.dcBw, s.dcFl, 1e-12);
+    return '<div class="dc-roof-phase">' +
+      '<span class="dc-roof-title">Prefill — ' + num(s.promptTok) + ' tokens, one pass</span>' +
+      roofRow("HBM traffic", (s.pfBw / pfMax * 100).toFixed(1), s.pfBw >= s.pfFl, ms(s.pfBw)) +
+      roofRow("arithmetic", (s.pfFl / pfMax * 100).toFixed(1), s.pfFl > s.pfBw, ms(s.pfFl)) +
+      "</div>" +
+      (s.admitted === 0
+        ? roofNone("Decode — nothing resident",
+            "One sequence at this context needs " + bytes(s.perSeq) + " and the pool holds " +
+            bytes(s.pool) + ". There is no decode step to time until something is admitted.")
+        : '<div class="dc-roof-phase">' +
+          '<span class="dc-roof-title">Decode — one token × ' + s.admitted + ' sequences</span>' +
+          roofRow("HBM traffic", (s.dcBw / dcMax * 100).toFixed(1), s.dcBw >= s.dcFl, ms(s.dcBw)) +
+          roofRow("arithmetic", (s.dcFl / dcMax * 100).toFixed(1), s.dcFl > s.dcBw, ms(s.dcFl)) +
+          "</div>");
+  }
+
+  function render() {
+    var s = compute();
+
+    out.prompt.textContent = num(Math.pow(2, +input("prompt").value));
+    out.gen.textContent = num(Math.pow(2, +input("gen").value));
+    out.conc.textContent = input("conc").value;
+    out.util.textContent = (+input("util").value / 100).toFixed(2);
+
+    out.tput.textContent = s.tput > 0 ? num(s.tput) : "0";
+    out.admitted.textContent = s.admitted + " / " + s.requested;
+    out.admitted.parentNode.dataset.state = s.admitted < s.requested ? "warn" : "";
+    out.kvtok.textContent = bytes(s.kvPerToken);
+    out.itl.textContent = s.admitted > 0 ? ms(s.itl) : "—";
+    out.ttft.textContent = s.noPool ? "—" : ms(s.ttft);
+    out.limiter.textContent = s.limiter;
+    out.limiter.parentNode.dataset.state = s.limiter === "compute" ? "" : "warn";
+
+    out.budget.innerHTML = budget(s);
+    out.budget.setAttribute("aria-label",
+      "Of " + bytes(s.gpu.cap) + " on the " + s.gpu.name + ", weights take " +
+      bytes(s.weightBytes) + ", the resident KV cache takes " + bytes(s.kvUsed) +
+      ", runtime and activations take " + bytes(s.reserve) + ", and " +
+      bytes(Math.max(0, s.pool - s.kvUsed)) + " of KV pool is free.");
+
+    out.roof.innerHTML = roof(s);
+    out.roof.setAttribute("aria-label",
+      s.noPool
+        ? "No forward pass runs: the weights leave no room for a KV pool."
+        : "Prefill takes " + ms(Math.max(s.pfBw, s.pfFl)) + ", limited by " +
+          (s.pfFl >= s.pfBw ? "arithmetic" : "HBM traffic") + ". " +
+          (s.admitted === 0
+            ? "No sequence fits in the pool, so there is no decode step."
+            : "A decode step takes " + ms(s.itl) + ", limited by " +
+              (s.dcBw >= s.dcFl ? "HBM traffic" : "arithmetic") + "."));
+
+    out.log.innerHTML = s.log.map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Why the batch stops growing where it does</h2>
+
+  <p>
+    A serving engine does not decide concurrency from a config value. It fills
+    HBM in a fixed order and whatever is left becomes the KV pool:
+  </p>
+
+  <ol>
+    <li>Take <code>gpu_memory_utilization</code> × capacity. The remainder is for
+      the CUDA context, the allocator and the driver.</li>
+    <li>Load the weights. Fixed cost, paid once, independent of load.</li>
+    <li>Reserve activation and workspace room for the largest forward pass the
+      scheduler is allowed to launch.</li>
+    <li>Everything still free is the KV pool. Concurrency is
+      <code>floor(pool ÷ bytes_per_sequence)</code>, and nothing else.</li>
+  </ol>
+
+  <p>
+    Put <b>kv cache precision</b> back to BF16 first — the paragraph above left
+    it on FP8, and every byte figure below is a BF16 one — then set the model to
+    <b>Qwen3-32B</b> and watch step 2 eat the card. The
+    weights alone are 61 GiB of a nominal 80 GiB; at
+    <code>gpu_memory_utilization = 0.90</code> there are about 10 GiB left, and a
+    32k-token request wants 8 GiB of that. You can serve one user. Drop
+    <code>gpu_memory_utilization</code> to 0.72 and the log tells you the weights
+    no longer fit at all — which is the failure mode behind every "it worked at
+    0.9 and OOMed at 0.85" bug report.
+  </p>
+
+  <p>
+    This is also why turning <code>max_num_seqs</code> down "to fix OOM" so often
+    makes throughput worse rather than better. The pool was never the problem the
+    knob addresses. It caps how many sequences the scheduler will <em>try</em> to
+    run; the pool caps how many it <em>can</em>. Lowering the knob below the pool
+    limit gives up batching you had already paid for, and — see the next section
+    — batching is the only thing amortising the weight read.
+  </p>
+
+  <p>
+    The simulation gives each sequence a contiguous block sized for its full
+    final length. Real engines do not: [[llm-paged-attention|paged attention]]
+    allocates the cache in fixed-size blocks so a sequence only holds what it has
+    actually generated, and [[llm-continuous-batching|continuous batching]]
+    admits a new request the moment another finishes. Both of those raise the
+    achievable batch, sometimes by a lot. Neither changes the arithmetic above —
+    they just stop you wasting the pool.
+  </p>
+</section>
+
+<section>
+  <h2>Two phases, opposite bottlenecks</h2>
+
+  <p>
+    Look at the second panel with a long prompt and a short generation — say 32k
+    in, 64 out, which is roughly the shape of a retrieval-augmented request.
+  </p>
+
+  <p>
+    <b>Prefill</b> processes the entire prompt in one forward pass. Every prompt
+    token goes through every matmul simultaneously, so the weights are read once
+    and reused thousands of times.
+    [[llm-arithmetic-intensity|Arithmetic intensity]] is high, the tensor cores
+    are the constraint, and time to first token scales with prompt length — and
+    with prompt length <em>squared</em> in the attention term, once the prompt is
+    long enough for that term to matter. More FLOPs genuinely help here.
+  </p>
+
+  <p>
+    <b>Decode</b> produces exactly one token per sequence per step. The same
+    weight matrices are read from HBM again, and this time each one is used for a
+    single vector per sequence. Add the KV cache, which must be read in full
+    because the new query attends over all of it. The step is a memory transfer
+    with a rounding error of arithmetic attached. Shazeer's multi-query attention
+    paper named this in 2019: incremental inference is slow "due to the
+    memory-bandwidth cost of repeatedly loading the large keys and values
+    tensors."
+  </p>
+
+  <p>
+    Neither label is a property of the phase; both are ratios, and the panel will
+    flip them for you. Put the model back to <b>Qwen3-8B</b> and
+    <code>gpu_memory_utilization</code> back to <b>0.90</b> — the section above
+    left the panel in the state where the weights fill the card and there is no
+    forward pass to measure — then drag <b>prompt tokens</b> down to 128 and
+    prefill goes
+    <em>bandwidth</em>-bound: 128 tokens are not enough work to pay for reading
+    15 GiB of weights, so a short prompt costs almost exactly what an empty one
+    does — which is why prompt length below a few hundred tokens barely moves
+    TTFT. Push the other way — 128-token prompts, 16 tokens out, 256 concurrent
+    on Qwen3-14B — and <em>decode</em> goes compute-bound: the caches are tiny,
+    the weight read is 83% of the step and is split 256 ways, and the batched
+    matmul finally has enough columns to saturate the tensor cores. That is the
+    real statement. Decode is bandwidth-bound at the batch sizes and context
+    lengths anyone actually serves, not by definition.
+  </p>
+
+  <p>
+    The consequence people miss is that <b>time to first token and inter-token
+    latency have no lever in common</b>. Compare the A100 and the H100 on
+    Qwen3-14B at 4k, 64 concurrent: 3.17× the FLOPs cuts TTFT by exactly that
+    factor, 745 ms to 235 ms, while ITL improves only in proportion to bandwidth,
+    46 ms to 28 ms — 1.64×. Now switch to the H200: identical compute, so TTFT
+    does not move by a millisecond, while ITL drops again and the pool more than
+    doubles. If your users complain about the wait before text appears, you have a prefill
+    problem and should buy compute. If they complain that text crawls, you have a
+    bandwidth problem and compute will not touch it.
+  </p>
+
+  <p>
+    Because the two phases stress different units, a slice of prefill folded
+    into a decode step rides on a weight read that step was making anyway, and
+    spends tensor cores the readout was just showing you at a tenth of duty. It is close to
+    free right up to the point where the added arithmetic exceeds the step's
+    memory time, which is exactly what a token budget like
+    <code>max_num_batched_tokens</code> is sizing. Run them in separate steps
+    instead and one long prefill stalls every decode behind it. That is the
+    entire argument for [[llm-chunked-prefill|chunked prefill]]. It is also why
+    [[llm-speculative-decoding|speculative decoding]] works at all: decode has
+    idle FLOPs, so verifying several candidate tokens in one pass costs almost
+    nothing beyond the pass you were already making.
+  </p>
+</section>
+
+<section>
+  <h2>What GQA buys, and where it stops helping</h2>
+
+  <p>
+    Turn on <b>force multi-head attention</b>. On Qwen3-8B the cache goes from
+    144 KiB per token to 576 KiB, because <code>kv_heads</code> went from 8 to 32
+    and it is a linear term; resident sequences at 4k context fall from 93 to 22.
+    The weights grow too — 8.19B parameters to 9.10B, since <code>k_proj</code>
+    and <code>v_proj</code> widened — but an 11% rise in the fixed cost against a
+    fourfold rise in the per-token cost is not a close contest. On Qwen3-32B,
+    where the ratio is 64 query heads to 8 KV heads, the cache goes from 256 KiB
+    per token to 2 MiB and the model can no longer hold a single 4k request on an
+    80 GiB card.
+  </p>
+
+  <p>
+    Now read the throughput number carefully, because the reason it fell is not
+    the obvious one. The bytes moved per decode step are almost identical: the
+    KV pool is the same size and the engine fills it either way. What changed is
+    how many sequences that traffic serves. Under GQA the same read produces
+    eight times as many tokens. Bandwidth-bound throughput is
+    <em>sequences per byte of cache</em>, and the KV head count is the cheapest
+    place to buy them.
+  </p>
+
+  <p>
+    Two mitigations that look equivalent are not:
+  </p>
+
+  <ul>
+    <li><b>FP8 KV cache</b> halves bytes per token. When the pool is what is
+      turning requests away it doubles resident sequences and doubles throughput
+      while the step time barely changes. When the pool is not full it buys
+      nothing at all — the same 32 sequences move less cache, so the step gets
+      slightly faster and that is the end of it.</li>
+    <li><b>FP8 weights</b> halve the fixed cost, which enlarges the pool — a big
+      win on a model that nearly fills the card, and almost nothing on a small
+      one. On Qwen3-8B at 4k context the pool goes from 55.7 GiB to 63.3 GiB and
+      you gain about a dozen sequences. On Qwen3-32B it goes from 9.8 GiB to
+      40.3 GiB and you gain four times as many.</li>
+  </ul>
+
+  <p>
+    Which one to reach for depends entirely on whether weights or cache dominate
+    your budget bar, and [[llm-quantization|quantization]] has accuracy costs
+    that differ between the two. Read the bar before choosing.
+  </p>
+
+  <p>
+    <b>The boundary.</b> Set Qwen3-8B, 32k prompt, 256 concurrent requests, FP8
+    everywhere, then compare it against the same thing at 8 concurrent requests.
+    The batch went up 3.4× — 8 sequences to 27 — and bought 1.26× the aggregate
+    tokens per second, while every individual stream got 2.7× slower. Watch the
+    log line about the weight share to see why: at batch 8 the weight read is 30%
+    of the step, so each extra sequence partly rides along free. At batch 27 it
+    is 11%, and there is nothing left to amortise. Every additional sequence now
+    adds its own full cache to every token, ITL rises roughly linearly with the
+    batch, and aggregate throughput flattens. Batching is amortisation, and
+    amortisation has a ceiling.
+  </p>
+
+  <p>
+    This is the ceiling that [[llm-tensor-parallelism|tensor parallelism]] is
+    really for. Shard across four GPUs and each rank reads a quarter of the
+    weights and a quarter of every sequence's cache, so a decode step moves a
+    quarter of the bytes: inter-token latency and aggregate throughput both
+    improve, and the pool grows by more than four times because the weights stop
+    being paid for four times over. It is bought with an all-reduce on every
+    layer, which is why the scaling is sublinear and why tensor parallelism wants
+    an NVLink domain rather than a network. The ceiling it does not move is the
+    kv head count: you cannot split 8 KV heads across more than 8 ranks without
+    replicating them.
+  </p>
+
+  <p>
+    One thing that does <em>not</em> help:
+    [[llm-flash-attention|FlashAttention]] is frequently assumed to shrink the
+    cache. It does not. It removes the materialised N × N score matrix and the
+    HBM round-trips that go with it — an activation-memory and prefill win. The
+    keys and values still exist, still occupy the pool, and are still read in
+    full on every decode step.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    Do the arithmetic before you touch a knob. From the model's
+    <code>config.json</code>:
+    <code>2 × num_hidden_layers × num_key_value_heads × head_dim × bytes</code>.
+    Qwen3-8B at BF16 is 2 × 36 × 8 × 128 × 2 = 147,456 bytes — 144 KiB per token,
+    1.13 GiB for an 8k-token request. If <code>head_dim</code> is absent, it is
+    <code>hidden_size ÷ num_attention_heads</code>, but check: Qwen3-32B sets it
+    explicitly to 128 while <code>hidden_size ÷ num_attention_heads</code> is 80.
+  </p>
+
+  <p>
+    Then read what the engine already told you at boot. vLLM prints the pool it
+    carved out and what that means for you, in one line:
+  </p>
+
+  <pre class="dc-code"><code>GPU KV cache size: 1,048,576 tokens, Maximum concurrency
+for 32,768 tokens per request: 32.00x</code></pre>
+
+  <p>
+    That second number is your concurrency ceiling before a single request
+    arrives, and it is computed from exactly the arithmetic above. Compare it
+    against your target QPS × average request duration. If it falls short, no
+    amount of tuning <code>max_num_seqs</code> will help — the knob is above the
+    ceiling, not below it. Note that vLLM divides by the model's maximum context,
+    so if your real p95 prompt is a tenth of that, your real ceiling is ten times
+    what the line says.
+  </p>
+
+  <p>
+    Under load, the steady-state line is the diagnosis. It reads
+    <code>Avg generation throughput: … Running: N reqs, Waiting: M reqs, GPU KV
+    cache usage: X%, Prefix cache hit rate: Y%</code>, and it splices an extra
+    <code>Preemptions: P</code> field in ahead of the cache-usage field, but only
+    once preemptions have actually happened — so the field's mere presence is the
+    alert. Cache usage pinned near 100% with a non-empty <code>Waiting</code>
+    queue means the pool is your binding constraint. A rising
+    <code>Preemptions</code> count means worse: the scheduler admitted work it
+    could not hold, and is now discarding completed prefill and recomputing it,
+    so you are paying for the same prompt twice. The Prometheus equivalents are
+    the <code>vllm:kv_cache_usage_perc</code> gauge and the counter vLLM
+    registers as <code>vllm:num_preemptions</code> and the client library exports
+    as <code>vllm:num_preemptions_total</code>. Alert on the second one; it
+    should be zero.
+  </p>
+
+  <p>
+    To confirm the bandwidth diagnosis on the hardware itself, sample DCGM's
+    <code>DCGM_FI_PROF_DRAM_ACTIVE</code> and
+    <code>DCGM_FI_PROF_PIPE_TENSOR_ACTIVE</code> during steady-state generation.
+    Decode-heavy traffic shows DRAM activity high while tensor-pipe activity sits
+    in the low single-digit percent. That combination — busy memory, idle tensor
+    cores, and <code>nvidia-smi</code> cheerfully reporting near-100%
+    "utilization", which only means a kernel is resident — is the picture this
+    lesson exists to explain.
+  </p>
+
+  <div class="dc-quiz" id="dc-kv-quiz">
+    <p class="dc-quiz-q">
+      Qwen3-14B at BF16 serves 4k-token requests on an H100. The KV pool is full
+      and requests are queuing. You move it to an H200: same compute, 1.43× the
+      bandwidth, 1.75× the memory. Prompts, outputs and offered load are
+      unchanged. What happens to aggregate decode throughput?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="bw">Up about 1.43×, tracking bandwidth</button>
+      <button type="button" data-choice="both" data-correct="1">Up by more than 1.43×</button>
+      <button type="button" data-choice="none">Unchanged — compute did not change</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: the architecture that made long contexts affordable,
+    [[llm-grouped-query-attention|grouped-query attention]]; the allocator that
+    stopped the pool being wasted, [[llm-paged-attention|paged attention]]; and
+    the reason the same prompt costs nothing the second time,
+    [[llm-prefix-caching|prefix caching]]. If you want the general form of the
+    bandwidth-versus-FLOPs argument, it is
+    [[llm-arithmetic-intensity|arithmetic intensity]].
+  </p>
+</section>
+
+
+<script>
+(function () {
+  var root = document.getElementById("dc-kv-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    bw: "That would be right if the batch were fixed. It is not — the pool was full, so the extra memory admits sequences that were queuing. In the simulation, 65 resident sequences become 146; the step gets slower in absolute terms, 28 ms to 35 ms, but serves more than twice as many streams. Net 1.83x.",
+    both: "Right, about 1.83x. Bandwidth raises the rate of the step and capacity raises how many sequences one step serves, so the two gains compound — and per-stream latency actually gets worse, from 28 ms to 35 ms per token, while aggregate throughput nearly doubles. Time to first token does not move at all: compute is unchanged and prefill is compute-bound.",
+    none: "Compute is what TTFT depends on, and TTFT indeed will not move. Decode never was compute-bound: it is limited by reading weights and cache out of HBM, and both the bandwidth and the pool capacity went up."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

@@ -1,0 +1,1045 @@
+<section>
+  <p class="dc-lede">
+    A CPU limit does not slow your container down. It stops it. The limit is
+    converted into a budget that refills every 100 milliseconds, and twelve
+    threads working against a 1.2 CPU limit spend that entire budget in ten
+    milliseconds. For the remaining ninety, the container does not run at all.
+  </p>
+
+  <p>
+    Nothing in the Kubernetes documentation says this. It says limits are
+    "enforced by CPU throttling" and that a container "may not use more CPU than
+    is specified in its <code>cpu</code> limit", which reads like a governor on
+    an engine. The kubelet actually writes
+    <code>cpu.cfs_quota_us</code> and <code>cpu.cfs_period_us</code> into the
+    container's cgroup — a single <code>cpu.max</code> file on cgroup v2 — and
+    the Linux CFS bandwidth controller enforces them the only way it can: by
+    dequeuing every runnable thread in the group the instant the quota reaches
+    zero, and leaving them dequeued until the period timer fires.
+  </p>
+
+  <p>
+    The consequence is that throttling is a function of how <em>fast</em> you
+    spend CPU, not how much. Below is the mechanism. The pod is serving a steady
+    30 requests per second and averages roughly a third of its limit for the
+    whole run. Drag <b>worker threads</b> from 1 up to 16 and watch that average
+    sit still while the throttling readouts go from nothing to a quarter of
+    every period.
+  </p>
+
+  <div class="dc-sim" id="dc-cfs">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">resources.requests.cpu<b data-out="req">300m</b></span>
+          <input type="range" min="100" max="4000" value="300" step="100" data-in="req">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">resources.limits.cpu<b data-out="lim">1200m</b></span>
+          <input type="range" min="200" max="4000" value="1200" step="100" data-in="lim">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">worker threads<b data-out="threads">1</b></span>
+          <input type="range" min="1" max="32" value="1" step="1" data-in="threads">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">node cores<b data-out="cores">16</b></span>
+          <input type="range" min="2" max="64" value="16" step="2" data-in="cores">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">CPU work per request<b data-out="work">12 ms</b></span>
+          <input type="range" min="2" max="30" value="12" step="1" data-in="work">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">cpu.cfs_period_us<b data-out="period">100000</b></span>
+          <input type="range" min="0" max="4" value="4" step="1" data-in="period">
+        </label>
+      </div>
+
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">Traffic shape — 30 req/s in all three</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-cfs-shape" value="smooth"> <span>Smooth — one at a time</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-cfs-shape" value="bursty"> <span>Bursty — clumps of 5</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-cfs-shape" value="batch" checked> <span>Batched — clumps of 12</span></label>
+      </fieldset>
+
+      <div class="dc-toggles">
+        <label class="dc-toggle"><input type="checkbox" data-in="enforce" checked> <span>enforce the limit (--cpu-cfs-quota)</span></label>
+        <label class="dc-toggle"><input type="checkbox" data-in="oldkernel"> <span>kernel older than 5.4 (slices expire)</span></label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      Four seconds of wall clock, stepped at 1 ms. Requests arrive, each needing
+      a fixed amount of CPU; the pod runs up to <em>worker threads</em> of them
+      at once, across at most <em>node cores</em> CPUs. Quota is handed to
+      individual run queues in 5 ms slices, the kernel default, and each queue
+      keeps 1 ms of what it was given. Latencies are a property of this model,
+      not a benchmark of any real runtime. One runnable thread is modelled as
+      sitting on one run queue for as long as it runs, so <em>node cores</em>
+      only bites when it drops below the thread count; a real load balancer
+      spreads waking threads over far more queues than that, which is what made
+      the pre-5.4 bug below a many-core problem.
+    </p>
+
+    <div class="dc-cgroup" data-out="cgroup" aria-live="polite"></div>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="throttled">—</b><span>periods throttled</span></div>
+      <div class="dc-readout"><b data-out="util">—</b><span>average CPU vs limit</span></div>
+      <div class="dc-readout"><b data-out="stall">—</b><span>longest single stall</span></div>
+      <div class="dc-readout"><b data-out="dead">—</b><span>stopped, per second</span></div>
+      <div class="dc-readout"><b data-out="p50">—</b><span>p50 latency</span></div>
+      <div class="dc-readout"><b data-out="p99">—</b><span>p99 latency</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption data-out="finecap">Quota left in the pool — one bar per millisecond</figcaption>
+      <div class="dc-bars dc-bars--fine" data-out="fine" role="img" aria-label="quota burn-down"></div>
+      <p class="dc-caption">
+        Bar height is the quota still in the group's pool; the vertical rules are
+        period boundaries, where it refills.
+        <span class="dc-swatch dc-swatch--calm"></span> running ·
+        <span class="dc-swatch dc-swatch--warm"></span> some run queues stalled ·
+        <span class="dc-swatch dc-swatch--hot"></span> stopped with work pending ·
+        <span class="dc-swatch dc-swatch--idle"></span> nothing to run
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption data-out="periodcap">CPU consumed per period</figcaption>
+      <div class="dc-bars" data-out="periods" role="img" aria-label="per-period consumption"></div>
+      <p class="dc-caption">
+        The top of the plot is the quota. A bar that reaches it is a period in
+        which the group ran out and stopped.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+  <p>
+    At one thread the pod is never throttled, and cannot be: a single runnable
+    thread burns at most 100 ms of CPU in a 100 ms period, which is under a
+    1.2 CPU quota by construction. At sixteen threads a quarter of all periods
+    contain a stall, the longest of them 83 ms, and the pod is stopped for
+    100 ms out of every second. Average CPU goes from 30% of the limit to 31%.
+    It cannot do anything else: the pod did exactly the same amount of work, and
+    the only thing that changed is that it did it in twelve milliseconds instead
+    of a hundred and forty-four.
+  </p>
+
+<style>
+  .dc-sim .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-sim .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-sim .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+
+  .dc-swatch--idle { background: var(--rule); }
+
+  .dc-bars--fine { gap: 0; }
+  .dc-bars--fine .dc-bar { min-width: 0; transition: none; }
+  .dc-bars--fine .dc-bar[data-kind="idle"] { background: var(--rule); }
+  .dc-bars--fine .dc-bar[data-edge="1"] { box-shadow: inset 1px 0 0 var(--ink); }
+
+  .dc-cgroup {
+    margin-top: 1.4rem;
+    border: 1px solid var(--rule);
+    font: 400 0.76rem/1.5 var(--mono);
+  }
+  .dc-cg-row {
+    display: grid;
+    grid-template-columns: minmax(9rem, 12rem) minmax(0, 1fr) minmax(0, 1fr);
+    gap: 0.4rem 1.2rem;
+    padding: 0.5rem 0.9rem;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-cg-row:last-child { border-bottom: 0; }
+  .dc-cg-k { color: var(--muted); }
+  .dc-cg-v b { font-weight: 600; }
+  .dc-cg-n { color: var(--muted); }
+  .dc-cg-row[data-kind="bad"] { background: var(--hot-wash); }
+  .dc-cg-row[data-kind="bad"] .dc-cg-k { color: var(--hot); }
+
+  .dc-log {
+    margin-top: 1.4rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 5.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="stall"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="dead"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="starved"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="off"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+
+  @media (max-width: 640px) {
+    .dc-cg-row { grid-template-columns: 1fr; }
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.2rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-cfs");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  var TOTAL_MS = 4000;      // wall clock simulated
+  var WINDOW_MS = 600;      // shown in the fine-grained chart
+  var SLICE_MS = 5;         // sched_cfs_bandwidth_slice_us default
+  var MIN_LOCAL_MS = 1;     // min_cfs_rq_runtime, kept on the run queue
+  var MAX_PERIOD_BARS = 100;
+  var PERIODS_US = [5000, 10000, 25000, 50000, 100000];
+  var RPS = 30;
+  var SHAPES = { smooth: 1, bursty: 5, batch: 12 };
+
+  function rng(seed) {                     // mulberry32
+    var a = seed >>> 0;
+    return function () {
+      a = (a + 0x6d2b79f5) >>> 0;
+      var t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // Bursts are evenly spaced with jitter, so the offered rate is identical
+  // across shapes and only the clumping differs.
+  function arrivals(shape) {
+    var burst = SHAPES[shape];
+    var r = rng(20260812);
+    var nBursts = Math.max(1, Math.round((RPS * TOTAL_MS) / 1000 / burst));
+    var gap = TOTAL_MS / nBursts;
+    var out = [];
+    for (var b = 0; b < nBursts; b++) {
+      var t = b * gap + (r() - 0.5) * gap * 0.5;
+      if (t < 0) t = 0;
+      if (t > TOTAL_MS - 1) t = TOTAL_MS - 1;
+      for (var i = 0; i < burst; i++) {
+        out.push(Math.floor(Math.min(TOTAL_MS - 1, t + r() * 4)));
+      }
+    }
+    return out.sort(function (a, b) { return a - b; });
+  }
+
+  function shape() {
+    var r = root.querySelector('input[name="dc-cfs-shape"]:checked');
+    return r ? r.value : "batch";
+  }
+
+  function params() {
+    return {
+      reqM: +input("req").value,
+      limM: +input("lim").value,
+      threads: +input("threads").value,
+      cores: +input("cores").value,
+      workMs: +input("work").value,
+      periodUs: PERIODS_US[+input("period").value],
+      enforce: input("enforce").checked,
+      oldKernel: input("oldkernel").checked,
+      shape: shape()
+    };
+  }
+
+  function simulate(p) {
+    var periodMs = p.periodUs / 1000;
+    // MilliCPUToQuota: quota = milliCPU * period / 1000, floored at 1000us.
+    var quota = p.enforce ? Math.max(1, (p.limM * periodMs) / 1000) : Infinity;
+
+    var arr = arrivals(p.shape), ai = 0;
+    var inFlight = [], lat = [];
+    var local = new Array(p.cores);
+    for (var c = 0; c < p.cores; c++) local[c] = 0;
+    var pool = quota;
+
+    var periods = [], cur = null, fine = [];
+    var deliveredTotal = 0;
+
+    // At the boundary the kernel hands unused local runtime back, keeping
+    // min_cfs_rq_runtime (1 ms) on each run queue. Before 5.4 that residue
+    // carried an expiry stamp and was invalidated instead of carried forward,
+    // which is the whole of commit de53fd7aedb1.
+    function closePeriod() {
+      if (!cur) return;
+      var stranded = 0, k;
+      for (k = 0; k < p.cores; k++) stranded += local[k];
+      cur.stranded = stranded;
+      cur.expired = 0;
+      for (k = 0; k < p.cores; k++) {
+        var keep = p.oldKernel ? 0 : Math.min(local[k], MIN_LOCAL_MS);
+        cur.expired += p.oldKernel ? local[k] : 0;
+        local[k] = keep;
+      }
+      periods.push(cur);
+    }
+
+    for (var t = 0; t < TOTAL_MS; t++) {
+      if (t % periodMs === 0) {
+        closePeriod();
+        pool = quota;
+        cur = {
+          index: t / periodMs, start: t, quota: quota, consumed: 0,
+          stallTicks: 0, deadTicks: 0, run: 0, maxRun: 0,
+          emptyAt: -1, peak: 0, frozen: 0, arrivals: 0,
+          expired: 0, stranded: 0
+        };
+      }
+
+      while (ai < arr.length && arr[ai] <= t) {
+        inFlight.push({ arrived: arr[ai], left: p.workMs });
+        cur.arrivals++;
+        ai++;
+      }
+
+      var active = inFlight.length > p.threads ? inFlight.slice(0, p.threads) : inFlight;
+      var demand = Math.min(active.length, p.cores);
+      var got = 0;
+      if (demand > cur.peak) cur.peak = demand;
+
+      // One runnable thread per CPU, and threads stay put — the scheduler
+      // migrates far more slowly than 1 ms. Each run queue needs at least 1 ms
+      // of local runtime, refilled from the group's pool in 5 ms slices; when
+      // the pool is empty that run queue is throttled until the timer fires.
+      for (var i = 0; i < demand; i++) {
+        var cpu = i;
+        if (local[cpu] < 1 && pool > 0) {
+          var take = Math.min(SLICE_MS, pool);
+          pool -= take;
+          local[cpu] += take;
+          if (pool <= 0 && cur.emptyAt < 0) cur.emptyAt = t - cur.start;
+        }
+        if (local[cpu] >= 1) { local[cpu] -= 1; got++; }
+      }
+
+      // return_cfs_rq_runtime: a run queue with nothing to run gives its
+      // surplus back to the group, keeping min_cfs_rq_runtime behind. This has
+      // always been there; it is the 1 ms residue that 5.4 stopped expiring.
+      for (var c2 = demand; c2 < p.cores; c2++) {
+        if (local[c2] > MIN_LOCAL_MS) {
+          pool += local[c2] - MIN_LOCAL_MS;
+          local[c2] = MIN_LOCAL_MS;
+        }
+      }
+
+      if (demand > 0 && got < demand) {
+        cur.stallTicks++;
+        if (!cur.frozen) cur.frozen = active.length;
+      }
+      if (demand > 0 && got === 0) {
+        cur.deadTicks++;
+        cur.run++;
+        if (cur.run > cur.maxRun) cur.maxRun = cur.run;
+      } else {
+        cur.run = 0;
+      }
+
+      cur.consumed += got;
+      deliveredTotal += got;
+
+      if (got > 0) {
+        var share = got / active.length;
+        for (var j = active.length - 1; j >= 0; j--) {
+          active[j].left -= share;
+          if (active[j].left <= 1e-9) {
+            lat.push(t + 1 - active[j].arrived);
+            inFlight.splice(inFlight.indexOf(active[j]), 1);
+          }
+        }
+      }
+
+      if (t < WINDOW_MS) {
+        fine.push({
+          state: demand === 0 ? "idle" : got === 0 ? "dead" : got < demand ? "part" : "run",
+          pool: p.enforce ? Math.max(0, (pool / quota) * 100) : 100,
+          edge: t % periodMs === 0 ? 1 : 0
+        });
+      }
+    }
+    closePeriod();
+
+    lat.sort(function (a, b) { return a - b; });
+    var pct = function (q) {
+      return lat.length ? lat[Math.min(lat.length - 1, Math.round(q * (lat.length - 1)))] : 0;
+    };
+    var throttled = 0, starved = 0, dead = 0, maxStall = 0, expired = 0;
+    periods.forEach(function (x) {
+      if (x.stallTicks > 0) {
+        throttled++;
+        if (x.consumed < x.quota * 0.9) starved++;
+      }
+      dead += x.deadTicks;
+      if (x.maxRun > maxStall) maxStall = x.maxRun;
+      expired += x.expired;
+    });
+
+    return {
+      p: p, periodMs: periodMs, quota: quota, periods: periods, fine: fine,
+      nrPeriods: periods.length, nrThrottled: throttled, starved: starved,
+      throttledPct: (throttled / periods.length) * 100,
+      cores: deliveredTotal / TOTAL_MS,
+      utilPct: (deliveredTotal / TOTAL_MS) / (p.limM / 1000) * 100,
+      p50: pct(0.5), p99: pct(0.99),
+      deadMs: dead, deadPerSec: (dead / TOTAL_MS) * 1000, maxStall: maxStall,
+      expired: expired, done: lat.length, offered: arr.length,
+      backlog: inFlight.length
+    };
+  }
+
+  // --- rendering ------------------------------------------------------------
+
+  function shares(milli) {
+    if (milli === 0) return 2;
+    var s = Math.floor((milli * 1024) / 1000);
+    return Math.min(262144, Math.max(2, s));
+  }
+  function weight(sh) {
+    if (sh >= 262144) return 10000;
+    return 1 + Math.floor(((sh - 2) * 9999) / 262142);
+  }
+  function ms(v) { return (v >= 10 ? Math.round(v) : Math.round(v * 10) / 10) + " ms"; }
+
+  function cgroup(m) {
+    var p = m.p;
+    var sh = shares(p.reqM);
+    // MilliCPUToQuota: milliCPU * period / 1000, floored at MinQuotaPeriod.
+    var q = Math.max(1000, Math.round((p.limM * p.periodUs) / 1000));
+    var rows = [];
+    rows.push({
+      k: "requests.cpu " + p.reqM + "m",
+      v: "cpu.shares <b>" + sh + "</b>",
+      n: "v2: cpu.weight " + weight(sh)
+    });
+    rows.push({
+      k: "limits.cpu " + p.limM + "m",
+      v: p.enforce
+        ? "cpu.cfs_quota_us <b>" + q + "</b> / cpu.cfs_period_us " + p.periodUs
+        : "cpu.cfs_quota_us <b>-1</b>",
+      n: p.enforce ? 'v2: cpu.max "' + q + " " + p.periodUs + '"' : 'v2: cpu.max "max ' + p.periodUs + '"'
+    });
+    rows.push({
+      k: "QoS class",
+      v: "<b>" + (p.reqM === p.limM ? "Guaranteed" : "Burstable") + "</b>",
+      n: (p.reqM === p.limM ? "cpu matches" : "cpu request below limit") + " — memory must match too"
+    });
+    if (p.reqM > p.limM) {
+      rows.push({
+        kind: "bad",
+        k: "rejected",
+        v: "spec.containers[0].resources.requests",
+        n: "must be less than or equal to cpu limit"
+      });
+    }
+    return rows.map(function (r) {
+      return '<div class="dc-cg-row"' + (r.kind ? ' data-kind="' + r.kind + '"' : "") + '>' +
+        '<span class="dc-cg-k">' + r.k + "</span>" +
+        '<span class="dc-cg-v">' + r.v + "</span>" +
+        '<span class="dc-cg-n">' + r.n + "</span></div>";
+    }).join("");
+  }
+
+  function fineBars(m) {
+    return m.fine.map(function (f) {
+      var kind = f.state === "dead" ? "max" : f.state === "part" ? "spill" : f.state === "idle" ? "idle" : "";
+      return '<div class="dc-bar" data-kind="' + kind + '" data-edge="' + f.edge +
+        '" style="height:' + Math.max(6, f.pool).toFixed(1) + '%"></div>';
+    }).join("");
+  }
+
+  function periodBars(m) {
+    var list = m.periods.slice(0, MAX_PERIOD_BARS);
+    var scale = m.p.enforce ? m.quota : Math.max.apply(null, list.map(function (x) { return x.consumed; }).concat([1]));
+    return list.map(function (x) {
+      var kind = x.deadTicks > 0 ? "max" : x.stallTicks > 0 ? "spill" : "";
+      return '<div class="dc-bar" data-kind="' + kind + '" style="height:' +
+        Math.max(1, Math.min(100, (x.consumed / scale) * 100)).toFixed(1) +
+        '%" title="period ' + x.index + ": " + ms(x.consumed) + '"></div>';
+    }).join("");
+  }
+
+  function log(m) {
+    var rows = [];
+    var p = m.p;
+
+    if (!p.enforce) {
+      rows.push({
+        kind: "off", tag: "quota",
+        text: "no quota written. <code>cpu.cfs_quota_us</code> is <b>-1</b>, so the bandwidth controller never runs and no period can be throttled. The pod is bounded only by <b>" +
+          shares(p.reqM) + " shares</b> from its request, which does nothing at all until the node is contended."
+      });
+    }
+
+    var shown = 0;
+    for (var i = 0; i < m.periods.length && shown < 7; i++) {
+      var x = m.periods[i];
+      if (x.consumed === 0 && x.stallTicks === 0) continue;
+      shown++;
+      var head = "period <b>" + x.index + "</b> (t+" + x.start + " ms) · ";
+
+      if (x.stallTicks === 0) {
+        rows.push({
+          kind: "ok", tag: "ran",
+          text: head + "consumed <b>" + ms(x.consumed) + "</b>" +
+            (p.enforce ? " of " + ms(x.quota) : " with no quota in force") +
+            ". Peak " + x.peak + (x.peak === 1 ? " runnable thread" : " runnable threads") +
+            ", so the pool drained at no more than " + x.peak + " ms per ms" +
+            (p.enforce ? " and never reached zero." : ".")
+        });
+      } else if (x.consumed < x.quota * 0.9) {
+        rows.push({
+          kind: "starved", tag: "starved",
+          text: head + "stalled after consuming only <b>" + ms(x.consumed) + "</b> of " +
+            ms(x.quota) + ". " + x.peak + " run queues wanted a " + SLICE_MS +
+            " ms slice from a " + ms(x.quota) + " pool, which does not hold that many; <b>" + ms(x.stranded) +
+            "</b> sat unused on CPUs that had gone idle" +
+            (p.oldKernel ? " and <b>expired</b> at the period boundary." : ", stranded but not lost.") +
+            (x.deadTicks > 0
+              ? " Fully stopped for " + x.deadTicks + " ms."
+              : " Never fully stopped — just running narrower than it wanted to.")
+        });
+      } else {
+        rows.push({
+          kind: x.deadTicks > 0 ? "dead" : "stall", tag: x.deadTicks > 0 ? "throttled" : "brushed",
+          text: head + (x.arrivals ? x.arrivals + " requests arrived. " : "") +
+            "Peak <b>" + x.peak + " runnable threads</b> burned quota at " +
+            x.peak + " ms per ms; the pool was empty at <b>t+" + x.emptyAt + " ms</b>. " +
+            (x.deadTicks > 0
+              ? "Every run queue was dequeued for the remaining <b>" + x.deadTicks +
+                " ms</b> of the period, with " + x.frozen + " requests frozen mid-flight."
+              : x.stallTicks + " ms of the period ran with some run queues stalled, but never all of them at once.") +
+            " Consumed " + ms(x.consumed) + " of " + ms(x.quota) +
+            (x.consumed > x.quota + 0.5
+              ? ", the excess carried in on run queues holding leftover runtime from the period before — permitted since 5.4, bounded by 1 ms per CPU."
+              : ".")
+        });
+      }
+    }
+
+    if (p.enforce && m.expired > 0) {
+      rows.push({
+        kind: "starved", tag: "expired",
+        text: "across the run, <b>" + ms(m.expired) +
+          "</b> of granted quota expired unused on per-CPU run queues. This is the pre-5.4 behaviour that commit <code>de53fd7aedb1</code> removed."
+      });
+    }
+    if (m.backlog > 0) {
+      rows.push({
+        kind: "dead", tag: "backlog",
+        text: "<b>" + m.backlog + " requests</b> were still unfinished when the run ended — the pod cannot keep up at this quota."
+      });
+    }
+    if (!shown) {
+      rows.push({ kind: "off", tag: "idle", text: "no work in the first periods of the run." });
+    }
+
+    return rows.map(function (r) {
+      return '<div class="dc-log-row" data-kind="' + r.kind + '"><span class="dc-log-tag">' +
+        r.tag + '</span><span>' + r.text + "</span></div>";
+    }).join("");
+  }
+
+  function render() {
+    var p = params();
+    var m = simulate(p);
+
+    out.req.textContent = p.reqM + "m";
+    out.lim.textContent = p.limM + "m";
+    out.threads.textContent = p.threads;
+    out.cores.textContent = p.cores;
+    out.work.textContent = p.workMs + " ms";
+    out.period.textContent = p.periodUs + " (" + p.periodUs / 1000 + " ms)";
+
+    out.cgroup.innerHTML = cgroup(m);
+
+    out.throttled.textContent = m.throttledPct.toFixed(0) + "%";
+    out.util.textContent = m.utilPct.toFixed(0) + "%";
+    out.stall.textContent = m.maxStall + " ms";
+    out.dead.textContent = m.deadPerSec.toFixed(0) + " ms";
+    out.p50.textContent = m.p50 + " ms";
+    out.p99.textContent = m.p99 + " ms";
+
+    out.stall.parentNode.dataset.state = m.maxStall >= 20 ? "warn" : "";
+    out.p99.parentNode.dataset.state = m.p99 > m.p50 * 3 ? "warn" : "";
+    out.dead.parentNode.dataset.state = m.deadPerSec >= 20 ? "warn" : "";
+
+    out.fine.innerHTML = fineBars(m);
+    out.fine.setAttribute(
+      "aria-label",
+      "Quota burn-down over the first " + WINDOW_MS + " milliseconds. " +
+      m.nrThrottled + " of " + m.nrPeriods + " periods contained a stall; the longest was " +
+      m.maxStall + " milliseconds."
+    );
+    out.finecap.textContent =
+      "Quota left in the pool — 1 ms per bar, first " + WINDOW_MS + " ms of " + TOTAL_MS + " ms";
+
+    out.periods.innerHTML = periodBars(m);
+    var shownP = Math.min(MAX_PERIOD_BARS, m.nrPeriods);
+    out.periods.setAttribute(
+      "aria-label",
+      "CPU consumed in each of the first " + shownP + " enforcement periods, " +
+      (p.enforce ? "against a quota of " + ms(m.quota) : "with no quota in force") + "."
+    );
+    out.periodcap.textContent =
+      "CPU consumed per " + m.periodMs + " ms period — first " + shownP + " of " + m.nrPeriods +
+      (p.enforce ? ", ceiling is the " + ms(m.quota) + " quota" : ", no quota");
+
+    out.log.innerHTML = log(m);
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Requests and limits are two unrelated mechanisms</h2>
+
+  <p>
+    Drag <code>resources.requests.cpu</code> across its whole range. The
+    throttling readouts do not change by a single millisecond. That is not a
+    simplification in the model; it is the actual division of labour, and it is
+    visible in twelve lines of the kubelet.
+  </p>
+
+  <p>
+    <code>ResourceConfigForPod</code> takes the CPU <em>request</em> and converts
+    it with <code>MilliCPUToShares</code> — <code>milliCPU × 1024 / 1000</code>,
+    floored at 2 and capped at 262144 — and writes it to
+    <code>cpu.shares</code>. It takes the CPU <em>limit</em> and converts it with
+    <code>MilliCPUToQuota</code> — <code>milliCPU × period / 1000</code>, floored
+    at 1000 µs — and writes it to <code>cpu.cfs_quota_us</code>. Two different
+    fields, two different kernel knobs, no interaction.
+  </p>
+
+  <ul>
+    <li><b>Shares are a weight, and only bind under contention.</b> They decide
+      what fraction of a busy CPU you get relative to your neighbours. On an
+      idle node, a pod with the floor of 2 shares runs exactly as fast as a pod
+      with the ceiling of 262,144.</li>
+    <li><b>Quota is absolute, and binds always.</b> It applies whether the node
+      is saturated or completely idle. This is the asymmetry people find
+      counterintuitive: in the default setup above the pod is stopped for 83 ms
+      at a stretch while using 0.37 of the node's 16 cores, with nothing else
+      competing for any of them.</li>
+  </ul>
+
+  <p>
+    The request is also the only one of the two the scheduler reads. It fits
+    pods to nodes by summing requests against allocatable capacity; the limit is
+    not part of that arithmetic at all, which is why
+    [[k8s-scheduling|raising a limit never moves a pod]] and why a node can be
+    100% "requested" while its CPUs idle. Whether the two numbers are equal is
+    what decides the [[k8s-qos-classes|QoS class]], and therefore eviction
+    order.
+  </p>
+
+  <p>
+    On [[k8s-cgroup-v2|cgroup v2]] the names change and the weight conversion
+    becomes lossy. Shares
+    become <code>cpu.weight</code> on a 1–10000 scale, and the kubelet maps them
+    with <code>1 + (shares − 2) × 9999 / 262142</code>. A 300m request becomes
+    307 shares becomes weight 12; a 3000m request becomes 3072 shares becomes
+    weight 118. Quota and period are packed into a single
+    <code>cpu.max</code> file as <code>"$MAX $PERIOD"</code>, with the literal
+    string <code>max</code> meaning unlimited. The panel above shows both
+    encodings. Bandwidth control underneath is the same scheduler code either
+    way, so every mechanism in this lesson behaves identically on v1 and v2 —
+    what actually changed is the resolution of the weight, which now has ten
+    thousand steps where shares had a quarter of a million, so two pods whose
+    requests differ slightly can land on the same weight.
+  </p>
+</section>
+
+<section>
+  <h2>The period is the unit, and the average hides it</h2>
+
+  <p>
+    Set threads to 16 and step through the three traffic shapes. All three
+    deliver 30 requests per second and all three average the same CPU. Smooth
+    arrivals never throttle. Clumps of five never throttle either. Clumps of
+    twelve throttle a quarter of all periods. Every dashboard most teams have
+    would show these as the same workload.
+  </p>
+
+  <p>
+    The reason is arithmetic on a 100 ms window. A batch of twelve requests at
+    12 ms each is 144 ms of CPU. With one worker thread that is 144 ms of wall
+    clock spread over two periods, 72 ms in each, comfortably under a 120 ms
+    quota. With sixteen threads it is 144 ms of CPU demanded inside about twelve
+    milliseconds, from a pool holding 120. The pod is not doing more work; it is
+    doing the same work inside one enforcement window instead of two.
+  </p>
+
+  <p>
+    That is why a Prometheus query averaging over five minutes cannot predict
+    throttling. It is averaging three thousand independent enforcement decisions
+    into one number. The quantity that matters is the peak demand within any
+    single 100 ms window, and there is no metric for it —
+    <code>container_cpu_usage_seconds_total</code> is a counter scraped every 15
+    or 30 seconds in a typical setup, four orders of magnitude coarser than the
+    thing being enforced.
+  </p>
+
+  <p>
+    Watch the <b>longest single stall</b> readout as you raise the thread count.
+    It goes from nothing at all to 83 ms. Nothing in the request rate, the work
+    per request, or the average utilisation changed. What changed is how much of
+    the period was left when the pool hit zero.
+  </p>
+
+  <p>
+    The latency readouts are the part worth staring at. Each request needs 12 ms
+    of CPU. At sixteen threads the p99 is 96 ms, so roughly 84 of those
+    milliseconds are the pod being stopped rather than the pod working. At eight
+    threads the median is 12 ms — the true service time — and the p99 is still
+    101 ms, because half the requests slip through before the pool empties and
+    the other half wait out the rest of the period. A tail that is eight times
+    the median, on a service that is 30% busy, is the fingerprint.
+  </p>
+</section>
+
+<section>
+  <h2>Every fix has a boundary</h2>
+
+  <p>
+    <b>Raise the limit.</b> Drag it from 1200m to 1800m and throttling goes to
+    zero. This works, and it is what most teams do. What it costs is not
+    capacity — the limit was never reserved, so nothing else on the node gets
+    less — it is the loss of the limit as a guard rail, and a
+    <em>request</em>-to-<em>limit</em> ratio that keeps widening until the limit
+    is decorative. It also does nothing for the next batch that is twice as
+    large.
+  </p>
+
+  <p>
+    <b>Move to a bigger node.</b> Raise <b>node cores</b> from 16 to 64 with
+    threads at 16. Every readout is byte-identical. The quota belongs to the
+    cgroup, not to the machine, and the pod already had more CPUs than it had
+    runnable threads. This is the misdiagnosis the throttling metric invites: it
+    reads like a starvation signal, so people buy CPUs, and the number does not
+    move by a percentage point.
+  </p>
+
+  <p>
+    Now drag node cores the other way, down to 4. Throttling <em>falls</em>,
+    from 25% of periods to 20%, and the longest stall drops from 83 ms to 64 ms;
+    at 2 cores it is 10% and 36 ms. A smaller node protects the pod from its own
+    thread pool by making it physically unable to spend quota that fast. That is
+    the mechanism running backwards, and it is the reason the bigger node is not
+    always merely neutral: whether it hurts depends entirely on whether your
+    runtime sizes its thread pool from the machine or from the quota.
+  </p>
+
+  <p>
+    Both major runtimes now read the quota, and this is recent enough to be
+    worth checking rather than assuming. The JVM has computed
+    <code>Runtime.availableProcessors()</code> as
+    <code>cpu_quota / cpu_period</code> since JDK 10, backported to 8u191, under
+    <code>-XX:+UseContainerSupport</code>, which is on by default. Go was the
+    laggard: until 1.25, <code>GOMAXPROCS</code> defaulted to the visible CPU
+    count and ignored the cgroup entirely. Go 1.25 changed the default to the
+    minimum of the logical CPU count, the affinity mask and the cgroup CPU
+    limit, rounded up to a whole number and floored at 2, and it re-reads the
+    limit periodically while the process runs.
+  </p>
+
+  <p>
+    So the thread pool follows the node in four cases, and they are common
+    enough that the misdiagnosis survives: when there is no limit for the
+    runtime to read; when the limit is larger than the node, which makes the
+    node the binding constraint again; when someone has pinned
+    <code>GOMAXPROCS</code> or <code>-XX:ActiveProcessorCount</code> by hand; and
+    when a Go module still declares <code>go 1.24</code> or earlier in
+    <code>go.mod</code>, because GODEBUG defaults track the declared language
+    version and an older declaration turns <code>containermaxprocs</code> back
+    off. In any of those, a 64-core node really does raise the thread count for
+    you and the pod burns the same budget four times faster than before.
+  </p>
+
+  <p>
+    <b>Shorten the period.</b> Drag <code>cpu.cfs_period_us</code> down to
+    10000. The longest stall collapses from 83 ms to 5 ms, which is exactly what
+    it should do: the longest you can be stopped is bounded by the period. But
+    the throttled-periods readout goes <em>up</em>, from 25% to 31%, and the
+    median latency goes from 37 ms to 110 ms. The dead time did not go
+    anywhere; it was sliced into a hundred small stalls instead of ten large
+    ones, and now every request waits through several of them instead of one
+    request in four waiting through one. Watch p99 while you do it: 96 ms to
+    117 ms. Bounding the length of one stall is not the same as bounding the
+    latency of a request that has to sit through a dozen.
+  </p>
+
+  <p>
+    Go one step further, to 5000 µs, and the very first line of the log is now a
+    period that stalled while consuming well <em>under</em> its quota. That is
+    the second effect, and it is the floor under this whole approach. The kernel
+    does not hand quota to threads, it hands it to
+    run queues, in <code>sched_cfs_bandwidth_slice_us</code> chunks — 5 ms by
+    default. At a 5000 µs period a 1.2 CPU limit is a 6 ms pool, so the first run
+    queue takes 5 ms of it and the second gets 1, and the other fourteen threads
+    stall while the pool is technically not exhausted. Note that the longest
+    stall now reads 0 ms even though a third of periods are throttled: the pod
+    is never <em>fully</em> stopped, it is permanently running one thread wide
+    instead of twelve.
+  </p>
+
+  <p>
+    What sets that floor is the <em>quota</em>, not the period — the period only
+    reaches it by shrinking the quota with it. Once the quota is down to a
+    handful of 5 ms slices, whichever run queues ask first get the CPU and the
+    rest wait, and you can reach the same state without touching the period at
+    all: put it back to 100000 and drag the limit to 800m, and starved periods
+    show up in the log against a 80 ms pool. Two things to know before reaching
+    for the period anyway. It is a kubelet flag,
+    <code>--cpu-cfs-quota-period</code>, so it applies to every container on the
+    node rather than to the pod you are trying to fix. And setting it to
+    anything other than the default 100 ms requires the
+    <code>CustomCPUCFSQuotaPeriod</code> feature gate.
+  </p>
+
+  <p>
+    <b>Remove the limit.</b> Uncheck the enforcement box: throttling goes to
+    zero and both p50 and p99 collapse to 12 ms, the actual service time. There
+    are two ways to get here and they are not the same lever — omitting
+    <code>limits.cpu</code> from the pod spec is a per-workload decision, while
+    the kubelet's <code>--cpu-cfs-quota=false</code> turns enforcement off for
+    every container on the node. This is what the "stop using CPU limits"
+    argument is about, and the simulation makes the case honestly,
+    because a limitless pod on an idle node genuinely is faster. What the
+    simulation does not model is the neighbours. With no limit, the only thing
+    bounding your pod is <code>cpu.shares</code> from your request, which binds
+    only when the node is contended — so the failure mode moves from "my pod
+    stalls predictably" to "my pod's bad day is now everyone's bad day," and it
+    arrives during the incident rather than before it. That trade is a judgement
+    call about your blast radius, not a fact.
+  </p>
+
+  <p>
+    <b>Size the pool to the limit.</b> The fix that addresses the mechanism
+    rather than the symptom is to stop the runtime creating more runnable
+    threads than the quota can feed. On a current JVM or a Go 1.25 module you
+    already have this for the scheduler's own worker threads, which is most of
+    the reason the problem is less common than it was; what is left to you is
+    everything the runtime does not size for you — your own bounded executors
+    and worker pools, and anything reading <code>nproc</code>.
+    Set threads back to 1 against the 1200m limit and throttling goes to zero
+    while the average CPU stays exactly where it was. Its boundary is visible in
+    the latency readouts: the same change takes the median from 37 ms to 81 ms
+    and the p99 from 96 ms to 141 ms, because you have traded parallelism for
+    predictability and every request now queues behind the ones in front of it.
+    You removed the stalls by making the pod slow enough not to earn them. For a
+    pod that can
+    genuinely use twelve cores in a burst, that is a real loss, and the honest
+    answer there is [[k8s-cpu-manager-static|exclusive cores]] or no limit at
+    all.
+  </p>
+</section>
+
+<section>
+  <h2>The kernel bug, and why it is probably not your bug</h2>
+
+  <p>
+    The bug needs a small quota and a lot of threads, so set the limit to
+    <b>300m</b>, work per request to <b>3 ms</b> and threads to <b>16</b> — a
+    sub-CPU pod still sitting at a third of its limit. Now tick <b>kernel older
+    than 5.4</b> on and off. Utilisation does not
+    move. Throttled periods go from 33% to 43%, the median latency goes from
+    5 ms to 28 ms, and the log reports 58 ms of granted quota expiring unused
+    against a budget of 30 ms per period. The pod was charged for CPU time it
+    was never allowed to run.
+  </p>
+
+  <p>
+    On kernels from 4.18 up to 5.4, runtime handed to a per-CPU run queue
+    carried an expiry stamp tied to the period. A highly-threaded process on a
+    many-core machine would scatter 5 ms slices across dozens of run queues, use
+    a fraction of each, and then have the remainder invalidated at the period
+    boundary — so it hit throttling while its own accounting said it had never
+    spent its quota. That is the part the simulation cannot show you honestly:
+    it holds a thread on one run queue for as long as it runs, so its expiry
+    losses come from the handful of queues in play rather than from dozens, and
+    the real bug was much worse than the toggle above makes it look. What the
+    toggle does reproduce is the shape — throttling that rises while utilisation
+    does not.
+  </p>
+
+  <p>
+    "Before 5.4" is the usual shorthand and it is too generous. The expiry logic
+    dated to 2014, but a conditional added in v3.16 meant slices in practice
+    never expired; it only started biting when commit <code>512ac999d275</code>
+    fixed that conditional in v4.18. Dave Chiluk's <code>de53fd7aedb1</code>
+    then removed slice expiration altogether. His commit message reports "almost
+    30x performance improvement" on a synthetic test of 10 ms of quota per
+    100 ms on an 80 CPU machine, and bounds the remaining overshoot at
+    <code>min_cfs_rq_runtime</code>, 1 ms per CPU. It landed in 5.4 — not
+    5.3 — released November 2019. So the window in which this is your bug is
+    4.18 to 5.4, and <code>uname -r</code> settles it.
+  </p>
+
+  <p>
+    That fix has a visible consequence people mistake for a second bug. Because
+    a run queue now keeps its unused millisecond across the boundary, a period
+    can consume slightly <em>more</em> than its quota — the commit says so in as
+    many words, that limits "no longer strictly apply per period" but remain
+    accurate over longer timeframes. You can see it in the log at the default
+    settings: three of the seven periods listed report consuming 130 ms of a
+    120 ms quota. Over any window longer than a period this washes out, which is
+    why nobody notices — but it does mean a per-period reading of
+    <code>cpu.stat</code> can show you slightly over your own ceiling without
+    anything being wrong.
+  </p>
+
+  <p>
+    Mostly, though, this is a diagnostic dead end. Any cluster on a supported
+    kernel has the fix, and people still reach for it: there is an open
+    Kubernetes issue titled "CPU Throttling on Linux kernel 5.4.0-1029-aws",
+    which is to say, on a kernel that contains the patch. The test usually
+    offered — "the bug throttles you below your quota" — is not sufficient on
+    its own, and the simulation shows why: untick the kernel box at the settings
+    above and the log's second line is still a period that stalled after
+    consuming 11 ms of its 30 ms budget, on a kernel with the fix, purely
+    because a 30 ms pool is six 5 ms slices and sixteen threads want them.
+    Being throttled under quota tells you your quota is only a few slices wide.
+    It tells you about your kernel only in combination with its version.
+  </p>
+
+  <p>
+    The kernel did later gain a way to bank unused quota —
+    <code>cpu.cfs_burst_us</code> on v1, <code>cpu.max.burst</code> on v2, both
+    defaulting to 0 — but there is no field for it in the pod spec, so reaching
+    it means a container-runtime annotation rather than YAML.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real pod</h2>
+
+  <p>
+    Read the enforcement directly. Inside the container on cgroup v2:
+  </p>
+
+  <ul>
+    <li><code>cat /sys/fs/cgroup/cpu.max</code> → <code>120000 100000</code>.
+      Quota then period, microseconds. <code>max 100000</code> means no limit.</li>
+    <li><code>cat /sys/fs/cgroup/cpu.stat</code> → <code>nr_periods</code>,
+      <code>nr_throttled</code>, <code>throttled_usec</code>. On cgroup v1 the
+      files are <code>cpu/cpu.cfs_quota_us</code>,
+      <code>cpu/cpu.cfs_period_us</code> and <code>cpu/cpu.stat</code>, and the
+      last field is <code>throttled_time</code> in nanoseconds.</li>
+  </ul>
+
+  <p>
+    In Prometheus, the ratio everyone graphs is the fraction of periods that
+    contained a stall:
+  </p>
+
+  <p><code>rate(container_cpu_cfs_throttled_periods_total[5m]) / rate(container_cpu_cfs_periods_total[5m])</code></p>
+
+  <p>
+    That number alone is what sends teams after bigger nodes. The one that
+    actually tells you which failure you have is the mean stall length:
+  </p>
+
+  <p><code>rate(container_cpu_cfs_throttled_seconds_total[5m]) / rate(container_cpu_cfs_throttled_periods_total[5m])</code></p>
+
+  <p>
+    If that comes out near a tenth of a second, you are losing whole periods and
+    your tail latency is quota dead-time, not work. If it comes out at a
+    millisecond or two, you are brushing the ceiling at the very end of each
+    period and the limit is roughly right. Compare it against
+    <code>container_cpu_usage_seconds_total</code> over the same window: high
+    throttling with usage far below the limit means the demand is concentrated,
+    and the lever is the thread pool, not the limit. High throttling with usage
+    pinned at the limit means the limit is simply too small.
+  </p>
+
+  <p>
+    One thing not to do: point an autoscaler at it. The
+    [[k8s-hpa|HPA's utilisation target]] is a percentage of the
+    <em>request</em>, and throttling is not an input to it at all. What the HPA
+    reads therefore depends entirely on a number that has nothing to do with the
+    stalls: at the simulation's defaults, 0.36 cores against a 300m request is
+    120% and the autoscaler adds replicas hard, even though nothing about
+    another replica shortens the 83 ms one pod spends stopped inside its own
+    quota. Widen the request to 1 CPU and leave everything else alone and the
+    identically throttled pod reads 36% and never scales at all. Neither number
+    is a measurement of the thing going wrong. And note that all of this is
+    specific to CPU — it is compressible, so the kernel can stop you and resume
+    you. Ask for too much memory and there is nothing to throttle, which is why
+    [[k8s-memory-limits-oomkill|the memory limit kills the container instead]].
+  </p>
+
+  <div class="dc-quiz" id="dc-cfs-quiz">
+    <p class="dc-quiz-q">
+      A Go service whose <code>go.mod</code> says <code>go 1.24</code> has
+      <code>requests.cpu: 500m</code>, <code>limits.cpu: 1</code>. It averages
+      0.35 cores and is throttled in 25% of periods. A colleague proposes moving
+      it from 16-core nodes to 64-core nodes, because the throttling metric
+      looks like CPU starvation. What happens?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="better">Throttling drops — the quota is served by more CPUs, so it drains later</button>
+      <button type="button" data-choice="same">Nothing changes — the quota is per-cgroup and the node size is irrelevant</button>
+      <button type="button" data-choice="worse" data-correct="1">Throttling stays put or gets worse, because at go 1.24 GOMAXPROCS still follows the node</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: [[k8s-qos-classes|what Guaranteed actually guarantees]], and the
+    resource whose limit is not compressible at all,
+    [[k8s-memory-limits-oomkill|memory and OOMKill]].
+  </p>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-cfs-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    better: "More CPUs do not enlarge the pool. The quota is 100 ms of CPU time per 100 ms period for the whole cgroup, wherever its threads happen to run; spreading it over 64 run queues drains it sooner, not later.",
+    same: "Right about the kernel, wrong about this binary — and the go.mod line is the whole question. The quota really is per-cgroup and indifferent to node size, and had this module declared go 1.25 or later that would be the entire answer, because Go 1.25 made GOMAXPROCS default to the cgroup CPU limit and it would stay at 2 on either node. At go 1.24 the container-aware default is switched back off to match the declared language version, so GOMAXPROCS follows the machine.",
+    worse: "Right. The quota does not change, but at go 1.24 GOMAXPROCS still defaults to the visible CPU count, so the pod becomes 64-wide instead of 16-wide and burns the same budget in a quarter of the time. The stall gets longer, average utilisation stays at 0.35 cores, and the fix is a one-line go.mod bump or an explicit GOMAXPROCS — not a bigger node."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>
+
+</section>

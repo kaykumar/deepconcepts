@@ -1,0 +1,130 @@
+{
+  "slug": "rag-chunk-size-units",
+  "title": "chunk_size Is Measured in the Wrong Units",
+  "aliases": [
+    "max_seq_length",
+    "model.max_seq_length",
+    "sentence_bert_config.json",
+    "length_function",
+    "silent truncation",
+    "word pieces",
+    "WordPiece",
+    "cl100k_base",
+    "EMBEDDING_CTX_LENGTH",
+    "tokens versus characters",
+    "SentenceSplitter",
+    "TokenTextSplitter",
+    "all-MiniLM-L6-v2"
+  ],
+  "technology": "RAG",
+  "subsystem": [
+    "indexing",
+    "chunking"
+  ],
+  "difficulty": 4,
+  "readMinutes": 14,
+  "status": "published",
+  "tier": "pro",
+  "summary": "Three different rulers measure a chunk and none of them agree: LangChain's splitter counts characters because length_function defaults to len, LlamaIndex's counts tiktoken cl100k tokens, and the encoder enforces its own limit in WordPiece pieces — so the splitter can emit a chunk the encoder refuses to read in full, and the encoder truncates the tail without raising anything.",
+  "misconception": "That chunk_size controls how much text ends up in a chunk's vector. It controls how much text ends up in the chunk; whether the encoder reads all of it is a separate limit measured in a different unit. all-MiniLM-L6-v2 stops at 256 word pieces — 254 once [CLS] and [SEP] are counted — and its model card describes this in one sentence with no warning, no exception and no truncated flag. The lost text is still in your vector store, still returned verbatim once the chunk is retrieved, so it reads correctly in every debugging session; it simply had no influence on the vector that decides whether the chunk is ever retrieved. And the token-aware fix fails: setting chunk_size to 256 in LlamaIndex's cl100k tokens produces chunks of 278, 292 and 313 word pieces on three real documents, all of them over the 254 the encoder will read.",
+  "symptoms": [
+    "my RAG retrieves the wrong chunk even though the answer is in the document",
+    "is chunk_size in tokens or characters?",
+    "increasing chunk_size made retrieval worse",
+    "Token indices sequence length is longer than the specified maximum sequence length for this model",
+    "This model's maximum context length is 8192 tokens, however you requested 10001 tokens",
+    "sentence-transformers is silently truncating my input",
+    "the chunk contains the answer but the retriever never returns it",
+    "what chunk size should I use for RAG",
+    "the same chunk_size works on our docs and fails on our logs"
+  ],
+  "edges": [
+    {
+      "slug": "rag-vector-retrieval",
+      "kind": "next",
+      "note": "what the encoder does with the text it did read"
+    },
+    {
+      "slug": "rag-chunking-boundaries",
+      "kind": "contrasts-with",
+      "note": "boundaries is about where the cut lands in the document; this is about how much of the chunk the encoder reads after the cut"
+    },
+    {
+      "slug": "rag-cosine-similarity-relevance",
+      "kind": "next",
+      "note": "pooling decides what survives of the text that was read"
+    },
+    {
+      "slug": "rag-embedding-dimensions",
+      "kind": "next",
+      "note": "the other place a vector silently loses information it was given"
+    },
+    {
+      "slug": "rag-evaluation-recall-at-k",
+      "kind": "mentions",
+      "note": "truncation is invisible to every retrieval metric that scores only what came back"
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://github.com/langchain-ai/langchain/issues/4678",
+      "source": "github",
+      "signal": "35 comments, 19 reactions",
+      "weight": 35,
+      "note": "Feature request titled 'Split by Tokens instead of characters' — the opening line is 'if we split a text by number of characters, it is not obvious how many tokens these chunks will be', which is the misconception stated by the person having it.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/langchain-ai/langchain/issues/2026",
+      "source": "github",
+      "signal": "13 comments, 7 reactions",
+      "weight": 13,
+      "note": "'Intuition for selecting optimal chunk_size and chunk_overlap' — the thread assumes an optimum exists independent of the corpus and of the encoder's limit, and nobody in it names max_seq_length.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=40616121",
+      "source": "hackernews",
+      "signal": "143 points, 43 comments",
+      "weight": 143,
+      "note": "'Breaking up is hard to do: Chunking in RAG applications' — a chunking explainer reaching the front page years into RAG being mainstream, which is what a topic looks like when the docs never settled it.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=42100819",
+      "source": "hackernews",
+      "signal": "199 points, 36 comments",
+      "weight": 199,
+      "note": "A dedicated chunking library reaching the front page; the comments argue about which unit chunk sizes should be expressed in.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2",
+      "source": "docs",
+      "signal": "official model card; the truncation policy is one sentence, 'By default, input text longer than 256 word pieces is truncated'",
+      "note": "The primary source for the limit. It is stated once, in passing, with no warning and no mention that the tail is discarded rather than rejected.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/openai/openai-cookbook/blob/main/examples/Embedding_long_inputs.ipynb",
+      "source": "docs",
+      "signal": "OpenAI's own cookbook, with the 400 error reproduced in a committed cell output",
+      "note": "Shows the opposite failure mode: EMBEDDING_CTX_LENGTH = 8191 and the API raises 'This model's maximum context length is 8192 tokens, however you requested 10001 tokens' rather than truncating — so an engineer who learned RAG on OpenAI has never seen a chunk silently lose its tail.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://arxiv.org/abs/2410.13070",
+      "source": "other",
+      "signal": "peer-reviewed evaluation across document retrieval, evidence retrieval and answer generation",
+      "note": "'Is Semantic Chunking Worth the Computational Cost?' concludes that 'the computational costs associated with semantic chunking are not justified by consistent performance gains' — the measured counterweight to a folklore literature that asserts the opposite.",
+      "capturedAt": "2026-08-20"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-20",
+  "review": {
+    "passedAt": "2026-08-20",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "Primary sources opened and quoted lines confirmed. (1) LangChain libs/text-splitters/langchain_text_splitters/base.py: TextSplitter.__init__ is literally 'chunk_size: int = 4000, chunk_overlap: int = 200, length_function: Callable[[str], int] = len' and the docstring line is 'chunk_overlap: Overlap in characters between chunks' — so chunk_size counts characters by default, as the lesson says. (2) LlamaIndex node_parser/text/sentence.py: chunk_size = Field(default=DEFAULT_CHUNK_SIZE, description='The token chunk size for each chunk.'); core/constants.py line 10 is 'DEFAULT_CHUNK_SIZE = 1024  # tokens'; core/utils.py get_tokenizer() calls tiktoken.encoding_for_model('gpt-3.5-turbo'), which I confirmed with tiktoken 0.14.0 resolves to cl100k_base (n_vocab 100277, matching the lesson's '100,277 entries'). (3) huggingface.co/sentence-transformers/all-MiniLM-L6-v2: sentence_bert_config.json has exactly two keys {max_seq_length: 256, do_lower_case: false}; tokenizer_config.json has model_max_length: 512 and tokenizer_class BertTokenizer; config.json has vocab_size 30522, hidden_size 384. Model card line 115 is verbatim 'By default, input text longer than 256 word pieces is truncated.' all-mpnet-base-v2: max_seq_length 384, vocab_size 30527. (4) sbert.net computing-embeddings docs confirm 'Longer texts will be truncated to the first model.max_seq_length tokens', print model.max_seq_length => 256, and the note 'You cannot increase the length higher than what is maximally supported by the respective transformer model.' I also read sentence-transformers 6.0.0 base/modules/transformer.py: text preprocessing defaults to {'padding': True, 'truncation': 'longest_first'} and the module's max_seq_length is pushed into processor_kwargs['model_max_length'], which is why 256 beats the tokenizer's 512 and why the truncation raises nothing — the lesson's central 'silent' claim is correct in current code, not just on the model card. (5) openai-cookbook examples/Embedding_long_inputs.ipynb: EMBEDDING_CTX_LENGTH = 8191, EMBEDDING_MODEL 'text-embedding-3-small', and the committed cell output matches the lesson's <pre> block word for word. (6) arXiv 2410.13070 abstract confirms the title, the three evaluated tasks and the quoted sentence about computational costs not being justified. TOKENIZATION TABLES RE-DERIVED INDEPENDENTLY, which was the highest-risk claim since the lesson asserts real offsets rather than estimates. Using tiktoken 0.14.0 directly, the cl100k table is exact: 538 / 575 / 671 tokens for the three documents, and across every chunk size in both control ranges the per-chunk token counts from the shipped table and from tiktoken agreed in 100% of comparisons. I reimplemented BERT WordPiece (BasicTokenizer lowercasing + accent stripping + punctuation splitting, then greedy longest-match-first) over the real 30,522-line vocab.txt downloaded from the model repo: piece counts are exact at 578 / 687 / 740, giving 4.95 / 3.81 / 2.85 characters per word piece exactly as labelled. The shipped offsets use a slightly different intra-word character attribution than mine, which changed a per-chunk piece count in 64 of 2257 comparisons and never by more than 1 piece — immaterial to every figure in the prose. I also ran the mpnet 30,527-line vocab and confirmed the lesson's claim that it produces a piece-for-piece identical sequence on all three documents. Spot claims verified against the real tokenizers: 'certificate' is 1 piece in both; 'Kubernetes' is 2 cl100k tokens (K + ubernetes) and 4 word pieces (ku ##ber ##net ##es); 'autovacuum_vacuum_scale_factor' is 9 cl100k tokens and 10 word pieces; the UUID 8f3c9a21-4bd7-4f1e-9c30-2ab77e5d1108 is exactly 32 word pieces. EVERY NUMBER IN THE PROSE RE-DERIVED FROM THE SIMULATION'S OWN run()/largestSafe() in a headless Node harness: 206 pieces at 1,000 chars of prose with nothing lost; 305 and 342 chars (12%) at 1,500; 456 pieces and 580 chars (28%) on the log at 1,000; 75% at 2,000; 37% at 1,200 with the answer still findable; 278 / 292 / 313 pieces at chunk_size 256 cl100k tokens; 23% overflow on the config reference; 1.07 / 1.10 / 1.19 pieces per token; safe sizes 1,240 / 950 / 420 chars (spread 2.95x) on MiniLM, 1,870 / 1,520 / 690 (2.71x) on mpnet, 236 / 205 / 226 tokens; largest chunk anywhere on the page 671 cl100k tokens. All matched exactly. CORRECTED: the sentence claiming MiniLM's budget is 'roughly 36 times less text' than the OpenAI budget. 36 is not a number the simulation produces — the true ratio in characters is 34.6x on the runbook prose, 35.6x on the log and 38.5x on the config reference, and 36 was the unstated mean of the three. Rewritten to give the derivation in the simulation's own readouts: 1,258 characters against 43,574, i.e. 35x on the prose and 38x on the config reference. Also tightened 'about 43,000 characters' to 43,600 and named the 5.32 chars-per-token rate it comes from. Added the reciprocal contrasts-with edge on rag-chunking-boundaries, which previously pointed only one way. ROBUSTNESS: swept all 2,493 combinations of the three documents x three encoders x both units x every step of both slider ranges. Nothing throws; no NaN, negative or non-finite readout; chunk spans tile each document exactly with no gap or overlap; every cut offset stays inside its chunk. Both extremes are instructive rather than merely different: at the minimum chunk size nothing is truncated anywhere and the answer span instead gets cut across a boundary (the contrast with rag-chunking-boundaries, reachable by moving a control), and at the maximum a single chunk swallows the whole log document and loses 1,689 of its 2,109 characters. The boundary where the recommended fix fails is reachable: switching to a token-counting splitter at the encoder's own advertised 256 still overflows on all three documents. Selecting the OpenAI encoder correctly drives loss to zero at every size and shows 'no limit in range' / 'never reached'. FREE PREVIEW: curled anonymously; the served page contains document.getElementById(\"dc-tokenunits\") with the full CORPORA offset tables and decodeOffsets, so the free simulation is live, while the gated sweep (dc-tokensweep), the quiz and all gated prose are absent as intended. The gated script guards on window.dcTokenKit and no-ops for non-subscribers. DELIBERATELY SIMPLIFIED: the three documents are synthetic and written for the page, which the caption states outright; only their tokenization is real. The splitter is a fixed window with no overlap and no sentence awareness, so that the unit is the only moving part — real RecursiveCharacterTextSplitter and SentenceSplitter both respect separators and overlap, which shifts boundaries but not the truncation mechanism being taught. all-mpnet-base-v2 reuses the MiniLM piece offsets; I verified this is legitimate for these three documents specifically, and the caption says so and says only the budget changes. Budgets are max_seq_length minus two for the special-token pair; the OpenAI budget uses the cookbook's 8,191 rather than the API's 8,192 because the cookbook constant is what an engineer actually configures. No timing or benchmark figure is claimed anywhere on the page."
+  }
+}

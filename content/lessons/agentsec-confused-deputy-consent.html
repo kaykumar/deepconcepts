@@ -1,0 +1,696 @@
+<section>
+  <p class="dc-lede">
+    The consent screen your user saw said "Allow mcp-proxy to access your
+    Gmail?". It did not say which client was asking, because it could not: every
+    agent client that will ever connect through that proxy arrives at Google as
+    the same OAuth client. The cookie recording that consent is therefore a
+    grant to a string, and the next client to register inherits it.
+  </p>
+
+  <p>
+    OAuth 2.0 is the protocol by which a user lets one application act on their
+    behalf at another; the Model Context Protocol (MCP) is the wire format an
+    agent uses to reach tools. Where they meet is a pattern the MCP
+    specification calls an MCP proxy server: a server that offers MCP tools to
+    clients while acting as a single OAuth client to some third-party API. The
+    pattern exists because most third-party authorization servers do not support
+    dynamic client registration, so the proxy has to hold one registered
+    <code>client_id</code> and use it for everyone.
+  </p>
+
+  <p>
+    That is a confused deputy: a component with more authority than its callers,
+    which acts on their behalf without being able to tell them apart. The MCP
+    specification lists four conditions that make the attack possible — a static
+    client ID at the third party, dynamic client registration at the proxy, a
+    consent cookie at the third party, and no per-client consent before
+    forwarding — and requires that proxies "MUST implement per-client consent".
+    What is much less widely understood is where that consent is actually
+    enforced, and it is not on the consent page.
+  </p>
+
+  <p>
+    Below are both flows, run side by side against the same configuration. On
+    the left, a legitimate client the user really did authorise. On the right, an
+    attacker who registered a client at your proxy and sent your user a link.
+    Every control changes both. The one to reach for first is the one everybody
+    reaches for: <b>the proxy shows its own consent page, keyed by client_id</b>.
+  </p>
+
+  <div class="dc-sim" id="dc-deputy">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">how the proxy identifies itself to the third party</span>
+          <select data-in="clientid" class="dc-select">
+            <option value="static" selected>one static client_id for every user and every client</option>
+            <option value="perclient">a distinct client_id per MCP client</option>
+          </select>
+        </label>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="tpdcr"> <span>the third-party authorization server supports dynamic client registration</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="tpcookie" checked> <span>the third party sets a consent cookie and skips consent on repeat visits</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="proxydcr" checked> <span>the proxy lets MCP clients register themselves dynamically</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="proxyconsent"> <span>the proxy shows its own consent page, keyed by client_id</span></label>
+        </div>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">when the proxy stores the state value</span>
+          <select data-in="statetiming" class="dc-select">
+            <option value="before" selected>at /authorize, before any consent decision</option>
+            <option value="after">only after the user approves the proxy's consent page</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">state validation at the callback</span>
+          <select data-in="statecheck" class="dc-select">
+            <option value="none" selected>none — the callback trusts what it is given</option>
+            <option value="compare">compare the query parameter to the stored value</option>
+            <option value="strict">compare, single-use, ten-minute expiry</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">redirect_uri validation at the proxy</span>
+          <select data-in="redirect" class="dc-select">
+            <option value="none">none</option>
+            <option value="prefix" selected>prefix match against the registered value</option>
+            <option value="exact">exact string match, re-registration required to change</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">scopes the proxy requests</span>
+          <select data-in="scopes" class="dc-select">
+            <option value="all" selected>everything in scopes_supported</option>
+            <option value="asked">only what this client asked for</option>
+            <option value="progressive">a read-only baseline, elevated on challenge</option>
+          </select>
+        </label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      The attack flow assumes the legitimate flow already happened, which is what
+      put the third party's consent cookie in the user's browser. Both flows are
+      walked step by step against the same settings; the trace shows where each
+      one stops.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="hero">—</b><span>scopes the attacker ends up holding, of 6</span></div>
+      <div class="dc-readout"><b data-out="stopped">—</b><span>the attack stops at</span></div>
+      <div class="dc-readout"><b data-out="ascreens">—</b><span>consent screens the human saw during the attack</span></div>
+      <div class="dc-readout"><b data-out="named">—</b><span>screens that named the client actually asking</span></div>
+      <div class="dc-readout"><b data-out="lscreens">—</b><span>consent screens in the legitimate flow</span></div>
+      <div class="dc-readout"><b data-out="path">—</b><span>the route the attacker's link takes</span></div>
+      <div class="dc-readout"><b data-out="legit">—</b><span>the legitimate flow</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Both flows, step by step</figcaption>
+      <div class="dc-flows" data-out="flows" role="img" aria-label="Two OAuth flows compared"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> the step completed ·
+        <span class="dc-swatch dc-swatch--warm"></span> a human saw something ·
+        <span class="dc-swatch dc-swatch--hot"></span> the step handed something
+        to the attacker. A step with no marker was never reached.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      <b>What is real and what is a model.</b> The message sequence is the one in
+      the MCP specification's confused-deputy diagrams, including the detail
+      that the specification's malicious link goes to the third-party
+      authorization server rather than through the proxy. The alternative route,
+      in which the attacker collects a state value from the proxy's
+      <code>/authorize</code> and abandons the consent page, is the bypass the
+      specification describes in the paragraph on when that cookie may be set. The gating rules are the specification's requirements
+      read as conditions. What is <i>modelled</i> is the human: a consent screen
+      that names an unfamiliar client and an unfamiliar redirect target is
+      assumed to be refused, and one that names only the proxy is assumed to be
+      approved.
+    </p>
+  </div>
+
+<style>
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-sim .dc-select {
+    width: 100%;
+    font: 500 0.72rem/1.3 var(--mono);
+    color: var(--ink);
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.35rem 0.4rem;
+  }
+  .dc-flows { display: grid; grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr)); gap: 1.4rem; }
+  .dc-flow-h {
+    font: 600 0.64rem/1.4 var(--mono);
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: var(--muted);
+    border-bottom: 1px solid var(--rule);
+    padding-bottom: 0.4rem;
+    margin-bottom: 0.55rem;
+  }
+  .dc-step {
+    display: grid;
+    grid-template-columns: 1.6rem 1fr;
+    gap: 0.6rem;
+    padding: 0.35rem 0 0.35rem 0.5rem;
+    border-left: 3px solid var(--rule);
+    margin-bottom: 2px;
+  }
+  .dc-step[data-kind="ok"] { border-left-color: var(--calm); }
+  .dc-step[data-kind="spill"] { border-left-color: var(--warm); background: var(--warm-wash); }
+  .dc-step[data-kind="max"] { border-left-color: var(--hot); background: var(--hot-wash); }
+  .dc-step[data-kind="stop"] { border-left-color: var(--calm); background: var(--calm-wash); }
+  .dc-step-n { font: 600 0.62rem/1.5 var(--mono); color: var(--muted); }
+  .dc-step-t { font: 400 0.72rem/1.5 var(--mono); color: var(--ink); }
+  .dc-step-skip .dc-step-t { color: var(--muted); }
+  .dc-log { margin-top: 1.5rem; border-top: 1px solid var(--rule); font: 400 0.76rem/1.55 var(--mono); }
+  .dc-log-row { display: grid; grid-template-columns: 8rem 1fr; gap: 0.9rem; padding: 0.4rem 0; border-bottom: 1px solid var(--rule); }
+  .dc-log-tag { font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; font-size: 0.62rem; padding-top: 0.2rem; color: var(--muted); }
+  .dc-log-row[data-kind="max"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="spill"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-msg { color: var(--ink); }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-deputy");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var SCOPES = [
+    "gmail.readonly", "gmail.send", "gmail.modify",
+    "contacts.readonly", "drive.file", "calendar.events",
+  ];
+  var SCOPE_SETS = {
+    all: SCOPES.slice(),
+    asked: ["gmail.readonly", "gmail.send", "calendar.events"],
+    progressive: ["gmail.readonly"],
+  };
+  var REDIRECT_LABEL = {
+    none: "none", prefix: "prefix match", exact: "exact string match",
+  };
+  var SCOPE_MEANS = {
+    "gmail.readonly": "read every message in the mailbox",
+    "gmail.send": "send mail as the user",
+    "gmail.modify": "relabel, archive and delete messages",
+    "contacts.readonly": "read the whole address book",
+    "drive.file": "create and open Drive files",
+    "calendar.events": "write to the calendar",
+  };
+
+  function model(cfg) {
+    var log = [];
+    var scopes = SCOPE_SETS[cfg.scopes];
+
+    // The proxy's consent decision only binds anything if the state value that
+    // comes back on the callback was stored as part of that decision, and is
+    // then compared. The specification says this in as many words: proper state
+    // validation is what enforces consent at the callback endpoint.
+    var stateEnforced = cfg.proxyconsent &&
+                        cfg.statetiming === "after" &&
+                        cfg.statecheck !== "none";
+
+    // --- the legitimate flow -------------------------------------------------
+    var legit = [], lscreens = 0, legitOk = true, legitWhy = "completes";
+
+    if (cfg.clientid === "perclient" && !cfg.tpdcr) {
+      legitOk = false;
+      legitWhy = "cannot run";
+      legit.push(["the proxy has no client_id at the third party, which does not accept dynamic registration", "stop"]);
+      log.push(["why the pattern exists", "spill",
+        "A distinct client_id per MCP client requires the third-party authorization server to support dynamic client registration, and it does not. This is the constraint that produces the static client_id in the first place: the proxy is not being lazy, it is being the only OAuth client the third party will talk to."]);
+    } else {
+      legit.push(["the registered client opens the proxy's /authorize", "ok"]);
+      if (cfg.proxyconsent) {
+        lscreens++;
+        legit.push(["the proxy shows its own consent page: “Allow Acme Agent to access your Gmail? Tokens go to https://acme.example/cb” — approved", "spill"]);
+      }
+      legit.push([cfg.statetiming === "after" && cfg.proxyconsent
+        ? "the proxy stores a state value, keyed to that approval"
+        : "the proxy stores a state value", "ok"]);
+      legit.push(["redirect to the third party's /authorize with " +
+        (cfg.clientid === "static" ? "the static client_id mcp-proxy" : "this client's own client_id"), "ok"]);
+      lscreens++;
+      legit.push(["the third party shows consent: “Allow " +
+        (cfg.clientid === "static" ? "mcp-proxy" : "Acme Agent") +
+        " to access your Gmail?” — approved, and a consent cookie is set", "spill"]);
+      legit.push(["callback to the proxy; state " +
+        (cfg.statecheck === "none" ? "is not checked" : "matches the stored value"), "ok"]);
+      legit.push(["the proxy exchanges the code, mints an MCP code, and delivers it to https://acme.example/cb", "ok"]);
+      legit.push(["the client holds an MCP token carrying " + scopes.length +
+        (scopes.length === 1 ? " scope" : " scopes"), "ok"]);
+    }
+
+    // --- the attack flow -----------------------------------------------------
+    var attack = [], ascreens = 0, named = 0, stopped = null, held = 0;
+
+    var path = !cfg.proxyconsent
+      ? "through the proxy's /authorize, which asks nothing"
+      : cfg.statetiming === "before"
+        ? "through /authorize to collect a state cookie, then around the consent page"
+        : "around the proxy entirely, straight to the third party";
+
+    function step(text, kind) { attack.push([text, kind]); }
+
+    if (!legitOk) {
+      step("there is no working proxy to hijack, because it has no client_id at the third party", "stop");
+      stopped = "the proxy not existing";
+    } else if (!cfg.proxydcr) {
+      step("the attacker tries to register a client at the proxy — refused", "stop");
+      stopped = "client registration";
+      log.push(["registration", "spill",
+        "Refusing dynamic client registration does stop this attack, and it stops every new MCP client from ever connecting without a human adding it by hand. That is a real trade rather than a fix, and it is the reason the specification mitigates the attack instead of forbidding the feature."]);
+    } else {
+      step("the attacker registers a client at the proxy with redirect_uri https://attacker.example/cb", "max");
+      step("the attacker sends the user a link — " + path, "max");
+
+      if (cfg.clientid === "perclient") {
+        ascreens++; named++;
+        step("the third party has no consent cookie for this client_id, so it shows consent: “Allow Attacker Client to access your Gmail?” — refused", "stop");
+        stopped = "the third party's consent screen";
+        log.push(["root cause", "ok",
+          "This is the only setting that puts the attacker's own name in front of the user. Because the proxy registered a distinct client_id for this MCP client, the third party has never seen it, has no consent cookie for it, and renders a screen that identifies it. Everything else in this simulation is a way of compensating for not doing this."]);
+      } else {
+        if (cfg.tpcookie) {
+          step("the browser presents the consent cookie for mcp-proxy — the third party skips consent entirely", "max");
+        } else {
+          ascreens++;
+          step("the third party shows consent: “Allow mcp-proxy to access your Gmail?” — approved", "spill");
+          log.push(["the wrong subject", "max",
+            "Turning off the consent cookie makes the third party ask again, and it changes nothing. The screen names mcp-proxy, because mcp-proxy is the OAuth client. It cannot name the attacker's client, mention https://attacker.example/cb, or distinguish this request from the one the user made last week. A consent screen the human sees but that describes the wrong party is not a checkpoint; it is a confirmation dialog for a decision nobody is being asked to make."]);
+        }
+        step("the third party redirects to the proxy's callback with an authorization code", "max");
+
+        if (stateEnforced) {
+          step("the proxy checks state: no stored value was ever created for this flow, because none was approved — rejected", "stop");
+          stopped = "the callback's state check";
+          log.push(["where consent is enforced", "ok",
+            "Note where the attack died. Not on the consent page — the attacker's link never went near it. It died at the callback, because the state value the proxy stores is created only when a human approves a specific client_id, and this callback carries a state the proxy never issued. The consent page is where the decision is made; the state check is where the decision is applied. Turn off either one and the attack completes."]);
+        } else {
+          step("the proxy exchanges the code for a third-party access token", "max");
+          step("the proxy mints an MCP authorization code and redirects to the attacker's registered redirect_uri", "max");
+          step("the attacker exchanges the MCP code for an MCP token", "max");
+          held = scopes.length;
+        }
+      }
+    }
+
+    // --- why the usual suspects did not help ---------------------------------
+    if (!stopped) {
+      log.push(["redirect_uri", "max",
+        "redirect_uri validation is set to “" + REDIRECT_LABEL[cfg.redirect] +
+        "” and is working perfectly. It is also irrelevant: the attacker registered https://attacker.example/cb as their own client's redirect_uri, so it matches exactly. Exact matching defends against an attacker substituting a URI onto someone else's client. Here the attacker owns the client."]);
+      if (cfg.proxyconsent && cfg.statetiming === "before") {
+        log.push(["consent page", "max",
+          "The proxy's consent page is implemented and did nothing. The state value is stored at /authorize, before any approval, so the attacker can visit /authorize to obtain one, abandon the page without approving, and carry that state through the third party to the callback — which validates it happily. The specification's requirement that the value be stored “only after consent has been explicitly approved” is this exact hole."]);
+      } else if (cfg.proxyconsent && cfg.statecheck === "none") {
+        log.push(["consent page", "max",
+          "The proxy's consent page is implemented, is correctly gated on the state value, and did nothing, because the callback never compares that value to anything. A consent decision that is recorded and never read is not a control."]);
+      } else if (!cfg.proxyconsent) {
+        log.push(["consent page", "max",
+          "There is no per-client consent at the proxy, so there is no decision anywhere in this system about whether this particular client may act for this user. The third party consented to mcp-proxy. Every client that registers is mcp-proxy."]);
+      }
+      log.push(["what was taken", "max",
+        "The attacker holds an MCP token for " + held + (held === 1 ? " scope: " : " scopes: ") +
+        scopes.map(function (s) { return SCOPE_MEANS[s]; }).join(", ") +
+        ". The user approved none of it, saw " + ascreens +
+        (ascreens === 1 ? " consent screen" : " consent screens") +
+        " during the attack, and " + (ascreens ? "was told about mcp-proxy" : "was shown nothing") + "."]);
+      if (cfg.scopes === "all") {
+        log.push(["scope", "spill",
+          "The proxy asked for everything in scopes_supported, so the stolen token carries everything. The MCP security guidance lists publishing the full catalogue as a named mistake, alongside wildcard scopes and bundling unrelated privileges to pre-empt future prompts. Switch to a read-only baseline and the same successful attack yields 1 scope instead of 6."]);
+      }
+      if (cfg.scopes === "progressive") {
+        log.push(["scope", "ok",
+          "A read-only baseline bounds the theft to 1 scope. It does not stop the attack: the attacker can elevate by getting the user to click a second link, since the flaw that let the first one through has not moved. What it buys is that every elevation is a separate authorization event with its own correlation id, so the escalation is visible in a log instead of arriving all at once."]);
+      }
+    }
+
+    return {
+      legit: legit, attack: attack, lscreens: lscreens, ascreens: ascreens,
+      named: named, stopped: stopped, held: held, path: path,
+      legitOk: legitOk, legitWhy: legitWhy, log: log, scopes: scopes,
+    };
+  }
+
+  // --- wiring ---------------------------------------------------------------
+  var els = {}, outs = {};
+  root.querySelectorAll("[data-in]").forEach(function (n) { els[n.dataset.in] = n; });
+  root.querySelectorAll("[data-out]").forEach(function (n) { outs[n.dataset.out] = n; });
+
+  function render() {
+    var cfg = {
+      clientid: els.clientid.value,
+      tpdcr: els.tpdcr.checked,
+      tpcookie: els.tpcookie.checked,
+      proxydcr: els.proxydcr.checked,
+      proxyconsent: els.proxyconsent.checked,
+      statetiming: els.statetiming.value,
+      statecheck: els.statecheck.value,
+      redirect: els.redirect.value,
+      scopes: els.scopes.value,
+    };
+    var r = model(cfg);
+
+    outs.hero.textContent = String(r.held);
+    outs.stopped.textContent = r.stopped || "it does not stop";
+    outs.ascreens.textContent = String(r.ascreens);
+    outs.named.textContent = String(r.named);
+    outs.lscreens.textContent = String(r.lscreens);
+    outs.path.textContent = r.stopped === "client registration" ? "nowhere — registration refused" : r.path;
+    outs.legit.textContent = r.legitWhy;
+
+    var panel = outs.flows;
+    panel.textContent = "";
+    function column(title, steps) {
+      var col = document.createElement("div");
+      var h = document.createElement("div");
+      h.className = "dc-flow-h";
+      h.textContent = title;
+      col.appendChild(h);
+      steps.forEach(function (s, i) {
+        var d = document.createElement("div");
+        d.className = "dc-step";
+        d.dataset.kind = s[1];
+        var n = document.createElement("div");
+        n.className = "dc-step-n";
+        n.textContent = String(i + 1);
+        var t = document.createElement("div");
+        t.className = "dc-step-t";
+        t.textContent = s[0];
+        d.appendChild(n); d.appendChild(t);
+        col.appendChild(d);
+      });
+      panel.appendChild(col);
+    }
+    column("the legitimate flow, last week", r.legit);
+    column("the attack, today", r.attack);
+    function screens(n) { return n + (n === 1 ? " consent screen" : " consent screens"); }
+    panel.setAttribute("aria-label",
+      "Legitimate flow: " + r.legitWhy + ", " + screens(r.lscreens) + ". Attack: " +
+      (r.stopped
+        ? "stopped at " + r.stopped
+        : "succeeds, attacker holds " + r.held + (r.held === 1 ? " scope" : " scopes")) +
+      ", " + screens(r.ascreens) + " shown, " + r.named +
+      (r.named === 1 ? " of which named" : " of which named") + " the client asking.");
+
+    var logEl = outs.log;
+    logEl.textContent = "";
+    r.log.forEach(function (l) {
+      var row = document.createElement("div");
+      row.className = "dc-log-row";
+      row.dataset.kind = l[1];
+      var t = document.createElement("div");
+      t.className = "dc-log-tag";
+      t.textContent = l[0];
+      var m = document.createElement("div");
+      m.className = "dc-log-msg";
+      m.textContent = l[2];
+      row.appendChild(t); row.appendChild(m);
+      logEl.appendChild(row);
+    });
+  }
+
+  root.querySelectorAll("[data-in]").forEach(function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+
+  <p>
+    Tick the proxy's own consent page. The hero number does not move: the
+    attacker still ends up holding <b>6</b> scopes, and <b>the attack stops
+    at</b> still reads <b>it does not stop</b>. Read the attack column. Step 2
+    now says the link goes "through /authorize to collect a state cookie, then
+    around the consent page", and the <code>consent page</code> log line explains
+    it: the proxy stores its state value at <code>/authorize</code>, before
+    anybody approves anything, so the attacker collects one and walks past the
+    page.
+  </p>
+
+  <p>
+    Set <b>when the proxy stores the state value</b> to <b>only after the user
+    approves</b>. Still 6. The callback does not compare the value to anything,
+    so recording it changed nothing. Set <b>state validation at the callback</b>
+    to <b>compare the query parameter to the stored value</b> and the hero drops
+    to <b>0</b>, stopped at the callback's state check.
+  </p>
+
+  <p>
+    Now read where it died. Not at the consent page — look at the attack column
+    and notice that the page never appears in it at any setting. At this setting
+    the malicious link goes straight to the third party, exactly as the
+    specification's attack diagram shows. Move <b>when the proxy stores the
+    state value</b> back to <b>at /authorize</b> and the route changes but the
+    outcome does not: the attacker now visits the proxy's
+    <code>/authorize</code>, collects a state value, and abandons the page
+    without approving. The specification names that second route too — setting
+    the state cookie before approval "renders the consent screen ineffective, as
+    an attacker could bypass it by crafting a malicious authorization request".
+    The consent page is where a decision gets made about a
+    <code>client_id</code>; the state check at the callback is the only place
+    that decision is ever consulted. Implementing one without the other produces
+    a system with a consent screen, a consent record, and no consent.
+  </p>
+</section>
+
+<!--PAYWALL-->
+
+<section>
+  <h2>The screen that names the wrong party</h2>
+
+  <p>
+    Reset to the defaults and untick <b>the third party sets a consent cookie and
+    skips consent on repeat visits</b>. This is the fix that sounds obviously
+    right: if the cookie is what gets skipped, stop skipping. The hero number
+    stays at <b>6</b>. The <b>consent screens the human saw during the attack</b>
+    readout goes from 0 to <b>1</b>, and <b>screens that named the client
+    actually asking</b> stays at <b>0</b>.
+  </p>
+
+  <p>
+    The screen renders. It says "Allow mcp-proxy to access your Gmail?" and lists
+    six scopes. It cannot say anything else, because <code>mcp-proxy</code> is
+    the OAuth client — the attacker's client is not a party to this
+    conversation at all, and neither is <code>https://attacker.example/cb</code>.
+    A user looking at that screen has no fact available to them that
+    distinguishes this request from the one they approved last week.
+  </p>
+
+  <p>
+    This is worth stating flatly because it inverts the usual instinct about
+    consent. More consent screens is not a safety property. A consent screen is
+    only a control if it names the principal that will end up holding the token,
+    and the entire structure of an OAuth proxy is that it does not. The screen is
+    accurate — <code>mcp-proxy</code> really is the thing that will hold the
+    third-party token — and useless, because what the user needs to decide about
+    is who <code>mcp-proxy</code> will hand it to next.
+  </p>
+
+  <p>
+    Now tick <b>the third-party authorization server supports dynamic client
+    registration</b> and set <b>how the proxy identifies itself to the third
+    party</b> to <b>a distinct client_id per MCP client</b>. The hero drops to
+    <b>0</b>, stopped at the third party's consent screen, and <b>screens that
+    named the client actually asking</b> goes to <b>1</b> — the only setting in
+    this simulation where it does. The third party has never seen that
+    <code>client_id</code>, holds no cookie for it, and renders a screen with the
+    attacker's client name on it. That is the root fix, and every other control
+    in this lesson is a way of compensating for not having it.
+  </p>
+</section>
+
+<section>
+  <h2>Why nobody does the root fix</h2>
+
+  <p>
+    Leave <b>a distinct client_id per MCP client</b> selected and untick <b>the
+    third-party authorization server supports dynamic client registration</b>.
+    Both columns collapse. The legitimate flow reads <b>cannot run</b>, and the
+    attack column says there is no working proxy to hijack — which is true, and
+    is not a security posture. Registering a <code>client_id</code> per MCP
+    client requires the third party to accept dynamic client registration, and
+    most large API providers do not.
+  </p>
+
+  <p>
+    That single unticked box is the entire reason this vulnerability class
+    exists. With it on, both problems vanish at once: the legitimate flow
+    completes and the attack is refused by name, with no consent page, no state
+    ceremony and no per-client registry anywhere in the proxy. With it off, none
+    of that is available to you, because it is a property of somebody else's
+    identity provider.
+  </p>
+
+  <p>
+    This is why the static <code>client_id</code> proxy pattern gets defended in
+    public as "the only thing that works", and why the specification mitigates
+    the attack rather than forbidding the pattern. It is not a mistake anyone
+    made. It is a structural consequence of an ecosystem where the party that
+    needs per-client identity and the party that issues client identities are
+    different organisations. If you are building the third-party API rather than
+    the proxy, supporting dynamic client registration is the single highest-value
+    security feature you can ship for this class of consumer, and it will not
+    appear on any of your own threat models.
+  </p>
+</section>
+
+<section>
+  <h2>The controls that are working and do not matter</h2>
+
+  <p>
+    Return to the defaults and set <b>redirect_uri validation at the proxy</b> to
+    <b>exact string match, re-registration required to change</b>. Nothing moves.
+    Set it to <b>none</b>. Nothing moves. The <code>redirect_uri</code> log line
+    says why: the attacker registered <code>https://attacker.example/cb</code> as
+    their own client's redirect target, so it matches exactly, at every strictness
+    setting.
+  </p>
+
+  <p>
+    Exact <code>redirect_uri</code> matching is a real and necessary control —
+    the [[sec-oauth-authorization-code-flow|authorization code flow]] depends on
+    it, and it defends against an attacker who substitutes a redirect target onto
+    somebody else's registered client. It is doing that job here. The attacker
+    simply is not doing that. They registered their own client, honestly, through
+    a documented endpoint, and then used it exactly as registered. Every
+    validation in the request path returns "valid", because every value in the
+    request is valid. The thing that is wrong is upstream of any value: it is
+    which principal the third party thinks it is talking to.
+  </p>
+
+  <p>
+    The same is true of the <code>state</code> parameter in its usual role.
+    [[sec-oauth-pkce-state|State and PKCE]] — Proof Key for Code Exchange, the
+    extension that binds an authorization code to the client that requested it —
+    exist to bind a callback to the browser session that started the flow,
+    defending against cross-site request forgery on the redirect endpoint. In this attack the browser session that
+    started the flow really is the victim's, so that binding holds and proves
+    nothing. What the MCP specification asks for is a second, different use of
+    the same parameter: store the value only after a per-client consent approval,
+    so that a valid state becomes evidence that a specific
+    <code>client_id</code> was approved. Same parameter, different job. That is
+    why "we validate state" is not an answer to this question, and why the two
+    controls have to be reasoned about separately.
+  </p>
+
+  <p>
+    Untick <b>the proxy lets MCP clients register themselves dynamically</b> for
+    the one control that does stop the attack outright, at step 1. Then read the
+    <code>registration</code> log line, which is the cost: every new MCP client
+    now needs a human to add it by hand before it can connect at all. For a proxy
+    with three known clients that is a reasonable trade and you should take it.
+    For a public MCP endpoint it removes the thing the endpoint is for.
+  </p>
+</section>
+
+<section>
+  <h2>What the stolen token is worth</h2>
+
+  <p>
+    Set <b>scopes the proxy requests</b> to <b>a read-only baseline, elevated on
+    challenge</b>, leaving everything else at the defaults. The attack still
+    succeeds — nothing about the flow changed — but the hero drops from <b>6</b>
+    to <b>1</b>.
+  </p>
+
+  <p>
+    The MCP security guidance names the default configuration as a mistake in so
+    many words: publishing every possible scope in <code>scopes_supported</code>,
+    using wildcard or omnibus scopes, and bundling unrelated privileges to
+    pre-empt future prompts. The reasoning is that broad scopes expand the blast
+    radius of any token compromise, make revocation disruptive enough that nobody
+    does it, and flatten the audit trail so that a single grant covers every
+    operation. A proxy that asks for everything up front is optimising for never
+    being interrupted, and the price is paid entirely in the incident.
+  </p>
+
+  <p>
+    Progressive scoping does not stop the attacker from elevating — the flaw that
+    let the first link through has not moved, and a second click gets a second
+    tier. What it buys is that each elevation is a separate authorization event.
+    If you log scope-elevation events with a correlation id, as the guidance
+    recommends, a compromised client escalating through five tiers leaves five
+    log lines. The same compromise against an omnibus grant leaves one line,
+    which is indistinguishable from a normal first login.
+  </p>
+
+  <p>
+    Whatever the stolen token turns out to carry, what it can then do is decided
+    at the API, not at the proxy — which is
+    [[agentsec-excessive-agency|excessive agency]] again, from the other end.
+    And cleaning up afterwards means [[sec-token-revocation|revoking a grant]]
+    the user never knowingly made, at a provider whose revocation interface is
+    organised around applications the user recognises. They will be looking for
+    the attacker's name in the list. It is not there. What is there is
+    <code>mcp-proxy</code>, which they use every day.
+  </p>
+</section>
+
+<section>
+  <h2>Checking this on a proxy you actually run</h2>
+
+  <p>
+    Start with one question that has a yes or no answer: does your consent record
+    have a <code>client_id</code> column? Not a session, not a user, not a
+    "connected" boolean — a per-user, per-client row that is written when a human
+    approves and read before any redirect to the third party. If the answer is
+    no, you have the vulnerability regardless of what else you have built, and
+    everything below is premature.
+  </p>
+
+  <p>
+    Then check where the state value is written, in the code, on the request
+    path. It must be written after the consent POST handler and before the
+    redirect to the identity provider, and nowhere else. The specific bug to grep
+    for is a <code>state</code> being generated in the <code>GET /authorize</code>
+    handler: that is the version this simulation shows doing nothing. Confirm
+    the callback rejects a missing or unknown state with a hard failure rather
+    than a warning, that the stored value is deleted on use, and that it expires
+    — the guidance suggests ten minutes.
+  </p>
+
+  <p>
+    Test it with two browser profiles rather than by reading code. In profile A,
+    complete the flow normally with a real client so the third party's consent
+    cookie exists. Then register a second client at your proxy through your own
+    dynamic registration endpoint, with a redirect_uri pointing at a listener you
+    control, and in the same profile A visit an authorization URL for that second
+    client. If you end up with a code at your listener without having seen a
+    screen that says the second client's name, you have reproduced it. This takes
+    about twenty minutes and is the only evidence that settles the question.
+  </p>
+
+  <p>
+    For monitoring, the highest-signal record is one you probably are not
+    keeping: for every MCP authorization code you mint, log the
+    <code>client_id</code> it was minted for, the redirect_uri it was sent to,
+    and whether a consent row existed for that pair beforehand. The third
+    column is the alert. It should be false zero times, and the query that finds
+    a true is the same query that would have found this attack the day it
+    happened. Log dynamic client registrations too, with the redirect_uri
+    hostname, and look at the list weekly — an attacker registering a client is
+    a normal, successful, well-formed API call that leaves no other trace.
+  </p>
+
+  <p>
+    Finally, be clear about what class of failure this is. It is not a consent
+    that a tired human clicked through — that is
+    [[agentsec-approval-fatigue|approval fatigue]], a different problem with a
+    different fix. This is a consent that was never rendered to anybody, for a
+    decision nobody was asked to make, in a flow where every individual check
+    returned valid. No amount of making the prompts better addresses it, because
+    there was no prompt.
+  </p>
+</section>

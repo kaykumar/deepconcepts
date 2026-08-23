@@ -1,0 +1,938 @@
+<section>
+  <p class="dc-lede">
+    A partition is the unit of work in Spark: one partition is read by one task,
+    on one core, start to finish. So "how many partitions" is really "how many
+    tasks", and "which rows are in this partition" is really "how much work does
+    that one task have". Three different rules decide the answer, and only one of
+    them is the one you called.
+  </p>
+
+  <p>
+    The three rules are: a byte-packing rule when Spark reads files, a
+    round-robin counter when you call <code>repartition(n)</code>, and a hash of
+    the key when you call <code>repartition(n, "col")</code> — or when Spark
+    inserts an [[spark-shuffle|exchange]] of its own to satisfy a join or a
+    group-by. That last case is the one that matters, because Spark's own rule
+    overwrites yours.
+  </p>
+
+  <p>
+    The panel below runs all three. Pick a key distribution, pick what you wrote
+    in your code, and read the log to see which layout actually reaches the next
+    stage. The control that carries the lesson is the <b>join</b> checkbox.
+  </p>
+
+  <div class="dc-sim" id="dc-part-assign">
+    <div class="dc-controls">
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">Key distribution — 6,000,000 rows, 1,200 customers</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-dist" value="uniform" checked> <span>Uniform — every customer ~5,000 rows</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-dist" value="tail"> <span>Long tail — biggest 68,000, median 3,800</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-dist" value="hot"> <span>One hot key — c0001 holds 2.7M rows (45%)</span></label>
+      </fieldset>
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">What you wrote</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-op" value="none" checked> <span>nothing — the layout from the scan</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-op" value="rr"> <span>df.repartition(n)</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-op" value="hash"> <span>df.repartition(n, "customer_id")</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-op" value="coalesce"> <span>df.coalesce(n)</span></label>
+      </fieldset>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">n<b data-out="n">96</b></span>
+          <input type="range" min="1" max="400" value="96" step="1" data-in="n" aria-label="n, the partition count you asked for">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">spark.sql.shuffle.partitions<b data-out="sp">200</b></span>
+          <input type="range" min="8" max="400" value="200" step="8" data-in="sp" aria-label="spark.sql.shuffle.partitions">
+        </label>
+        <label class="dc-toggle"><input type="checkbox" data-in="join"> <span>then .join(dim, "customer_id")</span></label>
+      </div>
+    </div>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="biggest">—</b><span>rows in the biggest task</span></div>
+      <div class="dc-readout"><b data-out="parts">—</b><span>partitions next stage</span></div>
+      <div class="dc-readout"><b data-out="ratio">—</b><span>biggest ÷ median</span></div>
+      <div class="dc-readout"><b data-out="moved">—</b><span>rows sent over the network</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Rows per partition after your operator</figcaption>
+      <div class="dc-bars" data-out="bars-a" role="img" aria-label="rows per partition after your operator"></div>
+    </figure>
+
+    <figure class="dc-panel" data-out="panel-b">
+      <figcaption>Rows per partition as the join stage actually reads them</figcaption>
+      <div class="dc-bars" data-out="bars-b" role="img" aria-label="rows per partition entering the join"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> normal ·
+        <span class="dc-swatch dc-swatch--hot"></span> more than 3× the median — this task gates the stage
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+    <p class="dc-help">
+      Partition ids come from a JavaScript transcription of Spark's own
+      <code>Murmur3_x86_32.hashUnsafeBytes</code> with seed 42, the function
+      behind <code>HashPartitioning</code>. Row counts are a teaching model;
+      the assignment rule is the real one.
+    </p>
+  </div>
+
+  <p>
+    Start with <b>One hot key</b>, <b>df.repartition(n)</b>, and the join
+    unchecked. Every partition is the same height: round-robin repartitioning
+    really does balance the data perfectly. Now tick the join. The bars collapse
+    into one 2.7-million-row spike, and no value of <code>n</code> flattens it again.
+    The layout you built was thrown away before the join ever ran.
+  </p>
+
+<style>
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-stack .dc-help { margin-top: 0; }
+  .dc-code {
+    border-left: 2px solid var(--rule);
+    padding: 0.15rem 0 0.15rem 0.9rem;
+    overflow-x: auto;
+    font: 400 0.78rem/1.7 var(--mono);
+  }
+  .dc-panel[data-hidden="1"] { display: none; }
+  .dc-log {
+    margin-top: 1.25rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="good"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="cost"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="bad"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="plain"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+  @media (max-width: 560px) {
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+  }
+</style><script>
+(function () {
+  var root = document.getElementById("dc-part-assign");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  var picked = function (name) {
+    var r = root.querySelector('input[name="' + name + '"]:checked');
+    return r ? r.value : "";
+  };
+
+  // --- Spark's hash, transcribed from Murmur3_x86_32.hashUnsafeBytes ---------
+  // Keys below are ASCII, so one char is one byte and Platform.getByte agrees.
+  function rotl(x, r) { return ((x << r) | (x >>> (32 - r))) | 0; }
+  function mixK1(k) { k = Math.imul(k, 0xcc9e2d51); k = rotl(k, 15); return Math.imul(k, 0x1b873593) | 0; }
+  function mixH1(h, k) { h = (h ^ k) | 0; h = rotl(h, 13); return (Math.imul(h, 5) + 0xe6546b64) | 0; }
+  function fmix(h, len) {
+    h = (h ^ len) | 0;
+    h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b) | 0;
+    h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35) | 0;
+    h ^= h >>> 16;
+    return h | 0;
+  }
+  function sparkHash(s) {
+    var n = s.length, aligned = n - (n % 4), h = 42, i;
+    for (i = 0; i < aligned; i += 4) {
+      var w = (s.charCodeAt(i) & 0xff) | ((s.charCodeAt(i + 1) & 0xff) << 8) |
+              ((s.charCodeAt(i + 2) & 0xff) << 16) | ((s.charCodeAt(i + 3) & 0xff) << 24);
+      h = mixH1(h, mixK1(w | 0));
+    }
+    for (; i < n; i++) h = mixH1(h, mixK1(s.charCodeAt(i) & 0xff));
+    return fmix(h, n);
+  }
+  function pmod(a, n) { var r = a % n; return r < 0 ? r + n : r; }
+
+  // --- the dataset ----------------------------------------------------------
+  var TOTAL = 6000000;
+  var KEY_COUNT = 1200;
+  var INPUT_PARTS = 12;
+
+  var KEYS = (function () {
+    var names = [];
+    for (var i = 1; i <= KEY_COUNT; i++) names.push("c" + ("000" + i).slice(-4));
+    return names;
+  })();
+
+  function dataset(dist) {
+    var weights = KEYS.map(function (k, i) {
+      if (dist === "uniform") return 1 + ((i * 37) % 7) / 40;
+      if (dist === "tail") return 1 / Math.pow(i + 1, 0.45);
+      return 1 / Math.pow(i + 1, 0.15);
+    });
+    var sum = weights.reduce(function (a, b) { return a + b; }, 0);
+    // "hot" gives the first key 45% of the table outright and shares the rest.
+    var share = dist === "hot" ? 0.55 : 1;
+    return KEYS.map(function (k, i) {
+      var rows = (dist === "hot" && i === 0)
+        ? 0.45 * TOTAL
+        : (weights[i] / sum) * share * TOTAL;
+      return { key: k, rows: Math.max(1, Math.round(rows)) };
+    });
+  }
+
+  function fmt(v) {
+    if (v >= 1000000) return (v / 1000000).toFixed(2) + "M";
+    if (v >= 1000) return Math.round(v / 1000) + "k";
+    return String(Math.round(v));
+  }
+
+  function median(arr) {
+    var s = arr.slice().sort(function (a, b) { return a - b; });
+    return s[Math.floor(s.length / 2)] || 0;
+  }
+
+  // Spread one key's rows across the scan's partitions. On read a key IS
+  // divisible: files are packed by bytes, so the same key appears in many.
+  function scanLayout(keys) {
+    var parts = [];
+    for (var i = 0; i < INPUT_PARTS; i++) parts.push(0);
+    keys.forEach(function (k, ki) {
+      var each = k.rows / INPUT_PARTS;
+      for (var p = 0; p < INPUT_PARTS; p++) {
+        parts[p] += each * (1 + (((ki * 13 + p * 5) % 9) - 4) / 60);
+      }
+    });
+    return parts.map(function (v) { return Math.round(v); });
+  }
+
+  function hashLayout(keys, n) {
+    var parts = [];
+    for (var i = 0; i < n; i++) parts.push(0);
+    keys.forEach(function (k) { parts[pmod(sparkHash(k.key), n)] += k.rows; });
+    return parts;
+  }
+
+  function roundRobinLayout(total, n) {
+    var parts = [], base = Math.floor(total / n), extra = total % n;
+    for (var i = 0; i < n; i++) parts.push(base + (i < extra ? 1 : 0));
+    return parts;
+  }
+
+  function coalesceLayout(scan, n) {
+    var target = Math.min(n, scan.length);
+    var parts = [], per = scan.length / target;
+    for (var i = 0; i < target; i++) parts.push(0);
+    scan.forEach(function (v, i) { parts[Math.min(target - 1, Math.floor(i / per))] += v; });
+    return parts;
+  }
+
+  function compute() {
+    var dist = picked("dc-dist");
+    var op = picked("dc-op");
+    var n = +input("n").value;
+    var sp = +input("sp").value;
+    var joinOn = input("join").checked;
+
+    var keys = dataset(dist);
+    var hottest = keys.slice().sort(function (a, b) { return b.rows - a.rows; })[0];
+    var scan = scanLayout(keys);
+    var log = [];
+    var moved = 0;
+    var layout, clusteredBy = null, layoutN = INPUT_PARTS;
+
+    log.push({
+      kind: "plain", tag: "scan",
+      text: "the file scan produced <b>" + INPUT_PARTS + " partitions</b> of about " +
+        fmt(TOTAL / INPUT_PARTS) + " rows. Files are packed by bytes, so key <b>" +
+        hottest.key + "</b> (" + fmt(hottest.rows) + " rows) is split across all of them. " +
+        "Nothing is grouped by key yet."
+    });
+
+    if (op === "none") {
+      layout = scan;
+      layoutN = INPUT_PARTS;
+    } else if (op === "rr") {
+      layout = roundRobinLayout(TOTAL, n);
+      layoutN = n;
+      moved += TOTAL;
+      log.push({
+        kind: "cost", tag: "repartition",
+        text: "<b>RoundRobinPartitioning(" + n + ")</b>: each input task picks a random start and " +
+          "deals rows out one at a time, ignoring their contents. All " + n + " partitions get about " +
+          fmt(TOTAL / n) + " rows — perfectly flat. Cost: all <b>" + fmt(TOTAL) +
+          " rows crossed the network</b>. Key " + hottest.key + " is now scattered over " +
+          Math.min(n, hottest.rows) + " partitions, which is exactly what a join is about to undo."
+      });
+    } else if (op === "hash") {
+      layout = hashLayout(keys, n);
+      layoutN = n;
+      clusteredBy = n;
+      moved += TOTAL;
+      var id = pmod(sparkHash(hottest.key), n);
+      log.push({
+        kind: "cost", tag: "repartition",
+        text: "<b>HashPartitioning(customer_id, " + n + ")</b>: partition = pmod(murmur3(customer_id), " + n +
+          "). Key <b>" + hottest.key + "</b> hashes to partition <b>" + id + "</b>, so all " +
+          fmt(hottest.rows) + " of its rows are in that one partition. Changing n moves that " +
+          "spike to a different id; it never divides it."
+      });
+    } else {
+      var target = Math.min(n, INPUT_PARTS);
+      layout = coalesceLayout(scan, n);
+      layoutN = target;
+      if (n > INPUT_PARTS) {
+        log.push({
+          kind: "bad", tag: "coalesce",
+          text: "you asked for <b>" + n + "</b> partitions but there are only " + INPUT_PARTS +
+            ". <b>coalesce never adds partitions</b> — adding them would require moving rows, and " +
+            "coalesce moves none. The plan still has " + INPUT_PARTS + "."
+        });
+      } else {
+        log.push({
+          kind: "plain", tag: "coalesce",
+          text: "merged " + INPUT_PARTS + " partitions into <b>" + target +
+            "</b> with <b>0 rows over the network</b>. Sizes add: each task now reads about " +
+            fmt(TOTAL / target) + " rows. The scan upstream also drops to " + target +
+            " tasks — coalesce narrows the whole stage, not just this step."
+        });
+      }
+    }
+
+    var preJoin = layout;
+    var preJoinN = layoutN;
+
+    // EnsureRequirements: both sides of the join must be clustered by the key,
+    // into the same number of partitions.
+    if (joinOn) {
+      var mine = clusteredBy;
+      if (mine !== null && mine >= sp) {
+        log.push({
+          kind: "good", tag: "join",
+          text: "the join needs both sides clustered by <code>customer_id</code>. Yours already is, with <b>" +
+            mine + "</b> partitions, and " + mine + " ≥ spark.sql.shuffle.partitions (" + sp +
+            "), so your side is a candidate and its larger count wins. <b>Your layout is adopted " +
+            "for both sides</b> and your shuffle is not repeated. The dimension side is shuffled to " +
+            mine + "."
+        });
+      } else if (mine !== null) {
+        layout = hashLayout(keys, sp);
+        layoutN = sp;
+        moved += TOTAL;
+        log.push({
+          kind: "bad", tag: "join",
+          text: "the dimension side has no layout, so it is shuffled to HashPartitioning(customer_id, <b>" +
+            sp + "</b>). Your side has " + mine + " partitions, and <b>" + mine +
+            " &lt; spark.sql.shuffle.partitions (" + sp + ")</b>, so it is not a candidate. " +
+            "Your side is shuffled <b>a second time</b>, to " + sp + ". You paid for two shuffles " +
+            "and got the layout you would have had for free."
+        });
+      } else {
+        layout = hashLayout(keys, sp);
+        layoutN = sp;
+        moved += TOTAL;
+        log.push({
+          kind: op === "none" ? "plain" : "bad", tag: "join",
+          text: "neither side is clustered by <code>customer_id</code>, so Spark inserts its own exchange to " +
+            "HashPartitioning(customer_id, <b>" + sp + "</b>)." +
+            (op === "none" ? "" : " Whatever you did above is discarded here — it was not a layout " +
+              "the join can use.")
+        });
+      }
+    }
+
+    var med = median(layout);
+    var big = Math.max.apply(null, layout);
+    var ratio = med > 0 ? big / med : Infinity;
+
+    log.push({
+      kind: ratio > 3 ? "bad" : "good", tag: "outcome",
+      text: "biggest task reads <b>" + fmt(big) + " rows</b>, " +
+        (isFinite(ratio) ? ratio.toFixed(1) + "× the median of " + fmt(med)
+                         : "against a median of zero — most partitions are empty") + ". " +
+        (ratio > 3
+          ? "One task gates the stage. Because the partition holds a whole key, no value of n and no " +
+            "partition count can divide it."
+          : "Balanced — every task finishes at about the same time.")
+    });
+
+    return {
+      pre: preJoin, preN: preJoinN, layout: layout, log: log, moved: moved,
+      med: med, big: big, ratio: ratio, n: layoutN, joinOn: joinOn
+    };
+  }
+
+  function bars(list, scale, med) {
+    return list.slice(0, 200).map(function (v) {
+      return '<div class="dc-bar" data-kind="' + (v > 3 * med ? "max" : "") + '" style="height:' +
+        Math.max(1, (v / scale) * 100) + '%" title="' + fmt(v) + ' rows"></div>';
+    }).join("");
+  }
+
+  function render() {
+    var m = compute();
+    out.n.textContent = input("n").value;
+    out.sp.textContent = input("sp").value;
+
+    var scale = Math.max(Math.max.apply(null, m.layout), Math.max.apply(null, m.pre)) || 1;
+    var preMed = median(m.pre);
+
+    out["bars-a"].innerHTML = bars(m.pre, scale, preMed);
+    out["bars-b"].innerHTML = bars(m.layout, scale, m.med);
+    out["panel-b"].dataset.hidden = m.joinOn ? "" : "1";
+    out["bars-a"].parentNode.querySelector("figcaption").textContent =
+      m.joinOn ? "Rows per partition after your operator — before the join's own exchange"
+               : "Rows per partition entering the next stage";
+    out["bars-a"].setAttribute(
+      "aria-label",
+      m.preN + " partitions, biggest holds " + fmt(Math.max.apply(null, m.pre)) +
+        " rows against a median of " + fmt(preMed)
+    );
+    out["bars-b"].setAttribute(
+      "aria-label",
+      m.n + " partitions, biggest holds " + fmt(m.big) + " rows against a median of " + fmt(m.med)
+    );
+
+    out.biggest.textContent = fmt(m.big);
+    out.parts.textContent = m.n;
+    out.ratio.textContent = isFinite(m.ratio) ? m.ratio.toFixed(1) + "×" : "∞";
+    out.ratio.parentNode.dataset.state = m.ratio > 3 ? "warn" : "";
+    out.moved.textContent = fmt(m.moved);
+    out.moved.parentNode.dataset.state = m.moved > TOTAL ? "warn" : "";
+
+    out.log.innerHTML = m.log.map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Rule 1: round-robin ignores your data entirely</h2>
+
+  <p>
+    <code>df.repartition(n)</code> with no column produces
+    <code>RoundRobinPartitioning(n)</code>. Each input task picks a starting
+    partition at random, then deals its rows out one at a time: row 1 to
+    partition <em>p</em>, row 2 to <em>p+1</em>, wrapping at <em>n</em>. Nothing
+    looks at the row's contents.
+  </p>
+
+  <p>
+    That is why it balances perfectly and why it is useless for a join. It is
+    the right tool for exactly two jobs: turning 8 fat input partitions into 200
+    so your cluster's cores are not idle, and controlling how many output files
+    a write produces. It is the wrong tool whenever the next operator needs rows
+    grouped by key, because grouping by key is precisely what it does not do.
+  </p>
+
+  <p>
+    Set the distribution to <b>Uniform</b>, choose <b>df.repartition(n)</b>, and
+    drag <code>n</code>. Rows sent over the network stays at 6.00M for every value: a
+    round-robin repartition moves <em>every row</em> across the network, whether
+    n is 4 or 400. That cost is the same whether or not it helped.
+  </p>
+</section>
+
+<section>
+  <h2>Rule 2: the hash, which is where a key becomes indivisible</h2>
+
+  <p>
+    <code>df.repartition(n, "customer_id")</code> produces
+    <code>HashPartitioning(customer_id, n)</code>, and Spark defines the partition id
+    for that in one line of
+    <code>sql/catalyst/.../physical/partitioning.scala</code>:
+  </p>
+
+  <pre class="dc-code"><code>Pmod(new Murmur3Hash(expressions), Literal(numPartitions))</code></pre>
+
+  <p>
+    In words: hash the key columns with MurmurHash3 (a non-cryptographic hash
+    function; Spark uses the 32-bit x86 variant with seed 42), then take that
+    modulo the partition count. <code>Pmod</code> is modulo that always returns a
+    non-negative result, because hashes can be negative and partition ids cannot.
+  </p>
+
+  <p>
+    Every consequence people find surprising falls out of that one expression.
+    A key maps to exactly one id, so all 2.7 million rows of customer
+    <code>c0001</code> land in one partition and one task reads them all. Changing <code>n</code> changes
+    <em>which</em> id, never <em>how many</em> — drag <code>n</code> with
+    <b>One hot key</b> selected and watch the spike jump from bar to bar without
+    ever shrinking.
+  </p>
+
+  <p>
+    The hash is also worse at balancing than people expect when the number of
+    distinct keys is close to the number of partitions. Select <b>Uniform</b>,
+    where all 1,200 customers have about 5,000 rows each, and tick the join:
+    with 200 partitions there are only six keys per partition on average, and the
+    luck of the hash gives the biggest partition roughly twice the median. That
+    is not skew in your data — it is skew in the assignment. It disappears once
+    you have thousands of keys per partition, and it is the reason a
+    <code>groupBy</code> on a low-cardinality column (say 12 regions) into 200
+    partitions leaves 188 tasks with nothing to do.
+  </p>
+
+  <p>
+    This is also the rule Spark applies to itself. A join, a
+    <code>groupBy</code>, a window function and a <code>distinct</code> all
+    declare that they need rows clustered by their key, and the planner satisfies
+    that with a <code>HashPartitioning</code> exchange. You do not have to write
+    <code>repartition</code> for the hash to happen; you only get to choose
+    whether yours happens too, in addition.
+  </p>
+</section>
+
+<section>
+  <h2>Rule 3: coalesce moves nothing, and that is the catch</h2>
+
+  <p>
+    <code>coalesce(n)</code> is not a small repartition. It never sends a row
+    over the network. It just tells n tasks to each read several of the existing
+    partitions, so partition sizes <em>add up</em>: merge three 50,000-row
+    partitions and you get one task with 150,000 rows.
+  </p>
+
+  <p>
+    Two behaviours catch people. First, <code>coalesce(n)</code> cannot increase
+    the partition count — with 12 partitions, <code>coalesce(40)</code> silently
+    leaves you 12, because adding partitions requires moving rows. Select
+    <b>df.coalesce(n)</b> and drag <code>n</code> above 12 to see the log say so.
+  </p>
+
+  <p>
+    Second, and more expensively: coalesce narrows the stage it is in, not just
+    the step you wrote. If you read 2,000 files, run three
+    <code>withColumn</code> expressions, then <code>coalesce(1)</code> to write a
+    single file, all 2,000 files are read and all three expressions are evaluated
+    by <em>one</em> task, on one core. This is the mechanism behind
+    "<code>coalesce(1)</code> ran out of memory" — the one surviving task is
+    holding the whole dataset. <code>repartition(1)</code> does not have this
+    problem, because the shuffle in the middle lets the upstream work stay wide;
+    it costs you a full write-and-read of the data to buy that.
+  </p>
+</section>
+
+<section>
+  <h2>Why repartition before a join usually buys nothing</h2>
+
+  <p>
+    A join requires both sides to be clustered by the join key, and to be
+    clustered into the <em>same number</em> of partitions — task 7 on the left
+    must meet task 7 on the right. The rule that enforces this is
+    <code>EnsureRequirements</code>, and in Spark 3.x it works like this:
+  </p>
+
+  <ul>
+    <li>Any child that does not already satisfy the requirement gets a shuffle
+      exchange to <code>HashPartitioning(key, spark.sql.shuffle.partitions)</code>
+      — 200 partitions by default.</li>
+    <li>Then, if both children came out of shuffles, Spark picks one side's
+      partitioning for both. A side is only a candidate if its partition count is
+      at least <code>spark.sql.shuffle.partitions</code>, and among the
+      candidates the largest count wins.</li>
+  </ul>
+
+  <p>
+    So <code>repartition(96, "key")</code> before a join, with the default 200,
+    is discarded: 96 is below 200, your side is not a candidate, and it gets
+    shuffled a second time. You paid for two full shuffles and got the layout you
+    would have had for free. Set the operator to
+    <b>df.repartition(n, "key")</b>, tick the join, and drag <code>n</code> past
+    200 — the log flips from "your side is shuffled again" to "your layout is
+    adopted for both sides". The biggest task does not change.
+  </p>
+
+  <p>
+    That last sentence is the whole point of the free panel above. The reason
+    <code>repartition</code> cannot fix skew is not that Spark discards it. It is
+    that the layout Spark would have built is the <em>same hash function</em>,
+    and a hash cannot split one key. The only things that help a single hot key
+    are changing the key (salting), removing the shuffle
+    ([[spark-broadcast-join|broadcasting the small side]]), or letting
+    [[spark-aqe|adaptive query execution (AQE)]] slice the partition at runtime —
+    which it also cannot do when the partition is one key.
+  </p>
+</section>
+
+<section>
+  <h2>Partition pruning: the one place partition count is decided by bytes</h2>
+
+  <p>
+    Everything above is about shuffles. On the read side there is no hash at all.
+    Spark lists the files it needs, cuts them into chunks, and packs the chunks
+    into partitions until each is full. Two separate things decide how much data
+    that is.
+  </p>
+
+  <p>
+    <b>Partition pruning</b> is directory elimination. A table written with
+    <code>partitionBy("dt")</code> stores rows in paths like
+    <code>/events/dt=2026-08-07/</code>. A filter that mentions only
+    <code>dt</code> is evaluated against the directory names before any file is
+    opened, so unmatched directories are never listed. This is not the same thing
+    as predicate pushdown: pushdown sends a filter <em>into</em> an opened
+    Parquet file to skip row groups, and it can only skip data whose min/max
+    range excludes the value. Pruning avoids the file; pushdown avoids part of a
+    file it has already opened.
+  </p>
+
+  <p>
+    <b>Byte packing</b> then decides the task count, using this rule from
+    <code>FilePartition.maxSplitBytes</code>:
+  </p>
+
+  <pre class="dc-code"><code>totalBytes    = sum(fileLength + openCostInBytes)   // openCostInBytes default 4 MB
+bytesPerCore  = totalBytes / minPartitionNum        // minPartitionNum default = default parallelism
+maxSplitBytes = min(maxPartitionBytes, max(openCostInBytes, bytesPerCore))</code></pre>
+
+  <p>
+    Files are then cut at <code>maxSplitBytes</code> and greedily packed, with
+    each file charged an extra <code>openCostInBytes</code> so that many small
+    files do not become many tiny tasks. Move the controls and watch which of the
+    three terms is the binding one — the answer flips as the filter gets tighter.
+  </p>
+
+  <div class="dc-sim" id="dc-part-scan">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">WHERE dt matches<b data-out="days">7 of 30 days</b></span>
+          <input type="range" min="1" max="30" value="7" step="1" data-in="days" aria-label="day partitions matched by the filter">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">files per day directory<b data-out="fpd">8</b></span>
+          <input type="range" min="1" max="120" value="8" step="1" data-in="fpd" aria-label="files per day directory">
+        </label>
+      </div>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">bytes per day directory<b data-out="bpd">2.0 GB</b></span>
+          <input type="range" min="1" max="80" value="20" step="1" data-in="bpd" aria-label="bytes per day directory, in units of 100 MB">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">spark.sql.files.maxPartitionBytes<b data-out="mpb">128 MB</b></span>
+          <input type="range" min="16" max="512" value="128" step="16" data-in="mpb" aria-label="spark.sql.files.maxPartitionBytes">
+        </label>
+      </div>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">default parallelism (cores)<b data-out="cores">48</b></span>
+          <input type="range" min="4" max="400" value="48" step="4" data-in="cores" aria-label="default parallelism, used as minPartitionNum">
+        </label>
+        <label class="dc-toggle"><input type="checkbox" data-in="country"> <span>also WHERE country = 'US'</span></label>
+        <p class="dc-help"><code>country</code> is a normal column, not a directory. Tick it and watch what does <em>not</em> change.</p>
+      </div>
+    </div>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="tasks">—</b><span>tasks in the scan</span></div>
+      <div class="dc-readout"><b data-out="dirs">—</b><span>directories listed</span></div>
+      <div class="dc-readout"><b data-out="bytes">—</b><span>bytes read from storage</span></div>
+      <div class="dc-readout"><b data-out="split">—</b><span>maxSplitBytes</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Bytes per scan task</figcaption>
+      <div class="dc-bars" data-out="scan-bars" role="img" aria-label="bytes assigned to each scan task"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> near maxSplitBytes ·
+        <span class="dc-swatch dc-swatch--warm"></span> mostly per-file open cost, not data
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="scan-log" aria-live="polite"></div>
+    <p class="dc-help">
+      Sizes are illustrative; the formula, the 4 MB open cost, the greedy packing
+      and the largest-file-first ordering are Spark's, from
+      <code>FilePartition.scala</code>. Bars are capped at the first 120 tasks.
+    </p>
+  </div>
+
+  <p>
+    Three things to reach for. Drag <b>WHERE dt matches</b> down to 1: bytes read
+    falls, and the task count falls with it — but not below the point where
+    <code>bytesPerCore</code> takes over from
+    <code>maxPartitionBytes</code>, after which Spark deliberately makes tasks
+    <em>smaller</em> than 128 MB so your cores are not idle. Push <b>files per
+    day</b> to 120 and <b>bytes per day</b> down to 0.4 GB: each file is now
+    3 MB, smaller than the 4 MB open cost charged for opening it, so more than
+    half of what Spark is packing is not data at all. The bars go warm and the
+    task count stops tracking the bytes — you are scheduling file handles, which
+    is the [[databricks-delta-small-files|small file problem]]. And tick <b>country = 'US'</b>: bytes read does not move, because
+    <code>country</code> is not in the path.
+  </p>
+
+  <p>
+    That last one is the practical failure. Partitioning a table by a column
+    nobody filters on costs you directory sprawl and buys you nothing; filtering
+    on a column the table is not partitioned by reads everything and throws most
+    of it away after decompression. Within a listed file, the only thing that can
+    still save you is Parquet row-group statistics, which need the data to be
+    physically clustered by that column — the job that
+    [[databricks-zorder-data-skipping|Z-ordering]] exists to do.
+  </p>
+<script>
+(function () {
+  var root = document.getElementById("dc-part-scan");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  var MB = 1024 * 1024;
+  var OPEN_COST = 4 * MB; // spark.sql.files.openCostInBytes default
+
+  function mb(bytes) {
+    if (bytes >= 1024 * MB) return (bytes / (1024 * MB)).toFixed(1) + " GB";
+    if (bytes >= MB) return Math.round(bytes / MB) + " MB";
+    return Math.round(bytes / 1024) + " KB";
+  }
+
+  function compute() {
+    var days = +input("days").value;
+    var filesPerDay = +input("fpd").value;
+    var bytesPerDay = +input("bpd").value * 100 * MB;
+    var maxPartitionBytes = +input("mpb").value * MB;
+    var cores = +input("cores").value;
+    var countryFilter = input("country").checked;
+
+    var fileBytes = bytesPerDay / filesPerDay;
+    var fileCount = days * filesPerDay;
+    var dataBytes = days * bytesPerDay;
+
+    // FilePartition.maxSplitBytes, verbatim.
+    var totalBytes = fileCount * (fileBytes + OPEN_COST);
+    var bytesPerCore = totalBytes / cores;
+    var maxSplitBytes = Math.min(maxPartitionBytes, Math.max(OPEN_COST, bytesPerCore));
+
+    // Split every file at maxSplitBytes, then pack largest-first (FileSourceScanExec
+    // sorts chunks by length descending before calling getFilePartitions).
+    var chunks = [];
+    for (var f = 0; f < fileCount; f++) {
+      var left = fileBytes;
+      while (left > 0) {
+        var take = Math.min(left, maxSplitBytes);
+        chunks.push(take);
+        left -= take;
+      }
+    }
+    chunks.sort(function (a, b) { return b - a; });
+
+    var tasks = [], cur = 0, curFiles = 0;
+    chunks.forEach(function (c) {
+      if (curFiles > 0 && cur + c > maxSplitBytes) {
+        tasks.push({ bytes: cur, files: curFiles });
+        cur = 0; curFiles = 0;
+      }
+      cur += c + OPEN_COST;
+      curFiles++;
+    });
+    if (curFiles > 0) tasks.push({ bytes: cur, files: curFiles });
+
+    var log = [];
+    log.push({
+      kind: "plain", tag: "pruning",
+      text: "the filter mentions only <code>dt</code>, a directory column, so it is evaluated " +
+        "against directory names before any file is opened. <b>" + days + " of 30</b> directories " +
+        "are listed" + (days === 30 ? " — every one, so the filter saved nothing" :
+        "; the other " + (30 - days) + " are never opened, listed or counted") + ". " +
+        fileCount + " files, " + mb(fileBytes) + " each."
+    });
+
+    if (countryFilter) {
+      log.push({
+        kind: "bad", tag: "pruning",
+        text: "<code>country</code> is a normal column, not part of the path, so it prunes <b>nothing</b>. " +
+          "It is pushed into the Parquet reader, which can only skip a row group whose recorded " +
+          "min/max range excludes 'US' — and if rows for every country are mixed through every file, " +
+          "no row group qualifies. Same " + mb(dataBytes) + " read, then most rows discarded."
+      });
+    }
+
+    var binding = maxSplitBytes === maxPartitionBytes ? "maxPartitionBytes"
+      : maxSplitBytes === OPEN_COST ? "openCostInBytes" : "bytesPerCore";
+    log.push({
+      kind: binding === "bytesPerCore" ? "good" : "plain", tag: "split size",
+      text: "totalBytes " + mb(totalBytes) + " ÷ " + cores + " cores = <b>" + mb(bytesPerCore) +
+        "</b> per core. maxSplitBytes = min(" + mb(maxPartitionBytes) + ", max(4 MB, " +
+        mb(bytesPerCore) + ")) = <b>" + mb(maxSplitBytes) + "</b>. The binding term is <b>" +
+        binding + "</b>." +
+        (binding === "bytesPerCore"
+          ? " Spark is making tasks smaller than your 128 MB target on purpose, so all " + cores +
+            " cores have something to do."
+          : binding === "maxPartitionBytes"
+            ? " Raising spark.sql.files.maxPartitionBytes would reduce the task count; lowering it " +
+              "would raise it."
+            : " Everything is tiny; the 4 MB floor is all that stops one task per byte.")
+    });
+
+    var overhead = tasks.length ? (tasks.reduce(function (a, t) { return a + t.files * OPEN_COST; }, 0)) : 0;
+    var overheadPct = dataBytes > 0 ? (overhead / (dataBytes + overhead)) * 100 : 0;
+    log.push({
+      kind: overheadPct > 25 ? "cost" : "plain", tag: "packing",
+      text: "chunks are packed largest-first into <b>" + tasks.length + " tasks</b>, each charged " +
+        "4 MB per file it opens. Open cost is <b>" + overheadPct.toFixed(0) + "%</b> of the weight " +
+        "Spark is packing. " +
+        (overheadPct > 25
+          ? "Above about a quarter, you are scheduling file handles rather than data — compact the files."
+          : "That is small enough to ignore.")
+    });
+
+    return {
+      tasks: tasks, maxSplitBytes: maxSplitBytes, dirs: days, dataBytes: dataBytes,
+      log: log, fileCount: fileCount
+    };
+  }
+
+  function render() {
+    var m = compute();
+    out.days.textContent = input("days").value + " of 30 days";
+    out.fpd.textContent = input("fpd").value;
+    out.bpd.textContent = (+input("bpd").value / 10).toFixed(1) + " GB";
+    out.mpb.textContent = input("mpb").value + " MB";
+    out.cores.textContent = input("cores").value;
+
+    out.tasks.textContent = m.tasks.length;
+    out.dirs.textContent = m.dirs + " / 30";
+    out.bytes.textContent = mb(m.dataBytes);
+    out.split.textContent = mb(m.maxSplitBytes);
+
+    var shown = m.tasks.slice(0, 120);
+    var max = m.maxSplitBytes;
+    out["scan-bars"].innerHTML = shown.map(function (t) {
+      var openShare = (t.files * OPEN_COST) / Math.max(1, t.bytes);
+      return '<div class="dc-bar" data-kind="' + (openShare > 0.25 ? "spill" : "") +
+        '" style="height:' + Math.max(2, Math.min(100, (t.bytes / max) * 100)) +
+        '%" title="' + mb(t.bytes) + " across " + t.files + ' files"></div>';
+    }).join("");
+    out["scan-bars"].setAttribute(
+      "aria-label",
+      m.tasks.length + " scan tasks reading " + mb(m.dataBytes) + " from " + m.fileCount +
+        " files, split size " + mb(m.maxSplitBytes)
+    );
+
+    out["scan-log"].innerHTML = m.log.map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+
+<section>
+  <h2>Checking it in a real cluster</h2>
+
+  <p>
+    Four specific places to look, in the order you should look at them.
+  </p>
+
+  <ul>
+    <li><b>Is your layout surviving?</b> Run <code>df.explain()</code> and count
+      the <code>Exchange</code> nodes. Two consecutive
+      <code>Exchange hashpartitioning(key, …)</code> nodes with different
+      partition counts means the first one — usually yours — was discarded.
+      One <code>Exchange</code> where you wrote a <code>repartition</code> and
+      expected the join to reuse it means it worked.</li>
+    <li><b>Is one task doing all the work?</b> In the Spark UI, open the stage
+      and read the <b>Shuffle Read Size / Records</b> summary row. Compare the
+      Max column to the Median column. A 40× ratio there is a hot key, and no
+      partition count will change it — that is
+      [[spark-shuffle|the shuffle lesson]].</li>
+    <li><b>Did pruning happen?</b> In the physical plan, the
+      <code>FileScan</code> node prints
+      <code>PartitionFilters: [isnotnull(dt), (dt = 2026-08-07)]</code> and a
+      <code>number of partitions read</code> metric. If your filter shows up
+      under <code>PushedFilters</code> instead of
+      <code>PartitionFilters</code>, no directory was skipped. The
+      <code>files pruned</code> and <code>size of files read</code> metrics on
+      the scan node give you the bytes.</li>
+    <li><b>Is your task count coming from the byte rule?</b> If a scan produces
+      exactly your core count in tasks rather than
+      <code>totalBytes / 128 MB</code>, <code>bytesPerCore</code> is the binding
+      term, and raising <code>maxPartitionBytes</code> will do nothing at all.</li>
+  </ul>
+
+  <div class="dc-quiz" id="dc-part-quiz">
+    <p class="dc-quiz-q">
+      A job reads a 400 GB table, calls
+      <code>repartition(2000, "customer_id")</code>, then joins on
+      <code>customer_id</code>. One customer owns 3% of the rows — 12 GB.
+      <code>spark.sql.shuffle.partitions</code> is 200 and adaptive query
+      execution is off. How much does the biggest task read?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="spread">About 200 MB — 400 GB spread over 2000 partitions</button>
+      <button type="button" data-choice="one" data-correct="1">About 12 GB — that customer's rows, all in one partition</button>
+      <button type="button" data-choice="two">About 2 GB — the repartition is discarded and 400 GB goes to 200 partitions</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: what actually happens to those rows once they are hashed, in
+    [[spark-shuffle|the shuffle]]; how the planner guesses partition sizes before
+    any of this runs, in [[spark-statistics|table statistics]]; and what the one
+    fat task is doing to the executor it lands on, in
+    [[spark-executor-memory|executor memory]].
+  </p>
+<script>
+(function () {
+  var root = document.getElementById("dc-part-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    spread: "That is the average, and the average is not what gates the stage. 1999 tasks read about 200 MB each; one reads that customer.",
+    one: "Right. pmod(murmur3(customer_id), 2000) gives that customer exactly one partition id, so all 12 GB goes to one task — 60x the median. 2000 is above spark.sql.shuffle.partitions, so the layout even survives into the join, which changes nothing.",
+    two: "The layout is not discarded here: 2000 is at least spark.sql.shuffle.partitions (200), so EnsureRequirements adopts your side and shuffles the other one to 2000. But the count was never the problem — one key is one partition at any count."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>
+</section>
+
+
+
+

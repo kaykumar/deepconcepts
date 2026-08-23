@@ -1,0 +1,148 @@
+{
+  "slug": "spark-partitioning",
+  "title": "Spark Partitioning",
+  "aliases": [
+    "repartition",
+    "coalesce",
+    "Spark partition pruning",
+    "RoundRobinPartitioning",
+    "HashPartitioning",
+    "spark.sql.files.maxPartitionBytes",
+    "spark.sql.files.openCostInBytes"
+  ],
+  "technology": "Spark",
+  "subsystem": [
+    "execution",
+    "partitioning"
+  ],
+  "difficulty": 4,
+  "readMinutes": 16,
+  "status": "published",
+  "tier": "pro",
+  "summary": "A partition is a contiguous chunk of rows one task reads; which partition a row lands in is decided either by a byte-packing rule at read time, by round-robin counting for repartition(n), or by pmod(murmur3_hash(cols), n) for repartition(n, cols) and for every shuffle Spark inserts on its own.",
+  "misconception": "That repartition(n) controls how work is distributed for the rest of the query, so raising n rebalances a skewed job. Round-robin repartitioning is discarded by the very next shuffle, which re-hashes rows by the operator's own key, and a key that maps to one partition id cannot be divided by any value of n.",
+  "edges": [
+    {
+      "slug": "spark-shuffle",
+      "kind": "next",
+      "note": "What happens to these partitions once an operator needs rows grouped by key."
+    },
+    {
+      "slug": "spark-aqe",
+      "kind": "next",
+      "note": "The runtime pass that re-decides partition counts after the write, using measured sizes."
+    },
+    {
+      "slug": "spark-statistics",
+      "kind": "mentions",
+      "note": "Partition pruning changes the size estimate the optimizer plans with."
+    },
+    {
+      "slug": "spark-executor-memory",
+      "kind": "mentions",
+      "note": "Partition size is what a task must fit in its share of execution memory."
+    },
+    {
+      "slug": "spark-broadcast-join",
+      "kind": "contrasts-with",
+      "note": "The join that needs no partitioning agreement at all because one side is copied everywhere."
+    },
+    {
+      "slug": "kafka-partitions",
+      "kind": "contrasts-with",
+      "note": "Same hash-a-key-to-a-slot idea, but durable and fixed rather than recomputed per stage."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://stackoverflow.com/questions/31610971",
+      "source": "stackoverflow",
+      "signal": "433 votes, 430,936 views",
+      "weight": 430936,
+      "note": "\"Spark - repartition() vs coalesce()\" is one of the highest-viewed Spark questions on the site, which is the clearest possible statement that the difference is not obvious from the API.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/48459208",
+      "source": "stackoverflow",
+      "signal": "23 votes, 24,781 views",
+      "weight": 24781,
+      "note": "\"Does Spark know the partitioning key of a DataFrame?\" — people cannot tell when a layout they created survives into the next operator.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/51950062",
+      "source": "stackoverflow",
+      "signal": "14 votes, 24,896 views",
+      "weight": 24896,
+      "note": "Titled \"spark.sql.shuffle.partitions of 200 default partitions conundrum\": the 200 is treated as a mystery rather than as a constant nobody tuned.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/44061443",
+      "source": "stackoverflow",
+      "signal": "17 votes, 11,308 views",
+      "weight": 11308,
+      "note": "Asks how Spark decides the partition count when loading a table — the byte-packing rule is undocumented in the tuning guide and people reverse-engineer it.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/45748190",
+      "source": "stackoverflow",
+      "signal": "12 votes, 10,731 views",
+      "weight": 10731,
+      "note": "\"When should I repartition an RDD?\" — the question people ask after repartitioning did not change the runtime.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/60613615",
+      "source": "stackoverflow",
+      "signal": "8 votes, 8,675 views",
+      "weight": 8675,
+      "note": "Partition pruning and predicate pushdown are routinely conflated, and only one of them avoids opening the file.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/apache/spark/blob/v3.5.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/physical/partitioning.scala#L309",
+      "source": "github",
+      "signal": "primary source: HashPartitioning.partitionIdExpression",
+      "note": "The one line that defines partition assignment: Pmod(new Murmur3Hash(expressions), Literal(numPartitions)).",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/apache/spark/blob/v3.5.1/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/FilePartition.scala#L109",
+      "source": "github",
+      "signal": "primary source: FilePartition.maxSplitBytes",
+      "note": "The byte-packing rule that decides how many partitions a file scan produces.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://spark.apache.org/docs/3.5.1/sql-performance-tuning.html",
+      "source": "docs",
+      "signal": "official tuning page",
+      "note": "Lists the knobs without saying which of them survives the next shuffle, which is exactly the gap that produces the misconception.",
+      "capturedAt": "2026-08-13"
+    }
+  ],
+  "symptoms": [
+    "repartition did not help",
+    "why is my partition count 200",
+    "repartition vs coalesce which one",
+    "coalesce(1) out of memory",
+    "spark writing thousands of tiny files",
+    "df.repartition made my job slower",
+    "one partition has all the rows",
+    "spark reads whole table despite where clause",
+    "partition pruning not working parquet",
+    "how many partitions does spark create when reading a file",
+    "does spark keep my partitioning after join",
+    "coalesce reduced my parallelism"
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-13",
+  "review": {
+    "passedAt": "2026-08-13",
+    "reviewer": "self-verified (author)",
+    "accuracyNotes": "Self-verified by the author against primary sources; this lesson was not put through an independent quality gate. Verified against Apache Spark v3.5.1 source: HashPartitioning.partitionIdExpression = Pmod(new Murmur3Hash(expressions), Literal(numPartitions)) in physical/partitioning.scala; Murmur3Hash's default seed of 42 in expressions/hash.scala; RoundRobinPartitioning's random-start round-robin key extractor and its use of HashPartitioner in ShuffleExchangeExec.scala; FilePartition.maxSplitBytes and the greedy getFilePartitions packing in FilePartition.scala; and the co-partitioning rule in EnsureRequirements.scala, including that a child is only a candidate spec when its partition count is at least spark.sql.shuffle.partitions once all children are exchanges. Defaults (spark.sql.shuffle.partitions 200, spark.sql.files.maxPartitionBytes 128MB, spark.sql.files.openCostInBytes 4MB) read from SQLConf.scala. The simulation's Murmur3 is a JavaScript transcription of Murmur3_x86_32.hashUnsafeBytes; it was checked two ways: against an independent Python transcription of the same Java, and end-to-end against Spark's own documented example SELECT hash('Spark', array(123), 2) = -1321691492, which it reproduces exactly. Simplified: row counts, file sizes and the 12-partition input layout are illustrative rather than a benchmark, and are captioned as such; the coalesce model groups contiguous partitions whereas Spark's DefaultPartitionCoalescer also weighs host locality; the EnsureRequirements rule is described for the common two-sided sort-merge join with adaptive query execution off, which is stated in the text."
+  }
+}

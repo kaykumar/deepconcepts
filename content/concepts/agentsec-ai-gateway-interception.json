@@ -1,0 +1,130 @@
+{
+  "slug": "agentsec-ai-gateway-interception",
+  "title": "The Gateway Reports On Its Own Denominator",
+  "aliases": [
+    "AI gateway",
+    "connect4",
+    "cgroup/connect4",
+    "transparent proxy interception",
+    "LLM egress gateway",
+    "WG AI Gateway",
+    "agent model call interception",
+    "prompt rewriting proxy"
+  ],
+  "technology": "Agentic Security",
+  "subsystem": [
+    "agent",
+    "enforcement point",
+    "egress"
+  ],
+  "difficulty": 4,
+  "readMinutes": 15,
+  "status": "published",
+  "tier": "pro",
+  "summary": "An eBPF socket hook can transparently redirect an agent's model calls to a userland proxy that reads and rewrites them, but the proxy only ever sees the calls whose transport, process and timing its hooks happen to cover — and because its metrics are computed over the calls it saw, its compliance number rises as its coverage falls.",
+  "misconception": "That transparent interception means the gateway governs the agent's model traffic, because the words 'transparent' and 'no source changes' make coverage sound like a property of eBPF. It is a property of your hook set. A cgroup/connect4 program sees TCP over IPv4 from the processes in its scope, opening new connections — not IPv6, not a subprocess outside the scope, not a connection that was already established, and never a unix socket. Each of those is a live model call that never reaches the proxy. The failure is invisible because the gateway's own dashboard is computed over the calls it handled: a gateway governing 59.5% of the fleet reports 100% compliance, and the missing calls are not counted as violations, they are simply absent. On top of that, reading the request at all requires the payload to be readable, so a hosted model over TLS means terminating your own agents' connections with a certificate you issue; the proxy sits in the data path with a latency and a failure mode; and a gateway that rewrites prompts is your own infrastructure writing into the model's context.",
+  "symptoms": [
+    "intercept LLM API calls in Kubernetes",
+    "eBPF redirect traffic to a proxy",
+    "AI gateway for agents kubernetes",
+    "how do I see what prompts my agents are sending",
+    "agent bypassed the AI gateway",
+    "connect4 hook not firing for IPv6",
+    "LLM proxy adds latency to every call",
+    "terminate TLS to inspect LLM traffic",
+    "gateway reports 100% compliance but I saw a call it missed",
+    "how do I cap token spend without changing application code"
+  ],
+  "publishedAt": "2026-08-22",
+  "review": {
+    "passedAt": "2026-08-22",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "Document-order replay with scripts/replay.mjs: 43 assertions over 25 steps, 0 mismatches, reproduced independently. The free preview's last instruction is 'tick connect6', so the replay starts the gated prose from that state and confirms the reset paragraph restores every control by name. Verified the default reading (governed 357, dashboard '100.0% of 357', 59.5%, 240 uncovered); the lane counts the prose names (C 94, D 81, E 45, F 20, summing to exactly the 240); the cumulative arc 357 -> 438 (connect6) -> 530 (descendants) -> 575 (whole pod cgroup) with the dashboard reading 100.0% at every one of those four steps; 95.8% true coverage and 20 structurally-missed calls at the end of it; TTFT 418 ms in-cluster, 575 governed dropping to 0 governed / 575 'redirected but unreadable' with the dashboard at '0.0% of 575' when TLS is left alone, and back to 575 governed at 424 ms once the proxy terminates TLS (the +6 ms MITM cost); 120 ms of overhead giving 526 ms and +31.5% on the 400 ms baseline; 5 calls bypassed under fail-open and 5 calls failed under fail-closed; rewriting taking 'calls carrying text the application never wrote' from 0 to 575. All four quiz branches reproduce at the settings they name, including 'untick connect6 from here: 575 -> 494 with the dashboard still 100.0%', and 'b' is correct under its own premise.\n\nThe universal claims were SWEPT, not spot-checked. Full discrete control space (2 connect4 x 2 connect6 x 2 forced-reconnect x 3 cgroup scopes x 3 endpoints x 2 fail modes x 2 restart x 2 rewrite = 576) crossed with 6 overhead values = 3,456 states, plus a separate 183-state sweep of the overhead slider across its whole 0-120 range at all three endpoints. In every single state: the proxy never sees all 600 calls (maximum handled is 580, maximum governed 580 with the restart off and 575 with it on); missed is never below 20; the structurally-unreachable count is exactly 20 everywhere, which is shape F, the AF_UNIX runtime, because the hook predicate returns false for transport 'unix' before any checkbox is consulted; and the dashboard's 100.0% (reached in 1,728 of the 3,456 states) is never computed over a denominator of 600, so no configuration makes it honest. CONSERVATION verified independently in all 3,456 states: governed + redirected-but-unreadable + missed + restart-affected = 600 exactly, with the dashboard denominator always equal to governed + unreadable.\n\nThe two kinds of miss stay separate everywhere: shape F reads 'out of reach here' in all 3,456 states, and shapes A-E only ever read 'governed', 'no hook installed' or 'redirected, unreadable' - never 'out of reach here'. The log reinforces it with a separate note contrasting the structural 20 against the 'one configuration change away' remainder. Count agreement checked on nouns and verbs across every log note, lane verdict and aria-label in all 3,456 states; no NaN, negative, empty or malformed readout, and the lanes aria-label is live everywhere. The fail-closed claim was checked across settings, not just at the default: the calls that fail under fail-closed are drawn only from the intercepted set by construction (the restart branch is reached after the hook predicate has already passed), so uncovered traffic is never affected in any state - which is exactly what the prose claims.\n\nPrimary sources opened and quotations checked verbatim, in the right section, and in scope:\n- InfoQ transcript of Dan Finneran's QCon London 2026 talk: 'if you look at the area where it says SEC, that's the section header, and connect4, that is a TCP IPv4 connection event' is verbatim. The word 'IPv6' does not appear anywhere in the 49:54 talk, and neither does 'egress' except in the summary line 'a proof of concept based upon the AI egress working group as part of the Kubernetes project'.\n- kubernetes-sigs/wg-ai-gateway proposals/10-egress-gateways.md: the two goal quotes are verbatim (the source reads 'Define the standards for Gateways that route and manage traffic destined for external resources outside of the cluster' and 'Define (or refine) the standards by which token management for Gateways can be employed to enable access to backends that require auth'), and the non-coverage sentence is verbatim. The proposal's own overview backs the framing: 'This proposal focuses on an L7 explicit proxy egress model, where destinations are explicitly configured and workloads must directly route traffic through the Gateway.'\n- Kubernetes blog of 9 March 2026: the body is WG AI Gateway, not an 'AI egress working group'.\n- Cilium TLS-visibility guide: 'act like the destination service and terminate the TLS connection' is verbatim and governs exactly the mechanism the paragraph describes.\n- Linux kernel source: BPF_CGROUP_RUN_PROG_INET4_CONNECT is invoked from net/ipv4/tcp_ipv4.c, net/ipv4/udp.c and net/ipv4/ping.c - see the correction below.\n- CNCF blog of 17 June 2026 (Willem Berroubache, Orange Innovation) for the counter-design cited in the checking section.\n\nCORRECTED during review: (1) the lesson asserted in its own voice that 'a connect4 program sees TCP over IPv4'. That is Finneran's phrasing and it is fine as a quotation, but as a general statement about the hook it is too narrow: the kernel calls BPF_CGROUP_INET4_CONNECT from udp.c and ping.c as well as tcp_ipv4.c, so an IPv4 UDP connect() raises it too. Rewritten to say the program runs on connect() for IPv4 sockets, name the carve-out, and note that every model call in this fleet is TCP. Nothing in the model changes - the correction only stops the reader carrying away a wrong fact about the hook. (2) the proposal-10 quote was introduced as coming from the proposal's 'non-goals'; the heading is actually 'Out of Scope', now cited by its real name. (3) Added the missing reciprocal contrasts-with edges on agentsec-sandbox-isolation-layers and agentsec-indirect-prompt-injection.\n\nDELIBERATELY SIMPLIFIED, and captioned as such in the panel: the six call shapes and their proportions are a plausible fleet, not a measurement; the latency figures are arithmetic on an assumed 400 ms time to first token and are not a benchmark of any proxy; the 30-second restart is one illustrative config reload. The latency reframing is honest - 18 ms (24 ms through TLS termination) on a multi-second streaming response really is noise, and the lesson moves the argument to time to first token rather than claiming a latency problem it cannot show. Non-blocking observation left as-is: verdictFor has 'failed at the proxy', 'bypassed the proxy' and 'none this hour' branches that no reachable state renders, because a shape with any governed call reports 'governed' first; the restart story is carried by the restart-cost readout and its log line instead. Free preview confirmed served whole and working anonymously (HTTP 200, getElementById(\"dc-aigw\") present in the served HTML); the site has no paywall and neither lesson uses for-members framing."
+  },
+  "edges": [
+    {
+      "slug": "agentsec-ebpf-agent-enforcement",
+      "kind": "prerequisite",
+      "note": "That lesson establishes why the decision has to leave the kernel at all. This one is about what happens once you move it to a proxy: what the hooks cover, what the proxy costs, and what its metrics hide."
+    },
+    {
+      "slug": "agentsec-sandbox-isolation-layers",
+      "kind": "contrasts-with",
+      "note": "Both are coverage questions, but that one compares four enforcement points across a whole inventory of actions. This one takes a single gateway and one action class — the model call — and asks which of them its hook set actually catches, and what the answer costs."
+    },
+    {
+      "slug": "agentsec-indirect-prompt-injection",
+      "kind": "contrasts-with",
+      "note": "A gateway that rewrites prompts writes text into the model's context that the application never sent. Structurally that is the same mechanism, performed by your own infrastructure, and it concentrates it in one place that every agent's context passes through."
+    },
+    {
+      "slug": "agentsec-lethal-trifecta",
+      "kind": "mentions",
+      "note": "An uncovered egress path is an exfiltration channel the gateway will never log, which is the point of enumerating them."
+    },
+    {
+      "slug": "k8s-network-policy",
+      "kind": "mentions",
+      "note": "The explicit-Gateway model the Kubernetes working group is standardising leans on a network policy that forces traffic through the gateway, rather than on catching it transparently."
+    },
+    {
+      "slug": "k8s-cgroup-v2",
+      "kind": "prerequisite",
+      "note": "The hook attaches to a cgroup, so the scope of the interception is a cgroup question: which processes are inside the one you attached to."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://www.infoq.com/presentations/ebpf-ai-gateway-kubernetes-security/",
+      "source": "other",
+      "signal": "primary source: QCon London 2026 talk by Dan Finneran (Isovalent at Cisco), full transcript read directly",
+      "note": "The reference implementation of the pattern, and the source of every coverage limit this lesson models. The code walkthrough names the hook: 'if you look at the area where it says SEC, that's the section header, and connect4, that is a TCP IPv4 connection event'. IPv6 is not mentioned once in fifty minutes.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://github.com/kubernetes-sigs/wg-ai-gateway/blob/main/proposals/10-egress-gateways.md",
+      "source": "github",
+      "signal": "primary source: WG AI Gateway proposal 10, read directly",
+      "note": "Puts transparent interception out of scope in as many words: 'Forward-proxy egress (dynamic routing to arbitrary external hostnames), network-level egress (L3/L4 CIDR-based routing), and mesh-attached egress (sidecar-enforced policy without a Gateway) are not covered by this proposal.' The standards work is an explicit Gateway with token management — a shared goal, not this mechanism.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://kubernetes.io/blog/2026/03/09/announcing-ai-gateway-wg/",
+      "source": "docs",
+      "signal": "primary source: Kubernetes blog, 9 March 2026, read directly",
+      "note": "Establishes the body's actual name and charter. Useful mainly to stop the pattern being described as standardised when it is not.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://docs.cilium.io/en/stable/security/tls-visibility/",
+      "source": "docs",
+      "signal": "primary source: Cilium TLS visibility guide, read directly",
+      "note": "The documented price of reading an encrypted request: an internal certificate authority whose certificates the workload is made to trust, so the proxy can 'act like the destination service and terminate the TLS connection'.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://www.cncf.io/blog/2026/06/17/why-cloud-native-belongs-at-the-heart-of-agentic-ai-lessons-from-building-a-multi-agent-security-platform-on-kubernetes/",
+      "source": "blog",
+      "signal": "primary source: practitioner architecture, read directly",
+      "note": "Willem Berroubache, Lead Security Architect at Orange Innovation. The counter-design: no transparent interception at all, with agent egress constrained by CiliumNetworkPolicy on per-agent identities, which needs no payload visibility to work.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=46944122",
+      "source": "hackernews",
+      "signal": "1 point, 0 comments",
+      "weight": 1,
+      "note": "'Show HN: Busted - eBPF tool that monitors what your AI agents send' attaches uprobes to OpenSSL's SSL_write/SSL_read instead of redirecting sockets — a different answer to the same readability problem, and evidence that the payload-visibility constraint drives the design.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=45415814",
+      "source": "hackernews",
+      "signal": "89 points, 8 comments",
+      "weight": 89,
+      "note": "'Sandboxing AI agents at the kernel level' — the general appetite for kernel-level answers that this pattern is the most credible version of.",
+      "capturedAt": "2026-08-22"
+    }
+  ],
+  "discoveredAt": "2026-08-22"
+}

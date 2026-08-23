@@ -1,0 +1,714 @@
+<section>
+  <p class="dc-lede">
+    PKCE did not replace <code>state</code>, and <code>state</code> was never a
+    weaker version of PKCE. They bind different things. <code>state</code> binds
+    the <em>callback</em> to the browser session that started the flow. PKCE
+    binds the <em>authorization code</em> to the client instance that asked for
+    it. Each defends against threats the other cannot see, and one of them has a
+    hole that only the authorization server can close.
+  </p>
+
+  <p>
+    The panel is an authorization code flow. Pick a threat model, configure the
+    client and the authorization server, and read the trace: every parameter
+    sent, every check performed, and who ends up holding whose tokens. The
+    summary at the bottom re-runs all four scenarios against the configuration
+    you have set, so you can see the coverage change as you toggle one box.
+  </p>
+
+  <p>
+    Start with <b>state only</b> and step through the four scenarios. Then switch
+    to <b>PKCE only</b> and do it again. Neither configuration covers all four,
+    and they fail on different rows.
+  </p>
+
+  <div class="dc-sim" id="dc-pkce">
+    <div class="dc-controls">
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">Threat model</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-pkce-sc" value="normal" checked> <span>Normal flow — nothing interferes</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-pkce-sc" value="intercept"> <span>The code is intercepted on the device — a second app answers the same redirect URI (RFC 7636 §1)</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-pkce-sc" value="csrf"> <span>A callback arrives that this browser did not ask for, carrying a code from another account (RFC 9700 §4.7)</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-pkce-sc" value="inject"> <span>A code obtained elsewhere is replayed into a flow the client itself started (RFC 9700 §4.5)</span></label>
+      </fieldset>
+
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">The client</legend>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="state" checked> <span>Send <code>state</code>, and compare it on the callback</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="pkce"> <span>Send <code>code_challenge</code>, then <code>code_verifier</code></span></label>
+        </div>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">code_challenge_method</span>
+          <select data-in="method">
+            <option value="S256">S256 — challenge is SHA-256 of the verifier</option>
+            <option value="plain">plain — challenge is the verifier</option>
+          </select>
+        </label>
+      </fieldset>
+
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">The authorization server</legend>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="require"> <span>Require <code>code_challenge</code> from this client</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="unbound"> <span>Reject a <code>code_verifier</code> when the code carries no challenge (§4.8.2)</span></label>
+        </div>
+        <div class="dc-presets">
+          <button type="button" data-preset="state">state only</button>
+          <button type="button" data-preset="pkce">PKCE only</button>
+          <button type="button" data-preset="bcp">RFC 9700</button>
+        </div>
+      </fieldset>
+    </div>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="outcome">—</b><span>outcome</span></div>
+      <div class="dc-readout"><b data-out="stopped">—</b><span>stopped at</span></div>
+      <div class="dc-readout"><b data-out="whose">—</b><span>tokens belong to</span></div>
+      <div class="dc-readout"><b data-out="holder">—</b><span>held by the session of</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Flow trace</figcaption>
+      <div class="dc-vlog" data-out="log" aria-live="polite"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> the control did its job ·
+        <span class="dc-swatch dc-swatch--warm"></span> the check ran and could not help here ·
+        <span class="dc-swatch dc-swatch--hot"></span> the gap this threat used ·
+        <span class="dc-swatch dc-swatch--merged"></span> nothing to check
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Coverage of this configuration, all four scenarios</figcaption>
+      <div class="dc-matrix" data-out="matrix" aria-live="polite"></div>
+    </figure>
+
+    <p class="dc-consequence" data-out="effect" aria-live="polite"></p>
+  </div>
+
+  <p>
+    The row that surprises people is <b>the code is intercepted on the
+    device</b> with <b>state only</b>. The state check passes — and it should,
+    because the flow genuinely was started in this browser by this user. Nothing
+    about the callback is wrong. The problem is that a copy of the code went
+    somewhere else, and <code>state</code> has no opinion about who else holds
+    the code. Turn PKCE on and the second holder gets <code>invalid_grant</code>
+    at the token endpoint, because a code is now useless without the secret that
+    was hashed into the request that created it.
+  </p>
+
+<style>
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.7rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.4rem; }
+  .dc-sim select {
+    width: 100%;
+    font: inherit;
+    font-size: 0.85rem;
+    padding: 0.35rem 0.4rem;
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+  }
+  .dc-presets { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.3rem; }
+  .dc-presets button {
+    font: 500 0.72rem/1 var(--mono);
+    padding: 0.42rem 0.6rem;
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+    cursor: pointer;
+  }
+  .dc-presets button:hover { border-color: var(--ink); }
+  .dc-vlog { border-top: 1px solid var(--rule); font: 400 0.78rem/1.55 var(--mono); }
+  .dc-vrow {
+    display: grid;
+    grid-template-columns: 8rem 1fr;
+    gap: 0.9rem;
+    padding: 0.45rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-vtag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-vrow[data-kind="pass"] .dc-vtag { color: var(--calm); }
+  .dc-vrow[data-kind="reject"] .dc-vtag { color: var(--calm); }
+  .dc-vrow[data-kind="moot"] .dc-vtag { color: var(--warm); }
+  .dc-vrow[data-kind="gap"] .dc-vtag { color: var(--hot); }
+  .dc-vrow[data-kind="gap"] { background: var(--hot-wash); }
+  .dc-vrow[data-kind="skip"] .dc-vtag { color: var(--muted); }
+  .dc-vrow[data-kind="skip"] span:last-child { color: var(--muted); }
+  .dc-vrow[data-kind="info"] .dc-vtag { color: var(--muted); }
+  .dc-vlog b { font-weight: 600; }
+  .dc-matrix { border-top: 1px solid var(--rule); font-size: 0.85rem; }
+  .dc-mrow {
+    display: grid;
+    grid-template-columns: 1fr 9rem;
+    gap: 0.9rem;
+    align-items: baseline;
+    padding: 0.5rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-mrow b { font: 600 0.7rem/1.4 var(--mono); text-transform: uppercase; letter-spacing: 0.05em; }
+  .dc-mrow[data-kind="safe"] b { color: var(--calm); }
+  .dc-mrow[data-kind="open"] b { color: var(--hot); }
+  .dc-mrow[data-kind="open"] { background: var(--hot-wash); }
+  .dc-consequence { margin: 1.25rem 0 0; font-size: 0.9rem; line-height: 1.6; min-height: 1.2em; }
+  .dc-consequence[data-kind="bad"] { color: var(--hot); }
+  .dc-consequence[data-kind="ok"] { color: var(--muted); }
+  .dc-readout--hero[data-state="ok"] b { color: var(--calm); }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-pkce");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  // A model of the protocol's checks. Identifiers are illustrative placeholders,
+  // never real codes or verifiers.
+  var STATE = "st-9f2c";
+  var VERIFIER = "vf-a1";
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  var SCENARIOS = [
+    { id: "normal", label: "Normal flow" },
+    { id: "intercept", label: "Code intercepted on the device" },
+    { id: "csrf", label: "Unrequested callback from another account" },
+    { id: "inject", label: "Code replayed into the client's own flow" }
+  ];
+
+  function config() {
+    return {
+      state: input("state").checked,
+      pkce: input("pkce").checked,
+      method: input("method").value,
+      require: input("require").checked,
+      unbound: input("unbound").checked
+    };
+  }
+
+  function scenario() {
+    var r = root.querySelector('input[name="dc-pkce-sc"]:checked');
+    return r ? r.value : "normal";
+  }
+
+  // The transform of RFC 7636 §4.2, modelled symbolically.
+  function transform(v, method) {
+    return method === "S256" ? "S256(" + v + ")" : v;
+  }
+
+  function evaluate(sc, cfg) {
+    var log = [];
+    var stopped = null;
+    var add = function (tag, kind, text) { log.push({ tag: tag, kind: kind, text: text }); };
+    var stop = function (tag, kind, text) { add(tag, kind, text); stopped = tag; };
+    var done = function (outcome, safe, whose, holder, effect) {
+      return { log: log, outcome: outcome, safe: safe, whose: whose, holder: holder, stopped: stopped, effect: effect };
+    };
+
+    var challenge = cfg.pkce ? transform(VERIFIER, cfg.method) : null;
+
+    add("authz request", "info",
+      "Client sends <code>response_type=code</code>, <code>redirect_uri=https://app.example.test/cb</code>, " +
+      (cfg.state ? "<code>state=" + STATE + "</code>" : "<b>no state</b>") + ", " +
+      (challenge ? "<code>code_challenge=" + challenge + "</code> <code>method=" + cfg.method + "</code>" : "<b>no code_challenge</b>") + ".");
+
+    if (cfg.require && !cfg.pkce) {
+      stop("authz endpoint", "reject",
+        "The authorization server requires a <code>code_challenge</code> from this client and there is none. <code>invalid_request</code>; no code is issued, so none of the scenarios below can start.");
+      return done("flow refused", true, "nobody", "nobody",
+        "The server refused a request that did not meet its own policy. This is what 'authorization servers MUST support PKCE' turns into when a client has not been updated.");
+    }
+
+    // What actually arrives at the redirection endpoint, and what the code is bound to.
+    var arriving, note;
+    if (sc === "normal" || sc === "intercept") {
+      arriving = { id: "code-9021", subject: "the signed-in user", challenge: challenge, method: cfg.method };
+      note = "The code the user's own flow produced.";
+    } else if (sc === "csrf") {
+      // A flow started elsewhere against the same client. If the server does not
+      // demand a challenge, that request could simply omit one — RFC 9700 §4.8.
+      arriving = { id: "code-4477", subject: "another account", challenge: cfg.require ? "S256(vf-elsewhere)" : null, method: "S256" };
+      note = "A code from a different authorization request, for a different account at the provider.";
+    } else {
+      arriving = { id: "code-7710", subject: "someone else's account", challenge: cfg.pkce ? "S256(vf-elsewhere)" : null, method: "S256" };
+      note = "A code produced by a legitimate flow of this same client, elsewhere.";
+    }
+
+    add("callback", "info", "<code>GET /cb?code=" + arriving.id +
+      (sc === "csrf" ? "" : cfg.state ? "&amp;state=" + STATE : "") + "</code>. " + note);
+
+    // --- client-side check: state -------------------------------------------
+    if (cfg.state) {
+      if (sc === "csrf") {
+        stop("state", "reject",
+          "The callback carries no <code>state</code> matching the one this session generated. Whoever produced this callback never saw <code>" + STATE +
+          "</code> — it lives in the browser session. Discarded, exactly as RFC 6749 §10.12 intends.");
+        return done("rejected by the client", true, "nobody", "nobody",
+          "state did its one job: it proved this callback did not come from the authorization request this session started.");
+      }
+      if (sc === "inject") {
+        add("state", "moot",
+          "<code>state</code> matches. It always will here: the flow was started in this very browser session by whoever is now supplying the code, so they hold the matching <code>state</code> too. <b>state binds the callback to the session — not the code to the session.</b>");
+      } else if (sc === "intercept") {
+        add("state", "moot",
+          "<code>state</code> matches, correctly — this really is the callback for the request this session made. Nothing about the callback is wrong. A copy of the code went elsewhere, and <code>state</code> cannot see that.");
+      } else {
+        add("state", "pass", "<code>state</code> matches the value stored with this browser session.");
+      }
+    } else {
+      add("state", sc === "csrf" ? "gap" : "skip",
+        sc === "csrf"
+          ? "No <code>state</code>. The client cannot tell that this callback belongs to an authorization request it never made."
+          : "No <code>state</code> to compare. This callback did belong to this session anyway, so nothing is lost here.");
+    }
+
+    // --- token request -------------------------------------------------------
+    add("token request", "info",
+      "<code>POST /token</code> with <code>grant_type=authorization_code</code>, <code>code=" + arriving.id +
+      "</code>, <code>redirect_uri=https://app.example.test/cb</code>" +
+      (cfg.pkce ? ", <code>code_verifier=" + VERIFIER + "</code>" : "") + ".");
+
+    add("redirect_uri", "pass",
+      "Matches the URI bound to the code — every scenario here uses the client's own registered redirect URI, so this check passes and cannot be the one that saves you (RFC 9700 §4.5.2).");
+
+    // --- server-side check: PKCE --------------------------------------------
+    if (arriving.challenge) {
+      if (!cfg.pkce) {
+        stop("pkce", "reject", "A challenge is bound to this code and no <code>code_verifier</code> arrived. <code>invalid_grant</code>.");
+        return done("rejected by the server", true, "nobody", "nobody", "The code was bound to a secret the presenter does not have.");
+      }
+      var computed = transform(VERIFIER, cfg.method);
+      if (computed === arriving.challenge) {
+        add("pkce", "pass", "<code>" + computed + "</code> equals the challenge bound to this code. Same client instance, same transaction (RFC 7636 §4.6).");
+      } else {
+        stop("pkce", "reject",
+          "<code>" + computed + "</code> does not equal <code>" + arriving.challenge +
+          "</code>, the challenge bound to this code. <code>invalid_grant</code> — the code was requested by a different client instance than the one redeeming it.");
+        return done("rejected by the server", true, "nobody", "nobody",
+          "PKCE binds a code to the transaction that created it, which is why a code from anywhere else is worthless here.");
+      }
+    } else if (cfg.pkce) {
+      if (cfg.unbound) {
+        stop("pkce", "reject",
+          "A <code>code_verifier</code> arrived but no <code>code_challenge</code> was bound to this code. RFC 9700 §4.8.2 requires the server to reject exactly this combination. <code>invalid_grant</code>.");
+        return done("rejected by the server", true, "nobody", "nobody",
+          "This is the downgrade check. Without it, PKCE is only as strong as the weakest authorization request anyone can make against your client.");
+      }
+      add("pkce", "gap",
+        "No challenge was bound to this code, so the server has nothing to compare and <b>ignores the <code>code_verifier</code> entirely</b>. The client believes it is using PKCE. For this code, it is not — RFC 9700 §4.8, the PKCE downgrade.");
+    } else {
+      add("pkce", sc === "normal" ? "skip" : "gap",
+        sc === "normal"
+          ? "No PKCE in this flow. Nothing to check."
+          : "No PKCE in this flow, so possession of the code is the only thing the token endpoint requires.");
+    }
+
+    // --- tokens issued -------------------------------------------------------
+    var holder = (sc === "inject") ? "someone else's browser" : "the user's browser";
+    add("tokens", arriving.subject === "the signed-in user" && sc !== "inject" ? "pass" : "gap",
+      "Access token and refresh token issued for <b>" + arriving.subject + "</b>, delivered into the client session running in <b>" + holder + "</b>.");
+
+    if (sc === "intercept") {
+      // The legitimate exchange succeeded. The question is the second holder.
+      var observed = cfg.pkce && cfg.method === "plain";
+      if (!cfg.pkce) {
+        add("second holder", "gap",
+          "The app that also received the callback presents the same code to the token endpoint. Nothing else is required of it, so it is issued its own tokens for this user. Codes are one-time use, so this is a race — and RFC 7636 exists because you cannot rely on winning it.");
+        return done("threat succeeded", false, "the signed-in user", "the user's browser and a second app",
+          "A second application on the device now holds live tokens for this user's account. The user's own login looked completely normal.");
+      }
+      if (observed) {
+        add("second holder", "gap",
+          "With <code>method=plain</code> the challenge <em>is</em> the verifier, and the app that could receive the redirect could also see the outbound authorization request. It presents code and verifier together and is issued tokens. RFC 7636 §7.2: plain does not protect against an observer of the request.");
+        return done("threat succeeded", false, "the signed-in user", "the user's browser and a second app",
+          "plain PKCE is a code_challenge parameter with no secret behind it. RFC 9700 §2.1.1 puts it plainly: use a method that does not expose the verifier, and S256 is currently the only one.");
+      }
+      add("second holder", "reject",
+        "The other holder has the code but not <code>" + VERIFIER + "</code>, and cannot derive it from <code>" + transform(VERIFIER, "S256") +
+        "</code>. The token endpoint answers <code>invalid_grant</code>.");
+      return done("defended", true, "the signed-in user", "the user's browser",
+        "The interception still happened. It simply stopped being useful, which is all PKCE ever promised.");
+    }
+
+    if (sc === "csrf") {
+      return done("threat succeeded", false, "another account", "the user's browser",
+        "The user's session at this client is now driving <b>someone else's account</b> at the provider. Everything they do next — the document they upload, the card they add — lands in an account they do not control and someone else does.");
+    }
+    if (sc === "inject") {
+      return done("threat succeeded", false, "someone else's account", "someone else's browser",
+        "A session at this client that the user does not control is now acting as <b>them</b>. This is the injection case of RFC 9700 §4.5, and note which controls were switched on while it happened.");
+    }
+    return done("completed normally", true, "the signed-in user", "the user's browser",
+      "The ordinary path. Every control that ran agreed, which is why a passing normal flow tells you nothing about your coverage.");
+  }
+
+  function render() {
+    var cfg = config();
+    var sc = scenario();
+    var r = evaluate(sc, cfg);
+
+    out.outcome.textContent = r.outcome;
+    out.outcome.parentNode.dataset.state = r.safe ? "ok" : "";
+    out.stopped.textContent = r.stopped || "nothing";
+    out.whose.textContent = r.whose;
+    out.holder.textContent = r.holder;
+
+    out.log.innerHTML = r.log.map(function (l) {
+      return '<div class="dc-vrow" data-kind="' + l.kind + '"><span class="dc-vtag">' +
+        l.tag + '</span><span>' + l.text + "</span></div>";
+    }).join("");
+
+    out.matrix.innerHTML = SCENARIOS.map(function (s) {
+      var q = evaluate(s.id, cfg);
+      var open = !q.safe;
+      var verdict = q.outcome === "flow refused"
+        ? "no flow"
+        : s.id === "normal" ? (open ? "broken" : "works") : (open ? "not covered" : "covered");
+      return '<div class="dc-mrow" data-kind="' + (open ? "open" : "safe") + '"><span>' +
+        s.label + "</span><b>" + verdict + "</b></div>";
+    }).join("");
+
+    out.effect.dataset.kind = r.safe ? "ok" : "bad";
+    out.effect.innerHTML = r.effect;
+  }
+
+  var PRESETS = {
+    state: { state: true, pkce: false, require: false, unbound: false, method: "S256" },
+    pkce: { state: false, pkce: true, require: false, unbound: false, method: "S256" },
+    bcp: { state: true, pkce: true, require: true, unbound: true, method: "S256" }
+  };
+
+  Array.prototype.forEach.call(root.querySelectorAll("[data-preset]"), function (b) {
+    b.addEventListener("click", function () {
+      var p = PRESETS[b.getAttribute("data-preset")];
+      for (var k in p) {
+        if (k === "method") input(k).value = p[k];
+        else input(k).checked = p[k];
+      }
+      render();
+    });
+  });
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>What each parameter binds</h2>
+
+  <p>
+    Both parameters are random values the client generates per flow, so they
+    look interchangeable. They are not, because they travel differently and are
+    checked by different parties.
+  </p>
+
+  <p>
+    <code>state</code> goes out in the authorization request and comes back
+    <em>in the callback</em>, in the clear, and the <b>client</b> compares it.
+    RFC 6749 §10.12 is explicit about what it is for: the value must bind the
+    request to the user agent's authenticated state, so the client can tell that
+    a callback landing on its redirection endpoint belongs to a flow this
+    browser session actually started. It is a CSRF token for a redirect.
+  </p>
+
+  <p>
+    The PKCE verifier never appears in the authorization request at all. Only
+    its transform does. RFC 7636 §4.2 defines the two methods —
+    <code>plain</code>, where the challenge is the verifier, and
+    <code>S256</code>, where the challenge is
+    <code>BASE64URL(SHA256(ASCII(code_verifier)))</code>. The verifier goes to
+    the <b>token endpoint</b>, over TLS, direct from client to server, and the
+    <b>authorization server</b> recomputes the transform and compares (§4.6). A
+    mismatch is <code>invalid_grant</code>. So PKCE is not a CSRF token; it is a
+    proof of possession that makes the code useless to anyone who did not
+    originate the request.
+  </p>
+
+  <p>
+    That difference is the whole lesson. <code>state</code> answers "did this
+    browser start a flow?". PKCE answers "did this client instance start
+    <em>this</em> flow?". In the injection scenario the first question has a
+    truthful yes and the answer is worthless.
+  </p>
+</section>
+
+<section>
+  <h2>PKCE was for native apps, and then it was for everyone</h2>
+
+  <p>
+    RFC 7636 §1 describes one attack and only one: authorization code
+    interception. A native app receives its redirect over a channel the
+    operating system does not protect — historically a custom URI scheme, which
+    any other installed application could also register. The code arrives at the
+    legitimate app and at whatever else claimed the scheme. TLS is irrelevant;
+    the leak is after the TLS connection ends.
+  </p>
+
+  <p>
+    The extension is small: put a secret in the client, send only its hash in
+    the request, present the secret at the token endpoint. A code without the
+    verifier is inert. Note what this gives a <em>public</em> client — one with
+    no client secret, because a secret shipped inside a mobile binary or a
+    JavaScript bundle is not a secret. PKCE gives such a client a per-transaction
+    secret instead of a permanent one, which is a strictly better trade.
+  </p>
+
+  <p>
+    RFC 9700 §2.1.1 then widens it: public clients MUST use PKCE, confidential
+    clients SHOULD, and the RFC adds the note explicitly — although PKCE was
+    designed to protect native apps, the advice applies to all kinds of OAuth
+    clients, including web applications. The reason is §4.5: PKCE turns out to
+    be the clean countermeasure to authorization code <em>injection</em>, a
+    completely different attack from the one it was written for. A confidential
+    web app with a real client secret is still vulnerable to injection, because
+    the attacker is not impersonating the client — the legitimate client
+    authenticates perfectly and redeems the wrong code on the attacker's behalf.
+  </p>
+
+  <p>
+    §4.5.2 is worth reading if you maintain an authorization server. It notes
+    that a server storing the complete redirect URI per code and comparing it
+    exactly would detect some injections — and that providers very often skip
+    that check or pattern-match instead, "maybe because it doesn't seem to be
+    security-critical from reading the specification." That is why the
+    <code>redirect_uri</code> row in the trace is grey-passing in every
+    scenario: it is a real check that does not happen to be the discriminating
+    one here.
+  </p>
+</section>
+
+<section>
+  <h2><code>plain</code> is a code_challenge parameter with nothing behind it</h2>
+
+  <p>
+    Set the method to <code>plain</code> and run the interception scenario. The
+    parameter is present, the flow looks like PKCE in every log and every
+    network trace, and the protection is gone. RFC 7636 §7.2 states the reason
+    directly: with <code>plain</code>, the challenge <em>is</em> the verifier, so
+    anything that can observe the authorization request holds the secret. On the
+    device where a rival app can claim the redirect URI, that is not a stretch.
+  </p>
+
+  <p>
+    §4.2 makes S256 mandatory to implement on the server and requires clients to
+    use it if they can. RFC 9700 §2.1.1 restates it as a property to select for:
+    use a challenge method that does not expose the verifier in the
+    authorization request, and note that S256 is currently the only such method.
+    <code>plain</code> exists for constrained environments that genuinely cannot
+    compute SHA-256, and for almost nothing else.
+  </p>
+
+  <p>
+    The verifier's entropy is the other half. §4.1 requires 43 to 128 unreserved
+    characters, and §7.1 asks for a minimum of 256 bits of entropy — the
+    canonical construction being 32 random octets, base64url-encoded to 43
+    characters. A "verifier" derived from a session id, a timestamp, or a
+    constant is a parameter that satisfies the schema and defends nothing;
+    §2.1.1 of RFC 9700 even asks authorization servers to make a reasonable
+    effort to detect constant challenge values.
+  </p>
+</section>
+
+<section>
+  <h2>The downgrade: where dropping <code>state</code> costs you</h2>
+
+  <p>
+    Set <b>PKCE only</b>, choose the unrequested-callback scenario, and leave
+    both server boxes off. The client is doing everything the modern guidance
+    asks. The threat succeeds anyway, and the trace shows why in one line: the
+    code that arrived was never bound to a challenge, so the server has nothing
+    to compare and drops the <code>code_verifier</code> on the floor.
+  </p>
+
+  <p>
+    RFC 9700 §4.8 gives this its own name. It needs two conditions. First, the
+    authorization server treats the <em>presence</em> of <code>code_challenge</code>
+    as the switch that turns PKCE on — so an authorization request made without
+    that parameter yields a code with no challenge bound to it. Second, the
+    client is not using <code>state</code>, or is not checking it, because it is
+    relying on PKCE for CSRF protection. Someone who can make their own
+    authorization request against your client — which is anyone, that endpoint
+    is public — can produce a code with no PKCE binding and hand it to a browser
+    that is expecting one.
+  </p>
+
+  <p>
+    §4.8.2 puts the fix on the server, deliberately: "practice has shown that
+    many OAuth clients do not use or check state properly. Therefore,
+    authorization servers MUST mitigate this attack." The mitigation is the
+    second checkbox — if no <code>code_challenge</code> was bound to a code,
+    reject a token request that carries a <code>code_verifier</code>. A server
+    that mandates PKCE for the client implements this implicitly, which is what
+    the first checkbox models.
+  </p>
+
+  <p>
+    This is what RFC 9700 §2.1 means by a conditional permission: clients that
+    <em>have ensured that the authorization server supports PKCE</em> may rely
+    on the CSRF protection PKCE provides. "Have ensured" is load-bearing.
+    §2.1.1 tells you the concrete way to check —
+    <code>code_challenge_methods_supported</code> in the server's metadata
+    document, from RFC 8414. If you have not read that field, you have not
+    ensured anything, and <code>state</code> is a cheap way to not need to.
+    Turn both boxes on in the panel and every row goes green under either
+    configuration; that redundancy is the point.
+  </p>
+
+  <p>
+    Two smaller things the panel does not model but that live next door.
+    <code>state</code> must be one-time use and bound to the browser session —
+    the common client bug is generating it, sending it, and never comparing it
+    on the way back, which is indistinguishable from not having it at all. And
+    RFC 9700 §4.7.1 notes an asymmetry worth knowing: against an attacker who
+    can <em>read</em> the authorization response, <code>state</code> is
+    replayable into a forged callback while PKCE is not, because the verifier
+    was never in the response to read. See
+    [[sec-csrf-samesite-cookies|how CSRF tokens bind to sessions]] and
+    [[sec-oidc-nonce|what the OIDC nonce covers that neither does]].
+  </p>
+</section>
+
+<section>
+  <h2>Why the implicit grant went away</h2>
+
+  <p>
+    The implicit grant returned an access token directly in the authorization
+    response, in the URL fragment. There is no code, so there is nothing for
+    PKCE to bind — the extension is not merely unnecessary there, it is
+    inapplicable. RFC 9700 §2.1.2 says clients SHOULD NOT use the implicit grant
+    or any response type that issues access tokens in the authorization
+    response, and gives the reasons: those tokens leak through the same channels
+    a code does (§4.1 redirect URI validation, §4.2 referrer headers, §4.3
+    browser history), and a leaked <em>token</em> is immediately usable, whereas
+    a leaked code still has to be redeemed at an endpoint that can refuse it.
+  </p>
+
+  <p>
+    §2.1.2 adds the argument that is easy to miss: there is no standardised way
+    to sender-constrain a token that was issued in the authorization response,
+    so the authorization server has no means of binding it to the client that
+    was supposed to receive it. Every mitigation available for codes —
+    one-time use, PKCE binding, replay detection, client authentication at the
+    token endpoint — exists because the code has to come back to the server.
+    Handing out the token in the first hop removes the server from the loop.
+    The replacement is the code grant with PKCE, for browser apps too.
+  </p>
+</section>
+
+<section>
+  <h2>Checking your own client</h2>
+
+  <p>
+    Five things, in the order they are usually wrong:
+  </p>
+
+  <ul>
+    <li>
+      <b>Is <code>state</code> compared, or only sent?</b> Search for where the
+      value is generated, then find the callback handler and confirm it reads
+      the stored value and compares it. A generated-and-forgotten
+      <code>state</code> is the most common finding in this area, and it looks
+      correct in every network trace.
+    </li>
+    <li>
+      <b>Is the verifier per-flow and random?</b> Check the construction, not
+      the parameter: 43–128 unreserved characters from a CSPRNG, one per
+      authorization request, discarded after use.
+    </li>
+    <li>
+      <b>Is the method S256?</b> Grep the client for the literal
+      <code>plain</code>. Then fetch your provider's
+      <code>/.well-known/oauth-authorization-server</code> or
+      <code>/.well-known/openid-configuration</code> and read
+      <code>code_challenge_methods_supported</code>. If S256 is not listed, your
+      client is not getting the protection it thinks it is, whatever it sends.
+    </li>
+    <li>
+      <b>Does the server enforce PKCE for your client?</b> Most providers have a
+      per-client toggle, often named something like "require proof key" or
+      "PKCE required". Turn it on. It closes the downgrade for you and turns a
+      client regression into an <code>invalid_request</code> at the
+      authorization endpoint rather than a silent loss of protection.
+    </li>
+    <li>
+      <b>What does a failure look like in your logs?</b> A PKCE mismatch is
+      <code>invalid_grant</code> at the token endpoint, per RFC 7636 §4.6 —
+      the same error as an expired code, a reused code, and a
+      <code>redirect_uri</code> mismatch. If you see a rise in
+      <code>invalid_grant</code>, you cannot tell those apart from the OAuth
+      error alone, and the authorization server's own logs are the only place
+      the distinction exists.
+    </li>
+  </ul>
+
+  <p>
+    The one test worth automating: start a flow, capture the callback, and
+    replay the same code a second time. A correct server refuses the second
+    redemption. Then start a flow and redeem the code with a
+    <em>different</em> verifier; that must be <code>invalid_grant</code> too. If
+    it succeeds, PKCE is not being enforced on your codes and no amount of
+    client-side correctness will change that.
+  </p>
+
+  <div class="dc-quiz" id="dc-pkce-quiz">
+    <p class="dc-quiz-q">
+      A single-page app uses the authorization code flow with PKCE and S256, and
+      dropped <code>state</code> on the grounds that PKCE covers CSRF. The
+      identity provider supports PKCE but does not require it for this client.
+      What is still open?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="none">Nothing — PKCE covers CSRF, so state is redundant</button>
+      <button type="button" data-choice="downgrade" data-correct="1">A code issued without a challenge is accepted alongside a verifier</button>
+      <button type="button" data-choice="intercept">Authorization code interception</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next, what the client does with the tokens once it has them:
+    [[sec-jwt-validation|why verifying a token's signature is not validating
+    it]], and the flow underneath all of this,
+    [[sec-oauth-authorization-code-flow|the authorization code grant itself]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-pkce-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    none: "PKCE does provide CSRF protection — RFC 9700 §4.7.1 says so. But §2.1 permits relying on it only for clients that have ensured the server supports it, and this server does not require it. That gap is the whole attack.",
+    downgrade: "Right — RFC 9700 §4.8. An authorization request made without code_challenge produces a code with nothing bound to it. When that code reaches the token endpoint the server has no challenge to compare, ignores the code_verifier, and issues tokens. §4.8.2 puts the fix on the server; state would also have prevented it.",
+    intercept: "Interception is the one thing S256 PKCE reliably closes: the code alone is useless without the verifier, whether or not the server requires PKCE in general, because this client's own codes do carry a challenge."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

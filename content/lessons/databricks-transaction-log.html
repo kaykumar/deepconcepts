@@ -1,0 +1,664 @@
+<section>
+  <p class="dc-lede">
+    A Delta table is not the Parquet files sitting in its directory. It is the
+    set of <code>add</code> actions that are currently live in
+    <code>_delta_log</code>. Copy a perfectly good Parquet file into the table's
+    folder and no query will ever see it. Delete a file the log still references
+    and every query breaks. The files are storage; the log is the table.
+  </p>
+
+  <p>
+    That much is usually understood by the second week. What is almost never
+    understood is the price. Before a query reads one byte of your data, the
+    engine has to rebuild the table's current state from the log, and that
+    rebuild is a sequence of object-store requests whose cost you control with
+    two table properties and one habit. On a busy table it is routinely the
+    slowest part of a small query.
+  </p>
+
+  <p>
+    Below is a Delta table being written continuously. The panel shows exactly
+    what a reader does when it opens the table, and where the milliseconds go.
+    Start by dragging <b>commits since the last checkpoint</b>, then tick
+    <b>_last_checkpoint is missing</b>, and watch which of the three cost
+    segments takes over.
+  </p>
+
+  <div class="dc-sim" id="dc-deltalog">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">write rate<b data-out="ratelbl">—</b></span>
+          <select data-in="rate">
+            <option value="1">1 commit / hour — hourly batch</option>
+            <option value="4">4 commits / hour</option>
+            <option value="60" selected>60 commits / hour — one a minute</option>
+            <option value="360">360 commits / hour — every 10 seconds</option>
+            <option value="3600">3600 commits / hour — every second</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">table age<b data-out="dayslbl">30 days</b></span>
+          <input type="range" min="1" max="90" value="30" step="1" data-in="days">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">new files per commit<b data-out="fileslbl">2</b></span>
+          <input type="range" min="1" max="20" value="2" step="1" data-in="netfiles">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">commits since last checkpoint<b data-out="taillbl">9</b></span>
+          <input type="range" min="0" max="500" value="9" step="1" data-in="tail">
+        </label>
+      </div>
+
+      <div class="dc-toggles">
+        <label class="dc-toggle"><input type="checkbox" data-in="nolast"> <span>_last_checkpoint is missing or stale</span></label>
+        <label class="dc-toggle"><input type="checkbox" data-in="cleanup" checked> <span>metadata cleanup keeps 30 days (default)</span></label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      An append-only ingest table, so every commit is <code>add</code> actions
+      only. With the default <code>delta.checkpointInterval = 10</code>, "commits
+      since last checkpoint" sits between 0 and 9; it grows past that only when
+      checkpoint writing has failed, been disabled, or fallen behind. Latencies
+      are representative cloud object-store figures — a listing page, a small
+      GET, a Parquet scan — not a benchmark.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="ms">—</b><span>to open the table, before any data is read</span></div>
+      <div class="dc-readout"><b data-out="rt">—</b><span>object-store round trips</span></div>
+      <div class="dc-readout"><b data-out="listed">—</b><span>objects listed in _delta_log</span></div>
+      <div class="dc-readout"><b data-out="rows">—</b><span>rows in the checkpoint</span></div>
+      <div class="dc-readout"><b data-out="live">—</b><span>live files in the table</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Where the time goes</figcaption>
+      <div class="dc-cost" data-out="cost" role="img" aria-label="cost breakdown"></div>
+      <div class="dc-cost-key" data-out="costkey"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--hot"></span> the dominant cost ·
+        <span class="dc-swatch dc-swatch--calm"></span> the rest.
+        Segments are proportional to time, not to bytes.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>What the reader actually requests</figcaption>
+      <div class="dc-listing" data-out="listing" role="img" aria-label="object store requests"></div>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+  <p>
+    On the defaults the table opens in about 200 milliseconds and 12 round
+    trips: read a pointer, list ten objects, read one checkpoint, read nine tiny
+    JSON files. Now untick <b>_last_checkpoint</b>. Nothing about the table
+    changed — same data, same commits — and the same open now costs about three
+    seconds and 58 round trips, because the reader has to list all 47,000
+    objects in the directory to find out where the newest checkpoint is.
+  </p>
+
+<style>
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-sim select {
+    width: 100%;
+    font: 400 0.78rem/1.3 var(--mono);
+    padding: 0.45rem 0.4rem;
+    border: 1px solid var(--rule);
+    background: var(--surface);
+    color: var(--ink);
+    border-radius: 2px;
+  }
+  .dc-cost { display: flex; height: 40px; border: 1px solid var(--rule); background: var(--surface); }
+  .dc-cost-seg {
+    background: var(--calm);
+    opacity: 0.45;
+    border-right: 1px solid var(--surface);
+    min-width: 2px;
+    position: relative;
+  }
+  .dc-cost-seg[data-kind="max"] { background: var(--hot); opacity: 1; }
+  .dc-cost-key { display: flex; flex-wrap: wrap; gap: 1.1rem; margin-top: 0.5rem; }
+  .dc-cost-key span { font: 500 0.66rem/1.3 var(--mono); color: var(--muted); }
+  .dc-cost-key b { color: var(--ink); font-weight: 600; }
+  .dc-listing {
+    font: 400 0.72rem/1.7 var(--mono);
+    border: 1px solid var(--rule);
+    background: var(--surface);
+    padding: 0.7rem 0.85rem;
+    overflow-x: auto;
+  }
+  .dc-listing div { white-space: nowrap; color: var(--muted); }
+  .dc-listing div[data-kind="read"] { color: var(--ink); }
+  .dc-listing div[data-kind="cost"] { color: var(--hot); }
+  .dc-listing em { font-style: normal; color: var(--muted); }
+  .dc-log {
+    margin-top: 1.25rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 7rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+    color: var(--muted);
+  }
+  .dc-log-row[data-kind="pass"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="fail"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log b { font-weight: 600; }
+  .dc-readout[data-state="ok"] b { color: var(--calm); }
+  @media (max-width: 620px) {
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+  }
+</style><script>
+(function () {
+  var root = document.getElementById("dc-deltalog");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  // Representative object-store figures, not a benchmark.
+  var LIST_MS = 60;        // one listing page
+  var PAGE = 1000;         // keys returned per listing request
+  var GET_MS = 25;         // one small JSON object
+  var PAR = 8;             // JSON commits fetched in parallel
+  var PTR_MS = 20;         // reading _last_checkpoint
+  var CP_OPEN_MS = 30;     // opening the checkpoint Parquet file
+  var ROWS_PER_MS = 2000;  // checkpoint scan rate
+  var CP_INTERVAL = 10;    // delta.checkpointInterval default
+  var RETAIN_DAYS = 30;    // delta.logRetentionDuration default
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var inp = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  function pad(v) {
+    var s = String(v);
+    while (s.length < 20) s = "0" + s;
+    return s;
+  }
+  function n(v) { return Math.round(v).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ","); }
+  function ms(v) {
+    if (v >= 60000) return Math.floor(v / 60000) + " min " + Math.round((v % 60000) / 1000) + " s";
+    if (v >= 1000) return (v / 1000).toFixed(1) + " s";
+    return Math.round(v) + " ms";
+  }
+
+  function build() {
+    var rate = +inp("rate").value;
+    var days = +inp("days").value;
+    var netfiles = +inp("netfiles").value;
+    var nolast = inp("nolast").checked;
+    var cleanup = inp("cleanup").checked;
+
+    var head = rate * 24 * days;                       // version number at HEAD
+    var tail = Math.min(+inp("tail").value, head);     // JSON commits after the checkpoint
+    var cpVersion = head - tail;
+    var liveFiles = head * netfiles;
+    var rows = liveFiles + 3;                          // + protocol, metaData, one txn
+
+    // How much of the log still exists on storage.
+    var keptDays = cleanup ? Math.min(days, RETAIN_DAYS) : days;
+    var keptCommits = rate * 24 * keptDays;
+    var objectsInDir = keptCommits + Math.floor(keptCommits / CP_INTERVAL) + 1;
+
+    // The listing. With a usable pointer the reader lists from the checkpoint's
+    // padded key; without one it lists the whole directory from version 0.
+    var listed = nolast ? objectsInDir : (tail + 1);
+    var pages = Math.max(1, Math.ceil(listed / PAGE));
+
+    var listMs = pages * LIST_MS;
+    var ptrMs = nolast ? 0 : PTR_MS;
+    var cpMs = CP_OPEN_MS + rows / ROWS_PER_MS;
+    var tailMs = Math.ceil(tail / PAR) * GET_MS;
+    var total = listMs + ptrMs + cpMs + tailMs;
+    var trips = pages + (nolast ? 0 : 1) + 1 + tail;
+
+    var log = [];
+    if (nolast) {
+      log.push({ kind: "fail", tag: "pointer", text:
+        "no usable <code>_delta_log/_last_checkpoint</code>. The reader has no idea where the newest checkpoint is, so it falls back to <code>listFrom(0)</code>." });
+    } else {
+      log.push({ kind: "pass", tag: "pointer", text:
+        "<code>GET _delta_log/_last_checkpoint</code> → <code>{\"version\": " + n(cpVersion) +
+        ", \"size\": " + n(rows) + "}</code>. One 20 ms request that replaces a full directory listing." });
+    }
+    log.push({ kind: pages > 4 ? "fail" : "pass", tag: "listing", text:
+      "<code>listFrom(" + (nolast ? 0 : cpVersion) + ")</code> lists keys from <code>" +
+      pad(nolast ? 0 : cpVersion) + "</code>. <b>" + n(listed) + "</b> objects returned in <b>" +
+      pages + "</b> sequential page" + (pages === 1 ? "" : "s") + " of " + n(PAGE) + " → " + ms(listMs) + "." });
+    log.push({ kind: cpMs > 500 ? "fail" : "pass", tag: "checkpoint", text:
+      "<code>" + pad(cpVersion) + ".checkpoint.parquet</code> — <b>" + n(rows) +
+      "</b> rows, one per live file plus protocol, metaData and txn → " + ms(cpMs) +
+      ". Checkpoint width tracks the file count, never the commit count." });
+    log.push({ kind: tail > 50 ? "fail" : (tail > CP_INTERVAL ? "warn" : "pass"), tag: "tail", text:
+      "<b>" + tail + "</b> JSON commit" + (tail === 1 ? "" : "s") + " after the checkpoint, fetched " +
+      PAR + " at a time → " + ms(tailMs) +
+      (tail > CP_INTERVAL
+        ? ". That is more than <code>delta.checkpointInterval = 10</code> allows, so checkpoint writing is behind."
+        : ".") });
+    log.push({ kind: "pass", tag: "replay", text:
+      "reconcile: keep the newest action per <code>(path, deletionVector.uniqueId)</code>. " +
+      n(rows) + " from the checkpoint + <b>" + n(tail * netfiles) + "</b> add actions from the tail → <b>" +
+      n(liveFiles + tail * netfiles) + "</b> live files. No <code>commitInfo</code> survives, which is why history reads JSON." });
+    log.push({ kind: total > 1000 ? "fail" : "pass", tag: "total", text:
+      "<b>" + ms(total) + "</b> and <b>" + n(trips) +
+      "</b> round trips before the query planner has a file list to work with." });
+
+    return {
+      head: head, tail: tail, cpVersion: cpVersion, liveFiles: liveFiles + tail * netfiles,
+      rows: rows, listed: listed, pages: pages, objectsInDir: objectsInDir,
+      listMs: listMs + ptrMs, cpMs: cpMs, tailMs: tailMs, total: total, trips: trips,
+      nolast: nolast, log: log, rate: rate, days: days, netfiles: netfiles
+    };
+  }
+
+  function render() {
+    var m = build();
+
+    out.ratelbl.textContent = m.rate >= 3600 ? "1 / second" :
+      m.rate >= 60 ? Math.round(3600 / m.rate) + " s apart" : m.rate + " / hour";
+    out.dayslbl.textContent = m.days + (m.days === 1 ? " day" : " days");
+    out.fileslbl.textContent = m.netfiles;
+    out.taillbl.textContent = m.tail;
+
+    out.ms.textContent = ms(m.total);
+    out.ms.parentNode.dataset.state = m.total < 400 ? "ok" : "";
+    out.rt.textContent = n(m.trips);
+    out.listed.textContent = n(m.listed);
+    out.rows.textContent = n(m.rows);
+    out.live.textContent = n(m.liveFiles);
+
+    // Cost breakdown.
+    var segs = [
+      { name: "listing", v: m.listMs },
+      { name: "checkpoint", v: m.cpMs },
+      { name: "commit tail", v: m.tailMs }
+    ];
+    var peak = Math.max.apply(null, segs.map(function (s) { return s.v; }));
+    out.cost.innerHTML = segs.map(function (s) {
+      var w = m.total ? (s.v / m.total) * 100 : 0;
+      return '<div class="dc-cost-seg"' + (s.v === peak ? ' data-kind="max"' : "") +
+        ' style="flex:0 0 ' + w.toFixed(2) + '%" title="' + s.name + ": " + ms(s.v) + '"></div>';
+    }).join("");
+    out.cost.setAttribute("aria-label",
+      "Cost breakdown: listing " + ms(m.listMs) + ", checkpoint " + ms(m.cpMs) +
+      ", commit tail " + ms(m.tailMs) + ". The largest is " +
+      segs.filter(function (s) { return s.v === peak; })[0].name + ".");
+    out.costkey.innerHTML = segs.map(function (s) {
+      return "<span>" + s.name + " <b>" + ms(s.v) + "</b></span>";
+    }).join("");
+
+    // The literal request sequence.
+    var lines = [];
+    if (m.nolast) {
+      lines.push('<div data-kind="cost">LIST _delta_log/ from ' + pad(0) +
+        "  <em>→ " + n(m.objectsInDir) + " objects, " + m.pages + " pages, " + ms(m.listMs) + "</em></div>");
+      lines.push('<div>  ' + pad(0) + ".json</div>");
+      lines.push('<div>  ' + pad(1) + ".json</div>");
+      lines.push('<div>  <em>… ' + n(Math.max(0, m.objectsInDir - 4)) + " more object names read and discarded …</em></div>");
+    } else {
+      lines.push('<div data-kind="read">GET  _delta_log/_last_checkpoint  <em>→ version ' + n(m.cpVersion) + "</em></div>");
+      lines.push('<div data-kind="read">LIST _delta_log/ from ' + pad(m.cpVersion) +
+        "  <em>→ " + n(m.listed) + " objects, " + m.pages + " page" + (m.pages === 1 ? "" : "s") + "</em></div>");
+    }
+    lines.push('<div data-kind="cost">GET  ' + pad(m.cpVersion) + ".checkpoint.parquet  <em>→ " +
+      n(m.rows) + " rows, " + ms(m.cpMs) + "</em></div>");
+    var showTail = Math.min(m.tail, 4);
+    for (var i = 1; i <= showTail; i++) {
+      lines.push('<div data-kind="read">GET  ' + pad(m.cpVersion + i) + ".json</div>");
+    }
+    if (m.tail > showTail + 1) {
+      lines.push('<div data-kind="' + (m.tail > 50 ? "cost" : "read") + '">  <em>… ' +
+        n(m.tail - showTail - 1) + " more .json commits, " + ms(m.tailMs) + " in total …</em></div>");
+    }
+    if (m.tail > showTail) {
+      lines.push('<div data-kind="read">GET  ' + pad(m.head) + ".json  <em>← HEAD</em></div>");
+    } else if (m.tail === 0) {
+      lines.push("<div>  <em>no commits after the checkpoint; version " + n(m.head) + " is HEAD</em></div>");
+    }
+    out.listing.innerHTML = lines.join("");
+    out.listing.setAttribute("aria-label",
+      "The reader issues " + n(m.trips) + " object store requests to open the table.");
+
+    out.log.innerHTML = m.log.map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '"><span class="dc-log-tag">' +
+        l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (el) {
+    el.addEventListener("input", render);
+    el.addEventListener("change", render);
+  });
+  render();
+})();
+
+(function () {
+  var root = document.getElementById("dc-deltalog-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    list: "Ruled out by the question. A current _last_checkpoint means the reader lists from that version's padded prefix, so the listing returns five objects, not five years of them.",
+    tail: "Four small JSON files fetched in parallel is tens of milliseconds. The tail is bounded by delta.checkpointInterval precisely so that it can never be the answer to a question like this.",
+    width: "Right. The checkpoint holds one row per live file in the entire table, and a five-year table has a lot of them. The day you are querying is irrelevant: pruning happens after the file list is built, and building the file list is what took 31 seconds. Check numOfAddFiles in _last_checkpoint, then go and compact.",
+    prune: "Partition pruning runs against partition values stored in the add actions, in memory, after the snapshot exists. It never lists directories, and it cannot start until the 31 seconds are already spent."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>What one commit contains</h2>
+
+  <p>
+    Each commit is a file named after its version number, zero-padded to twenty
+    digits: <code>_delta_log/00000000000000000042.json</code>. The padding is not
+    decoration. It makes the directory sort lexicographically in version order,
+    which is the only reason a reader can ask an object store for "everything
+    from version 42 onwards" — more on that below.
+  </p>
+
+  <p>
+    Inside is newline-delimited JSON, one <em>action</em> per line. A commit is
+    the atomic unit: either the whole file lands or none of it does. The action
+    types you will actually see are these.
+  </p>
+
+  <ul>
+    <li><code>add</code> — a file joins the table. Carries the path, the partition values, the size, and the per-file statistics (row count, and minimum and maximum values per column) that make [[databricks-zorder-data-skipping|file skipping]] possible.</li>
+    <li><code>remove</code> — a file leaves the table. The file is <em>not</em> deleted from storage; this is a tombstone, and it stays in the table's state until <code>VACUUM</code> collects it.</li>
+    <li><code>metaData</code> — schema, partition columns, table properties.</li>
+    <li><code>protocol</code> — the minimum reader and writer versions, and the named table features a client must implement.</li>
+    <li><code>txn</code> — a streaming query's application id and the last batch it committed. This is how a Structured Streaming sink is exactly-once.</li>
+    <li><code>domainMetadata</code> — namespaced configuration. [[databricks-liquid-clustering|Clustering keys]] live here, under the domain <code>delta.clustering</code>.</li>
+    <li><code>commitInfo</code> — provenance: the operation name, its parameters, the metrics. This is what <code>DESCRIBE HISTORY</code> reads.</li>
+  </ul>
+
+  <p>
+    To get the table as of version <em>v</em>, a reader replays every action from
+    version 0 to <em>v</em> in order and applies four rules, which the protocol
+    calls action reconciliation:
+  </p>
+
+  <ul>
+    <li>The latest <code>protocol</code> wins. The latest <code>metaData</code> wins.</li>
+    <li>For <code>txn</code>, the latest version per <code>appId</code> wins. For <code>domainMetadata</code>, the latest per domain wins.</li>
+    <li>A <b>logical file</b> is identified by the pair <code>(path, deletionVector.uniqueId)</code>, not by path alone. Keep the newest action for each logical file. If that action is an <code>add</code>, the file is in the table; if it is a <code>remove</code>, it is a tombstone that only <code>VACUUM</code> cares about.</li>
+    <li><code>commitInfo</code> is kept only from the commit at the version being read, which is why checkpoints do not carry it and why history has to come from the JSON files.</li>
+  </ul>
+
+  <p>
+    That third rule is the load-bearing one. Because identity includes the
+    deletion vector, the <em>same</em> Parquet path can legitimately appear in a
+    <code>remove</code> and an <code>add</code> in the same commit with different
+    vectors — that is precisely what a
+    [[databricks-deletion-vectors|deletion-vector delete]] is: remove
+    <code>(f.parquet, null)</code>, add <code>(f.parquet, dv-7)</code>. If you
+    reconcile by path alone, you conclude the file was deleted and re-added, and
+    you get the row count wrong.
+  </p>
+
+  <p>
+    Now the two consequences that catch people. A Parquet file with no
+    <code>add</code> action is not in the table, so copying files into the
+    directory does nothing and you need <code>CONVERT TO DELTA</code> to write
+    the actions. And a file with a <code>remove</code> action is still on
+    storage, so <code>DELETE FROM t</code> frees no space until <code>VACUUM</code>
+    runs. This is the same tombstone-then-reclaim shape as
+    [[postgres-mvcc-vacuum|Postgres MVCC and vacuum]], with object storage where
+    the heap would be.
+  </p>
+</section>
+
+<section>
+  <h2>Checkpoints fix the tail, not the width</h2>
+
+  <p>
+    Replaying from version 0 every time would be absurd, so writers periodically
+    collapse the whole replay into one Parquet file:
+    <code>00000000000000008640.checkpoint.parquet</code>. It contains the
+    reconciled state as of that version — every live <code>add</code>, every
+    unexpired <code>remove</code> tombstone, the protocol, the metadata, the
+    transaction identifiers and the domain metadata — with
+    <code>commitInfo</code> and change-data actions deliberately dropped. A
+    reader that finds it can start there and replay only the JSON files after it.
+  </p>
+
+  <p>
+    Open-source Delta writes one every <code>delta.checkpointInterval</code>
+    commits, default 10. That bounds the tail: a reader replays at most nine JSON
+    files. Set the panel's tail slider to 500 to see what happens when that
+    breaks — a client that does not write checkpoints, or a checkpoint job that
+    keeps failing — and the open cost goes to 1.7 seconds and 503 round trips,
+    almost all of it fetching tiny files one at a time.
+  </p>
+
+  <p>
+    Here is the part the word "checkpoint" hides. A checkpoint is not a summary.
+    It has <b>one row per live file</b>. Its cost does not scale with how many
+    commits you made; it scales with how many files your table currently has.
+    Set the write rate to one commit a second and leave everything else alone:
+    the tail is still nine files, the listing is still one page, and the table
+    now takes 2.8 seconds to open — 2.6 of them reading a checkpoint with 5.2
+    million rows.
+  </p>
+
+  <p>
+    So the answer to "we have millions of small files, but our queries only touch
+    one day, so who cares" is: every query cares, before it starts. The file
+    count is a metadata cost paid on every table open, which is the part of
+    [[databricks-delta-small-files|the small-file problem]] that is invisible in
+    a scan profile. Two things widen the checkpoint further than the file count
+    alone: the per-column statistics stored inside each <code>add</code>, which is
+    why <code>delta.dataSkippingNumIndexedCols</code> defaults to 32 columns and
+    not all of them; and <code>remove</code> tombstones, which stay in the
+    checkpoint for <code>delta.deletedFileRetentionDuration</code> — one week by
+    default — so a table that rewrites itself nightly carries seven days of
+    ghosts.
+  </p>
+
+  <p>
+    The mitigations exist and are worth naming. <b>V2 checkpoints</b> move the
+    file actions into <em>sidecar</em> Parquet files in
+    <code>_delta_log/_sidecars/</code> and leave a small top-level checkpoint
+    that references them, so a writer can produce a new checkpoint without
+    rewriting every row. Tables created with clustering on Databricks Runtime
+    14.3 LTS and above use them by default. <b>Log compaction files</b>, named
+    <code>&lt;start&gt;.&lt;end&gt;.compacted.json</code>, pre-reconcile a range of
+    commits so a reader can substitute one object for many. Both shrink the
+    constant; neither changes the fact that the width is your file count.
+  </p>
+</section>
+
+<section>
+  <h2>Why listing is what actually gets slow</h2>
+
+  <p>
+    The protocol states the problem in its own words: the log "will often contain
+    many (e.g. 10,000+) files. Listing such a large directory can be prohibitively
+    expensive."
+  </p>
+
+  <p>
+    Object stores do not have directories. A listing is a paginated scan over
+    keys sorted as strings, a thousand keys per request, each request a separate
+    round trip that cannot start until the previous one returns its continuation
+    token. A <code>_delta_log</code> with 47,000 objects is 48 sequential
+    requests, and at a realistic 60 milliseconds each that is three seconds of
+    doing nothing but reading file names.
+  </p>
+
+  <p>
+    The escape is one small file, <code>_delta_log/_last_checkpoint</code>, which
+    holds the version number of a recent checkpoint. Because version numbers are
+    zero-padded to a fixed width, that number can be turned back into a key
+    prefix, and the reader can ask the store to list <em>starting from</em> that
+    key. In Delta's own code the call is literally
+    <code>listFrom(startVersion)</code> against the padded prefix. It returns the
+    checkpoint and the handful of JSON files after it — ten objects instead of
+    47,000, one request instead of 48.
+  </p>
+
+  <p>
+    So <code>_last_checkpoint</code> is not a cache or an optimisation you can
+    take or leave. It is the difference between listing a bounded suffix and
+    listing the entire history. Tick the box in the panel and the cost model
+    falls back to <code>startVersion = 0</code>, which is what Delta genuinely
+    does when the pointer is absent, stale, or points at a checkpoint that no
+    longer exists. You meet this in real life when a third-party writer commits
+    without updating the pointer, when a table is copied file-by-file to another
+    bucket, or when a restore leaves the pointer behind.
+  </p>
+
+  <p>
+    Now set the age slider to 90 days with the write rate at one commit a minute
+    and the pointer missing, then toggle metadata cleanup off and on. Cleanup on:
+    47,000 objects, three seconds. Cleanup off: 142,000 objects, nearly nine
+    seconds. Retention is a read-latency setting, not only a storage setting.
+  </p>
+</section>
+
+<section>
+  <h2>Retention: two clocks, and they are not the same clock</h2>
+
+  <p>
+    Two properties look interchangeable and govern different things.
+  </p>
+
+  <p>
+    <code>delta.logRetentionDuration</code>, default 30 days, controls how long
+    <em>log entries</em> live. Metadata cleanup deletes commits and checkpoints
+    older than the cutoff, but it must leave a checkpoint at the oldest kept
+    version so the remaining log is still replayable. That is why
+    <code>DESCRIBE HISTORY</code> stops 30 days back, and why time travel fails
+    with the strangely specific <code>Cannot time travel Delta table to version
+    1. Available versions: [10, 22]</code>. Version 1 is not corrupt. Its JSON
+    file was deleted, and the oldest surviving checkpoint is at version 10.
+  </p>
+
+  <p>
+    <code>delta.deletedFileRetentionDuration</code>, default 7 days, controls how
+    long <em>data files</em> that have been removed remain eligible to sit on
+    storage. <code>VACUUM</code> refuses to delete anything newer than this, and
+    the reason is concurrent readers: a query that built its snapshot ten minutes
+    ago still holds paths to files that a later commit removed. Delete them
+    early and that query fails mid-scan with a missing-file error.
+  </p>
+
+  <p>
+    Delta validates the pair on every write:
+    <code>logRetentionDuration</code> must be greater than or equal to
+    <code>deletedFileRetentionDuration</code>. Raising the file retention to 30
+    days without raising the log retention is rejected, because it would leave
+    you with data files whose defining commits no longer exist.
+  </p>
+
+  <p>
+    The failure mode to plan around is a snapshot that outlives the retention
+    window: a long-running job, a notebook left open, or a Delta Sharing consumer
+    that holds a version for longer than a week. The engineering answer is not to
+    push retention to a year — that widens every checkpoint and every listing,
+    as the panel shows. It is to shorten the snapshot.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it yourself</h2>
+
+  <p>
+    List the log directly and read the shape of the problem off the file names:
+  </p>
+
+  <pre><code>%fs ls dbfs:/mnt/lake/events/_delta_log/</code></pre>
+
+  <p>
+    Count the <code>.json</code> files between the newest
+    <code>.checkpoint.parquet</code> and the highest version. More than
+    <code>delta.checkpointInterval</code> of them means checkpoint writing is
+    failing or disabled, and every reader is paying for it. Then
+    <code>cat</code> the pointer:
+  </p>
+
+  <pre><code>{"version":8640,"size":412037,"sizeInBytes":91238400,
+ "numOfAddFiles":412001,"checkpointSchema":{...}}</code></pre>
+
+  <p>
+    <code>size</code> is the row count of the checkpoint and
+    <code>numOfAddFiles</code> is your live file count. If that number is in the
+    millions, your table-open latency is that number divided by a few million
+    rows per second, on every query, from every cluster that does not already
+    have the snapshot cached.
+  </p>
+
+  <p>
+    In the Spark UI, this time appears before the first job — it is driver time,
+    not task time, so it is invisible in the stage timeline and shows up as an
+    unexplained gap. On Databricks, <code>DESCRIBE DETAIL my_table</code> gives
+    <code>numFiles</code> and <code>sizeInBytes</code> directly; divide them. If
+    the average file is under about 16 MB, the metadata is the workload.
+  </p>
+
+  <p>
+    Finally, check <code>SHOW TBLPROPERTIES my_table</code> for
+    <code>delta.checkpointPolicy</code>. <code>classic</code> means every
+    checkpoint rewrites every row; <code>v2</code> means sidecars. And read
+    <code>delta.logRetentionDuration</code> before you go looking for a version
+    that no longer exists.
+  </p>
+
+  <div class="dc-quiz" id="dc-deltalog-quiz">
+    <p class="dc-quiz-q">
+      A nightly job reads one day out of a five-year Delta table. The scan reads
+      3 GB and takes 40 seconds, of which 31 seconds pass before the first Spark
+      task is scheduled. <code>_last_checkpoint</code> exists and is current, and
+      there are four <code>.json</code> files after the newest checkpoint. What
+      is the 31 seconds?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="list">Listing <code>_delta_log</code>, which has five years of commits in it</button>
+      <button type="button" data-choice="tail">Replaying the four JSON commits after the checkpoint</button>
+      <button type="button" data-choice="width" data-correct="1">Reading a checkpoint with one row per live file in the whole table</button>
+      <button type="button" data-choice="prune">Evaluating partition pruning against every partition directory</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Read next: [[databricks-delta-small-files|why file count is a metadata
+    problem first]], and [[databricks-delta-concurrency|how two writers race to
+    append the next commit]] — conflict detection is log replay pointed at a
+    rival's commit instead of at your own.
+  </p>
+</section>
+
+
+
+

@@ -1,0 +1,163 @@
+{
+  "slug": "k8s-hpa",
+  "title": "The HPA Does Nothing Until You Are 10% Past Target",
+  "aliases": [
+    "HorizontalPodAutoscaler",
+    "horizontal-pod-autoscaler-tolerance",
+    "horizontal-pod-autoscaler-cpu-initialization-period",
+    "horizontal-pod-autoscaler-initial-readiness-delay",
+    "averageUtilization",
+    "desiredReplicas",
+    "stabilizationWindowSeconds",
+    "HPAConfigurableTolerance",
+    "FailedGetResourceMetric",
+    "downscale stabilization",
+    "kubectl describe hpa",
+    "SuccessfulRescale",
+    "autoscaling/v2",
+    "scale subresource",
+    "metrics-server"
+  ],
+  "technology": "Kubernetes",
+  "subsystem": [
+    "control plane",
+    "autoscaling"
+  ],
+  "difficulty": 3,
+  "readMinutes": 15,
+  "status": "published",
+  "tier": "pro",
+  "summary": "The HorizontalPodAutoscaler does not steer utilization toward a target; every 15 seconds it divides the average utilization of the pods it has metrics for by the target, discards the result if the ratio is within 10% of 1.0, and otherwise multiplies the pod count by that ratio — with pods that are not yet reporting counted as 0% when the answer would be a scale-up.",
+  "misconception": "That a HorizontalPodAutoscaler with `averageUtilization: 80` keeps the workload near 80%, so a workload sitting above 80% and not scaling means the metrics pipeline is broken. The controller applies a dead band: `tolerances.isWithin(usageRatio)` returns the current replica count unchanged whenever the ratio of current to target is inside 1.0 +/- 0.1, so at a target of 80 nothing happens until the average crosses 88%, and nothing scales down until it falls under 72%. Worse, the second half of the same function re-adds every pod that has no metric yet at a usage of 0% whenever the answer would have been a scale-up, which routinely pushes the recomputed ratio back inside the dead band — so an HPA that has just added pods will refuse to add more until those pods start reporting, no matter how hot the running ones are.",
+  "symptoms": [
+    "HPA not scaling up",
+    "hpa not scaling down to minReplicas",
+    "hpa stuck at maxReplicas",
+    "kubectl get hpa shows 95%/80% but replicas unchanged",
+    "unable to fetch pod metrics for pod",
+    "failed to get cpu utilization: missing request for cpu",
+    "hpa scales up slowly under load",
+    "hpa keeps 4 extra pods for five minutes after the spike",
+    "hpa adds pods during a rolling update with no traffic",
+    "FailedGetResourceMetric",
+    "why did my hpa scale to that number"
+  ],
+  "edges": [
+    {
+      "slug": "k8s-cpu-limits-throttling",
+      "kind": "prerequisite",
+      "note": "Utilization is a percentage of the CPU request, so requests and limits have to mean something to you first."
+    },
+    {
+      "slug": "k8s-cluster-autoscaler",
+      "kind": "next",
+      "note": "The HPA produces Pending pods; the cluster autoscaler is what has to turn them into nodes."
+    },
+    {
+      "slug": "k8s-deployments-replicasets",
+      "kind": "mentions",
+      "note": "The HPA writes to the Deployment's scale subresource, which is why it and a rolling update can fight."
+    },
+    {
+      "slug": "k8s-scheduling",
+      "kind": "mentions",
+      "note": "A pod the HPA adds is only useful once the scheduler places it."
+    },
+    {
+      "slug": "k8s-qos-classes",
+      "kind": "mentions",
+      "note": "A container with no CPU request has no utilization to compute, and no QoS guarantee either."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://github.com/kubernetes/kubernetes/issues/78761",
+      "source": "github",
+      "signal": "89 reactions, 113 comments, opened 2019-06-06, closed not-planned 2022-10-16",
+      "weight": 113,
+      "note": "\"HPA doesn't scale down to minReplicas even though metric is under target\" — three years and a hundred comments on an HPA reading 0%/40% and holding 4 replicas, closed without an explanation anyone could act on.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/kubernetes/kubernetes/issues/25238",
+      "source": "github",
+      "signal": "84 reactions, 98 comments, open since 2016-05-06",
+      "weight": 98,
+      "note": "\"Expected behavior for Deployment replicas with HPA during update\" — ten years open. The HPA and a rolling update both write the same replica count, and nobody agrees what should happen.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/kubernetes/kubernetes/issues/72775",
+      "source": "github",
+      "signal": "24 reactions, 54 comments, opened 2019-01-10, closed 2022-01-15",
+      "weight": 54,
+      "note": "\"Pod HPA creates extra pods during deployment rolling update with no load\" — the not-yet-ready substitution seen from the outside, reported as a bug for three years.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/kubernetes/kubernetes/issues/120875",
+      "source": "github",
+      "signal": "13 reactions, 42 comments, still open since 2023-09-25",
+      "weight": 42,
+      "note": "\"HPA stuck at maxReplicas even though metric under target\" — the same shape as issue 78761, filed four years later, which is the definition of a mechanism the documentation does not convey.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/kubernetes/kubernetes/issues/78712",
+      "source": "github",
+      "signal": "12 reactions, 17 comments, opened and closed in June-July 2019",
+      "weight": 17,
+      "note": "\"HPA scales up with no reason\" — operators cannot reconstruct the arithmetic behind a SuccessfulRescale event, because the event does not print the ratio it used.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/kubernetes/kubernetes/release-1.34/pkg/controller/podautoscaler/replica_calculator.go",
+      "source": "github",
+      "signal": "primary source for the whole algorithm, pinned to release-1.34",
+      "note": "GetResourceReplicas: tolerances.isWithin(usageRatio) is (1.0-scaleDown) <= r <= (1.0+scaleUp); missing pods are substituted at 0 on a scale-up and at requests[pod]*max(100,targetUtilization)/100 on a scale-down; three separate guards can return currentReplicas unchanged. Verified identical on release-1.33 and master.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale/",
+      "source": "docs",
+      "signal": "official algorithm reference",
+      "note": "States the ratio formula, the 0.1 default tolerance, and the two substitutions, but gives no worked example in which the dead band or the substitution changes the answer.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/kubernetes/enhancements/master/keps/sig-autoscaling/4951-configurable-hpa-tolerance/README.md",
+      "source": "docs",
+      "signal": "the KEP that exists because the fixed 10% band is a problem",
+      "note": "KEP-4951 motivates a per-HPA tolerance field with \"for large deployments, a 10% tolerance translates into very significant resources (i.e. hundreds of pods)\"; the gate is HPAConfigurableTolerance, beta and on by default since Kubernetes 1.35.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://kubernetes.io/docs/reference/command-line-tools-reference/kube-controller-manager/",
+      "source": "docs",
+      "signal": "primary reference for every controller default quoted here",
+      "note": "--horizontal-pod-autoscaler-sync-period 15s, --horizontal-pod-autoscaler-tolerance 0.1, --horizontal-pod-autoscaler-downscale-stabilization 5m0s, --horizontal-pod-autoscaler-cpu-initialization-period 5m0s, --horizontal-pod-autoscaler-initial-readiness-delay 30s.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/kubernetes/kubernetes/master/pkg/apis/autoscaling/v2/defaults.go",
+      "source": "github",
+      "signal": "primary source for the default behavior block",
+      "note": "defaultHPAScaleUpRules is SelectPolicy Max over {Pods 4 per 15s, Percent 100 per 15s} with a zero stabilization window — the panel's Max(100%, 4 pods) cap. defaultHPAScaleDownRules leaves StabilizationWindowSeconds nil so it falls back to the controller-manager flag.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/kubernetes/kubernetes/master/pkg/features/kube_features.go",
+      "source": "github",
+      "signal": "primary source for the HPAConfigurableTolerance version pin",
+      "note": "HPAConfigurableTolerance: 1.33 Alpha default false, 1.35 Beta default true, 1.37 GA LockToDefault. This is what dates the lesson's \"since Kubernetes 1.35\" claim.",
+      "capturedAt": "2026-08-20"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-20",
+  "review": {
+    "passedAt": "2026-08-20",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "The simulation was extracted into Node and run at every control setting the prose names. All published figures reproduce exactly: ramp at the defaults gives 294 seconds above target, peak 108%, 4,159 pod-seconds, 19 dead-band holds, 10 metric-less holds, 5 scaling actions, 9 replicas; tolerance 0.30 gives 490 s / 126% / 8 replicas / 2 actions; tolerance 0 gives 248 s / 102%; the substitution unticked gives 293 s and 4,219 pod-seconds with 23 band holds and none of the other kind; the startup sweep gives 215/93%, 294/108%, 369/138%, 489/180% with an identical 4,159 pod-seconds in all four; the spike costs 6,184 pod-seconds at the default window, 3,784 at zero (a difference of exactly 2,400), 4,984 at 150 s, and never scales down at 600 s; the scale-down lands at 9:00. The 1:45/2:00/2:15 log lines really do read 78%/0.975, 84%/1.050 and 90%/1.125. A sweep of 833,280 configurations (4 scenarios x 14 targets x 31 tolerances x 48 startup times x 5 stabilization windows x substitution on/off) produced no throw, no NaN/Infinity/undefined readout, no negative CSS geometry and no singular/plural fault in any log line or aria-label. VERIFIED against kubernetes/kubernetes source: pkg/controller/apis/config/v1alpha1/defaults.go gives sync period 15s, downscale stabilization 5m, CPU initialization period 5m, initial readiness delay 30s and tolerance 0.1 — every default the lesson quotes. Tolerances.isWithin is (1.0-scaleDown) <= usageRatio <= (1.0+scaleUp), which is the lesson's |1-ratio| <= tolerance for the symmetric default. pkg/apis/autoscaling/v2/defaults.go confirms the default scale-up rule is SelectPolicy Max over Pods=4 and Percent=100 per 15s, which is the panel's Max(100%, 4 pods) cap. kube_features.go dates HPAConfigurableTolerance as 1.33 alpha/off, 1.35 beta/on, 1.37 GA/locked, so the lesson's \"since Kubernetes 1.35 ... beta and on by default\" is exact and stays exact. KEP-4951 line 173 is quoted verbatim. The official docs sentence \"conservatively assumes that the not-yet-ready pods are consuming 0% of the desired metric, further dampening the magnitude of a scale up\" is quoted verbatim. CORRECTED (blocking, a wrong mechanism in the simulation): on a scale-down the model substituted metric-less pods at the TARGET utilization. GetResourceReplicas substitutes requests[pod] * max(100, targetUtilization) / 100 — that is 100% of the pod's REQUEST for every target at or under 100%. The model now uses max(1, target), and the log labels the value correctly. The prose repeated the same error twice: it said the pods are put back at '100% of the target', and it said each metric-less pod 'adds exactly one to the replica count'. With the real fallback the ask grows by 1/target per silent pod before the single ceiling — 1.25 at a target of 80%, 2 at 50% — so the rolling-update over-provisioning in issue 72775 is worse than the lesson claimed. Both passages were rewritten, with the Go source quoted. NOTED: the official documentation is the source of this error. It says the controller assumes missing pods are 'consuming 100% of the desired value in case of a scale down', which is exact only for calcPlainMetricReplicas (averageValue and custom metrics, where the substitution literally is targetUsage) and misleading for the averageUtilization path the lesson teaches. The lesson now states the divergence explicitly rather than following the docs. ADDED: the third guard in the calculator — return currentReplicas if ceil(newUsageRatio x len(metrics)) points the opposite way to newUsageRatio — which the model omitted entirely. It is faithful but does not fire anywhere in this workload's control space. ADDED: the scale-down substitution was asserted in prose but never demonstrated. It is reachable, and the lesson now walks the reader to it — spike traffic, stabilization window 0, startup 240 s — where four reporting pods at 60% give a ratio of 0.750 that the eight silent pods push to 1.083, holding twelve replicas for a workload needing three, five syncs running. Both figures were checked against the model, as was the 0.917 counterfactual under the old wrong substitution. CORRECTED: the spike passage said four pods were reporting at 240% at both 1:30 and 1:45; at 1:45 it is eight pods at 120%. CORRECTED (record): the replica_calculator.go evidence URL pointed at master, a moving target; it is now pinned to release-1.34 and noted as verified identical on 1.33 and master. DELIBERATELY SIMPLIFIED, and captioned as such: demand is measured in units of one pod's request and the seconds are relative, not a benchmark. The panel exposes one tolerance slider where real Kubernetes 1.35+ allows separate scaleUp and scaleDown tolerances. groupPods splits pods into unready, missing-metric and ignored sets; the model collapses these into a single 'no metric yet' bucket, which is the dominant case for a newly created pod but does not reproduce the cpu-initialization-period subtleties for a pod that is Ready but young."
+  }
+}

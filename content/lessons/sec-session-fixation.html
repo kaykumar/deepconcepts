@@ -1,0 +1,685 @@
+<section>
+  <p class="dc-lede">
+    Session fixation is the attack where someone else chooses your session
+    identifier before you sign in, then uses it afterwards. The published fix
+    is one line: replace the identifier at login. Every framework has it —
+    <code>session_regenerate_id()</code>, <code>cycle_key()</code>,
+    <code>reset_session()</code>, <code>changeSessionId()</code> — and calling
+    it does remove the attack it is named after. The trouble is what people
+    conclude from that.
+  </p>
+
+  <p>
+    A session identifier is a bearer credential. Whoever holds the string is
+    the user, for as long as the server will accept it. Replacing it at sign-in
+    changes which string that is at one instant. It says nothing about who can
+    read the new one, who can overwrite it, whether the old one still works,
+    what happens at the next privilege change, or what a password change does
+    to a session the server has no record of.
+  </p>
+
+  <p>
+    The panel below is one application. Nine paths lead to an attacker holding
+    a session the server treats as the victim, and one row is a legitimate
+    request that a defence can break. Each path is scored against your
+    configuration, and the panel prints which specific rule decided it.
+  </p>
+
+  <p>
+    It starts where most applications already are: rotation at login with
+    PHP's default argument, PHP's default cookie attributes, PHP's default
+    <code>session.use_strict_mode</code>, and no server-side record of which
+    sessions exist. That is the recommended fix, correctly applied, and six of
+    the nine paths still work. Set rotation to <b>never</b> and the number goes
+    to nine — so the rotation was doing real work. It was doing exactly three
+    paths' worth.
+  </p>
+
+  <div class="dc-sim" id="dc-fixation">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">when the identifier is replaced</span>
+          <select data-in="regen" aria-label="Session identifier rotation policy">
+            <option value="never">never</option>
+            <option value="keep" selected>session_regenerate_id() at sign-in — old record kept</option>
+            <option value="delete">session_regenerate_id(true) at sign-in — old record deleted</option>
+            <option value="privilege">session_regenerate_id(true) at sign-in and at every privilege change</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">the cookie you set</span>
+          <select data-in="cookie" aria-label="Session cookie name and attributes">
+            <option value="plain" selected>SID=… — PHP's defaults, no attributes</option>
+            <option value="secure">SID=…; Secure; HttpOnly; SameSite=Lax</option>
+            <option value="host">__Host-SID=…; Secure; HttpOnly; SameSite=Lax; Path=/</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">what the server remembers about a session</span>
+          <select data-in="state" aria-label="Server-side session state">
+            <option value="none" selected>nothing beyond the session record itself</option>
+            <option value="registry">a registry of every live session per account, revoked on password change</option>
+            <option value="pwhash">a keyed hash of the password stored inside the session</option>
+          </select>
+        </label>
+        <div class="dc-toggles">
+          <label class="dc-toggle">
+            <input type="checkbox" data-in="strict" aria-label="session.use_strict_mode set to 1">
+            <span><code>session.use_strict_mode=1</code> — refuse identifiers the server never issued</span>
+          </label>
+        </div>
+        <p class="dc-mini">PHP ships this at 0. It is one line of <code>php.ini</code> and no code change.</p>
+      </div>
+    </div>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="open">—</b><span>paths that still end with the attacker holding the session</span></div>
+      <div class="dc-readout"><b data-out="closed">—</b><span>paths closed</span></div>
+      <div class="dc-readout"><b data-out="broken">—</b><span>legitimate requests broken</span></div>
+      <div class="dc-readout"><b data-out="rot">—</b><span>rotation closes</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Nine ways to end up holding someone else's session</figcaption>
+      <div class="dc-rows" data-out="rows" role="table"
+           aria-label="Per-path outcome: whether the attacker ends up holding the victim's session, and which rule decided it"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--hot"></span> the attacker ends up holding the victim's session ·
+        <span class="dc-swatch dc-swatch--warm"></span> a legitimate request broken by a defence ·
+        <span class="dc-swatch dc-swatch--calm"></span> closed.
+        Cookie behaviour follows the storage and retrieval rules in the cookie
+        specification; browser-specific partitioning is not modelled.
+      </p>
+    </figure>
+
+    <p class="dc-verdict" data-out="verdict" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Work down the controls one at a time and watch which row each closes. Only
+    one setting closes the password-change row, only one closes the step-up row,
+    and the very last door to shut is a <code>php.ini</code> value that has
+    defaulted to 0 since it was introduced. Nothing here is exotic. Every one
+    of these settings is a default somebody chose, and the defaults do not
+    compose into a safe session.
+  </p>
+
+<style>
+  .dc-stack { display: flex; flex-direction: column; gap: 1rem; }
+  .dc-sim select {
+    width: 100%;
+    font: inherit;
+    font-size: 0.85rem;
+    padding: 0.35rem 0.4rem;
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+  }
+  .dc-mini {
+    display: block;
+    margin-top: 0.35rem;
+    font: 400 0.72rem/1.4 var(--mono);
+    color: var(--muted);
+  }
+  .dc-rows { border-top: 1px solid var(--rule); }
+  .dc-row {
+    display: grid;
+    grid-template-columns: 2.1rem minmax(0, 1.05fr) minmax(0, 1.3fr) 5rem;
+    gap: 0.5rem 0.9rem;
+    align-items: baseline;
+    padding: 0.6rem 0.5rem;
+    border-bottom: 1px solid var(--rule);
+    font-size: 0.84rem;
+    line-height: 1.5;
+  }
+  .dc-row[data-verdict="open"] { background: var(--hot-wash); }
+  .dc-row[data-verdict="broke"] { background: var(--warm-wash); }
+  .dc-rid { font: 600 0.66rem/1.6 var(--mono); color: var(--muted); letter-spacing: 0.05em; }
+  .dc-row[data-verdict="open"] .dc-rid { color: var(--hot); }
+  .dc-row[data-verdict="broke"] .dc-rid { color: var(--warm); }
+  .dc-what code { white-space: normal; }
+  .dc-why { color: var(--muted); font-size: 0.8rem; }
+  .dc-why b { color: var(--ink); font-weight: 600; }
+  .dc-why code { white-space: normal; }
+  .dc-out {
+    font: 600 0.66rem/1.6 var(--mono);
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    text-align: right;
+    color: var(--calm);
+  }
+  .dc-row[data-verdict="open"] .dc-out { color: var(--hot); }
+  .dc-row[data-verdict="broke"] .dc-out { color: var(--warm); }
+  .dc-verdict { margin: 1.25rem 0 0; font-size: 0.9rem; line-height: 1.6; min-height: 1.2em; }
+  .dc-verdict[data-kind="bad"] { color: var(--hot); }
+  .dc-verdict[data-kind="warn"] { color: var(--warm); }
+  .dc-verdict[data-kind="ok"] { color: var(--muted); }
+  .dc-readout--hero[data-state="ok"] b { color: var(--calm); }
+  .dc-readout[data-state="warn"] b { color: var(--warm); }
+  @media (max-width: 720px) {
+    .dc-row { grid-template-columns: 2rem minmax(0, 1fr) 4.6rem; }
+    .dc-why { grid-column: 2 / span 2; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-fixation");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var PATHS = [
+    { id: "F1", kind: "attack", vector: "sibling",
+      what: "A page on <code>blog.app.test</code> sets <code>Set-Cookie: SID=S1; Domain=app.test</code>. The victim then signs in on that session." },
+    { id: "F2", kind: "attack", vector: "sibling", invented: true,
+      what: "The same plant, but with an identifier the attacker invented and the server has never issued." },
+    { id: "F3", kind: "attack", vector: "http-write",
+      what: "On a hostile network, an attacker answers one request to <code>http://app.test</code> with a <code>Set-Cookie</code> of their own. The victim then signs in over HTTPS." },
+    { id: "F4", kind: "attack", vector: "old-record",
+      what: "After the victim signs in, the attacker replays the identifier from <em>before</em> the rotation." },
+    { id: "F5", kind: "attack", vector: "http-read",
+      what: "After the victim signs in, the attacker causes one plain <code>http://app.test</code> request and reads the cookie off the wire." },
+    { id: "F6", kind: "attack", vector: "xss",
+      what: "A stored script on the application's own origin reads <code>document&#46;cookie</code> and posts it away." },
+    { id: "F7", kind: "attack", vector: "elevation",
+      what: "Holding a session of the victim's account, the attacker waits while the victim passes a second-factor step-up into the admin console." },
+    { id: "F8", kind: "attack", vector: "password",
+      what: "The victim notices something wrong and changes their password. The attacker carries on with the session they already hold." },
+    { id: "F9", kind: "attack", vector: "remember", invented: true,
+      what: "The planted identifier arrives alongside a valid <em>remember me</em> cookie. The silent re-authentication path restores the signed-in session onto whatever identifier it was handed, because it never runs the sign-in handler." },
+    { id: "L1", kind: "cost",
+      what: "The victim's page already has a slow request in flight when the rotation happens, and it arrives carrying the identifier that has just been replaced." }
+  ];
+
+  function model(strict, regen, cookie, state) {
+    var rotates = regen !== "never";
+    var deletesOld = regen === "delete" || regen === "privilege";
+    var rotatesOnPrivilege = regen === "privilege";
+    var secure = cookie !== "plain";
+    var hostPrefix = cookie === "host";
+    var registry = state === "registry";
+    var pwHash = state === "pwhash";
+
+    var rows = PATHS.map(function (p) {
+      if (p.kind === "cost") {
+        return { id: p.id, kind: "cost", what: p.what, broken: deletesOld,
+          label: deletesOld ? "user logged out" : "works",
+          why: deletesOld
+            ? "<b>The old record is gone</b>, so the late request arrives with an identifier the store no longer knows and is handed a fresh, empty session. This is the race PHP's manual warns about by name."
+            : "The old record still exists, so the late request is still recognised and the user keeps their session." };
+      }
+      var blocked = null;
+      switch (p.vector) {
+        case "sibling":
+          if (hostPrefix) blocked = "The cookie is named <code>__Host-SID</code>, and a <code>__Host-</code> cookie must carry no <code>Domain</code> attribute. <code>blog.app.test</code> can only set one for itself, and the browser never sends it to <code>app.test</code>.";
+          else if (p.invented && strict) blocked = "<code>session.use_strict_mode=1</code>: the server refuses an identifier it did not issue, and hands out a fresh one instead.";
+          else if (rotates) blocked = "The identifier is replaced at sign-in, so the planted one is not the one the signed-in session ends up on.";
+          break;
+        case "remember":
+          if (hostPrefix) blocked = "A <code>__Host-</code> cookie carries no <code>Domain</code> attribute, so the sibling host cannot plant one for <code>app.test</code> at all.";
+          else if (strict) blocked = "<code>session.use_strict_mode=1</code>: the server refuses an identifier it never issued, on <em>every</em> code path, not just the one that rotates.";
+          break;
+        case "http-write":
+          if (hostPrefix) blocked = "A <code>__Host-</code> cookie must carry <code>Secure</code>, and step 13 of the cookie storage model discards a <code>Secure</code> cookie set from a non-secure request. The attacker cannot write this name at all.";
+          else if (rotates) blocked = "The identifier is replaced at sign-in, so the planted one never becomes the signed-in session.";
+          break;
+        case "old-record":
+          if (deletesOld) blocked = "The rotation deleted the old record, so the previous identifier now resolves to nothing.";
+          else if (rotates && registry) blocked = "The registry holds one live identifier per session and dropped the previous one when it rotated.";
+          break;
+        case "http-read":
+          if (secure) blocked = "<code>Secure</code>: the retrieval rule does not attach the cookie to a plain <code>http://</code> request, so there is nothing on the wire to read.";
+          break;
+        case "xss":
+          if (secure) blocked = "<code>HttpOnly</code>: the cookie is excluded from non-HTTP APIs, so <code>document&#46;cookie</code> does not contain it.";
+          break;
+        case "elevation":
+          if (rotatesOnPrivilege) blocked = "The identifier is replaced again at the privilege change, so the attacker's copy stops resolving to an elevated session.";
+          break;
+        case "password":
+          if (registry) blocked = "The registry lists every live session for the account, and the password change revoked all of them.";
+          else if (pwHash) blocked = "The session carries a keyed hash of the password. Changing the password changes the hash, the stored copy stops matching, and the session is flushed on its next request.";
+          break;
+      }
+      var why = blocked;
+      if (!why) {
+        if (p.vector === "sibling") why = "Nothing replaces the identifier at sign-in, so the planted one becomes the signed-in session.";
+        else if (p.vector === "remember") why = "The rotation lives in the sign-in handler and this path never calls it. <b>The server adopts the identifier it was handed</b>, because <code>session.use_strict_mode</code> is 0.";
+        else if (p.vector === "http-write") why = "The attacker writes before the server has set a cookie of its own, so there is no existing <code>Secure</code> cookie for step 16 to protect.";
+        else if (p.vector === "old-record") why = rotates
+          ? "<b><code>session_regenerate_id()</code> keeps the old record by default</b>, and the data in it was copied at the moment of the call."
+          : "There is no rotation, so the identifier from before sign-in <em>is</em> the identifier after it.";
+        else if (p.vector === "http-read") why = "The cookie carries no <code>Secure</code> attribute, so the browser attaches it to plain HTTP as readily as to HTTPS.";
+        else if (p.vector === "xss") why = "The cookie carries no <code>HttpOnly</code> attribute, so page script can read it.";
+        else if (p.vector === "elevation") why = "The identifier does not change at the privilege change, so whoever held it before the step-up holds an elevated session after it.";
+        else why = "Nothing on the server knows this session exists, so nothing can end it. The password change writes one row in the users table and stops there.";
+      }
+      return { id: p.id, kind: "attack", what: p.what, open: !blocked, why: why,
+        label: blocked ? "closed" : "attacker in" };
+    });
+
+    return {
+      rows: rows,
+      open: rows.filter(function (r) { return r.kind === "attack" && r.open; }).length,
+      broken: rows.filter(function (r) { return r.kind === "cost" && r.broken; }).length
+    };
+  }
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (n) { return root.querySelector('[data-in="' + n + '"]'); };
+
+  function render() {
+    var strict = input("strict").checked ? 1 : 0;
+    var regen = input("regen").value;
+    var cookie = input("cookie").value;
+    var state = input("state").value;
+    var m = model(strict, regen, cookie, state);
+    // How many paths this rotation setting is responsible for, holding
+    // everything else where the reader left it.
+    var without = model(strict, "never", cookie, state);
+    var rotationCloses = without.open - m.open;
+
+    out.open.textContent = m.open;
+    out.closed.textContent = (9 - m.open) + " of 9";
+    out.broken.textContent = m.broken;
+    out.rot.textContent = rotationCloses + " of them";
+    out.open.parentNode.dataset.state = m.open === 0 ? "ok" : "bad";
+    out.broken.parentNode.dataset.state = m.broken === 0 ? "" : "warn";
+
+    out.rows.innerHTML = m.rows.map(function (r) {
+      var verdict = r.kind === "cost" ? (r.broken ? "broke" : "held") : (r.open ? "open" : "held");
+      // role="table" needs cells inside its rows, or a screen reader announces
+      // a table with rows that have no content in them.
+      return '<div class="dc-row" data-verdict="' + verdict + '" role="row">' +
+        '<span class="dc-rid" role="cell">' + r.id + "</span>" +
+        '<span class="dc-what" role="cell">' + r.what + "</span>" +
+        '<span class="dc-why" role="cell">' + r.why + "</span>" +
+        '<span class="dc-out" role="cell">' + r.label + "</span>" +
+        "</div>";
+    }).join("");
+
+    var v = out.verdict;
+    if (m.open === 0) {
+      v.dataset.kind = m.broken ? "warn" : "ok";
+      v.innerHTML = "Every path is closed" +
+        (m.broken ? ", at the cost of one legitimate request that now loses its session. That is the trade, and it is a real one — read the row." :
+                    ". Four separate settings had to be right, and the rotation was one of them.");
+    } else {
+      v.dataset.kind = "bad";
+      v.innerHTML = m.open + " path" + (m.open === 1 ? "" : "s") +
+        " still end with the attacker holding a session the server treats as the victim" +
+        (rotationCloses > 0
+          ? ". The rotation is closing " + rotationCloses + " of the nine; the rest are not its job."
+          : ". Nothing is being rotated, so the identifier the victim signs in on is whatever the browser was carrying.") +
+        (m.broken ? " One legitimate request is also being broken." : "");
+    }
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Why the old record is kept, and why that is not a bug</h2>
+
+  <p>
+    The signature is <code>session_regenerate_id(bool $delete_old_session =
+    false)</code>. False. If you have ever written the call without an
+    argument — and almost every tutorial does — the previous session file is
+    still on disk with the data it held at the moment of the call, and the
+    previous identifier still resolves to it.
+  </p>
+
+  <p>
+    Whether that record is <em>authenticated</em> comes down to the order of two
+    lines. Rotate first and then write <code>$_SESSION['user_id']</code>, and
+    the old record holds anonymous data. Write the user id first and then
+    rotate, and PHP copies an authenticated session into the new identifier and
+    leaves an authenticated session behind at the old one. Row F4 is that
+    second ordering. It is a two-line diff and it is invisible in review,
+    because both versions "regenerate the session id at login".
+  </p>
+
+  <p>
+    The default is not carelessness. PHP's manual is explicit about what
+    deleting immediately costs: "You should not destroy old session data
+    immediately, but should use destroy time-stamp and control access to old
+    session ID. Otherwise, concurrent access to page may result in inconsistent
+    state, or you may have lost session, or it may cause client (browser) side
+    race condition and may create many session ID needlessly." The same page
+    carries a warning that <code>session_regenerate_id</code> "does not handle
+    an unstable network well, e.g. Mobile and WiFi network. Therefore, you may
+    experience a lost session."
+  </p>
+
+  <p>
+    Row L1 is that failure, and it is not theoretical. Magento's issue 12362 —
+    "Concurrent (quick reload) requests on checkout cause cart to empty" — ran
+    to seventy-four comments about exactly this: a page with a request already
+    in flight when the identifier changed, arriving at a store that no longer
+    recognised it, and a checkout emptying as a result. Set the rotation
+    control to <code>session_regenerate_id(true)</code> and watch L1 turn amber
+    at the same moment F4 closes. Both things are true at once.
+  </p>
+
+  <p>
+    The way out is the one PHP's manual points at and almost nobody implements:
+    keep the old record, but mark it with a destruction timestamp and a
+    forwarding pointer to the new identifier. A request arriving on the old one
+    inside a short grace window gets the new cookie and continues; a request
+    arriving after the window is a signal that someone else has the old string,
+    which is the "session hijack attack detection" the manual says immediate
+    deletion throws away. Frameworks that rename the record rather than copying
+    it — Servlet 3.1's <code>changeSessionId()</code>, Django's
+    <code>cycle_key()</code>, which creates the new key and then calls
+    <code>self.delete(key)</code> on the old one — take the other branch and
+    accept the race.
+  </p>
+</section>
+
+<section>
+  <h2>The plant vectors, and what actually blocks them</h2>
+
+  <p>
+    Rows F1, F2 and F3 are the three paths rotation closes. It is worth knowing
+    what they are, because they are also the paths that the cookie's own name
+    can close without any code at all — and unlike rotation, the cookie
+    closes them at both ends of the session rather than only at sign-in.
+  </p>
+
+  <p>
+    <b>A sibling host writes your cookie.</b> The cookie specification is blunt
+    about this in §8.6, headed "Weak Integrity": "Cookies do not provide
+    integrity guarantees for sibling domains (and their subdomains) … The
+    foo.site.example server can set a cookie with a Domain attribute of
+    'site.example' (possibly overwriting an existing 'site.example' cookie set
+    by bar.site.example) … In the worst case, bar.site.example will be unable to
+    distinguish this cookie from a cookie it set itself." Any host on your
+    registrable domain — a status page, a docs site, a user-content subdomain, a
+    marketing microsite running someone else's template — can set your session
+    cookie. That is the same property that makes
+    [[sec-csrf-samesite-cookies|<code>SameSite=Strict</code> useless against a
+    subdomain]], seen from the writing side instead of the reading side.
+  </p>
+
+  <p>
+    <b>An active network attacker writes your cookie.</b> The same section:
+    "An active network attacker can also inject cookies into the Cookie header
+    field sent to https://site.example/ by impersonating a response from
+    http://site.example/ … The HTTPS server at site.example will be unable to
+    distinguish these cookies from cookies that it set itself." One plain HTTP
+    request to your hostname is all it takes, and browsers make plenty of them.
+  </p>
+
+  <p>
+    <code>Secure</code> alone does not close that second one, and the panel
+    reflects it. Step 16 of the cookie storage model refuses a non-secure
+    cookie that would overwrite an existing secure cookie of the same name — but
+    only if the secure cookie is already in the store. Before sign-in there is
+    no session cookie yet, so there is nothing to protect and the attacker
+    writes freely. <code>__Host-</code> is what closes it, because it works on
+    the name rather than on the contents: step 21 discards any
+    <code>__Host-</code> cookie that is not <code>Secure</code>, host-only and
+    <code>Path=/</code>, and step 13 discards any <code>Secure</code> cookie
+    that arrives over a non-secure connection. Between them, a plain-HTTP
+    response cannot produce a cookie by that name under any combination of
+    attributes, and neither can a sibling host. The specification's own summary:
+    the prefix "yields a cookie that hews as closely as a cookie can to treating
+    the origin as a security boundary."
+  </p>
+
+  <p>
+    Set the cookie control to <code>__Host-SID</code> and the rotation control
+    to <b>never</b>. F1, F2 and F3 close anyway — and so does F9, which
+    rotation never touches, because the prefix removes the attacker's ability
+    to choose the string rather than removing one moment at which choosing it
+    pays off. On the plant vectors the cookie name does strictly more than the
+    rotation does. Which is not an argument for skipping the rotation: F4 and
+    F7 belong to it alone, and neither is a plant vector at all.
+  </p>
+</section>
+
+<section>
+  <h2>The setting the panel closes last</h2>
+
+  <p>
+    Row F9 survives every other control. The path is a remember-me cookie: the
+    browser presents a planted identifier and a valid long-lived token, the
+    application restores the account onto the session it was handed, and the
+    code that rotates never runs because nobody called the sign-in handler. Any
+    silent re-authentication does this — a token refresh, a
+    single-sign-on session that is still live at the identity provider, an
+    "impersonate this user" tool in the admin console.
+  </p>
+
+  <p>
+    What closes it is <code>session.use_strict_mode=1</code>, and the reason is
+    upstream of every code path. With it off, PHP's session module accepts an
+    identifier it has never issued and creates a record for it. With it on, the
+    manual's wording is "the module does not accept uninitialized session IDs" —
+    an unknown identifier is discarded and a fresh one is generated. The
+    attacker can no longer choose the string. Everything downstream, including
+    every handler you forgot to audit, inherits that.
+  </p>
+
+  <p>
+    The default is <code>0</code>. This is the single highest-value line in a
+    PHP session configuration and it costs nothing, and it is off, and it has
+    been off since it was added. While you are in that file:
+    <code>session.cookie_secure</code> defaults to <code>0</code>,
+    <code>session.cookie_httponly</code> defaults to <code>0</code>, and
+    <code>session.cookie_samesite</code> defaults to the empty string, meaning
+    no attribute is sent at all — which lands you in
+    [[sec-csrf-samesite-cookies|the per-browser default that only Chrome
+    applies]]. The two that <em>are</em> safe are
+    <code>session.use_only_cookies</code>, which defaults to <code>1</code>, and
+    <code>session.use_trans_sid</code>, which defaults to <code>0</code>, so
+    identifiers in URLs are off unless you turned them on. If you have turned
+    them on, every referrer header, proxy log and shared link is a fixation
+    vector and no rotation policy will help.
+  </p>
+
+  <p>
+    OWASP states the general rule this is an instance of: an application should
+    "only accept session ID values that have been previously generated by the
+    web application", and should treat an unknown identifier as suspicious
+    activity rather than as a session to create. Read that as a claim about your
+    session store, not about your login code, and the reason strict mode is the
+    last door to close becomes obvious — it is the only control here that acts
+    before any of your code runs.
+  </p>
+</section>
+
+<section>
+  <h2>Ending a session you have no record of</h2>
+
+  <p>
+    Row F8 is the one users actually experience. Something feels wrong, they
+    change their password, and the attacker's session carries on working.
+  </p>
+
+  <p>
+    With a file-backed or cookie-backed session store, this is not a bug you can
+    fix in the password handler, because the handler has no way to enumerate the
+    sessions. A PHP session file is named after its identifier; there is no
+    index by user. Express's session middleware has been asked "Destroying all
+    sessions for a given user?" for years, and the answer is always the same:
+    not without a store you can query.
+  </p>
+
+  <p>
+    Two mechanisms solve it, and they are genuinely different.
+  </p>
+
+  <p>
+    <b>A registry.</b> Persist a row per session — identifier, account, created,
+    last seen, user agent, address — and delete or mark them on a password
+    change. This is what "log out everywhere" and the "your active sessions"
+    screen are actually made of. It also closes row F4 for free, because a
+    registry that tracks the current identifier per session drops the old one
+    when it rotates. The cost is a write on the authentication path and a store
+    you now have to operate.
+  </p>
+
+  <p>
+    <b>A password-bound session.</b> Put a keyed hash of the stored password
+    inside the session and check it on every request. Django does exactly this:
+    <code>login()</code> writes
+    <code>request.session[HASH_SESSION_KEY] = user.get_session_auth_hash()</code>,
+    where that method returns a salted HMAC over the password field, and
+    <code>get_user()</code> compares the stored value on each request and calls
+    <code>request.session.flush()</code> when it stops matching. Change the
+    password, the hash changes, every session carrying the old one is flushed on
+    its next request — with no registry, no enumeration, and no extra store.
+    Select that option in the panel and F8 closes.
+  </p>
+
+  <p>
+    The difference shows in what each one cannot do. The password-bound hash
+    ends every session including the one the user is sitting in, which is why
+    Django ships <code>update_session_auth_hash()</code> to re-stamp the current
+    session after a self-service password change. It also cannot revoke one
+    session, or revoke on anything other than a credential change. The registry
+    can do both and knows nothing about passwords. Row F4 is where they part
+    company in the panel: the registry closes it, the hash does not, because the
+    old record carries a hash that is still perfectly valid.
+  </p>
+
+  <p>
+    Row F7 is the third mechanism, and it is the one OWASP words most strongly:
+    "The session ID must be renewed or regenerated by the web application after
+    any privilege level change within the associated user session." Not after
+    authentication. After any privilege level change. A second factor accepted,
+    a sudo-mode timer started, a support agent switching into a customer
+    account, a feature flag that grants an admin scope — each is a moment where
+    the set of people entitled to hold that identifier just changed, and the
+    identifier did not.
+  </p>
+</section>
+
+<section>
+  <h2>Checking your own application</h2>
+
+  <ul>
+    <li>
+      <b>Get the identifier before and after.</b>
+      <code>curl -c jar.txt -s https://app.test/login &gt; /dev/null</code>,
+      read the cookie, post the credentials with
+      <code>curl -b jar.txt -c jar.txt</code>, read it again. If the value is
+      the same string, there is no rotation at all. If it changed, try the old
+      value on an authenticated endpoint — a 200 means row F4 is live in your
+      application right now.
+    </li>
+    <li>
+      <b>Read the ini values from the running process, not the file.</b>
+      <code>php -r 'foreach (["use_strict_mode","use_only_cookies","use_trans_sid","cookie_secure","cookie_httponly","cookie_samesite"] as $k) printf("%s=%s\n", $k, ini_get("session.$k"));'</code>
+      inside the container. A <code>.ini</code> in the repository is not
+      evidence; overrides land in a dozen places.
+    </li>
+    <li>
+      <b>Grep for the argument.</b> <code>grep -rn "session_regenerate_id" .</code>
+      and look at what is inside the parentheses. Then look at the two lines
+      around each call and check whether the user identity is written before or
+      after it.
+    </li>
+    <li>
+      <b>List the code paths that produce an authenticated session.</b> Sign-in
+      is one. Remember-me, token refresh, single-sign-on callback,
+      admin impersonation, password reset completion, invitation acceptance and
+      account linking are the ones that are usually missing the rotation.
+      Whatever function you call to rotate, count its callers and compare.
+    </li>
+    <li>
+      <b>Enumerate every host on your registrable domain</b> — certificate
+      transparency will do it, <code>crt.sh/?q=%25.app.test</code> — and ask
+      which of them serve content you do not review. Each one can write your
+      session cookie unless the name starts with <code>__Host-</code>.
+    </li>
+    <li>
+      <b>Test the password change from two browsers.</b> Sign in as the same
+      account in two profiles, change the password in one, then reload in the
+      other. If the second one is still signed in, you have neither a registry
+      nor a password-bound session, and "log out everywhere" is a button that
+      lies.
+    </li>
+    <li>
+      <b>Check the step-up.</b> Sign in, capture the identifier, complete
+      whatever elevates you — second factor, sudo mode, role switch — and
+      capture it again. Same string is row F7.
+    </li>
+    <li>
+      <b>Look for the race before you enable deletion.</b> If you are about to
+      switch to <code>session_regenerate_id(true)</code>, search your access
+      logs for requests that arrive within a second of a sign-in on the same
+      address. Those are the ones that will be logged out, and on a checkout
+      page they are the ones that will be reported as lost carts.
+    </li>
+  </ul>
+
+  <div class="dc-quiz" id="dc-fixation-quiz">
+    <p class="dc-quiz-q">
+      Your application calls <code>session_regenerate_id(true)</code> at
+      sign-in, sets <code>Secure</code>, <code>HttpOnly</code> and
+      <code>SameSite=Lax</code> on the cookie, and stores sessions in Redis
+      keyed by identifier. A user's account is compromised. They change their
+      password. What happens to the attacker's session?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="lives" data-correct="1">Nothing — it keeps working until it expires on its own</button>
+      <button type="button" data-choice="dies">It is destroyed, because the password is part of what authenticated it</button>
+      <button type="button" data-choice="rot">It is destroyed, because the identifier is rotated on a password change</button>
+      <button type="button" data-choice="redis">It is destroyed, because Redis keys are invalidated when the user record changes</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    None of this touches how the password itself is stored — that is
+    [[sec-password-hashing-kdf|which key-derivation function you chose and what
+    its parameters cost an attacker]] — and the version of this problem with no
+    server-side record at all, where the credential is a signed token you cannot
+    take back, is
+    [[sec-token-revocation|why revoking a bearer token is harder than issuing
+    one]]. The two plain-HTTP rows above have a direct answer of their own:
+    [[sec-hsts-strict-transport-security|the header that stops the browser
+    speaking HTTP to your hostname in the first place]].
+  </p>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-fixation-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var fb = root.querySelector('[data-out="feedback"]');
+  var NOTE = {
+    lives: "Correct, and this is the answer for most applications. Rotation at sign-in decided which identifier the session got; the cookie attributes decided who could read it. Neither gives the password handler a way to find the attacker's session. Keying a store by identifier is not an index by user, so nothing can enumerate it. You need a registry you can query by account, or a session that carries a keyed hash of the password.",
+    dies: "Only if the session carries something derived from the password. Django puts an HMAC of the password field in the session and flushes on mismatch. Nothing in the described stack does that, so the session keeps working.",
+    rot: "Rotating on a password change replaces the identifier for the browser that made the change. The attacker's browser still holds the old identifier, and unless something deletes that record, it still resolves.",
+    redis: "Redis expires keys on TTL. It has no relationship between a session key and a user row, and the described store is keyed by identifier, so there is no query that finds the sessions belonging to this account."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("[data-choice]"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("[data-choice]"), function (o) {
+        o.dataset.state = o.hasAttribute("data-correct") ? "right" : (o === b ? "wrong" : "");
+      });
+      if (b.hasAttribute("data-correct")) b.dataset.state = "right";
+      fb.textContent = NOTE[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>
+</section>

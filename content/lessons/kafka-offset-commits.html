@@ -1,0 +1,1156 @@
+<section>
+  <p class="dc-lede">
+    A Kafka consumer does not remember where it is. It tells the cluster where it
+    is, by committing an offset — a number saying "the next record I have not
+    dealt with is this one" — and if the process dies, that number is the only
+    thing the replacement gets. Everything that matters about duplicates and lost
+    records is the distance between that number and the work your code has
+    actually finished.
+  </p>
+
+  <p>
+    So the question is never "auto-commit or manual commit". It is: at the
+    instant the machine loses power, how far apart are those two things? The
+    setting people reach for first — turning off
+    <code>enable.auto.commit</code> and calling <code>commitSync()</code> after
+    each batch — usually does not change that distance at all. With
+    <code>max.poll.records</code> at its default of 500, a manual commit after
+    every batch can leave a <em>wider</em> gap than the auto-commit it replaced.
+  </p>
+
+  <p>
+    Below is one partition, <code>orders-3</code>, and one consumer running a
+    poll loop for twelve seconds. Three lines are drawn: the
+    <b>position</b> (offsets <code>poll()</code> has handed to your code), the
+    <b>durable</b> frontier (records whose side effect has actually landed), and
+    the <b>committed</b> offset. Pick where the process dies with the
+    <b>crash at</b> slider. Start with the defaults, then switch the commit
+    strategy to <code>commitSync()</code> after the batch — and then push
+    <b>max.poll.records</b> to 25 and watch the two strategies become identical.
+  </p>
+
+  <div class="dc-sim" id="dc-commit">
+    <div class="dc-controls">
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">commit strategy</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-commit-mode" value="auto" checked> <span><code>enable.auto.commit=true</code> — commit inside <code>poll()</code> on a timer</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-commit-mode" value="after"> <span><code>commitSync()</code> after the batch is processed</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-commit-mode" value="each"> <span><code>commitSync()</code> after every single record</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-commit-mode" value="before"> <span><code>commitSync()</code> before processing the batch</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-commit-mode" value="txn"> <span>transactional producer — <code>sendOffsetsToTransaction()</code></span></label>
+      </fieldset>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">crash at<b data-out="crash">8200 ms</b></span>
+          <input type="range" min="0" max="12000" value="8200" step="50" data-in="crash">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">max.poll.records<b data-out="maxpoll">5</b></span>
+          <input type="range" min="1" max="25" value="5" step="1" data-in="maxpoll">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">auto.commit.interval.ms<b data-out="interval">5000</b></span>
+          <input type="range" min="100" max="10000" value="5000" step="100" data-in="interval">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">processing time per record<b data-out="proc">200 ms</b></span>
+          <input type="range" min="50" max="600" value="200" step="10" data-in="proc">
+        </label>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="handoff"> <span>hand each batch to a worker pool and poll again immediately</span></label>
+        </div>
+        <p class="dc-help dc-help--tight" data-out="modenote"></p>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      Record rates are scaled down so the picture is readable: the real default
+      for <code>max.poll.records</code> is 500, not 5. Every commit is given a
+      5 ms round trip to the group coordinator and takes effect only when that
+      round trip lands; <code>commitSync()</code> blocks the loop for it,
+      auto-commit does not. The worker pool holds at most three batches. These
+      timings are illustrative — the mechanism, the ordering and the arithmetic
+      are not.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="dup">—</b><span>records processed twice</span></div>
+      <div class="dc-readout"><b data-out="lost">—</b><span>records never processed</span></div>
+      <div class="dc-readout"><b data-out="worst">—</b><span>worst case over every crash instant</span></div>
+      <div class="dc-readout"><b data-out="offsets">—</b><span>committed / position at crash</span></div>
+      <div class="dc-readout"><b data-out="reread">—</b><span>records re-read after restart</span></div>
+      <div class="dc-readout"><b data-out="overhead">—</b><span>loop time blocked on commits</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Offset against time — position, durable work, committed offset</figcaption>
+      <div class="dc-tl" data-out="chart" role="img" aria-label="offset timeline"></div>
+      <p class="dc-caption">
+        The shaded band is the gap between what your code has finished and what
+        the cluster has been told. Shaded
+        <span class="dc-swatch dc-swatch--warm"></span> the commit is
+        <em>behind</em> the work, so a crash replays that band — duplicates.
+        Shaded <span class="dc-swatch dc-swatch--hot"></span> the commit is
+        <em>ahead</em> of the work, so a crash skips that band forever — loss.
+        The band is the only thing on this chart that decides your semantics.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption data-out="stripcap">Records around the crash</figcaption>
+      <div class="dc-recs" data-out="strip" role="img" aria-label="record outcomes"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--once"></span> processed exactly once ·
+        <span class="dc-swatch dc-swatch--warm"></span> processed, then processed
+        again after the restart ·
+        <span class="dc-swatch dc-swatch--hot"></span> skipped: the committed
+        offset moved past it and nothing ever ran it ·
+        <span class="dc-swatch dc-swatch--pend"></span> read but not finished, and
+        it will simply be read again — no anomaly.
+      </p>
+    </figure>
+
+    <div class="dc-event" data-out="event" aria-live="polite"></div>
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+  <p>
+    At the defaults the consumer has been handed 45 records, finished 40 of
+    them, and told the coordinator about 25. The crash at 8.2 s costs you
+    fifteen records processed a second time, and the worst crash instant in
+    those twelve seconds costs twenty-five. Switch to <code>commitSync()</code>
+    after the batch and the worst case drops to five — one batch. That is the
+    entire benefit of manual commit, and it is a real one.
+  </p>
+
+  <p>
+    Now set <b>max.poll.records</b> to 25. Both strategies report a worst case of
+    twenty-five duplicates. Identical. Then drag
+    <b>auto.commit.interval.ms</b> down to 100 and watch nothing happen. The
+    duplicate window was never the interval; it was the batch.
+  </p>
+
+<style>
+  .dc-sim .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.45rem; }
+  .dc-sim .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-sim .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-sim .dc-help--tight { margin: 0; font-size: 0.74rem; }
+  .dc-sim .dc-toggle code { font-size: 0.9em; }
+
+  .dc-swatch--once { background: var(--calm); }
+  .dc-swatch--pend { background: var(--muted); opacity: 0.3; }
+
+  .dc-tl { width: 100%; }
+  .dc-tl svg { width: 100%; height: auto; display: block; }
+  .dc-tl .dc-ax { stroke: var(--rule); stroke-width: 1; }
+  .dc-tl .dc-axtext { fill: var(--muted); font: 500 11px var(--mono); }
+  .dc-tl .dc-line-pos { fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 4 3; }
+  .dc-tl .dc-line-dur { fill: none; stroke: var(--calm); stroke-width: 2.2; }
+  .dc-tl .dc-line-com { fill: none; stroke: var(--ink); stroke-width: 2.2; }
+  .dc-tl .dc-band-dup { fill: var(--warm); opacity: 0.22; }
+  .dc-tl .dc-band-lost { fill: var(--hot); opacity: 0.3; }
+  .dc-tl .dc-crash { stroke: var(--hot); stroke-width: 2; }
+  .dc-tl .dc-crashtext { fill: var(--hot); font: 600 11px var(--mono); }
+  .dc-tl .dc-tick { stroke: var(--muted); stroke-width: 1; opacity: 0.5; }
+  .dc-tl .dc-key { font: 500 11px var(--mono); }
+  .dc-tl .dc-key-pos { fill: var(--muted); }
+  .dc-tl .dc-key-dur { fill: var(--calm); }
+  .dc-tl .dc-key-com { fill: var(--ink); }
+
+  .dc-recs { display: flex; flex-wrap: wrap; gap: 2px; }
+  .dc-rec {
+    width: 2.35rem; padding: 0.28rem 0;
+    text-align: center;
+    font: 500 0.62rem/1.2 var(--mono);
+    background: var(--calm); color: var(--surface);
+  }
+  .dc-rec[data-kind="dup"] { background: var(--warm); }
+  .dc-rec[data-kind="lost"] { background: var(--hot); }
+  .dc-rec[data-kind="pend"] { background: var(--rule); color: var(--muted); }
+  .dc-rec[data-kind="unread"] { background: none; color: var(--muted); opacity: 0.45; box-shadow: inset 0 0 0 1px var(--rule); }
+  .dc-rec[data-kind="more"] { background: none; color: var(--muted); width: auto; padding: 0.28rem 0.5rem; }
+
+  .dc-event {
+    margin-top: 1.4rem;
+    border: 1px solid var(--rule);
+    padding: 0.8rem 0.9rem;
+    font: 400 0.76rem/1.6 var(--mono);
+    overflow-x: auto;
+  }
+  .dc-event[data-kind="bad"] { border-color: var(--hot); background: var(--hot-wash); }
+  .dc-event[data-kind="warn"] { border-color: var(--warm); background: var(--warm-wash); }
+  .dc-event[data-kind="good"] { border-color: var(--calm); background: var(--calm-wash); }
+  .dc-event b { font-weight: 600; }
+  .dc-event-head {
+    text-transform: uppercase; letter-spacing: 0.05em;
+    font-size: 0.62rem; color: var(--muted); margin-bottom: 0.35rem;
+  }
+
+  .dc-log { margin-top: 1.4rem; border-top: 1px solid var(--rule); font: 400 0.78rem/1.55 var(--mono); }
+  .dc-log-row {
+    display: grid; grid-template-columns: 7.5rem 1fr; gap: 0.9rem;
+    padding: 0.4rem 0; border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase;
+    font-size: 0.64rem; padding-top: 0.25rem; color: var(--muted);
+  }
+  .dc-log-row[data-kind="commit"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="ahead"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="behind"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="crash"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="restart"] .dc-log-tag { color: var(--ink); }
+  .dc-log b { font-weight: 600; }
+  .dc-log em { color: var(--muted); font-style: normal; }
+
+  @media (max-width: 640px) {
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.2rem; }
+    .dc-rec { width: 2.1rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-commit");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (n) { return root.querySelector('[data-in="' + n + '"]'); };
+  var mode = function () {
+    var r = root.querySelector('input[name="dc-commit-mode"]:checked');
+    return r ? r.value : "auto";
+  };
+
+  var BASE = 84200;      // an arbitrary starting offset for orders-3
+  var HORIZON = 12000;   // ms of simulated wall clock
+  var POLL_MS = 1;       // client-side cost of a poll() that returns buffered records
+  var RTT = 5;           // OffsetCommit round trip to the group coordinator
+  var MAXREC = 260;      // cap on simulated records, to bound rendering
+
+  function params() {
+    return {
+      mode: mode(),
+      interval: +input("interval").value,
+      maxPoll: +input("maxpoll").value,
+      proc: +input("proc").value,
+      crash: +input("crash").value,
+      handoff: input("handoff").checked
+    };
+  }
+
+  // --- the consumer -----------------------------------------------------------
+  // One partition. The loop advances a simulated clock. Three things are
+  // recorded separately because they are three different facts: when a record
+  // was handed to the application (position), when its side effect became
+  // durable, and when an offset commit was acknowledged.
+  function simulate(p) {
+    var handoff = p.handoff && p.mode !== "txn";
+    var recs = [], commits = [], polls = [];
+    var pos = BASE, nextOff = BASE;
+    var autoDue = p.interval;   // the auto-commit timer is armed at construction
+    var t = 0, workerFree = 0, guard = 0;
+
+    while (t < HORIZON && recs.length + p.maxPoll <= MAXREC && guard++ < 600) {
+      // ConsumerCoordinator.poll() checks the auto-commit timer and commits
+      // subscriptions.allConsumed() — the current positions — before the fetch.
+      if (p.mode === "auto" && t >= autoDue) {
+        commits.push({ at: t, ack: t + RTT, off: pos, kind: "auto",
+          why: "auto-commit timer expired inside poll()" });
+        autoDue = t + p.interval;
+      }
+      var pollAt = t, batch = [];
+      for (var i = 0; i < p.maxPoll; i++) {
+        batch.push({ off: nextOff++, polled: pollAt, durable: Infinity });
+      }
+      pos = nextOff;
+      t = pollAt + POLL_MS;   // records are now "considered consumed"
+      polls.push({ at: pollAt, ret: t, first: batch[0].off,
+        last: batch[batch.length - 1].off, pos: pos });
+
+      if (p.mode === "before") {
+        commits.push({ at: t, ack: t + RTT, off: pos, kind: "sync",
+          why: "commitSync() with nothing processed yet" });
+        t += RTT;
+      }
+
+      if (!handoff) {
+        var ct = t;
+        for (var j = 0; j < batch.length; j++) {
+          ct += p.proc;
+          if (p.mode !== "txn") batch[j].durable = ct;
+          if (p.mode === "each") {
+            commits.push({ at: ct, ack: ct + RTT, off: batch[j].off + 1, kind: "sync",
+              why: "commitSync() for record " + batch[j].off });
+            ct += RTT;
+          }
+        }
+        if (p.mode === "txn") {
+          // Nothing the transaction wrote is visible to a read_committed reader
+          // until commitTransaction() lands, so nothing is durable before then.
+          for (var k = 0; k < batch.length; k++) batch[k].durable = ct + RTT;
+          commits.push({ at: ct, ack: ct + RTT, off: pos, kind: "txn",
+            why: "sendOffsetsToTransaction(" + pos + ") + commitTransaction()" });
+          ct += RTT;
+        }
+        if (p.mode === "after") {
+          commits.push({ at: ct, ack: ct + RTT, off: pos, kind: "sync",
+            why: "commitSync() with the whole batch processed" });
+          ct += RTT;
+        }
+        t = ct;
+        recs = recs.concat(batch);
+      } else {
+        // The loop hands the batch to a pool and returns. The pool drains FIFO.
+        for (var a = 0; a < batch.length; a++) {
+          var start = Math.max(workerFree, t);
+          workerFree = start + p.proc;
+          batch[a].durable = workerFree;
+        }
+        if (p.mode === "each") {
+          for (var b = 0; b < batch.length; b++) {
+            commits.push({ at: t, ack: t + RTT, off: batch[b].off + 1, kind: "sync",
+              why: "commitSync() when record " + batch[b].off + " was queued" });
+          }
+          t += RTT * batch.length;
+        } else if (p.mode === "after") {
+          commits.push({ at: t, ack: t + RTT, off: pos, kind: "sync",
+            why: "commitSync() after the batch was queued, not processed" });
+          t += RTT;
+        }
+        recs = recs.concat(batch);
+        // Block when the bounded queue is full: at most three batches in flight.
+        var need = recs.length - 2 * p.maxPoll;
+        if (need > 0) t = Math.max(t, recs[need - 1].durable);
+      }
+    }
+
+    commits.sort(function (x, y) { return x.ack - y.ack; });
+    var syncMs = 0;
+    for (var c = 0; c < commits.length; c++) if (commits[c].kind !== "auto") syncMs += RTT;
+    return { p: p, handoff: handoff, recs: recs, commits: commits, polls: polls,
+      tEnd: Math.max(t, 1), syncMs: syncMs };
+  }
+
+  // Records are FIFO in both modes, so the durable frontier is a prefix count.
+  function durableAt(sim, T) {
+    var n = 0;
+    while (n < sim.recs.length && sim.recs[n].durable <= T) n++;
+    return BASE + n;
+  }
+  function committedAt(sim, T) {
+    var c = BASE;
+    for (var i = 0; i < sim.commits.length; i++) {
+      if (sim.commits[i].ack > T) break;
+      if (sim.commits[i].off > c) c = sim.commits[i].off;
+    }
+    return c;
+  }
+  function positionAt(sim, T) {
+    var p = BASE;
+    for (var i = 0; i < sim.polls.length; i++) {
+      if (sim.polls[i].ret <= T && sim.polls[i].pos > p) p = sim.polls[i].pos;
+    }
+    return p;
+  }
+
+  // What the restart costs, record by record.
+  function evaluate(sim, T) {
+    var committed = committedAt(sim, T);
+    var position = positionAt(sim, T);
+    var lost = 0, dup = 0, once = 0, pend = 0, cells = [];
+    for (var j = 0; j < sim.recs.length; j++) {
+      var r = sim.recs[j], k;
+      if (r.polled + POLL_MS > T) { cells.push("unread"); continue; }
+      var d = r.durable <= T;
+      if (r.off < committed && !d) { k = "lost"; lost++; }
+      else if (d && r.off >= committed) { k = "dup"; dup++; }
+      else if (d) { k = "once"; once++; }
+      else { k = "pend"; pend++; }
+      cells.push(k);
+    }
+    return { committed: committed, position: position, lost: lost, dup: dup,
+      once: once, pend: pend, cells: cells,
+      reread: Math.max(0, position - committed) };
+  }
+
+  // The reader can only try one crash time at a time; this tries all of them.
+  function worstCase(sim) {
+    var times = [HORIZON], i;
+    for (i = 0; i < sim.commits.length; i++) times.push(sim.commits[i].ack, sim.commits[i].ack + 0.5);
+    for (i = 0; i < sim.recs.length; i++) {
+      if (isFinite(sim.recs[i].durable)) times.push(sim.recs[i].durable, sim.recs[i].durable + 0.5);
+    }
+    for (i = 0; i < sim.polls.length; i++) times.push(sim.polls[i].ret + 0.5);
+    var ml = 0, md = 0;
+    for (i = 0; i < times.length; i++) {
+      if (times[i] < 0 || times[i] > HORIZON) continue;
+      var e = evaluate(sim, times[i]);
+      if (e.lost > ml) ml = e.lost;
+      if (e.dup > md) md = e.dup;
+    }
+    return { lost: ml, dup: md };
+  }
+
+  // --- rendering ---------------------------------------------------------------
+
+  function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;"); }
+
+  var W = 1000, H = 300, PL = 66, PR = 16, PT = 14, PB = 32;
+  function chart(sim, T, ev, worst) {
+    var n = Math.max(sim.recs.length, 1);
+    var maxOff = BASE + n;
+    function X(t) { return PL + (Math.max(0, Math.min(HORIZON, t)) / HORIZON) * (W - PL - PR); }
+    function Y(o) { return H - PB - ((Math.min(o, maxOff) - BASE) / (maxOff - BASE)) * (H - PB - PT); }
+
+    function stepPath(pts) {
+      var d = "M" + X(0).toFixed(1) + " " + Y(BASE).toFixed(1), cur = BASE, i;
+      for (i = 0; i < pts.length; i++) {
+        if (pts[i].t > HORIZON) break;
+        if (pts[i].v <= cur) continue;
+        d += " L" + X(pts[i].t).toFixed(1) + " " + Y(cur).toFixed(1) +
+             " L" + X(pts[i].t).toFixed(1) + " " + Y(pts[i].v).toFixed(1);
+        cur = pts[i].v;
+      }
+      return d + " L" + X(HORIZON).toFixed(1) + " " + Y(cur).toFixed(1);
+    }
+
+    var posPts = sim.polls.map(function (p) { return { t: p.ret, v: p.pos }; });
+    var durPts = sim.recs.map(function (r) { return { t: r.durable, v: r.off + 1 }; })
+      .filter(function (x) { return isFinite(x.t); });
+    var comPts = sim.commits.map(function (c) { return { t: c.ack, v: c.off }; });
+
+    // The band between the durable frontier and the committed offset, sampled.
+    var SAMPLES = 180, bw = (W - PL - PR) / SAMPLES + 0.6, bands = "";
+    var di = 0, ci = 0, cmax = BASE;
+    for (var s = 0; s < SAMPLES; s++) {
+      var ts = (s + 0.5) * (HORIZON / SAMPLES);
+      while (di < sim.recs.length && sim.recs[di].durable <= ts) di++;
+      while (ci < sim.commits.length && sim.commits[ci].ack <= ts) {
+        if (sim.commits[ci].off > cmax) cmax = sim.commits[ci].off;
+        ci++;
+      }
+      var dfr = BASE + di;
+      if (dfr === cmax) continue;
+      var hi = Math.max(dfr, cmax), lo = Math.min(dfr, cmax);
+      bands += '<rect class="' + (cmax > dfr ? "dc-band-lost" : "dc-band-dup") +
+        '" x="' + (PL + s * ((W - PL - PR) / SAMPLES)).toFixed(1) + '" y="' + Y(hi).toFixed(1) +
+        '" width="' + bw.toFixed(1) + '" height="' + Math.max(0.8, Y(lo) - Y(hi)).toFixed(1) + '"/>';
+    }
+
+    var ticks = "";
+    for (var g = 0; g <= 4; g++) {
+      var tv = g * 3000;
+      ticks += '<line class="dc-tick" x1="' + X(tv).toFixed(1) + '" y1="' + PT +
+        '" x2="' + X(tv).toFixed(1) + '" y2="' + (H - PB) + '"/>' +
+        '<text class="dc-axtext" x="' + X(tv).toFixed(1) + '" y="' + (H - PB + 16) +
+        '" text-anchor="middle">' + (tv / 1000) + "s</text>";
+    }
+    var oticks = "";
+    for (var o = 0; o <= 2; o++) {
+      var ov = BASE + Math.round((n * o) / 2);
+      oticks += '<text class="dc-axtext" x="' + (PL - 8) + '" y="' + (Y(ov) + 4).toFixed(1) +
+        '" text-anchor="end">' + ov + "</text>";
+    }
+
+    var crashX = X(T);
+    return '<svg viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="xMidYMid meet" aria-hidden="true">' +
+      bands + ticks + oticks +
+      '<line class="dc-ax" x1="' + PL + '" y1="' + (H - PB) + '" x2="' + (W - PR) + '" y2="' + (H - PB) + '"/>' +
+      '<line class="dc-ax" x1="' + PL + '" y1="' + PT + '" x2="' + PL + '" y2="' + (H - PB) + '"/>' +
+      '<path class="dc-line-pos" d="' + stepPath(posPts) + '"/>' +
+      '<path class="dc-line-com" d="' + stepPath(comPts) + '"/>' +
+      '<path class="dc-line-dur" d="' + stepPath(durPts) + '"/>' +
+      '<line class="dc-crash" x1="' + crashX.toFixed(1) + '" y1="' + PT +
+        '" x2="' + crashX.toFixed(1) + '" y2="' + (H - PB) + '"/>' +
+      '<text class="dc-crashtext" x="' + (crashX > W - 140 ? crashX - 6 : crashX + 6).toFixed(1) +
+        '" y="' + (PT + 11) + '" text-anchor="' + (crashX > W - 140 ? "end" : "start") + '">crash</text>' +
+      '<text class="dc-key dc-key-pos" x="' + (PL + 6) + '" y="' + (PT + 11) + '">position</text>' +
+      '<text class="dc-key dc-key-dur" x="' + (PL + 6) + '" y="' + (PT + 26) + '">durable work</text>' +
+      '<text class="dc-key dc-key-com" x="' + (PL + 6) + '" y="' + (PT + 41) + '">committed</text>' +
+      "</svg>";
+  }
+
+  function strip(sim, ev) {
+    var lo = Math.max(0, ev.committed - BASE - 8);
+    var hi = Math.min(sim.recs.length, ev.position - BASE + 8);
+    if (hi - lo > 72) hi = lo + 72;
+    if (hi <= lo) { lo = 0; hi = Math.min(sim.recs.length, 24); }
+    var html = "";
+    if (lo > 0) html += '<span class="dc-rec" data-kind="more">' + lo + " earlier ·</span>";
+    for (var i = lo; i < hi; i++) {
+      html += '<span class="dc-rec" data-kind="' + ev.cells[i] + '" title="offset ' +
+        sim.recs[i].off + '">' + String(sim.recs[i].off).slice(-3) + "</span>";
+    }
+    if (hi < sim.recs.length) {
+      html += '<span class="dc-rec" data-kind="more">· ' + (sim.recs.length - hi) + " later</span>";
+    }
+    return html;
+  }
+
+  var VERDICT = {
+    auto: "at-least-once",
+    after: "at-least-once",
+    each: "at-least-once",
+    before: "at-most-once",
+    txn: "exactly-once, for the Kafka-to-Kafka hop only"
+  };
+
+  function verdict(sim, worst) {
+    if (worst.lost > 0 && worst.dup > 0) {
+      return { kind: "bad", label: "neither at-most-once nor at-least-once",
+        note: "Depending on when the process dies this configuration can skip up to <b>" +
+          worst.lost + "</b> records or replay up to <b>" + worst.dup +
+          "</b>. It gives no guarantee at all." };
+    }
+    if (worst.lost > 0) {
+      return { kind: "bad", label: "at-most-once",
+        note: "Up to <b>" + worst.lost + "</b> records are skipped and never processed. " +
+          "Nothing retries them, nothing logs them, and lag reads zero." };
+    }
+    if (worst.dup > 0) {
+      return { kind: "warn", label: "at-least-once",
+        note: "Up to <b>" + worst.dup + "</b> records are processed a second time. " +
+          "Nothing is lost. Whether that is a bug depends entirely on whether your " +
+          "handler is idempotent." };
+    }
+    if (sim.p.mode === "txn") {
+      return { kind: "good", label: "exactly-once, downstream",
+        note: "The output records and the offset commit are in the same transaction, " +
+          "so an abort takes both back. A <code>read_committed</code> reader of the " +
+          "output topic sees every record exactly once — but your handler still runs " +
+          "twice on the replayed batch, so any write outside this transaction still " +
+          "happens twice." };
+    }
+    return { kind: "good", label: "no anomaly at this setting",
+      note: "Every crash instant in this window happens to land on a commit boundary." };
+  }
+
+  function log(sim, T, ev, worst) {
+    var events = [], i;
+    for (i = 0; i < sim.polls.length; i++) {
+      events.push({ t: sim.polls[i].ret, kind: "poll", p: sim.polls[i] });
+    }
+    for (i = 0; i < sim.commits.length; i++) {
+      events.push({ t: sim.commits[i].ack, kind: "commit", c: sim.commits[i] });
+    }
+    events.sort(function (a, b) { return a.t - b.t; });
+    var before = events.filter(function (e) { return e.t <= T; });
+    var shown = before.slice(-7);
+    var rows = [];
+
+    if (before.length > shown.length) {
+      rows.push({ kind: "note", tag: "earlier",
+        text: "<em>" + (before.length - shown.length) +
+          " earlier poll and commit events omitted.</em>" });
+    }
+    shown.forEach(function (e) {
+      var ms = Math.round(e.t) + " ms";
+      if (e.kind === "poll") {
+        rows.push({ kind: "note", tag: ms,
+          text: "<b>poll()</b> returned offsets <b>" + e.p.first + "–" + e.p.last +
+            "</b>. Position is now <b>" + e.p.pos +
+            "</b> — the javadoc's phrase is that these records are &ldquo;considered " +
+            "consumed after they were returned to the user in poll&rdquo;." });
+      } else {
+        var dfr = durableAt(sim, e.c.ack);
+        var ahead = e.c.off - dfr;
+        var kind = ahead > 0 ? "ahead" : (ahead < 0 ? "behind" : "commit");
+        rows.push({ kind: kind, tag: ms,
+          text: "<b>OffsetCommit(orders-3 &rarr; " + e.c.off + ")</b> acknowledged. " +
+            esc(e.c.why) + ". Durable work reaches " + dfr + ", so this commit is " +
+            (ahead > 0
+              ? "<b>" + ahead + " records ahead of the work</b> — those records are now unreachable if the process dies."
+              : ahead < 0
+                ? "<b>" + (-ahead) + " records behind the work</b> — those records will be replayed if the process dies."
+                : "<b>exactly level with the work</b>.") });
+      }
+    });
+
+    rows.push({ kind: "crash", tag: Math.round(T) + " ms",
+      text: "<b>SIGKILL.</b> No shutdown hook, no final commit, no " +
+        "<code>ConsumerRebalanceListener</code>. The coordinator's last stored offset for " +
+        "this group and partition is <b>" + ev.committed + "</b>." });
+
+    rows.push({ kind: "restart", tag: "restart",
+      text: "The replacement member is assigned <code>orders-3</code>, fetches the committed " +
+        "offset <b>" + ev.committed + "</b> and seeks there. It re-reads <b>" + ev.reread +
+        "</b> records. Of those, <b>" + ev.dup + "</b> had already had their effect applied and " +
+        "will have it applied again" +
+        (ev.lost > 0
+          ? ", and <b>" + ev.lost + "</b> records below " + ev.committed +
+            " were never processed by anyone and never will be."
+          : ", and nothing was skipped.") });
+
+    return rows.map(function (r) {
+      return '<div class="dc-log-row" data-kind="' + r.kind + '"><span class="dc-log-tag">' +
+        r.tag + "</span><span>" + r.text + "</span></div>";
+    }).join("");
+  }
+
+  var NOTES = {
+    auto: "The commit is issued by commitAsync inside poll(), so the loop never blocks for it — but nothing is committed while poll() is not being called.",
+    after: "The safe-looking default. Note what it means once the batch is only handed off rather than processed.",
+    each: "One coordinator round trip per record. Watch the loop-time readout.",
+    before: "Nobody writes this on purpose. Frameworks that acknowledge on receipt do it for you.",
+    txn: "Requires transactional.id on the producer and isolation.level=read_committed on whoever reads the output. The worker-pool option does not apply: a transaction belongs to the thread that owns the producer."
+  };
+
+  function render() {
+    var p = params();
+    var sim = simulate(p);
+    var T = p.crash;
+    var ev = evaluate(sim, T);
+    var worst = worstCase(sim);
+    var v = verdict(sim, worst);
+
+    out.crash.textContent = p.crash + " ms";
+    out.maxpoll.textContent = p.maxPoll;
+    out.interval.textContent = p.mode === "auto" ? p.interval : p.interval + " (unused)";
+    out.proc.textContent = p.proc + " ms";
+    out.modenote.textContent = NOTES[p.mode];
+
+    out.dup.textContent = ev.dup;
+    out.lost.textContent = ev.lost;
+    out.worst.textContent = worst.lost + " lost / " + worst.dup + " dup";
+    out.offsets.textContent = ev.committed + " / " + ev.position;
+    out.reread.textContent = ev.reread;
+    out.overhead.textContent =
+      (100 * sim.syncMs / Math.max(sim.tEnd, 1)).toFixed(1) + "%";
+
+    out.dup.parentNode.dataset.state = "";
+    out.lost.parentNode.dataset.state = ev.lost > 0 ? "warn" : "";
+    out.worst.parentNode.dataset.state = worst.lost > 0 ? "warn" : "";
+
+    out.chart.innerHTML = chart(sim, T, ev, worst);
+    out.chart.setAttribute("aria-label",
+      "At the crash the committed offset is " + ev.committed + " and the position is " +
+      ev.position + ". " + ev.dup + " records are processed twice and " + ev.lost +
+      " are never processed. Over every possible crash instant this configuration " +
+      "can lose " + worst.lost + " records and duplicate " + worst.dup + ".");
+
+    out.strip.innerHTML = strip(sim, ev);
+    out.strip.setAttribute("aria-label",
+      ev.once + " records processed exactly once, " + ev.dup + " duplicated, " +
+      ev.lost + " lost, " + ev.pend + " read but unfinished.");
+    out.stripcap.textContent = "Records around the crash — committed offset " +
+      ev.committed + ", position " + ev.position;
+
+    out.event.dataset.kind = v.kind;
+    out.event.innerHTML = '<div class="dc-event-head">delivery semantics of this configuration</div>' +
+      "<b>" + v.label + "</b><br>" + v.note;
+
+    out.log.innerHTML = log(sim, T, ev, worst);
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>What a commit actually is</h2>
+
+  <p>
+    A commit is a produce request. The consumer sends an
+    <code>OffsetCommit</code> to its
+    [[kafka-group-coordinator|group coordinator]] — the broker that owns this
+    group — and the coordinator appends a record to the internal
+    <code>__consumer_offsets</code> topic, keyed by
+    <code>(group.id, topic, partition)</code>. There are 50 partitions in that
+    topic by default and it is log-compacted, so the latest value for each key
+    survives. That is the whole storage mechanism. Nothing about your consumer
+    process is persisted; the only state that outlives it is one integer per
+    partition per group.
+  </p>
+
+  <p>
+    That integer is the offset of the <em>next</em> record to read, not the last
+    one read. The javadoc is explicit: "The committed offset should always be the
+    offset of the next message that your application will read." So after
+    processing offset 84,224 you commit 84,225. Off-by-one here is not a style
+    question — commit the record you just finished and it is delivered again on
+    every restart, forever.
+  </p>
+
+  <p>
+    Two positions exist and confusing them is the root of most of this. The
+    <b>position</b> is in memory in your consumer and advances every time
+    <code>poll()</code> hands you records. The <b>committed offset</b> is on a
+    broker and advances only when you, or the client on your behalf, send an
+    <code>OffsetCommit</code>. In the simulation those are the dashed line and
+    the solid dark line. Nothing forces them to be close together.
+  </p>
+</section>
+
+<section>
+  <h2>Auto-commit does not run in the background</h2>
+
+  <p>
+    <code>auto.commit.interval.ms</code> defaults to 5000, and almost everyone
+    reads that as "a background thread commits every five seconds". In the
+    classic consumer — <code>group.protocol=classic</code>, still the default —
+    there is no such thread. The check lives at the end of
+    <code>ConsumerCoordinator.poll()</code>:
+  </p>
+
+  <pre><code>maybeAutoCommitOffsetsAsync(timer.currentTimeMs());
+
+public void maybeAutoCommitOffsetsAsync(long now) {
+    if (autoCommitEnabled) {
+        nextAutoCommitTimer.update(now);
+        if (nextAutoCommitTimer.isExpired()) {
+            nextAutoCommitTimer.reset(autoCommitIntervalMs);
+            autoCommitOffsetsAsync();       // commits subscriptions.allConsumed()
+        }
+    }
+}</code></pre>
+
+  <p>
+    Three consequences follow, and all three are visible in the simulation.
+  </p>
+
+  <p>
+    <b>The interval is a floor, not a period.</b> A commit can only happen at a
+    <code>poll()</code> call. If your batch takes eight seconds to process, the
+    5000 ms timer expires four seconds into that batch and then waits four more
+    seconds for the next <code>poll()</code>. Set <b>max.poll.records</b> to 25
+    and <b>auto.commit.interval.ms</b> to 100 in the simulation: the worst case
+    stays at twenty-five duplicates, unchanged from 5000 ms. The commits are
+    5000 ms apart because the polls are.
+  </p>
+
+  <p>
+    <b>The value committed is the position, not your progress.</b>
+    <code>subscriptions.allConsumed()</code> returns where <code>poll()</code>
+    has read to. The consumer has no idea whether your handler succeeded, threw,
+    or was never called. An exception you caught and logged does not hold the
+    offset back.
+  </p>
+
+  <p>
+    <b>In a plain synchronous loop this is still at-least-once.</b> This is the
+    part people get backwards. The commit fires at the <em>top</em> of a poll,
+    committing positions from the <em>previous</em> poll — and by then the
+    previous batch is finished, because the loop is what finished it. Leave the
+    simulation on auto-commit with the worker pool unticked and drag the crash
+    slider across all twelve seconds. The lost counter never leaves zero.
+  </p>
+
+  <p>
+    One version note. If you set <code>group.protocol=consumer</code> — the
+    [[kafka-kip-848-rebalance-protocol|KIP-848 protocol]], available since Kafka
+    4.0 — the client is the <code>AsyncKafkaConsumer</code>, and its auto-commit
+    is driven by <code>CommitRequestManager</code> on the background network
+    thread rather than by your poll call. The default is still
+    <code>classic</code>, so unless you changed it, the behaviour above is yours.
+  </p>
+</section>
+
+<section>
+  <h2>Where auto-commit really does lose records</h2>
+
+  <p>
+    Tick <b>hand each batch to a worker pool and poll again immediately</b>,
+    leave the strategy on auto-commit, and drag the crash to just after the
+    commit mark at 5.0 s. The lost counter jumps to ten. The band under the
+    lines turns from amber to magenta, because the committed offset is now
+    <em>above</em> the durable frontier rather than below it. Ten records were
+    handed to the pool, counted as position, committed — and never ran.
+  </p>
+
+  <p>
+    The javadoc says exactly why, in a sentence written about a different
+    example: "If we allowed offsets to auto commit ... records would be
+    considered consumed after they were returned to the user in
+    <code>poll</code>." Returned to the user. Not processed by the user. As long
+    as your loop is <code>poll → process → poll</code>, those two happen to
+    coincide. The moment anything decouples them, they do not:
+  </p>
+
+  <ul>
+    <li>an <code>ExecutorService</code> or any worker pool;</li>
+    <li>a reactive pipeline where the handler returns a future;</li>
+    <li>a batching writer that buffers records and flushes on a timer;</li>
+    <li>an in-process queue between the consumer thread and the business logic;</li>
+    <li><code>consumer.pause()</code> plus a retry buffer.</li>
+  </ul>
+
+  <p>
+    Now switch the strategy to <code>commitSync()</code> after the batch, with
+    the worker pool still ticked. Fifteen records lost — worse than
+    auto-commit. This is the trap worth taking away from the whole lesson:
+    <b>"after the batch" means after the batch <em>returned control to the
+    loop</em>.</b> Once the loop's job is to enqueue, committing "after the
+    batch" commits work that has not started. Manual commit did not make this
+    safe; it made it at-most-once with a bigger window.
+  </p>
+
+  <p>
+    The librdkafka clients — and therefore the Python, Go, .NET and C++
+    ecosystems — split this into two settings for exactly this reason.
+    <code>enable.auto.offset.store</code> controls whether reading a record
+    marks it committable, and <code>enable.auto.commit</code> controls whether
+    the stored value is sent. Setting the first to false and calling
+    <code>store_offsets()</code> after processing gives you auto-commit's
+    cheapness with manual commit's ordering. The Java client has no equivalent;
+    there you commit manually or you accept the position.
+  </p>
+</section>
+
+<section>
+  <h2>The window is the batch</h2>
+
+  <p>
+    Set the worker pool back off. With a synchronous loop, the number of records
+    at risk on a crash is:
+  </p>
+
+  <p><code>window = max(records processed since the last commit)</code></p>
+
+  <p>
+    and for each strategy that resolves to something you can read off your own
+    configuration:
+  </p>
+
+  <table class="dc-tbl">
+    <thead>
+      <tr><th>Strategy</th><th>Worst-case duplicate window</th><th>Cost</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>enable.auto.commit=true</code></td>
+        <td>whichever is larger: the records processed in
+          <code>auto.commit.interval.ms</code>, or one batch</td>
+        <td>none — <code>commitAsync</code>, the loop never blocks</td>
+      </tr>
+      <tr>
+        <td><code>commitSync()</code> per batch</td>
+        <td>exactly one batch, up to <code>max.poll.records</code></td>
+        <td>one round trip per batch</td>
+      </tr>
+      <tr>
+        <td><code>commitSync()</code> per record</td>
+        <td>one record</td>
+        <td>one round trip per record</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <p>
+    Read the middle row against the defaults: <code>max.poll.records</code> is
+    500. If a record takes 2 ms, a batch is one second of work, and manual
+    per-batch commit gives you a one-second window against auto-commit's five.
+    If a record takes 40 ms, a batch is twenty seconds of work, and manual
+    per-batch commit is <em>four times worse</em> than the auto-commit you turned
+    off — while also being the thing that makes you exceed
+    <code>max.poll.interval.ms</code> and trigger a
+    [[kafka-consumer-rebalancing|rebalance]].
+  </p>
+
+  <p>
+    Per-record commit closes the window to one, and the price is visible. Set
+    <b>processing time per record</b> to 50 ms and
+    <b>max.poll.records</b> to 25, then compare the "loop time blocked on
+    commits" readout between the two: 0.4% for per-batch, 9.1% for per-record.
+    At a real 500-record batch that is 500 sequential round trips to one broker
+    where there used to be one. The usual middle ground is to commit every
+    <var>n</var> records or every <var>k</var> milliseconds, which is a window
+    you chose rather than one the defaults chose for you.
+  </p>
+
+  <p>
+    <code>commitAsync()</code> is often proposed here as the fix for the cost.
+    It is a latency fix, not a safety fix — the loop does not wait for the round
+    trip, and if the response never comes the offset is simply not committed.
+    The standard pattern is <code>commitAsync()</code> in the loop for speed and
+    one <code>commitSync()</code> in a <code>finally</code> block on shutdown, so
+    the last one is guaranteed. Note that <code>commitAsync</code> retries are
+    dangerous: a retried commit that lands after a later commit would move the
+    offset backwards, which is why the client does not retry them.
+  </p>
+</section>
+
+<section>
+  <h2>Exactly-once, and the three words that limit it</h2>
+
+  <p>
+    Switch the strategy to the transactional producer. Both counters go to zero
+    at every crash instant, and the worst case reads <code>0 lost / 0 dup</code>.
+    That is real, and it is the only setting in the simulation that achieves it.
+  </p>
+
+  <p>
+    The construction is the one the Kafka design document describes: "The
+    consumer's position is stored as a message in an internal topic, so we can
+    write the offset to Kafka in the same transaction as the output topics." The
+    producer holds a <code>transactional.id</code>, and each cycle is:
+  </p>
+
+  <pre><code>producer.beginTransaction();
+for (ConsumerRecord&lt;K,V&gt; r : records) producer.send(transform(r));
+producer.sendOffsetsToTransaction(offsets, consumer.groupMetadata());
+producer.commitTransaction();</code></pre>
+
+  <p>
+    If anything throws before <code>commitTransaction()</code>, the transaction
+    aborts. The output records are still physically in the log, but they carry an
+    abort marker, and a consumer with
+    <code>isolation.level=read_committed</code> filters them out and refuses to
+    read past the last stable offset — the offset of the first record belonging
+    to a still-open transaction. The offsets written by
+    <code>sendOffsetsToTransaction</code> are aborted with them, so the restart
+    replays the batch. Two failure modes cancelling out.
+  </p>
+
+  <p>
+    Now the three words. It is exactly-once <b>within Kafka</b>.
+  </p>
+
+  <ul>
+    <li><b>Your handler still runs twice.</b> The simulation's "records re-read
+      after restart" readout stays at five in transactional mode even though
+      duplicates are zero. The replayed records go through your code again.
+      Everything that code does <em>outside</em> the transaction — an HTTP POST,
+      a row in Postgres, an email, an increment in Redis — happens a second
+      time. The transaction can only roll back things Kafka wrote.</li>
+    <li><b>The reader has to opt in.</b> <code>isolation.level</code> defaults to
+      <code>read_uncommitted</code>. A downstream consumer left at the default
+      sees the aborted records as if they were fine. Every reader of every output
+      topic in the chain has to be set to <code>read_committed</code>, and each
+      one pays the latency of waiting for the last stable offset to advance.</li>
+    <li><b>It is a throughput and latency trade.</b>
+      <code>transaction.timeout.ms</code> is 60 s by default and a hung
+      transaction blocks <code>read_committed</code> readers of that partition
+      until the coordinator aborts it. Small transactions mean frequent commit
+      markers; large ones mean long blocking.</li>
+  </ul>
+
+  <p>
+    In Kafka Streams this is one line —
+    <code>processing.guarantee=exactly_once_v2</code>, which is now the only
+    exactly-once value the config accepts, requires brokers 2.5 or newer, and
+    needs at least three brokers by default. The <code>_v2</code> is
+    <a href="https://cwiki.apache.org/confluence/display/KAFKA/KIP-447%3A+Producer+scalability+for+exactly+once+semantics">KIP-447</a>,
+    which replaced "one producer per input partition" with fencing by consumer
+    group metadata, and is why <code>sendOffsetsToTransaction</code> now takes a
+    <code>ConsumerGroupMetadata</code> rather than a group id string.
+  </p>
+
+  <p>
+    Do not confuse any of this with <code>enable.idempotence</code>, which has
+    defaulted to <code>true</code> since Kafka 3.0. Idempotence deduplicates a
+    producer's own retries within one partition using a producer id and a
+    sequence number. It stops a network timeout from writing the same record
+    twice. It does nothing at all about consumer restarts.
+  </p>
+
+  <p>
+    Note also that <code>read_committed</code> here means something different
+    from the [[postgres-transaction-isolation-levels|isolation level of the same
+    name in a database]]. There it decides which concurrent writers you can see;
+    here it is a filter that hides records belonging to aborted or open
+    transactions.
+  </p>
+</section>
+
+<section>
+  <h2>The commit that fails, and the rebalance</h2>
+
+  <p>
+    The simulation kills the process, which is the clean case: nothing else is
+    contending for the partition. In production the commonest way to lose a
+    commit is not a crash at all.
+  </p>
+
+  <pre><code>org.apache.kafka.clients.consumer.CommitFailedException: Commit cannot be
+completed since the group has already rebalanced and assigned the partitions
+to another member. This means that the time between subsequent calls to poll()
+was longer than the configured max.poll.interval.ms, which typically implies
+that the poll loop is spending too much time message processing. You can
+address this either by increasing max.poll.interval.ms or by reducing the
+maximum size of batches returned in poll() with max.poll.records.</code></pre>
+
+  <p>
+    That text is the no-argument constructor of <code>CommitFailedException</code>,
+    and it is accurate but incomplete about what it costs you. The sequence is:
+    your batch took longer than <code>max.poll.interval.ms</code> (five minutes
+    by default), the client proactively left the group, the coordinator gave
+    <code>orders-3</code> to another member, and your <code>commitSync()</code>
+    was rejected because you no longer own the partition. Everything you
+    processed in that batch is uncommitted, and the new owner is already
+    replaying it. You get the duplicates without the crash.
+  </p>
+
+  <p>
+    This is why the fix for the exception is never "catch and retry the commit" —
+    the partition is gone and retrying cannot succeed, which is why the class is
+    documented as unrecoverable. The fix is to make the batch smaller or the
+    interval longer, in that order.
+  </p>
+
+  <p>
+    Two smaller things in this family are worth knowing:
+  </p>
+
+  <ul>
+    <li>Auto-commit runs during a rebalance too.
+      <code>onJoinPrepare</code> issues one before revoking partitions, so a
+      clean rebalance does not lose the interval's worth of work. Only an unclean
+      exit does. If you commit manually, that safety net is yours to build with a
+      <code>ConsumerRebalanceListener</code> and
+      <code>onPartitionsRevoked</code>. Getting the group to stop rebalancing at
+      all on a rolling restart is what
+      [[kafka-static-membership|<code>group.instance.id</code>]] is for.</li>
+    <li>Committed offsets expire. <code>offsets.retention.minutes</code> defaults
+      to 10080 — seven days — measured from when the group became empty. Stop a
+      consumer for a long weekend plus a bit and the offsets are gone; on restart
+      <code>auto.offset.reset</code> decides what happens, and its default is
+      <code>latest</code>, which silently skips everything produced while you
+      were down. This is the one way to lose records without a single commit bug.</li>
+  </ul>
+</section>
+
+<section>
+  <h2>Reading it on a real cluster</h2>
+
+  <p>
+    The gap in the simulation has a direct equivalent you can measure. Run:
+  </p>
+
+  <pre><code>kafka-consumer-groups.sh --bootstrap-server broker:9092 \
+  --group order-processor --describe
+
+TOPIC    PARTITION  CURRENT-OFFSET  LOG-END-OFFSET  LAG  CONSUMER-ID
+orders   3          84225           84512           287  consumer-1-a3f...</code></pre>
+
+  <p>
+    <code>CURRENT-OFFSET</code> is the committed offset — the dark line. It is
+    not where the consumer is; it is where the consumer would restart. To see the
+    other line you need the client, because the position never leaves the
+    process. The JMX metric is
+    <code>kafka.consumer:type=consumer-fetch-manager-metrics,client-id=*,topic=orders,partition=3</code>
+    and the attribute is <code>records-lag</code>, computed from the position. If
+    <code>records-lag</code> is materially smaller than the
+    <code>LAG</code> column from the CLI, the difference is your uncommitted
+    window, in records. That single subtraction is the diagnosis, and it is the
+    reason [[kafka-consumer-lag|lag from the CLI and lag from the client are
+    different numbers]].
+  </p>
+
+  <p>
+    To find out whether you are committing at all, and how often:
+  </p>
+
+  <pre><code>kafka-consumer-groups.sh --describe --group order-processor --offsets
+# run it twice, ten seconds apart, and diff CURRENT-OFFSET
+
+# or read the offsets topic directly
+kafka-console-consumer.sh --bootstrap-server broker:9092 \
+  --topic __consumer_offsets --from-beginning \
+  --formatter "kafka.coordinator.group.GroupMetadataManager\$OffsetsMessageFormatter"</code></pre>
+
+  <p>
+    The second command prints one line per commit with its timestamp. If you see
+    a commit every five seconds you are on auto-commit whether you configured it
+    or not. If you see one per batch, someone is calling
+    <code>commitSync()</code>. This is the fastest way to answer "which layer of
+    this framework owns my commits", which is a question almost nobody using
+    Spring Kafka, Flink or Kafka Connect can answer from their own configuration.
+  </p>
+
+  <p>
+    On the client side, three metrics from
+    <code>consumer-coordinator-metrics</code> tell the rest:
+    <code>commit-latency-avg</code> and <code>commit-latency-max</code> (a
+    <code>commitSync</code> in the loop puts this directly into your
+    throughput), <code>commit-rate</code> (compare it to your poll rate — equal
+    means per-batch, much lower means auto-commit), and
+    <code>failed-rebalance-rate-per-hour</code>, because every rebalance is a
+    replay of every group member's uncommitted window at once.
+  </p>
+
+  <p>
+    Finally, the decision that actually removes the problem. Duplicates are
+    cheap to design for and expensive to eliminate: give each record a stable
+    key, make the handler idempotent — <code>INSERT ... ON CONFLICT DO
+    NOTHING</code>, an upsert keyed on
+    <code>(topic, partition, offset)</code>, a conditional write — and then the
+    size of the window stops mattering. Loss is the opposite: there is no
+    downstream repair for a record nobody processed, because nothing knows it
+    existed. So the ordering rule is worth stating on its own line: <b>make the
+    effect durable, then commit.</b> Every configuration in the simulation that
+    obeys it is at-least-once, and every one that violates it is at-most-once.
+  </p>
+
+  <div class="dc-quiz" id="dc-commit-quiz">
+    <p class="dc-quiz-q">
+      A team is seeing duplicates after every deploy. They are on
+      <code>enable.auto.commit=true</code> with the defaults:
+      <code>auto.commit.interval.ms=5000</code>,
+      <code>max.poll.records=500</code>. Each record takes about 30 ms to
+      process, in a plain <code>poll → process → poll</code> loop. They propose
+      setting <code>enable.auto.commit=false</code> and calling
+      <code>commitSync()</code> at the end of each batch. What happens to the
+      duplicate window?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="smaller">It shrinks from five seconds of records to one batch, which is the point of the change</button>
+      <button type="button" data-choice="bigger" data-correct="1">It grows: a 500-record batch at 30 ms is fifteen seconds of work, so one batch is three times the old five-second window</button>
+      <button type="button" data-choice="zero">It goes to zero — a synchronous commit after processing is by definition exactly-once</button>
+      <button type="button" data-choice="same">It is unchanged, because the committed value is the position either way</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next, the two mechanisms that decide when a replacement consumer shows up to
+    replay your uncommitted window at all:
+    [[kafka-consumer-rebalancing|what a rebalance stops and for how long]] and
+    [[kafka-consumer-groups|how partitions get handed between members]]. And if
+    the duplicates only ever appear during a deploy,
+    [[kafka-static-membership|static membership]] removes the rebalance that
+    causes them.
+  </p>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-commit-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    smaller: "Only if a batch is smaller than five seconds of work. Here it is not: 500 records at 30 ms each is 15 seconds. The change makes the window bigger, and it also puts them close to max.poll.interval.ms, at which point they start getting CommitFailedException instead.",
+    bigger: "Right. The manual per-batch window is max.poll.records multiplied by the per-record processing time, and nothing caps it except max.poll.interval.ms. The useful version of this change is to lower max.poll.records at the same time — 100 records at 30 ms is a three-second window, which finally beats the five seconds they had.",
+    zero: "A synchronous commit after processing is at-least-once, not exactly-once. There is still an interval between the last record's effect landing and the commit being acknowledged, and a crash inside it replays the whole batch. Exactly-once needs the offsets written in the same transaction as the output.",
+    same: "The committed value is the position in both cases, but the moment it is sent is completely different, and that moment is what sets the window. Auto-commit sends it on a timer inside poll(); manual sends it after the batch."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>
+
+<style>
+  .dc-tbl { width: 100%; border-collapse: collapse; font-size: 0.86rem; margin: 1.2rem 0; }
+  .dc-tbl th, .dc-tbl td { border-bottom: 1px solid var(--rule); padding: 0.5rem 0.6rem; text-align: left; vertical-align: top; }
+  .dc-tbl th { font: 500 0.64rem/1.3 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+</style>
+
+</section>

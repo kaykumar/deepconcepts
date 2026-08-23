@@ -1,0 +1,156 @@
+{
+  "slug": "kafka-kip-848-rebalance-protocol",
+  "title": "Kafka 4 Did Not Move Your Group to KIP-848",
+  "aliases": [
+    "KIP-848",
+    "ConsumerGroupHeartbeat",
+    "ConsumerGroupDescribe",
+    "group.protocol=consumer",
+    "group.coordinator.rebalance.protocols",
+    "next generation consumer rebalance protocol",
+    "UNREVOKED_PARTITIONS",
+    "UNRELEASED_PARTITIONS",
+    "target assignment epoch",
+    "member epoch",
+    "group epoch",
+    "group.consumer.heartbeat.interval.ms",
+    "group.consumer.session.timeout.ms",
+    "group.remote.assignor",
+    "FENCED_MEMBER_EPOCH",
+    "server-side assignor",
+    "UniformAssignor",
+    "group.version"
+  ],
+  "technology": "Kafka",
+  "subsystem": [
+    "consumer",
+    "group coordination"
+  ],
+  "difficulty": 4,
+  "readMinutes": 16,
+  "status": "published",
+  "tier": "pro",
+  "summary": "KIP-848 moves partition assignment from the consumer group's elected leader to the group coordinator on the broker and replaces the JoinGroup/SyncGroup barrier with a single ConsumerGroupHeartbeat: the coordinator publishes one target assignment at a new group epoch and every member walks towards it independently, so a member that only gains partitions never stops consuming and only a member that must give one up is on a clock.",
+  "misconception": "That upgrading the cluster to Kafka 4.x switches consumer groups onto the new protocol, so the stop-the-world rebalance pause goes away by itself. It does not. Kafka 4.0 changed the *broker* default — group.coordinator.rebalance.protocols went from [classic] to [classic, consumer] — but the *client* config group.protocol still defaults to \"classic\" in every released version through 4.3.1 and on trunk, so a group stays on JoinGroup/SyncGroup until each application opts in. The second half of the misconception belongs to people who do opt in and expect the pause to shrink uniformly: KIP-848 removes the group-wide barrier entirely rather than shortening it, so a slow member now delays only the partitions it personally has to hand over — and if it does hold one, it is fenced after rebalance.timeout.ms (its max.poll.interval.ms) with \"failed to transition from epoch N\", which is worse for that partition, not better.",
+  "symptoms": [
+    "upgraded to kafka 4 but rebalance still takes minutes after deploy",
+    "rebalance takes minutes after deploy",
+    "The cluster does not support the new CONSUMER group protocol",
+    "Set group.protocol=classic on the consumer configs to revert to the CLASSIC protocol until the cluster is upgraded",
+    "setting group.protocol=consumer changed nothing",
+    "how do I tell whether my consumer group is classic or consumer",
+    "kafka-consumer-groups --describe shows Type: Classic after upgrading to 4.0",
+    "partition.assignment.strategy is ignored",
+    "Member fenced from the group because it failed to transition from epoch",
+    "FENCED_MEMBER_EPOCH on heartbeat",
+    "consumer group shown as DEAD by my kafka UI on kafka 4",
+    "one slow consumer stalls the whole group during a deploy",
+    "session.timeout.ms has no effect on my consumer any more"
+  ],
+  "edges": [
+    {
+      "slug": "kafka-consumer-rebalancing",
+      "kind": "prerequisite",
+      "note": "This lesson is the replacement for the eager and cooperative rebalance protocols described there; you need the JoinGroup/SyncGroup barrier in mind before you can see what removing it does."
+    },
+    {
+      "slug": "kafka-group-coordinator",
+      "kind": "prerequisite",
+      "note": "KIP-848 moves the assignor from the client-side group leader onto the coordinator, so which broker the coordinator is and what it persists becomes the whole story."
+    },
+    {
+      "slug": "kafka-static-membership",
+      "kind": "contrasts-with",
+      "note": "Static membership suppresses the rebalance for a bounce; KIP-848 keeps the rebalance but stops it from being a barrier. They compose — group.instance.id is still honoured, and MemberEpoch -2 is its wire encoding."
+    },
+    {
+      "slug": "kafka-consumer-groups",
+      "kind": "mentions",
+      "note": "partition.assignment.strategy is a classic-protocol config; under group.protocol=consumer the assignor is chosen by group.remote.assignor and runs on the broker."
+    },
+    {
+      "slug": "kafka-consumer-lag",
+      "kind": "mentions",
+      "note": "The cost of a rebalance is measured in lag, and what the new protocol changes is which partitions accrue it."
+    },
+    {
+      "slug": "kafka-offset-commits",
+      "kind": "mentions",
+      "note": "Revocation is still where offsets have to be committed, and the commit still has to finish inside the rebalance timeout."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://github.com/embeddedkafka/embedded-kafka/issues/613",
+      "source": "github",
+      "signal": "8 comments, open since 2025-10-27",
+      "weight": 8,
+      "note": "A user sets group.protocol=consumer and gets \"The cluster does not support the new CONSUMER group protocol\" — the client and broker sides of KIP-848 are enabled separately and people expect one switch.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/tchiotludo/akhq/issues/2720",
+      "source": "github",
+      "signal": "closed, 1 comment; title reports groups shown as DEAD",
+      "weight": 1,
+      "note": "A widely used Kafka UI rendered KIP-848 groups as DEAD because the new group type is not a classic group with a classic state machine — the operator's tooling disagrees with the broker about whether the group is healthy.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/redpanda-data/kminion/issues/294",
+      "source": "github",
+      "signal": "open issue: consumer group info \"seems not working\" for state Stable when group.protocol=consumer on Kafka 4.0",
+      "note": "Monitoring exporters read classic group state; the same group under the new protocol reports through ConsumerGroupDescribe instead, so lag dashboards silently go blank.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/confluentinc/confluent-kafka-go/issues/1508",
+      "source": "github",
+      "signal": "open issue asking what GetRebalanceProtocol() returns under group.protocol=consumer",
+      "note": "Client authors and users cannot tell from the API which protocol a group is actually running, which is exactly the question this lesson answers.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/apache/kafka/blob/4.3/clients/src/main/java/org/apache/kafka/clients/consumer/ConsumerConfig.java",
+      "source": "github",
+      "signal": "primary source: DEFAULT_GROUP_PROTOCOL = GroupProtocol.CLASSIC on branches 3.7 through 4.3 and trunk",
+      "note": "The client default is still classic in the newest release; this is the single fact that most secondary write-ups get wrong.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/apache/kafka/blob/4.3/group-coordinator/src/main/java/org/apache/kafka/coordinator/group/modern/consumer/CurrentAssignmentBuilder.java",
+      "source": "github",
+      "signal": "primary source: the reconciliation state machine (STABLE / UNREVOKED_PARTITIONS / UNRELEASED_PARTITIONS)",
+      "note": "The class the simulation in this lesson reimplements; it is where per-member, barrier-free reconciliation is actually defined.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/apache/kafka/blob/4.3/clients/src/main/resources/common/message/ConsumerGroupHeartbeatRequest.json",
+      "source": "github",
+      "signal": "primary source: apiKey 68, MemberEpoch \"0 to join the group; -1 to leave the group; -2 to indicate that the static member will rejoin\"",
+      "note": "The single RPC that replaces JoinGroup and SyncGroup, and the wire encoding that ties static membership to the new protocol.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/apache/kafka/4.3/tools/src/main/java/org/apache/kafka/tools/consumer/group/ConsumerGroupCommand.java",
+      "source": "github",
+      "signal": "primary source for what the CLI actually prints",
+      "note": "listGroups() sets includeType = opts.options.has(opts.typeOpt), so the TYPE column appears only with --list --type; bare --list prints group ids with no header. printStates (--describe --state) prints GROUP / COORDINATOR (ID) / ASSIGNMENT-STRATEGY / STATE / #MEMBERS and no type. printMembers adds an UPGRADED column only when hasClassicMember && hasConsumerMember.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/apache/kafka/4.3.1/clients/src/main/java/org/apache/kafka/clients/consumer/ConsumerConfig.java",
+      "source": "github",
+      "signal": "the newest release tag at review time",
+      "note": "4.3.1 is the latest tag in apache/kafka. DEFAULT_GROUP_PROTOCOL = GroupProtocol.CLASSIC there, and the broker default is already [classic, consumer, streams] — the lesson's central claim checked against the exact release it names.",
+      "capturedAt": "2026-08-20"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-20",
+  "review": {
+    "passedAt": "2026-08-20",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "The simulation was extracted into Node and run at every setting the prose names; every figure reproduces exactly. Defaults: classic+RangeAssignor 1778.2 partition-seconds, 0 of 24 never interrupted, worst 89.6 s; CooperativeSticky 1779.1 (genuinely slightly worse); group.protocol=consumer 5.6 with 21 of 24 untouched — a factor of 317.5. Boundaries: clean shutdown gives 98.5 / worst 90.8 s under KIP-848 against 1782.9 classic; partitions=21 with a 400 s poll gap fences one member which loses all 4 of its partitions, 27.1 against 5076.2 classic; a zero poll gap gives classic 24.4 / worst 2.00 s against KIP-848 5.6 / worst 2.50 s (lower total, longer worst case, as claimed); heartbeat interval 15 s turns the shutdown case from 98.5 into 115.2. A sweep of 106,920 configurations (3 protocols x 2 events x 11 member counts x 45 partition counts x 4 poll gaps x 3 max.poll values x 3 heartbeat intervals) produced no throw, no NaN/Infinity/undefined readout and no negative CSS geometry. The KIP-848 fencing path — the boundary where the new protocol stops helping — is reachable in 3,108 of those configurations, and the prose walks the reader to one of them. VERIFIED against apache/kafka source, branch 4.3 and release tag 4.3.1 unless stated. The lesson's central claim is exact: DEFAULT_GROUP_PROTOCOL = GroupProtocol.CLASSIC.name().toLowerCase(Locale.ROOT) is byte-identical on 3.7 (where the config was introduced), 4.0, 4.1, 4.3, the 4.3.1 tag and trunk. 4.3.1 is genuinely the newest tag in the repository, so \"through 4.3.1 and on trunk today\" is precise rather than approximate. Broker side: 3.9 defaults to Collections.singletonList(CLASSIC) with the doc string \"The consumer rebalance protocol is in early access and therefore must not be used in production\" (verbatim); 4.0 is [classic, consumer]; 4.1 and later add streams; 4.3 deprecates the config with the quoted text. AbstractCoordinator.joinGroupIfNeeded contains the quoted four lines verbatim at 486-491. ConsumerCoordinator.onJoinPrepare has case EAGER \"revoke all partitions\" against case COOPERATIVE \"only revoke those partitions that are not in the subscription anymore\". CurrentAssignmentBuilder uses exactly UNREVOKED_PARTITIONS, UNRELEASED_PARTITIONS and STABLE, and ownsRevokedPartitions checks the heartbeat's ownedTopicPartitions against partitionsPendingRevocation as described. AbstractMembershipManager.shouldHeartbeatNow() returns true for ACKNOWLEDGING. GroupMetadataManager calls scheduleConsumerGroupRebalanceTimeout only when state == UNREVOKED_PARTITIONS and the member is not classic — so \"only a member in UNREVOKED_PARTITIONS is on that clock\" is exact — and the fencing line is verbatim log.info(\"[GroupId {}] Member {} fenced from the group because it failed to transition from epoch {} within {}ms.\"). ConsumerHeartbeatRequestManager passes maxPollIntervalMs in as the rebalanceTimeoutMs it sends, confirming the client fills the timer from max.poll.interval.ms. ConsumerGroupHeartbeatRequest.json is apiKey 68 with the MemberEpoch about-text quoted verbatim. CONSUMER_PROTOCOL_NOT_SUPPORTED_MSG in AbstractHeartbeatRequestManager matches the quoted error. Broker defaults confirmed: group.consumer.heartbeat.interval.ms 5000, min 5000, max 15000 (so the panel's 5-15 s slider is exactly the broker's clamp), group.consumer.assignment.interval.ms 1000, and CONSUMER_GROUP_BUILTIN_ASSIGNORS = [UniformAssignor, RangeAssignor] with the first as default, which is why UniformAssignor is named. UNRELEASED_INSTANCE_ID (111) and UNSUPPORTED_ASSIGNOR (112) exist in Errors.java. The coordinator's \"new assignment state\" line really is log.debug for consumer groups (the log.info variants nearby are the share-group and streams-group paths), and the client's \"Member {} with epoch {} transitioned from {} to {}\" really is log.info. CORRECTED (paid diagnostics section, the command did not do what the lesson said): the lesson told the reader that `kafka-consumer-groups.sh --list` prints a TYPE column and that `--describe --state` prints the group type. Neither is true. listGroups() only prints the TYPE column when --type is passed; without it the command prints bare group ids with no header at all. printStates prints GROUP / COORDINATOR (ID) / ASSIGNMENT-STRATEGY / STATE / #MEMBERS and no type whatever. The transcript and both surrounding paragraphs were corrected to `--list --type`, with the flag's role explained. This mattered more than a typo would: identifying which protocol a group is on is the lesson's central practical instruction. IMPROVED: the half-done-migration check was vague. printMembers adds the UPGRADED column only when hasClassicMember && hasConsumerMember, so the column's presence is itself the diagnosis; the lesson now says so. DELIBERATELY SIMPLIFIED, and stated in the panel's own help text: the 50 ms healthy poll return, the 20 ms assignment-plus-SyncGroup round trip and the even spacing of heartbeats within the interval are illustrative constants. The model ignores network time and group.consumer.assignment.interval.ms, so its KIP-848 numbers are a floor. The classic side uses RangeAssignor and a uniform-sticky stand-in for CooperativeStickyAssignor."
+  }
+}

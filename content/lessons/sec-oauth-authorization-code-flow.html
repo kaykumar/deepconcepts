@@ -1,0 +1,768 @@
+<section>
+  <p class="dc-lede">
+    The authorization code grant is two conversations, not one. A browser
+    redirect carries a short-lived one-time code past the user, their address
+    bar, their history and their extensions. A direct call from your server to
+    the identity provider trades that code for tokens. The client secret
+    belongs to the second conversation only, and it answers one question:
+    which application is calling. It answers nothing about where the code came
+    from.
+  </p>
+
+  <p>
+    Three terms first, because the rest of the lesson leans on them. The
+    <b>authorization server</b> is the identity provider that logs the user in
+    and mints tokens. The <b>client</b> is your application, which wants a
+    token. A <b>public client</b> is one whose code runs where the user can read
+    it — a single-page app in a browser, a mobile app on a phone — so it has no
+    secret at all; a <b>confidential client</b> is server-side code that can
+    keep one.
+  </p>
+
+  <p>
+    The panel below is the authorization server's <b>token endpoint</b>: the URL
+    the client calls to trade a code for tokens. On the left you set what the
+    incoming request looks like and where its code came from. On the right you
+    choose which checks this endpoint performs. The log prints each check, its
+    verdict, and its reason.
+  </p>
+
+  <p>
+    Start with <b>follow the diagram</b> — client authentication on, everything
+    else off — and leave the situation legitimate. It works. Now change the code's
+    provenance without touching the client's credentials, and watch the endpoint
+    keep saying yes.
+  </p>
+
+  <div class="dc-sim" id="dc-codeflow">
+    <div class="dc-controls">
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">The token request as it arrives</legend>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">where the code came from</span>
+          <select data-in="origin">
+            <option value="normal">this client's own authorization request, 3s ago</option>
+            <option value="foreign">a different authorization request — this client's callback received a code it did not start</option>
+            <option value="other">an authorization request by another registered client, reporting-svc-2</option>
+            <option value="replay">this client, but the same code was already exchanged 2s ago</option>
+            <option value="stale">this client's own request, issued 11 minutes ago</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">redirect_uri in the token request</span>
+          <select data-in="ruri">
+            <option value="same">identical to the authorization request</option>
+            <option value="other">/callback2 — same host, different path</option>
+            <option value="omitted">not sent</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">client authentication</span>
+          <select data-in="auth">
+            <option value="secret">registered secret for app-4c1, correct</option>
+            <option value="public">none — app-4c1 is a public client</option>
+            <option value="wrong">a secret that does not match the registered value</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">PKCE (Proof Key for Code Exchange)</span>
+          <select data-in="pkce">
+            <option value="bound">code_challenge was sent, code_verifier is sent now</option>
+            <option value="none">neither — this deployment does not use PKCE</option>
+            <option value="unbound">code_verifier sent, but this code carries no challenge</option>
+          </select>
+        </label>
+      </fieldset>
+
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">What this token endpoint checks</legend>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="authc"> <span>Authenticate the client</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="owner"> <span>Confirm the code was issued to <em>this</em> client</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="ruric"> <span>Compare <code>redirect_uri</code> to the authorization request, exact string</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="once"> <span>Enforce single use, and revoke on a second redemption</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="pkcec"> <span>Enforce the PKCE binding, and require it of public clients</span></label>
+        </div>
+        <p class="dc-help">
+          Finding the code and checking it has not expired always runs. A code
+          the server cannot find is not a code.
+        </p>
+        <div class="dc-presets">
+          <button type="button" data-preset="diagram">follow the diagram</button>
+          <button type="button" data-preset="common">typical provider</button>
+          <button type="button" data-preset="full">RFC 6749 + 9700</button>
+        </div>
+      </fieldset>
+    </div>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="verdict">—</b><span>this endpoint says</span></div>
+      <div class="dc-readout"><b data-out="correct">—</b><span>a fully compliant endpoint says</span></div>
+      <div class="dc-readout"><b data-out="stopped">—</b><span>stopped at</span></div>
+      <div class="dc-readout"><b data-out="issued">—</b><span>handed over</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>The four messages — all identifiers illustrative</figcaption>
+      <pre class="dc-wire" data-out="wire" aria-label="The four messages of the authorization code flow, front channel and back channel"></pre>
+      <p class="dc-caption">
+        The code crosses the front channel, where the browser, its history, its
+        extensions and any <code>Referer</code> header can see it. The tokens
+        never do. That asymmetry is the entire reason the grant has two steps.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Token endpoint decision</figcaption>
+      <div class="dc-vlog" data-out="log" aria-live="polite"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> check ran ·
+        <span class="dc-swatch dc-swatch--merged"></span> nothing to check ·
+        <span class="dc-swatch dc-swatch--hot"></span> the gap this request walked through
+      </p>
+    </figure>
+
+    <p class="dc-consequence" data-out="effect" aria-live="polite"></p>
+  </div>
+
+  <p>
+    The combination worth sitting with is <b>a different authorization
+    request</b> plus <b>correct client secret</b> plus <b>no PKCE</b>. Client
+    authentication passes, because the real client really is calling. The code
+    is unexpired, unused, and was issued by this very server. Nothing is forged.
+    Every check on the right can be switched on and the endpoint still says yes,
+    because none of them asks the only question that matters: is this the code
+    that <em>this browser session</em> produced. That question has exactly one
+    server-side answer, and it is PKCE.
+  </p>
+
+<style>
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.75rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-sim select {
+    width: 100%;
+    font: inherit;
+    font-size: 0.85rem;
+    padding: 0.35rem 0.4rem;
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+  }
+  .dc-presets { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.35rem; }
+  .dc-presets button {
+    font: 500 0.72rem/1 var(--mono);
+    padding: 0.42rem 0.6rem;
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+    cursor: pointer;
+  }
+  .dc-presets button:hover { border-color: var(--ink); }
+  .dc-wire {
+    margin: 0;
+    padding: 0.9rem 0;
+    font: 400 0.74rem/1.65 var(--mono);
+    white-space: pre-wrap;
+    word-break: break-word;
+    color: var(--muted);
+  }
+  .dc-wire b { color: var(--ink); font-weight: 600; }
+  .dc-wire i { font-style: normal; color: var(--hot); }
+  .dc-wire u { text-decoration: none; color: var(--warm); }
+  .dc-vlog { border-top: 1px solid var(--rule); font: 400 0.78rem/1.55 var(--mono); }
+  .dc-vrow {
+    display: grid;
+    grid-template-columns: 7.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.45rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-vtag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-vrow[data-kind="pass"] .dc-vtag { color: var(--calm); }
+  .dc-vrow[data-kind="reject"] .dc-vtag { color: var(--calm); }
+  .dc-vrow[data-kind="gap"] .dc-vtag { color: var(--hot); }
+  .dc-vrow[data-kind="gap"] { background: var(--hot-wash); }
+  .dc-vrow[data-kind="blind"] .dc-vtag { color: var(--warm); }
+  .dc-vrow[data-kind="blind"] { background: var(--warm-wash); }
+  .dc-vrow[data-kind="skip"] .dc-vtag { color: var(--muted); }
+  .dc-vrow[data-kind="skip"] span:last-child { color: var(--muted); }
+  .dc-vlog b { font-weight: 600; }
+  .dc-consequence {
+    margin: 1.25rem 0 0;
+    font-size: 0.9rem;
+    line-height: 1.6;
+    min-height: 1.2em;
+  }
+  .dc-consequence[data-kind="bad"] { color: var(--hot); }
+  .dc-consequence[data-kind="edge"] { color: var(--warm); }
+  .dc-consequence[data-kind="ok"] { color: var(--muted); }
+  .dc-readout--hero[data-state="ok"] b { color: var(--calm); }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-codeflow");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  // An illustrative model of one authorization server's token endpoint. Every
+  // host is a fictional .test name and every credential is a placeholder.
+  var AS = "https://login.example-idp.test";
+  var CB = "https://app.example.test/callback";
+  var CB2 = "https://app.example.test/callback2";
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  function req() {
+    return {
+      origin: input("origin").value,
+      ruri: input("ruri").value,
+      auth: input("auth").value,
+      pkce: input("pkce").value
+    };
+  }
+
+  function checks(all) {
+    if (all) return { authc: 1, owner: 1, ruric: 1, once: 1, pkcec: 1 };
+    return {
+      authc: input("authc").checked,
+      owner: input("owner").checked,
+      ruric: input("ruric").checked,
+      once: input("once").checked,
+      pkcec: input("pkcec").checked
+    };
+  }
+
+  function wire(t) {
+    var sentUri = t.ruri === "other" ? CB2 : CB;
+    var L = [];
+    L.push("<b>FRONT CHANNEL</b>  browser redirects. Visible in the address bar, in history,");
+    L.push("               to extensions, and to anything reading a Referer header.");
+    L.push("");
+    L.push("  1  GET " + AS + "/authorize");
+    L.push("        ?response_type=code");
+    L.push("        &amp;client_id=app-4c1");
+    L.push("        &amp;redirect_uri=" + CB);
+    L.push("        &amp;scope=invoices:read");
+    L.push("        &amp;state=st-7d2a…            checked by the client on the way back");
+    if (t.pkce === "bound") {
+      L.push("        &amp;code_challenge=S256(secret the client just generated)");
+      L.push("        &amp;code_challenge_method=S256");
+    } else {
+      L.push("        <u>(no code_challenge — nothing binds the code to this browser)</u>");
+    }
+    L.push("");
+    L.push("  2  302 Location: " + CB);
+    L.push("        ?code=AUTHCODE-9f2         one-time, expires in 60s");
+    L.push("        &amp;state=st-7d2a…            echoed back unchanged");
+    if (t.origin === "foreign") {
+      L.push("        <i>this code was minted for a different authorization request</i>");
+    } else if (t.origin === "other") {
+      L.push("        <i>this code was minted for client reporting-svc-2</i>");
+    } else if (t.origin === "replay") {
+      L.push("        <i>this exact code was already exchanged 2s ago</i>");
+    } else if (t.origin === "stale") {
+      L.push("        <i>this code was issued 11 minutes ago</i>");
+    }
+    L.push("");
+    L.push("<b>BACK CHANNEL</b>   client's server to the authorization server, over TLS.");
+    L.push("               The browser is not involved and never sees a token.");
+    L.push("");
+    L.push("  3  POST " + AS + "/token");
+    if (t.auth === "secret") {
+      L.push("        Authorization: Basic base64(app-4c1:«placeholder secret»)");
+    } else if (t.auth === "wrong") {
+      L.push("        <i>Authorization: Basic base64(app-4c1:«a secret that does not match»)</i>");
+    } else {
+      L.push("        <u>(no Authorization header — a public client has no secret to send)</u>");
+    }
+    L.push("        grant_type=authorization_code");
+    L.push("        code=AUTHCODE-9f2");
+    if (t.ruri === "omitted") {
+      L.push("        <i>(redirect_uri not sent)</i>");
+    } else {
+      L.push("        redirect_uri=" + (t.ruri === "other" ? "<i>" + sentUri + "</i>" : sentUri));
+    }
+    if (t.pkce === "bound") {
+      L.push("        code_verifier=«the secret behind the challenge in message 1»");
+    } else if (t.pkce === "unbound") {
+      L.push("        <i>code_verifier=«a verifier, for a code with no challenge»</i>");
+    }
+    L.push("");
+    L.push("  4  200 { \"access_token\": \"«opaque»\", \"token_type\": \"Bearer\",");
+    L.push("             \"expires_in\": 900, \"refresh_token\": \"«opaque»\",");
+    L.push("             \"scope\": \"invoices:read\" }");
+    return L.join("\n");
+  }
+
+  // The endpoint, step by step. Steps short-circuit exactly as a real one does.
+  function run(t, c) {
+    var log = [];
+    var stopped = null;
+    var add = function (tag, kind, text) { log.push({ tag: tag, kind: kind, text: text }); };
+    var stop = function (tag, text) { add(tag, "reject", text); stopped = tag; };
+
+    // 1. client authentication
+    if (c.authc) {
+      if (t.auth === "wrong") {
+        stop("client auth", "The secret presented for <b>app-4c1</b> does not match the registered value. Rejected with <b>invalid_client</b> — RFC 6749 §5.2. Nothing below runs.");
+      } else if (t.auth === "public") {
+        add("client auth", "pass", "No credentials presented, and <b>app-4c1</b> is registered as a public client. RFC 6749 §2.1 does not require authentication from a client that cannot keep a secret. This step therefore establishes nothing at all, which is the honest outcome.");
+      } else {
+        add("client auth", "pass", "HTTP Basic credentials for <b>app-4c1</b> verified. Established: the caller is the registered application. Not established: which browser session produced the code, or whether the code was meant for this exchange.");
+      }
+    } else if (t.auth === "wrong") {
+      add("client auth", "gap", "Not checked. A secret that does not match the registered value was accepted, so <b>app-4c1</b>'s identity is now asserted rather than proven.");
+    } else {
+      add("client auth", "skip", "Not checked. Today's caller happens to be legitimate.");
+    }
+    if (stopped) return { verdict: "rejected", at: stopped, log: log, blind: false };
+
+    // 2. code lookup and expiry — always
+    if (t.origin === "stale") {
+      stop("code lookup", "<b>AUTHCODE-9f2</b> was issued 11 minutes ago and this server expires codes after 60 seconds. Rejected with <b>invalid_grant</b> — RFC 6749 §10.5 requires codes to be short lived. This is the benign failure: a slow callback, a paused debugger, a user who left the tab open. It returns the same <b>invalid_grant</b> as every security case below, which is why that error is so hard to triage.");
+    } else {
+      add("code lookup", "pass", "<b>AUTHCODE-9f2</b> found, issued 3 seconds ago, inside the 60-second window.");
+    }
+    if (stopped) return { verdict: "rejected", at: stopped, log: log, blind: false };
+
+    // 3. was the code issued to this client
+    if (c.owner) {
+      if (t.origin === "other") {
+        stop("grant owner", "The code belongs to a grant issued to <b>reporting-svc-2</b>, not to <b>app-4c1</b>. Rejected — RFC 6749 §4.1.3 requires the server to ensure the code was issued to the authenticated client, or for a public client to the <code>client_id</code> in the request.");
+      } else {
+        add("grant owner", "pass", "The grant behind this code names <b>app-4c1</b>, which is the client making the request.");
+      }
+    } else {
+      add("grant owner", t.origin === "other" ? "gap" : "skip", t.origin === "other"
+        ? "Not checked. A code issued to <b>reporting-svc-2</b> has just been redeemed by <b>app-4c1</b>, and <b>app-4c1</b> will receive tokens for a grant a different application was given."
+        : "Not checked. This code happens to belong to this client.");
+    }
+    if (stopped) return { verdict: "rejected", at: stopped, log: log, blind: false };
+
+    // 4. redirect_uri
+    if (c.ruric) {
+      if (t.ruri === "other") {
+        stop("redirect_uri", "Authorization request said <b>" + CB + "</b>; this token request says <b>" + CB2 + "</b>. RFC 6749 §4.1.3: the two values MUST be identical. Rejected with <b>invalid_grant</b>. RFC 9700 §4.1.3 goes further and asks servers to use simple string comparison rather than pattern matching, because pattern matching is where this check quietly stops working.");
+      } else if (t.ruri === "omitted") {
+        stop("redirect_uri", "The authorization request included a <code>redirect_uri</code>, so RFC 6749 §4.1.3 makes it REQUIRED here too. Absent. Rejected — a redemption that will not name the delivery address is a redemption that cannot be tied to the delivery.");
+      } else {
+        add("redirect_uri", "pass", "Identical to the authorization request. This is the check that ties the redemption to the address the code was actually delivered to — RFC 6749 §10.6.");
+      }
+    } else {
+      add("redirect_uri", t.ruri === "same" ? "skip" : "gap", t.ruri === "same"
+        ? "Not compared. Today's values happen to agree."
+        : "Not compared. The redemption claims a different delivery address from the one the code was sent to, and this endpoint has no opinion about that.");
+    }
+    if (stopped) return { verdict: "rejected", at: stopped, log: log, blind: false };
+
+    // 5. single use
+    if (c.once) {
+      if (t.origin === "replay") {
+        stop("single use", "This code was redeemed 2 seconds ago and is now consumed. Rejected — RFC 6749 §10.5: codes MUST be single-use, and on a repeat redemption the server SHOULD revoke every token already granted from that code. Two redemptions mean two parties held the code, and the server cannot tell which one was the user.");
+      } else {
+        add("single use", "pass", "First redemption. The code is now consumed and a second attempt would be refused.");
+      }
+    } else {
+      add("single use", t.origin === "replay" ? "gap" : "skip", t.origin === "replay"
+        ? "Not enforced. A second set of tokens is minted from one authorization, and the server now has two live grants where the user consented to one."
+        : "Not enforced. This code is being redeemed for the first time anyway.");
+    }
+    if (stopped) return { verdict: "rejected", at: stopped, log: log, blind: false };
+
+    // 6. PKCE
+    var blind = false;
+    if (c.pkcec) {
+      if (t.pkce === "unbound") {
+        stop("pkce", "A <code>code_verifier</code> arrived for a code that carries no challenge. Rejected — RFC 9700 §2.1.1 requires servers to accept a verifier only if a <code>code_challenge</code> was present in the authorization request. Without that rule the presence of a verifier looks like proof while proving nothing.");
+      } else if (t.pkce === "none" && t.auth === "public") {
+        stop("pkce", "Public client, and the authorization request carried no <code>code_challenge</code>. Rejected — RFC 9700 §2.1.1: public clients MUST use PKCE. A client with no secret and no PKCE has offered no evidence of any kind that this code is its own.");
+      } else if (t.pkce === "none") {
+        blind = t.origin === "foreign";
+        add("pkce", blind ? "blind" : "pass", blind
+          ? "No PKCE in this deployment, and <b>app-4c1</b> is confidential, so RFC 9700 §2.1.1 only RECOMMENDS it here. Nothing rejects. <b>And nothing can:</b> this code was minted for a different authorization request, and with no challenge bound to it there is no server-side value to compare. The endpoint is not failing a check — it has no check to fail."
+          : "No PKCE in this deployment. <b>app-4c1</b> is confidential, so RFC 9700 §2.1.1 RECOMMENDS rather than requires it. Nothing to verify, and nothing verified about where this code came from.");
+      } else if (t.origin === "foreign") {
+        stop("pkce", "The verifier <b>app-4c1</b> holds does not transform to the challenge bound to this code — this code came from a different authorization request, and its challenge belongs to a different browser. Rejected with <b>invalid_grant</b>. This is the check that no amount of client authentication can substitute for: RFC 9700 §4.5.3.1.");
+      } else {
+        add("pkce", "pass", "S256 of the presented <code>code_verifier</code> equals the <code>code_challenge</code> bound to this code. Established: the party redeeming the code is the party that started the authorization request.");
+      }
+    } else {
+      if (t.pkce === "bound" && t.origin === "foreign") {
+        add("pkce", "gap", "A <code>code_verifier</code> was sent and this endpoint did not check it. RFC 9700 §2.1.1: if a client sends a valid <code>code_challenge</code>, the server MUST enforce the verifier at the token endpoint. The one check that would have caught this code's provenance was performed as a formality.");
+      } else if (t.pkce === "unbound") {
+        add("pkce", "gap", "A verifier arrived for a code with no bound challenge, and was neither checked nor refused — the downgrade shape described in RFC 9700 §4.8.");
+      } else if (t.pkce === "none" && t.auth === "public") {
+        add("pkce", "gap", "Not enforced, and this is a public client with no secret. Nothing whatsoever authenticates this redemption.");
+      } else if (t.origin === "foreign") {
+        blind = true;
+        add("pkce", "blind", "Not enforced, and there is no challenge to enforce. The code came from a different authorization request and no server-side value exists that could reveal that.");
+      } else {
+        add("pkce", "skip", "Not enforced. Nothing about this request depends on it today.");
+      }
+    }
+    if (stopped) return { verdict: "rejected", at: stopped, log: log, blind: false };
+
+    return { verdict: "accepted", at: null, log: log, blind: blind };
+  }
+
+  function render() {
+    var t = req();
+    var mine = run(t, checks(false));
+    var ideal = run(t, checks(true));
+
+    out.wire.innerHTML = wire(t);
+    out.verdict.textContent = mine.verdict;
+    out.correct.textContent = ideal.verdict;
+    out.stopped.textContent = mine.at || "nothing";
+    out.issued.textContent = mine.verdict === "accepted"
+      ? "access + refresh, invoices:read"
+      : "nothing";
+
+    var divergent = mine.verdict === "accepted" && ideal.verdict === "rejected";
+    var bothBlind = mine.verdict === "accepted" && ideal.verdict === "accepted" && ideal.blind;
+    out.verdict.parentNode.dataset.state = (divergent || bothBlind) ? "" : "ok";
+
+    out.log.innerHTML = mine.log.map(function (l) {
+      return '<div class="dc-vrow" data-kind="' + l.kind + '"><span class="dc-vtag">' +
+        l.tag + '</span><span>' + l.text + "</span></div>";
+    }).join("");
+
+    if (bothBlind) {
+      out.effect.dataset.kind = "edge";
+      out.effect.innerHTML = "Both endpoints accept, and both are wrong. This is the boundary: with no <code>code_challenge</code> bound to the code, a foreign code and a legitimate one are byte-for-byte the same request. The fix is not a stricter token endpoint — the token endpoint has run out of things to look at. It is PKCE on the way in, or the OpenID Connect <code>nonce</code>, plus <code>state</code> checked by the client before it ever calls here.";
+    } else if (divergent) {
+      out.effect.dataset.kind = "bad";
+      out.effect.innerHTML = "Accepted, and it should not have been. A live access token and a refresh token for <b>invoices:read</b> have just been handed to a caller on the strength of checks this endpoint did not run. The refresh token is the expensive part: it renews access long after the code is forgotten.";
+    } else if (mine.verdict === "accepted") {
+      out.effect.dataset.kind = "ok";
+      out.effect.innerHTML = "Accepted, correctly. Count the grey rows above — with those checks off, this request and a badly-sourced one take the same path to the same verdict.";
+    } else {
+      out.effect.dataset.kind = "ok";
+      out.effect.innerHTML = "Rejected at <b>" + mine.at + "</b>, and the client sees <b>invalid_grant</b> or <b>invalid_client</b> — a two-word answer to five different questions.";
+    }
+  }
+
+  var PRESETS = {
+    diagram: { authc: true, owner: false, ruric: false, once: false, pkcec: false },
+    common: { authc: true, owner: true, ruric: true, once: true, pkcec: false },
+    full: { authc: true, owner: true, ruric: true, once: true, pkcec: true }
+  };
+
+  Array.prototype.forEach.call(root.querySelectorAll("[data-preset]"), function (b) {
+    b.addEventListener("click", function () {
+      var p = PRESETS[b.getAttribute("data-preset")];
+      for (var k in p) { input(k).checked = p[k]; }
+      render();
+    });
+  });
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  input("authc").checked = true;
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>What the two channels are actually for</h2>
+
+  <p>
+    The grant exists because of one asymmetry: the browser is a courier you do
+    not control, and your server-to-server connection is one you do.
+  </p>
+
+  <p>
+    Everything on the front channel travels as a URL. RFC 6749 §4.1.1 and
+    §4.1.2 define both hops as query parameters on redirects, which means the
+    authorization request and the code land in the address bar, in browser
+    history, in the client's web server access log, and potentially in a
+    <code>Referer</code> header sent to a third party. RFC 9700 §4.2 and §4.3
+    catalogue exactly these leaks: the code reaching an advertiser's iframe
+    because the callback page rendered third-party content, or sitting in
+    history on a shared machine.
+  </p>
+
+  <p>
+    So the front channel is given something that is nearly worthless on its
+    own. RFC 6749 §10.5 requires the authorization code to be <b>short lived
+    and single-use</b>, and it is redeemable only by a party that can also
+    satisfy the token endpoint. The valuable artefacts — the access token and
+    the refresh token — are handed over on the back channel in message 4 of the
+    panel, and never touch the browser at all. That is the whole design. The
+    older implicit grant put the access token in the front channel instead,
+    which is why RFC 9700 §2.1.2 tells clients not to use it.
+  </p>
+
+  <p>
+    This is also the answer to a question that comes up in every migration: why
+    the token request has to repeat <code>redirect_uri</code> when the server
+    already knows it. It is not routing information at that point — the token
+    response goes back over the same connection. It is an assertion by the
+    client about where it believes the code was delivered, and the server
+    compares that assertion with what it actually did. RFC 6749 §10.6 spells out
+    the manipulation this prevents.
+  </p>
+</section>
+
+<section>
+  <h2>What the client secret proves</h2>
+
+  <p>
+    The client secret authenticates the application to the token endpoint. That
+    is its whole job, and it is a real job: RFC 6749 §4.1.3 requires the server
+    to authenticate confidential clients and to ensure the code was issued to
+    the authenticated client. Without it, anything that obtained a code could
+    walk up to the token endpoint and redeem it.
+  </p>
+
+  <p>
+    Now the three things it does not do, each of which someone ships every week.
+  </p>
+
+  <ul>
+    <li>
+      <b>It says nothing about the user.</b> The secret is a property of your
+      deployment, identical for every request your service makes, for every
+      user. It is not evidence that a particular person logged in.
+    </li>
+    <li>
+      <b>It says nothing about the code.</b> Set the panel to
+      <em>a different authorization request</em> with a correct secret. Client
+      authentication passes and the wrong code is redeemed. The secret proves
+      who is asking; the code's provenance is a separate fact requiring a
+      separate check.
+    </li>
+    <li>
+      <b>It cannot exist in a browser or a mobile app.</b> Anything shipped to a
+      user's device is readable by that user. A secret in a single-page app's
+      JavaScript bundle, or in a mobile binary, is a published string. This is
+      why RFC 6749 §2.1 defines the public client type at all.
+    </li>
+  </ul>
+
+  <p>
+    The last point is where the misconception does real damage, because it
+    pushes teams towards two bad conclusions. One is to embed a secret in a
+    public client anyway and feel protected. The other is to conclude that
+    public clients cannot use the code flow and to reach for something weaker.
+    Neither follows. RFC 9700 §2.1.1 states the actual rule: public clients MUST
+    use PKCE, confidential clients SHOULD, and authorization servers MUST
+    support it. PKCE replaces the secret's role in <em>this specific check</em>
+    — proving the redeemer is the requester — using a value generated per
+    request rather than a value baked into a build.
+    [[sec-oauth-pkce-state|PKCE and state cover different threats]], and that
+    distinction is worth its own hour.
+  </p>
+
+  <p>
+    RFC 9700 §2.5 adds the direction of travel for clients that do have secrets:
+    it recommends asymmetric client authentication — mutual TLS or a signed
+    assertion — over a shared string, so the authorization server never stores
+    anything that would let it impersonate its own clients.
+  </p>
+</section>
+
+<section>
+  <h2>Where implementations go wrong</h2>
+
+  <p>
+    Four failures, in roughly the order they show up in production.
+  </p>
+
+  <p>
+    <b>Redirect URI matching by pattern.</b> A registered value of
+    <code>https://app.example.test/*</code> looks like a convenience for
+    handling <code>/callback</code> and <code>/callback/return</code>. It also
+    accepts every other path on that host, including any page that reflects a
+    parameter or performs a redirect of its own. RFC 9700 §4.1.3 is explicit:
+    use exact matching, defined as simple string comparison from RFC 3986
+    §6.2.1, with one exception for native apps on <code>localhost</code>, which
+    may vary the port number. If your provider's console offers wildcards, the
+    wildcard is the finding.
+  </p>
+
+  <p>
+    <b>Single use enforced as "mark it used" rather than "and revoke".</b>
+    Turning off single use in the panel mints two grants from one authorization.
+    Enforcing it correctly is more than refusing the second call: RFC 6749 §4.1.2
+    and §10.5 both say the server SHOULD revoke the tokens already granted from
+    that code,
+    because a second redemption is evidence that two parties held the code.
+    Refusing the second call and keeping the first set of tokens live preserves
+    the outcome you were trying to prevent.
+  </p>
+
+  <p>
+    <b>Treating the recommended maximum as the target.</b> RFC 6749 §4.1.2 says
+    the code MUST expire shortly after issue and RECOMMENDS a maximum lifetime
+    of ten minutes. That is a ceiling, not a setting to aim at, and the
+    difference matters because the code spends its life somewhere you do not
+    control: an address bar, a history file, a reverse proxy access log. The
+    window you choose is the window in which a copy of that code is still worth
+    something. The redemption itself is one server-to-server call, so the honest
+    question is not how long a code may live but how long yours needs to —
+    and the answer for a healthy client is seconds. Check what your provider
+    actually uses; it is a documented, and sometimes configurable, number.
+  </p>
+
+  <p>
+    <b>Accepting a <code>code_verifier</code> for a code with no challenge.</b>
+    Select <em>code_verifier sent, but this code carries no challenge</em> in
+    the panel. With PKCE enforcement on, it is rejected; with it off, the
+    presence of the verifier looks like proof and is not. RFC 9700 §2.1.1
+    makes the rejection a MUST on the server, precisely because a client cannot
+    tell from the outside whether its verifier was checked.
+  </p>
+</section>
+
+<section>
+  <h2>What the client has to do, which is not nothing</h2>
+
+  <p>
+    Everything above is the authorization server's side. The client has three
+    obligations of its own, and they fail independently.
+  </p>
+
+  <p>
+    <b>Check <code>state</code> before doing anything else.</b> The callback is
+    a cross-site <code>GET</code> that a browser will happily make because
+    something told it to. RFC 6749 §10.12 requires the client to bind that
+    request to the user agent's authenticated state, and <code>state</code> is
+    the parameter for it. See [[sec-csrf-samesite-cookies|why cross-site
+    requests arrive at all]].
+  </p>
+
+  <p>
+    <b>Do not use the presence of an access token as proof of login.</b> An
+    access token says an authorization exists; it does not say who is in front
+    of you. That is what OpenID Connect's ID token is for, and it comes with
+    [[sec-oidc-nonce|its own binding parameter]]. Then the API on the other end
+    has to actually check it — [[sec-jwt-validation|validating a JWT is not
+    verifying its signature]].
+  </p>
+
+  <p>
+    <b>Treat the whole flow as conditional on TLS.</b> Every hop names a host in
+    a URL and assumes the connection reaches that host.
+    [[sec-tls-chain-validation|Certificate validation is four separate checks]],
+    and a client that skips one of them makes every guarantee above
+    conditional on a name it never verified.
+  </p>
+</section>
+
+<section>
+  <h2>Checking your own deployment</h2>
+
+  <p>
+    Five things you can look at tomorrow, in order of how often they turn
+    something up.
+  </p>
+
+  <ul>
+    <li>
+      <b>The client registration.</b> Open the provider console and read the
+      registered redirect URIs. Look for a <code>*</code>, a bare host, an
+      <code>http://</code> entry that is not <code>localhost</code>, and any
+      leftover URI from a staging environment. Each one is a place a code can be
+      delivered.
+    </li>
+    <li>
+      <b>The discovery document.</b> Fetch
+      <code>/.well-known/openid-configuration</code> or
+      <code>/.well-known/oauth-authorization-server</code> and look for
+      <code>code_challenge_methods_supported</code>. RFC 9700 §2.1.1 recommends
+      publishing it, and if <code>S256</code> is not listed you cannot assume
+      your verifier is being checked at all.
+    </li>
+    <li>
+      <b>The authorization request your client actually builds.</b> Not the
+      documentation — the URL. Open developer tools, filter on the authorize
+      endpoint, and confirm <code>state</code> and
+      <code>code_challenge_method=S256</code> are both present. Wrapper
+      libraries drop these when a configuration key is misspelled, silently.
+    </li>
+    <li>
+      <b>Code reuse, in staging.</b> Capture one code and redeem it twice. The
+      second call must return <code>invalid_grant</code>. Then check whether the
+      tokens from the <em>first</em> redemption still work. If they do, the
+      revocation half of RFC 6749 §10.5 is not implemented.
+    </li>
+    <li>
+      <b>Your <code>invalid_grant</code> rate.</b> It is one error string for
+      expired codes, reused codes, mismatched redirect URIs and failed PKCE
+      verification. Have your client log which of its own preconditions held
+      when it got one — code age, whether this was a retry, which redirect URI
+      it sent — because the server will not tell you and RFC 6749 §5.2 does not
+      require it to.
+    </li>
+  </ul>
+
+  <p>
+    On that last point: the sparse error is deliberate. A token endpoint that
+    explained itself would be explaining itself to whoever asked. Your logs have
+    to carry the context the response does not, which means logging the shape of
+    the request and never its contents — a code or a token in an application
+    log is a credential in an application log.
+  </p>
+
+  <div class="dc-quiz" id="dc-codeflow-quiz">
+    <p class="dc-quiz-q">
+      Your server-side client authenticates to the token endpoint with a correct
+      secret. The provider enforces exact redirect URI matching, single-use
+      codes and 60-second lifetimes. You do not use PKCE, and your client does
+      not check <code>state</code>. What is still unverified?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="nothing">Nothing meaningful — the secret plus the URI check covers it</button>
+      <button type="button" data-choice="prov" data-correct="1">That the code came from the browser session this client started</button>
+      <button type="button" data-choice="tls">That the token response really came from the provider</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next, the two parameters that close that gap and are constantly confused
+    with each other — [[sec-oauth-pkce-state|PKCE and state]] — and then what
+    the refresh token in message 4 costs you later, in
+    [[sec-token-revocation|why you cannot recall a token you already
+    issued]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-codeflow-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    nothing: "The secret proves which application is calling and the URI check ties the redemption to the delivery address. Neither one is a statement about which browser produced the code. That is the gap PKCE fills, and with state unchecked too, nothing on either side is watching it.",
+    prov: "Right. Client authentication proves the caller; the redirect URI check proves the delivery address; single use proves it has not been spent. The provenance of the code — that it belongs to the authorization request this client instance started — has no check at all in that configuration. RFC 9700 §2.1.1 gives two ways to supply one: PKCE, or the OpenID Connect nonce for confidential clients.",
+    tls: "That one is covered, as long as certificate validation is done properly — which is a real qualifier, but a different lesson. The gap here is on the code, not the connection."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

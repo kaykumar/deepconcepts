@@ -1,0 +1,162 @@
+{
+  "slug": "llm-flash-attention",
+  "title": "FlashAttention",
+  "aliases": [
+    "FlashAttention",
+    "flash attention",
+    "flash_attn",
+    "flash_attention_2",
+    "IO-aware attention",
+    "online softmax",
+    "tiled attention",
+    "memory-efficient exact attention"
+  ],
+  "technology": "LLM internals",
+  "subsystem": [
+    "inference",
+    "attention",
+    "kernels"
+  ],
+  "difficulty": 4,
+  "readMinutes": 14,
+  "status": "published",
+  "publishedAt": "2026-08-13",
+  "review": {
+    "passedAt": "2026-08-13",
+    "reviewer": "self-verified (author)",
+    "accuracyNotes": "Paper claims: the A100 memory hierarchy figures (192 KB SRAM per streaming multiprocessor at about 19 TB/s, 40-80 GB HBM at 1.5-2.0 TB/s), the exactness theorem, the O(N) additional-memory bound and the Theta(N^2 d^2 M^-1) HBM-access result are from Dao et al. 2205.14135, read from the paper rather than from summaries; the recomputation quote ('even with the increased FLOPs due to recomputation, our algorithm both runs faster ... thanks to the massively reduced amount of HBM access') is verbatim. From FlashAttention-2 (2307.08691): the 230 TFLOP/s forward measurement, the 73%-of-peak figure, the loop-order swap from K/V-outer to Q-outer, and the 312 versus 19.5 TFLOP/s matmul-to-non-matmul ratio on A100, which the lesson quotes as the reason non-matmul work matters. Hardware: A100 SXM 80GB 2,039 GB/s, 312 TFLOPS dense BF16 (624 with sparsity) and 19.5 TFLOPS FP32; H100 SXM 3.35 TB/s, 989 TFLOPS dense BF16 (half the 1,979 with-sparsity figure the table prints) and 67 TFLOPS FP32 - all re-read from nvidia.com's own spec tables during this write. The H100 SRAM figure of 228 KB is the Hopper per-thread-block shared-memory maximum rather than a number taken from either paper, and it only affects which tile sizes the simulation marks as unlaunchable. Model: byte and FLOP counts are exact arithmetic for the algorithms as described, with two disclosed simplifications stated in the caption - square tiles where real kernels use rectangular ones (the paper's A100 choice at head_dim 128 is 128 rows by 192 columns), and no L2 cache, which makes the re-read column an upper bound. Every prose number was reproduced twice, from an independent Python implementation and by executing the lesson's own script in a DOM shim: 16.3 GiB against 4.19 GiB of traffic, 16.0 GiB of that being the score matrix (98.5%), 4.00 GiB against 65.0 MiB of peak intermediate memory, 64.0 GiB against 260 MiB at 32k, 2.86x rather than 3.9x at N=512, and 199 TFLOP/s predicted for FlashAttention-2 on an A100 against the paper's measured 230. The claim that the three-kernel version gains nothing from causal masking is modelled as stated: it computes the full matrix and then masks, while the tiled kernels skip whole blocks above the diagonal. The softmax panel does all its arithmetic in simulated float32 via Math.fround and compares against a double-precision reference, which is what lets it show that exact does not mean bit-identical: at the defaults the tiled and one-shot results sit 1.1e-7 and 5.5e-8 from the truth respectively, and which one is closer changes with the tile width. Both failure modes were checked: without the rescale the answer is 61.7% wrong at the default tile width, and with the maximum subtraction off at magnitude 30 the largest score is 90, exp(90) is 1.2e39, float32 overflows and the result is NaN. The one case where skipping the rescale is harmless - the global maximum landing in the first tile - is detected and explained rather than reported as a pass. Absolute milliseconds are a model, not a benchmark; the byte and FLOP counts are exact."
+  },
+  "tier": "pro",
+  "summary": "A textbook attention kernel writes the whole N x N score matrix to HBM and reads it back twice, which is 98% of its memory traffic and all of its quadratic memory footprint; FlashAttention tiles the computation so the scores are produced and consumed inside on-chip SRAM, and keeps a running maximum and running sum so the softmax comes out correct without ever seeing the whole row at once.",
+  "misconception": "That FlashAttention is a faster approximation of attention, in the same family as Linformer or Performer, so it trades a little accuracy for speed. It computes exactly the function standard attention computes, and it does so while performing slightly more arithmetic, not less. The speedup comes entirely from bytes not moved between HBM and the chip. The second half of the misconception is that it shrinks the KV cache: it does not touch the cache, only the N x N intermediate, so it buys long prompts and nothing at all in the memory ledger of decoding.",
+  "edges": [
+    {
+      "slug": "llm-attention",
+      "kind": "prerequisite",
+      "note": "You need the softmax(QK^T)V step and where the N x N matrix comes from before the IO argument means anything."
+    },
+    {
+      "slug": "llm-arithmetic-intensity",
+      "kind": "prerequisite",
+      "note": "The whole argument is a roofline argument: FLOPs per byte moved, not FLOPs."
+    },
+    {
+      "slug": "llm-kv-cache",
+      "kind": "contrasts-with",
+      "note": "The cache is the thing FlashAttention is wrongly believed to shrink."
+    },
+    {
+      "slug": "llm-chunked-prefill",
+      "kind": "next",
+      "note": "Both are about prefill; one makes it cheap, the other stops it blocking everyone else."
+    },
+    {
+      "slug": "llm-grouped-query-attention",
+      "kind": "mentions",
+      "note": "The other change people credit with the same win. GQA moves cache bytes; FlashAttention moves activation bytes."
+    },
+    {
+      "slug": "llm-quantization",
+      "kind": "mentions",
+      "note": "The other lever that is genuinely an approximation, which is the contrast that makes 'exact' worth saying."
+    },
+    {
+      "slug": "llm-linear-attention",
+      "kind": "contrasts-with",
+      "note": "The family FlashAttention is constantly mistaken for: those really do change the function computed."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://github.com/Dao-AILab/flash-attention/issues/211",
+      "source": "github",
+      "signal": "2 comments, closed",
+      "weight": 2,
+      "note": "The misconception as an issue title in the project's own tracker: 'Flash-attention does not produce exact attention score?'",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/78746073/how-to-solve-torch-was-not-compiled-with-flash-attention-warning",
+      "source": "stackoverflow",
+      "signal": "9 votes, 43,143 views, 2 answers, no accepted answer",
+      "weight": 43143,
+      "note": "Forty thousand people met FlashAttention as a warning message and went looking for what it was; still no accepted answer.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/76219536/cant-install-flash-attention-in-azure-databricks-gpu-for-hugging-face-model",
+      "source": "stackoverflow",
+      "signal": "2 votes, 9,833 views, 2 answers, accepted answer",
+      "weight": 9833,
+      "note": "People go to real trouble to install it without a way to tell whether their shapes will benefit at all.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/Dao-AILab/flash-attention/issues/1277",
+      "source": "github",
+      "signal": "2 reactions, 1 comment, open",
+      "weight": 2,
+      "note": "'Why does the flash_attn_varlen_func method increase GPU memory usage?' — the memory model of the kernel is not understood even by its users.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=40938577",
+      "source": "hackernews",
+      "signal": "287 points, 60 comments",
+      "weight": 287,
+      "note": "FlashAttention-3 on the front page, with the comments arguing over what exactly the kernel is avoiding.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=39726781",
+      "source": "hackernews",
+      "signal": "230 points, 39 comments",
+      "weight": 230,
+      "note": "'Flash Attention in ~100 lines of CUDA' — high interest in reimplementing it, which is the usual sign that the mechanism is not obvious from the paper.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=45399637",
+      "source": "hackernews",
+      "signal": "134 points, 48 comments",
+      "weight": 134,
+      "note": "'We reverse-engineered Flash Attention 4' — three versions later the community is still working out what each one changed.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=31568090",
+      "source": "hackernews",
+      "signal": "30 points, 3 comments",
+      "weight": 30,
+      "note": "The original paper's own submission, almost ignored at the time; the idea only became famous once it was a flag people had to set.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://arxiv.org/abs/2205.14135",
+      "source": "other",
+      "signal": "primary source: Dao et al., FlashAttention (NeurIPS 2022)",
+      "note": "States the HBM-access complexity result, the A100 memory hierarchy figures, the O(N) memory bound and the exactness theorem.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://arxiv.org/abs/2307.08691",
+      "source": "other",
+      "signal": "primary source: Dao, FlashAttention-2",
+      "note": "The loop-order swap, the 230 TFLOP/s A100 measurement, and the 312 versus 19.5 TFLOP/s matmul-to-non-matmul ratio that explains the design.",
+      "capturedAt": "2026-08-13"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "symptoms": [
+    "torch was not compiled with flash attention",
+    "is flash attention exact or approximate",
+    "does flash attention reduce kv cache",
+    "CUDA out of memory attention matrix",
+    "flash attention no speedup",
+    "attn_implementation flash_attention_2",
+    "flash attention slower than sdpa",
+    "tried to allocate 68 GiB attention",
+    "why is flash attention faster if it does the same math",
+    "flash attention head_dim not supported"
+  ]
+}

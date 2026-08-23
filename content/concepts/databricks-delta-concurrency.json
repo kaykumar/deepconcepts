@@ -1,0 +1,202 @@
+{
+  "slug": "databricks-delta-concurrency",
+  "title": "Delta Lake Optimistic Concurrency",
+  "aliases": [
+    "ConcurrentAppendException",
+    "delta optimistic concurrency",
+    "delta.isolationLevel",
+    "WriteSerializable",
+    "row-level concurrency",
+    "delta concurrent writers",
+    "ConcurrentDeleteReadException"
+  ],
+  "technology": "Databricks",
+  "subsystem": [
+    "delta lake",
+    "transaction log",
+    "concurrency"
+  ],
+  "difficulty": 5,
+  "readMinutes": 14,
+  "status": "published",
+  "tier": "pro",
+  "summary": "When a Delta commit loses the race, the conflict checker filters the winner's newly added files by the loser's partition predicates alone — so the outcome depends on whether your condition pinned a literal on a partition column, not on which rows either side touched.",
+  "misconception": "That ConcurrentAppendException means two writers hit the same rows, and that partitioning or raising the isolation level fixes it. Conflict detection ignores data predicates entirely; on an unpartitioned table any concurrent append conflicts with any transaction that read the table, Serializable makes it strictly worse by re-admitting blind appends, and partitioning permanently disables the row-level concurrency that would have resolved it.",
+  "symptoms": [
+    "ConcurrentAppendException",
+    "Files were added to the root of the table by a concurrent update",
+    "Files were added to partition [event_date=2026-08-12] by a concurrent update",
+    "merge keeps failing when two jobs run at the same time",
+    "Delta says concurrent writes are supported but my MERGE fails",
+    "ConcurrentDeleteReadException during OPTIMIZE",
+    "does setting delta.isolationLevel to Serializable fix concurrent merges",
+    "SQLSTATE 2D521",
+    "DELTA_CONCURRENT_APPEND.WHOLE_TABLE_READ",
+    "PARTITIONED_TABLE_WITHOUT_MERGE_SOURCE",
+    "why is row-level concurrency not working on my table",
+    "how many retries should I put around a Delta merge",
+    "merge keeps failing databricks",
+    "concurrent merge into delta table",
+    "delta lake multiple writers same table",
+    "ConcurrentDeleteReadException",
+    "can two jobs write to the same delta table",
+    "parallel merge delta partition",
+    "delta.isolationLevel Serializable",
+    "databricks job fails randomly when another job runs",
+    "retry merge on conflict databricks",
+    "row-level concurrency not working"
+  ],
+  "edges": [
+    {
+      "slug": "databricks-transaction-log",
+      "kind": "prerequisite",
+      "note": "Conflicts are detected by replaying the winner's commit JSON, so the log structure comes first."
+    },
+    {
+      "slug": "databricks-deletion-vectors",
+      "kind": "prerequisite",
+      "note": "Row-level concurrency exists only on tables with deletion vectors enabled."
+    },
+    {
+      "slug": "databricks-zorder-data-skipping",
+      "kind": "next",
+      "note": "OPTIMIZE ZORDER is the operation that conflicts with everything, and the layout decision behind it."
+    },
+    {
+      "slug": "databricks-liquid-clustering",
+      "kind": "next",
+      "note": "The way out of the partitioning fork: locality without partition columns, so row-level concurrency stays available."
+    },
+    {
+      "slug": "postgres-transaction-isolation-levels",
+      "kind": "contrasts-with",
+      "note": "Same read-set/write-set reasoning, but Postgres detects against live transaction state rather than committed files."
+    },
+    {
+      "slug": "spark-partitioning",
+      "kind": "contrasts-with",
+      "note": "Hive-style table partitioning shares the word with Spark's in-memory partitioning and nothing else."
+    },
+    {
+      "slug": "postgres-mvcc-vacuum",
+      "kind": "mentions",
+      "note": "Tombstones plus a later reclamation pass; the same shape as Delta removes plus VACUUM."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://stackoverflow.com/questions/71872923/databricks-concurrentappendexception",
+      "source": "stackoverflow",
+      "signal": "2 votes, 3,832 views, 1 answer",
+      "weight": 3832,
+      "note": "Twenty notebooks merging different rows into one unpartitioned table; the asker's proposed fix is to switch to Serializable, which is the exact wrong move this lesson exists to stop.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/71075543/error-writing-a-partitioned-delta-table-from-a-multitasking-job-in-azure-databri",
+      "source": "stackoverflow",
+      "signal": "0 votes, 4,555 views, 2 answers, not accepted",
+      "weight": 4555,
+      "note": "A partitioned table whose MERGE condition matches on the partition columns by join equality and still conflicts — the difference between an equality and a literal filter, unresolved after two answers.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/63884443/how-to-insert-into-delta-table-in-parallel",
+      "source": "stackoverflow",
+      "signal": "2 votes, 9,099 views, 1 answer",
+      "weight": 9099,
+      "note": "100 concurrent notebooks appending to one table; the asker quotes the 'multiple writers across multiple clusters' guarantee back at the docs and cannot reconcile it with what they observe.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://github.com/delta-io/delta/issues/7356",
+      "source": "github",
+      "signal": "open issue filed 2026-08-04, 0 comments, 0 reactions",
+      "weight": 40,
+      "note": "The Delta project's own statement that the conflict checker filters candidate files by partition only and performs no data skipping — cited as confirmation of the mechanism, not as a demand signal.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://github.com/delta-io/delta/issues/2170",
+      "source": "github",
+      "signal": "open since 2023-10-12, 5 comments, 2 reactions",
+      "weight": 200,
+      "note": "Feature request to make whenNotMatchedBySource conditions count towards partition disjointness — evidence that which predicates 'count' is not discoverable from the API.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://docs.delta.io/latest/concurrency-control.html",
+      "source": "docs",
+      "signal": "official conflict-exception reference",
+      "note": "Documents the exception taxonomy and the partition-filter advice, but never says that data predicates are discarded or that unpartitioned tables short-circuit to whole-table granularity.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/63911265/concurrent-update-to-delta-lake-table-via-multiple-jobs",
+      "source": "stackoverflow",
+      "signal": "6 votes, 20,115 views",
+      "weight": 20115,
+      "note": "The canonical version of the question. Author assumes 'Delta supports concurrent writers' means concurrent MERGEs are safe.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/75402950/concurrentappendexception-files-were-added-to-the-root-of-the-table-by-a-concur",
+      "source": "stackoverflow",
+      "signal": "2 votes, 3,629 views",
+      "weight": 3629,
+      "note": "'Files were added to the root of the table' is the unpartitioned-table wording of the error and is widely misread as corruption.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/75107920/how-to-parallelly-merge-data-into-partitions-of-databricks-delta-table-using-pys",
+      "source": "stackoverflow",
+      "signal": "1 vote, 1,614 views",
+      "weight": 1614,
+      "note": "Explicitly asks how to run one MERGE per partition in parallel — the exact pattern this lesson makes safe.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/79730883/databricks-concurrentappendexception-on-partitioned-table-with-writeserializable",
+      "source": "stackoverflow",
+      "signal": "2 votes, 391 views",
+      "weight": 391,
+      "note": "Recent; shows the isolation-level dimension is genuinely confusing even to people who found the setting.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/delta-io/delta/blob/master/spark/src/main/scala/org/apache/spark/sql/delta/ConflictChecker.scala",
+      "source": "source",
+      "signal": "primary implementation of the conflict check",
+      "note": "checkForAddedFilesThatShouldHaveBeenReadByCurrentTxn and getFirstFileMatchingPartitionPredicates are the exact mechanism the simulation models.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/delta-io/delta/blob/master/spark/src/main/scala/org/apache/spark/sql/delta/OptimisticTransaction.scala",
+      "source": "source",
+      "signal": "DeltaTableReadPredicate and trackReadPredicates",
+      "note": "Shows partitionPredicates.reduceLeftOption(And).getOrElse(TrueLiteral) — the single line that explains why a non-partition filter buys nothing.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://docs.databricks.com/aws/en/optimizations/isolation/isolation-levels",
+      "source": "docs",
+      "signal": "official isolation-level reference",
+      "note": "Defines WriteSerializable vs Serializable and when a write commits without reading the table.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://docs.databricks.com/aws/en/optimizations/isolation/row-level-concurrency",
+      "source": "docs",
+      "signal": "official conflict matrix",
+      "note": "States the requirements including 'the source table doesn't use partitions', which is the trap this lesson ends on.",
+      "capturedAt": "2026-08-13"
+    }
+  ],
+  "discoveredAt": "2026-08-12",
+  "publishedAt": "2026-08-13",
+  "review": {
+    "passedAt": "2026-08-13",
+    "reviewer": "self-verified (author)",
+    "accuracyNotes": "Self-verified by the author; no independent quality gate ran on this lesson. Verified against primary sources: (1) delta-io/delta master ConflictChecker.scala — getFirstFileMatchingPartitionPredicates passes only DeltaTableReadPredicate.partitionPredicates to DeltaLog.filterFileList, and short-circuits with files.headOption when readWholeTable is set or partitionColumns is empty; checkForAddedFilesThatShouldHaveBeenReadByCurrentTxn selects changedDataAddedFiles under WriteSerializable and adds blindAppendAddedFiles under Serializable; getPrettyPartitionMessage returns 'the root of the table' for unpartitioned tables (v3.2.0 form). (2) OptimisticTransaction.scala — trackReadPredicates splits filters via isPredicatePartitionColumnsOnly, and isBlindAppend is computed as onlyAddFiles && no read predicates && no read files. (3) delta-error-classes.json at v3.2.0 and at master for the two exception message forms quoted in the lesson. (4) docs.databricks.com row-level concurrency page for the requirement triple (DBR 14.3 LTS+, deletion vectors, unpartitioned), both conflict matrices, the ZORDER exception, and the PREDICATES_NEED_REWRITE / ALLOTTED_TIME_EXCEEDED limitations. (5) docs.databricks.com isolation-levels page for the WriteSerializable default and the blind-append definition. (6) The DELTA_CONCURRENT_APPEND error-class page for SQLSTATE 2D521 and the sub-conditions named in the prose. Deliberate simplifications: the simulation models the added-files check only — the remove-file checks that raise ConcurrentDeleteReadException and ConcurrentDeleteDeleteException are described in prose but not simulated; row-level conflict resolution is modelled as interval overlap of modified row keys, which reproduces the published 'can conflict when modifying the same row' semantics but not the deletion-vector and row-tracking machinery underneath; file counts, partition counts and row-key ranges are illustrative. Databricks Runtime behaviour is stated with versions because row-level concurrency semantics changed at 13.3, 14.2 and 14.3. MERGE NOTE (orchestrator): an agent wrote this concept twice under two slugs. This record was kept because five other concepts already link to it; the duplicate 'databricks-delta-optimistic-concurrency' was deleted and 8 unique evidence sources it had gathered were merged in here. Those merged sources were collected by the duplicate's author and have not been independently re-checked. AUTHOR FOLLOW-UP (2026-08-13): the four merged Stack Overflow sources (questions 63911265, 75402950, 75107920 and 79730883) have now been re-read from the Stack Exchange API by this record's author and their votes and view counts match the recorded signals exactly. Note that 79730883's author reports that switching to Serializable fixed their problem; this lesson treats that as an unexplained anecdote rather than evidence about the mechanism, because Serializable strictly widens the candidate set. The line 'partitionPredicates.reduceLeftOption(And).getOrElse(Literal.TrueLiteral)' quoted in the lesson was read in DeltaTableReadPredicate in OptimisticTransaction.scala on master. Every simulation control was swept through its full range under jsdom with no exceptions thrown, and each specific outcome the prose asks the reader to reproduce was asserted programmatically."
+  }
+}

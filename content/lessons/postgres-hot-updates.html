@@ -1,0 +1,974 @@
+<section>
+  <p class="dc-lede">
+    An <code>UPDATE</code> in Postgres normally writes one new entry into
+    <em>every</em> index on the table — not into the indexes whose columns you
+    changed, into all of them. The Heap-Only Tuple optimisation, HOT, is the
+    escape hatch that writes into none of them. It has exactly two conditions,
+    and the second one is about free space on a single 8&nbsp;kB page.
+  </p>
+
+  <p>
+    Postgres never updates a row in place. It writes a whole new version and
+    leaves the old one behind, which is the subject of
+    [[postgres-mvcc-vacuum|MVCC and vacuum]]. The part that costs you on an
+    update-heavy table is not the extra heap row. It is that every index
+    normally has to learn where the new version lives, so a table with six
+    indexes pays six index writes for one <code>UPDATE</code> — six more leaf
+    pages dirtied, six more entries in the write-ahead log, six more places for
+    the old entry to sit dead until vacuum removes it.
+  </p>
+
+  <p>
+    A Heap-Only Tuple is a row version with <em>no index entry of its own</em>.
+    The indexes keep pointing at the original version's slot on the page, and a
+    forward link inside the page leads from there to the new version. Postgres
+    can do this when both of these hold:
+  </p>
+
+  <ul>
+    <li>the statement changes no column referenced by any index on the table,
+      except summarizing indexes — BRIN is the only summarizing index type in
+      core Postgres; and</li>
+    <li>the new version fits in the free space on the page the old version is
+      already sitting on.</li>
+  </ul>
+
+  <p>
+    The panel loads a 100,000-row table, then runs an <code>UPDATE</code>
+    workload against it and reports what each statement was allowed to do. The
+    slider that carries the lesson is <b>fillfactor</b>, the percentage of each
+    page that <code>INSERT</code> is permitted to fill. It starts at 100, the
+    default, which reserves nothing.
+  </p>
+
+  <div class="dc-sim" id="dc-hot">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">fillfactor<b data-out="ff">100</b></span>
+          <input type="range" min="10" max="100" value="100" step="5" data-in="ff">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">indexes on the table<b data-out="nidx">5</b></span>
+          <input type="range" min="1" max="8" value="5" step="1" data-in="nidx">
+        </label>
+      </div>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">row width, bytes of data<b data-out="width">96</b></span>
+          <input type="range" min="48" max="400" value="96" step="8" data-in="width">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">oldest snapshot lag<b data-out="lag">2,000</b></span>
+          <input type="range" min="0" max="20000" value="2000" step="500" data-in="lag"
+                 aria-describedby="dc-hot-laghelp">
+        </label>
+      </div>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">the column being updated</span>
+          <select data-in="col">
+            <option value="plain" selected>last_seen_at — in no index</option>
+            <option value="brin">ingested_at — in a BRIN index only</option>
+            <option value="btree">status — in one B-tree index</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">UPDATE statements run<b data-out="ups">200,000</b></span>
+          <input type="range" min="50000" max="500000" value="200000" step="50000" data-in="ups">
+        </label>
+      </div>
+    </div>
+
+    <p class="dc-help" id="dc-hot-laghelp">
+      <b>Oldest snapshot lag</b> is how far behind the newest transaction the
+      oldest still-open snapshot in the database is, measured in statements. A
+      dead row version cannot be reclaimed until nothing can see it, so at a lag
+      of 2,000 there are always about 2,000 unreclaimable dead versions spread
+      across the table, occupying space that a HOT update would otherwise use.
+      Set it to 0 and you get the single-session laboratory case where every
+      dead version is reclaimable the instant it is created. Real systems are
+      never there. A vacuum round runs every 50,000 statements and reclaims the
+      dead line pointers and index entries that pruning cannot.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="hotpct">—</b><span>updates that were HOT</span></div>
+      <div class="dc-readout"><b data-out="amp">—</b><span>index entries per UPDATE</span></div>
+      <div class="dc-readout"><b data-out="idxwrites">—</b><span>index entries written</span></div>
+      <div class="dc-readout"><b data-out="heap">—</b><span>heap on disk</span></div>
+      <div class="dc-readout"><b data-out="growth">—</b><span>heap growth over the load</span></div>
+      <div class="dc-readout"><b data-out="newpage">—</b><span>n_tup_newpage_upd</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Index entries written, per 5,000 statements</figcaption>
+      <div class="dc-bars" data-out="bars" role="img" aria-label="index entries written over the run"></div>
+      <p class="dc-caption" data-out="barsnote"></p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Inside 60 heap pages, sampled evenly across the file</figcaption>
+      <div class="dc-pagemap" data-out="pagemap" role="img" aria-label="page contents"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> live row versions ·
+        <span class="dc-swatch dc-swatch--hot"></span> dead versions not yet pruned ·
+        <span class="dc-swatch dc-swatch--free"></span> free space, which is the
+        only thing a HOT update can use
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      The page arithmetic is real: 8,192-byte pages, a 24-byte page header, a
+      4-byte line pointer per row version, and a row version of
+      <code>MAXALIGN(24 + data)</code> bytes. The same-page fit test carries no
+      fillfactor reserve and the other-page one does, which is what
+      <code>heap_update</code> does. Four things are simplified and are called
+      out again below: pruning is assumed to win its buffer cleanup lock every
+      time; the snapshot lag is a flat window rather than a real set of
+      snapshots; a modelled vacuum round every 50,000 statements reclaims dead
+      line pointers and index entries, but never truncates the file; and index
+      size is derived from a flat 367 entries per 8&nbsp;kB leaf page, ignoring
+      page splits and bottom-up index deletion. Sizes are a model of the
+      mechanism, not a benchmark.
+    </p>
+  </div>
+
+  <p>
+    At the defaults — fillfactor 100, a column no index mentions — 64.5% of the
+    statements manage a HOT update and the other 71,097 write 355,485 index
+    entries between them, 1.78 per statement on a table that has five indexes
+    and a workload that logically changes none of them. Drag <b>fillfactor</b>
+    from 100 to 90 and that number goes to 0.00. The whole cost disappears,
+    and the price is a table that starts out 13.2&nbsp;MB instead of
+    12.0&nbsp;MB.
+  </p>
+
+  <p>
+    Now put fillfactor back to 100 and switch the column to
+    <code>status</code>. The HOT rate drops to 0.0%, index writes go to
+    1,000,000 — five per statement, exactly the number of indexes — and now
+    drag fillfactor down through its whole range. The rate stays at 0.0% the
+    entire way. That is the shape of the lesson. One condition is a space
+    problem you can tune. The other is a schema fact you cannot.
+  </p>
+
+<style>
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-sim select {
+    width: 100%;
+    font: 400 0.8rem/1.3 var(--mono);
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.4rem 0.5rem;
+  }
+  .dc-pagemap {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+    gap: 1px;
+    height: 150px;
+  }
+  .dc-pagecol {
+    display: grid;
+    grid-template-rows: repeat(20, 1fr);
+    gap: 0;
+  }
+  .dc-pagecell { background: var(--surface); }
+  .dc-pagecell[data-kind="live"] { background: var(--calm); opacity: 0.65; }
+  .dc-pagecell[data-kind="dead"] { background: var(--hot); }
+  .dc-swatch--free { background: var(--surface); box-shadow: inset 0 0 0 1px var(--rule); }
+  .dc-log {
+    margin-top: 1.25rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 7.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="blocked"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="note"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+  .dc-code {
+    border: 1px solid var(--rule);
+    background: var(--surface);
+    border-radius: 2px;
+    padding: 0.85rem 0.95rem;
+    overflow-x: auto;
+    font-size: 0.78rem;
+    line-height: 1.6;
+  }
+  .dc-code code {
+    background: none;
+    border: 0;
+    padding: 0;
+    font-size: 1em;
+    white-space: pre;
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-hot");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var BLCKSZ = 8192;
+  var PAGE_HDR = 24;        // PageHeaderData
+  var LP = 4;               // ItemIdData, one line pointer per row version
+  var TUP_HDR = 24;         // MAXALIGN(23-byte HeapTupleHeaderData)
+  var MIN_PRUNE = BLCKSZ / 10;   // the BLCKSZ/10 floor in heap_page_prune_opt
+  var ROWS = 100000;
+  var IDX_PER_PAGE = 367;   // bigint B-tree leaf entries per page at build density
+  var ROUNDS = 40;
+  var SHOWN_PAGES = 60;
+  var CELLS = 20;
+  var VAC_EVERY = 50000;    // statements between modelled vacuum rounds
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  function seeded(s) {
+    var x = s || 1;
+    return function () { x = (x * 1103515245 + 12345) % 2147483648; return x / 2147483648; };
+  }
+  function num(v) {
+    return Math.round(v).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  }
+  function size(bytes) {
+    if (bytes >= 1048576) return (bytes / 1048576).toFixed(1) + " MB";
+    return Math.round(bytes / 1024) + " kB";
+  }
+  function maxalign(n) { return (n + 7) & ~7; }
+
+  /**
+   * A heap of 8 kB pages holding a fixed set of rows, and an UPDATE workload
+   * against it. Each page is tracked by byte counters rather than by slot, but
+   * the arithmetic is the real one: a row version costs MAXALIGN(24 + data)
+   * bytes of tuple space plus a 4-byte line pointer unless a pruned line
+   * pointer can be reused, and the same-page fit test carries no fillfactor
+   * reserve while the other-page one does.
+   *
+   * Death codes, which decide what happens to a line pointer when the version
+   * it points at is pruned away:
+   *   0  heap-only version — nothing points at it, line pointer is reusable
+   *   1  chain root with a live HOT successor still on the page — the line
+   *      pointer becomes a redirect and must stay
+   *   2  chain root whose row has left the page — LP_DEAD, reclaimed by VACUUM
+   *      once the index entries pointing at it are gone
+   */
+  function simulate(cfg) {
+    var tup = maxalign(TUP_HDR + cfg.width);
+    var targetFree = Math.floor(BLCKSZ * (100 - cfg.ff) / 100);
+    var minPrune = Math.max(targetFree, MIN_PRUNE);
+    var usable = BLCKSZ - PAGE_HDR;
+
+    var free = [], freeLp = [], lpDead = [], deadBytes = [], liveCnt = [];
+    var dq = [], dqCode = [], dqHead = [], inFsm = [];
+    var fsm = [];
+    var pages = 0;
+
+    function addPage() {
+      var p = pages++;
+      free.push(usable); freeLp.push(0); lpDead.push(0); deadBytes.push(0);
+      liveCnt.push(0); dq.push([]); dqCode.push([]); dqHead.push(0); inFsm.push(0);
+      return p;
+    }
+    function cost(p) { return freeLp[p] > 0 ? tup : tup + LP; }
+    function place(p) {
+      if (freeLp[p] > 0) { freeLp[p]--; free[p] -= tup; }
+      else free[p] -= tup + LP;
+      liveCnt[p]++;
+    }
+    function pushFsm(p) {
+      if (!inFsm[p] && free[p] >= cost(p) + targetFree) { inFsm[p] = 1; fsm.push(p); }
+    }
+
+    // Initial load: INSERT packs a page only to fillfactor.
+    var rowPage = new Int32Array(ROWS);
+    var heapOnly = new Uint8Array(ROWS);
+    var cur = addPage();
+    for (var i = 0; i < ROWS; i++) {
+      if (free[cur] - (tup + LP) < targetFree) cur = addPage();
+      place(cur);
+      rowPage[i] = cur;
+    }
+    var loadPages = pages;
+    var rowsPerPage = Math.floor((usable - targetFree) / (tup + LP));
+
+    // heap_page_prune_opt: on page access, when the page has less free space
+    // than MAX(fillfactor target free space, BLCKSZ/10), reclaim the bodies of
+    // dead versions — but only those the oldest snapshot can no longer see.
+    var pruned = 0, prunedBytes = 0, blockedByHorizon = 0;
+    function prune(p, now) {
+      if (free[p] >= minPrune) return;
+      var q = dq[p], c = dqCode[p], h = dqHead[p];
+      var cutoff = now - cfg.lag;
+      while (h < q.length && q[h] < cutoff) {
+        free[p] += tup;
+        deadBytes[p] -= tup;
+        prunedBytes += tup;
+        pruned++;
+        if (c[h] === 0) freeLp[p]++;
+        else if (c[h] === 2) lpDead[p]++;
+        h++;
+      }
+      if (h < q.length) blockedByHorizon++;
+      if (h > 0) {
+        if (h === q.length) { q.length = 0; c.length = 0; h = 0; }
+        else if (h > 512) { dq[p] = q.slice(h); dqCode[p] = c.slice(h); h = 0; }
+      }
+      dqHead[p] = h;
+      pushFsm(p);
+    }
+
+    function allocElsewhere() {
+      while (fsm.length) {
+        var p = fsm[fsm.length - 1];
+        if (free[p] >= cost(p) + targetFree) return p;
+        inFsm[p] = 0;
+        fsm.pop();
+      }
+      var np = addPage();
+      inFsm[np] = 1;
+      fsm.push(np);
+      return np;
+    }
+
+    // A VACUUM round removes the index entries pointing at removed versions and
+    // turns the LP_DEAD line pointers they left behind back into free slots.
+    var vacRounds = 0, idxDeleted = 0;
+    function vacuum() {
+      vacRounds++;
+      for (var p = 0; p < pages; p++) {
+        if (lpDead[p] > 0) {
+          idxDeleted += lpDead[p] * cfg.nidx;
+          freeLp[p] += lpDead[p];
+          lpDead[p] = 0;
+          pushFsm(p);
+        }
+      }
+    }
+
+    var rnd = seeded(20260813);
+    var hot = 0, cold = 0, newPage = 0, samePageCold = 0, idxWrites = 0;
+    var idxEntries = ROWS, idxPeak = ROWS;
+    var series = [];
+    var per = Math.max(1, Math.floor(cfg.ups / ROUNDS));
+    var bucket = 0;
+
+    for (var u = 1; u <= cfg.ups; u++) {
+      var r = (rnd() * ROWS) | 0;
+      var p = rowPage[r];
+
+      prune(p, u);                                // the UPDATE's own page access
+      var fits = free[p] >= cost(p);
+      var isHot = !cfg.indexedCol && fits;
+
+      // The old version dies where it is; what its line pointer becomes depends
+      // on whether it was heap-only and on where the successor lands.
+      var code = heapOnly[r] ? 0 : (isHot ? 1 : 2);
+      dq[p].push(u);
+      dqCode[p].push(code);
+      deadBytes[p] += tup;
+      liveCnt[p]--;
+
+      var dest;
+      if (fits) {
+        dest = p;
+        if (!isHot) samePageCold++;
+      } else {
+        dest = allocElsewhere();
+        newPage++;
+      }
+      place(dest);
+      rowPage[r] = dest;
+      heapOnly[r] = isHot ? 1 : 0;
+      if (dest !== p) pushFsm(p);
+
+      if (isHot) {
+        hot++;
+      } else {
+        cold++;
+        idxWrites += cfg.nidx;                    // every index, not just one
+        idxEntries += cfg.nidx;
+        if (idxEntries > idxPeak) idxPeak = idxEntries;
+      }
+
+      bucket += isHot ? 0 : cfg.nidx;
+      if (u % per === 0) { series.push(bucket); bucket = 0; }
+      if (u % VAC_EVERY === 0) vacuum();
+    }
+    if (bucket > 0) series.push(bucket);
+
+    return {
+      tup: tup, targetFree: targetFree, minPrune: minPrune, rowsPerPage: rowsPerPage,
+      pages: pages, loadPages: loadPages, hot: hot, cold: cold,
+      newPage: newPage, samePageCold: samePageCold,
+      idxWrites: idxWrites, idxPeak: idxPeak, idxDeleted: idxDeleted,
+      pruned: pruned, prunedBytes: prunedBytes, blockedByHorizon: blockedByHorizon,
+      vacRounds: vacRounds, free: free, deadBytes: deadBytes, series: series, per: per
+    };
+  }
+
+  function buildLog(m, cfg) {
+    var log = [];
+    var loadBytes = m.loadPages * BLCKSZ;
+    var heapBytes = m.pages * BLCKSZ;
+
+    log.push({
+      kind: cfg.indexedCol ? "blocked" : "ok",
+      tag: "column test",
+      text: cfg.col === "btree"
+        ? "<b>status</b> is referenced by one B-tree index. Every UPDATE of it fails the first HOT condition, and the consequence is not one index write — it is <b>" +
+          cfg.nidx + "</b>, one for each index on the table, including the " + (cfg.nidx - 1) +
+          " that never mention status. Postgres tests one bitmap of all indexed columns against the columns the statement changed; there is no per-index decision."
+        : cfg.col === "brin"
+          ? "<b>ingested_at</b> is referenced only by a BRIN index, which summarizes each block range instead of pointing at individual rows. Summarizing indexes are excluded from the HOT test, so the first condition passes; the BRIN range summary is updated in place and no B-tree entry is written."
+          : "<b>last_seen_at</b> appears in no index definition, so the first HOT condition passes on every statement. Whether HOT actually happens now depends entirely on free space."
+    });
+
+    log.push({
+      kind: cfg.ff >= 100 ? "warn" : "ok",
+      tag: "page layout",
+      text: "a row version is MAXALIGN(24 + " + cfg.width + ") = <b>" + m.tup +
+        "</b> bytes plus a 4-byte line pointer. fillfactor " + cfg.ff + " reserves " +
+        num(m.targetFree) + " bytes of every page at INSERT time, so the load packed <b>" +
+        m.rowsPerPage + "</b> rows per page into " + num(m.loadPages) + " pages (" +
+        size(loadBytes) + "), leaving " + num(BLCKSZ - PAGE_HDR - m.rowsPerPage * (m.tup + LP)) +
+        " bytes free on each. A same-page row version needs " + num(m.tup + LP) +
+        " of those bytes" +
+        (BLCKSZ - PAGE_HDR - m.rowsPerPage * (m.tup + LP) >= m.tup + LP
+          ? ", so a freshly loaded page can absorb " +
+            Math.floor((BLCKSZ - PAGE_HDR - m.rowsPerPage * (m.tup + LP)) / (m.tup + LP)) +
+            " HOT updates before it needs pruning."
+          : ", which it does not have. The first update to land on any freshly loaded page cannot be HOT.")
+    });
+
+    log.push({
+      kind: cfg.lag > 0 ? "warn" : "note",
+      tag: "pruning",
+      text: "a page is pruned on access when its free space drops below MAX(" +
+        num(m.targetFree) + ", 819) = <b>" + num(m.minPrune) +
+        "</b> bytes. Over the run this reclaimed " + num(m.pruned) + " dead row versions (" +
+        size(m.prunedBytes) + ") during ordinary UPDATE statements — no vacuum, no index work. " +
+        (cfg.lag === 0
+          ? "The oldest snapshot lag is 0, so every version was reclaimable the instant it died. No real database looks like this."
+          : "It ran into the snapshot lag <b>" + num(m.blockedByHorizon) +
+            "</b> times: the page needed space, had dead versions on it, and was not allowed to touch them because they died within the last " +
+            num(cfg.lag) + " statements. Those are the bytes that turn a HOT update into a cold one.")
+    });
+
+    log.push({
+      kind: m.hot === 0 ? "blocked" : "ok",
+      tag: "outcome",
+      text: num(m.hot) + " of " + num(cfg.ups) + " statements were HOT (<b>" +
+        (100 * m.hot / cfg.ups).toFixed(1) + "%</b>). " +
+        (m.cold === 0
+          ? "Nothing failed either condition."
+          : m.samePageCold > 0
+            ? "Of the " + num(m.cold) + " that were not, " + num(m.samePageCold) +
+              " still placed the new version on the same page — they had the room, they were simply not allowed to skip the indexes — and " +
+              num(m.newPage) + " had to go to a different page, which is what pg_stat_user_tables counts as n_tup_newpage_upd."
+            : "All " + num(m.cold) +
+              " failures were failures of the space condition: the new version did not fit and moved to another page. That is n_tup_newpage_upd, and here it equals n_tup_upd minus n_tup_hot_upd exactly.")
+    });
+
+    var idxPages = Math.ceil(m.idxPeak / IDX_PER_PAGE);
+    var idxBase = Math.ceil(ROWS / IDX_PER_PAGE);
+    log.push({
+      kind: m.idxWrites > 0 ? "warn" : "ok",
+      tag: "index writes",
+      text: num(m.idxWrites) + " index entries written for " + num(cfg.ups) +
+        " statements, <b>" + (m.idxWrites / cfg.ups).toFixed(2) +
+        "</b> per statement. Across " + cfg.nidx + " indexes that is " +
+        num(idxPages) + " leaf pages of entries at peak (" + size(idxPages * BLCKSZ) +
+        ") against " + size(idxBase * BLCKSZ) + " for the live rows alone. " +
+        num(m.vacRounds) + " vacuum round(s) deleted " + num(m.idxDeleted) +
+        " of those entries and marked the leaf pages reusable; the index file itself never shrinks."
+    });
+
+    log.push({
+      kind: m.pages > m.loadPages ? "warn" : "ok",
+      tag: "heap",
+      text: num(m.loadPages) + " to " + num(m.pages) + " pages, " + size(loadBytes) +
+        " to <b>" + size(heapBytes) + "</b> (" +
+        (m.pages === m.loadPages ? "no growth" :
+          "+" + (100 * (m.pages - m.loadPages) / m.loadPages).toFixed(1) + "%") +
+        "). Every page added is a row version that could not stay where it was."
+    });
+
+    return log;
+  }
+
+  function render() {
+    var cfg = {
+      ff: +input("ff").value,
+      nidx: +input("nidx").value,
+      width: +input("width").value,
+      lag: +input("lag").value,
+      ups: +input("ups").value,
+      col: input("col").value
+    };
+    cfg.indexedCol = cfg.col === "btree";
+
+    out.ff.textContent = cfg.ff;
+    out.nidx.textContent = cfg.nidx;
+    out.width.textContent = cfg.width;
+    out.lag.textContent = num(cfg.lag);
+    out.ups.textContent = num(cfg.ups);
+
+    var m = simulate(cfg);
+    var heapBytes = m.pages * BLCKSZ;
+    var loadBytes = m.loadPages * BLCKSZ;
+    var pct = 100 * m.hot / cfg.ups;
+
+    out.hotpct.textContent = pct.toFixed(1) + "%";
+    out.amp.textContent = (m.idxWrites / cfg.ups).toFixed(2);
+    out.amp.parentNode.dataset.state = m.idxWrites / cfg.ups >= 1 ? "warn" : "";
+    out.idxwrites.textContent = num(m.idxWrites);
+    out.heap.textContent = size(heapBytes);
+    out.growth.textContent = m.pages === m.loadPages
+      ? "none"
+      : "+" + (100 * (m.pages - m.loadPages) / m.loadPages).toFixed(0) + "%";
+    out.growth.parentNode.dataset.state = m.pages > m.loadPages * 1.05 ? "warn" : "";
+    out.newpage.textContent = num(m.newPage);
+
+    var maxBar = 1;
+    m.series.forEach(function (v) { if (v > maxBar) maxBar = v; });
+    out.bars.innerHTML = m.series.map(function (v) {
+      return '<div class="dc-bar" data-kind="' + (v === maxBar && v > 0 ? "max" : "") +
+        '" style="height:' + Math.max(1, (v / maxBar) * 100) + '%"></div>';
+    }).join("");
+    out.bars.setAttribute(
+      "aria-label",
+      "Index entries written per " + num(m.per) + " statements, from " +
+      num(m.series[0] || 0) + " in the first bucket to " +
+      num(m.series[m.series.length - 1] || 0) + " in the last."
+    );
+    out.barsnote.textContent = m.idxWrites === 0
+      ? "Nothing to draw: every statement was HOT, so no index was touched at all."
+      : m.series[m.series.length - 1] < m.series[0] * 0.7
+        ? "The rate falls as the run proceeds. Rows migrate onto pages that have room, and pruning frees space on the pages they left, so later updates find the free space earlier ones did not."
+        : "The rate is flat. Nothing about running longer earns these statements a HOT update.";
+
+    var cells = [];
+    for (var c = 0; c < SHOWN_PAGES; c++) {
+      var pg = m.pages <= SHOWN_PAGES
+        ? Math.min(c, m.pages - 1)
+        : Math.floor(c * (m.pages - 1) / (SHOWN_PAGES - 1));
+      var freeB = m.free[pg];
+      var deadB = m.deadBytes[pg];
+      var liveB = Math.max(0, BLCKSZ - PAGE_HDR - freeB - deadB);
+      var nLive = Math.round(CELLS * liveB / (BLCKSZ - PAGE_HDR));
+      var nDead = Math.round(CELLS * deadB / (BLCKSZ - PAGE_HDR));
+      var col = [];
+      for (var k = 0; k < CELLS; k++) {
+        var kind = k < nLive ? "live" : k < nLive + nDead ? "dead" : "free";
+        col.push('<i class="dc-pagecell" data-kind="' + kind + '"></i>');
+      }
+      cells.push('<div class="dc-pagecol">' + col.join("") + "</div>");
+    }
+    out.pagemap.innerHTML = cells.join("");
+    var totalFree = 0;
+    for (var q = 0; q < m.pages; q++) totalFree += m.free[q];
+    out.pagemap.setAttribute(
+      "aria-label",
+      "Across " + num(m.pages) + " heap pages there are " + size(totalFree) +
+      " of free space, an average of " + Math.round(totalFree / m.pages) +
+      " bytes per page against a " + num(m.tup + LP) + "-byte row version."
+    );
+
+    out.log.innerHTML = buildLog(m, cfg).map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  var queued = false;
+  function schedule() {
+    if (queued) return;
+    queued = true;
+    window.requestAnimationFrame(function () { queued = false; render(); });
+  }
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", schedule);
+    n.addEventListener("change", schedule);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>The condition that is not about space</h2>
+
+  <p>
+    With <code>status</code> selected, drag fillfactor all the way down to 10.
+    The heap goes from 12.0&nbsp;MB to 130.2&nbsp;MB — eleven times the size,
+    for a table holding exactly the same 100,000 rows — and the HOT rate stays
+    at exactly 0.0%. Nothing you do to page layout can buy back a HOT update
+    that the column test already refused.
+  </p>
+
+  <p>
+    The test is one line of <code>heap_update</code>:
+    <code>if (!bms_overlap(modified_attrs, hot_attrs))</code>. Both operands are
+    bitmaps over the table's columns. <code>modified_attrs</code> is the set of
+    columns whose stored bytes this statement actually changed —
+    <em>bitwise</em>, so writing the same value back does not count as a
+    modification and stays HOT-eligible. <code>hot_attrs</code> is the union of
+    every column referenced by every non-summarizing index on the table.
+  </p>
+
+  <p>
+    "Referenced" is broader than people expect, and each of these puts a column
+    into <code>hot_attrs</code>:
+  </p>
+
+  <ul>
+    <li>a key column of any B-tree, GiST, GIN, SP-GiST or hash index;</li>
+    <li>a column in an [[postgres-index-only-scans|<code>INCLUDE</code> clause]],
+      even though it is not a key and cannot be searched on;</li>
+    <li>a column used only inside a partial index's <code>WHERE</code>
+      predicate, which does not appear in the index at all;</li>
+    <li>a column that feeds an expression index, such as
+      <code>lower(email)</code> — the index stores the result, but the input
+      column is what is tracked;</li>
+    <li>a column in a unique constraint, primary key or exclusion constraint,
+      because each of those is backed by an index.</li>
+  </ul>
+
+  <p>
+    Only BRIN escapes. BRIN stores a summary per block range rather than one
+    entry per row, so it has no per-row pointer to maintain and cannot go stale
+    in the way that matters here. The <code>ingested_at</code> option in the
+    panel is exactly that case: the column is indexed, the first HOT condition
+    still passes, and the BRIN summary is refreshed without a single B-tree
+    write.
+  </p>
+
+  <p>
+    The consequence of failing the test is the part that surprises people.
+    Because the new version gets its own line pointer, every index has to be
+    able to find it, so the executor inserts into all of them. Add a seventh
+    index to a table for one reporting query, and every non-HOT
+    <code>UPDATE</code> on that table becomes 17% more expensive even if the
+    query never runs and the new index shares no column with anything you write.
+    Move the <b>indexes on the table</b> slider with <code>status</code>
+    selected and watch <b>index entries per UPDATE</b> track it exactly.
+  </p>
+</section>
+
+<section>
+  <h2>The condition that is about space, and why fillfactor is the knob</h2>
+
+  <p>
+    Put the column back to <code>last_seen_at</code> and leave fillfactor at
+    100. The HOT rate is not zero — it is 64.5%. That surprises people who have
+    read that fillfactor 100 disables HOT. Following why it is 64.5% rather than
+    either 0% or 100% is the whole of the space condition.
+  </p>
+
+  <p>
+    A page loaded at fillfactor 100 holds 65 row versions of 120 bytes each and
+    has 108 bytes left over. A new version needs 124: 120 for the tuple and 4
+    for its line pointer. So the first <code>UPDATE</code> to touch any freshly
+    loaded page cannot be HOT. The row is written on some other page, gets its
+    index entries, and leaves a dead version behind.
+  </p>
+
+  <p>
+    That dead version is 120 bytes the page can have back — eventually.
+    <code>heap_page_prune_opt</code> runs whenever a page is read and has less
+    free space than <code>MAX(fillfactor target free space, BLCKSZ/10)</code>,
+    which at fillfactor 100 is 819 bytes, so a page sitting at 108 free is
+    always a candidate. Set <b>oldest snapshot lag</b> to 0 and you can watch
+    what happens when pruning always succeeds: the HOT rate goes to 99.2%, one
+    failure per page for the whole run, and the heap grows 2%. Every page pays
+    for one migration and is then self-sustaining forever, recycling a single
+    120-byte slot between the dying version and the new one.
+  </p>
+
+  <p>
+    That is the documentation's claim that HOT updates still happen at the
+    default fillfactor "because new rows will naturally migrate to new pages and
+    existing pages with sufficient free space". It is true, and it describes a
+    database with one session in it.
+  </p>
+
+  <p>
+    Pruning may only remove a version that no open snapshot can still see. At a
+    lag of 2,000 statements there are always about 2,000 dead versions in the
+    table that pruning is not allowed to touch, spread over 1,539 pages, so a
+    typical page is carrying one or two of them at any moment. It has 108 bytes
+    of slack and 120 to 240 bytes of untouchable garbage. Every second or third
+    update to that page therefore migrates. The decision log counts it: pruning
+    ran into the snapshot lag 121,190 times, and that is where the 35.5% of
+    statements that were not HOT went.
+  </p>
+
+  <p>
+    Lowering fillfactor buys headroom that survives the lag. At fillfactor 90
+    the load packs 59 rows per page and leaves 852 bytes — six row versions of
+    headroom — and the HOT rate goes to 100.0%, index writes to 105 for the
+    whole run, heap growth to nothing. The price was paid in advance: the
+    initial load is 13.2&nbsp;MB instead of 12.0&nbsp;MB. That is the actual
+    trade. You are not saving space by lowering fillfactor; you are spending
+    space to avoid index writes.
+  </p>
+
+  <p>
+    <b>The fix has a boundary, and the lag slider is how you find it.</b> Leave
+    fillfactor at 90 and push the lag to 20,000 — one moderately long reporting
+    query is worth far more than that on a busy table. The six reserved slots
+    per page are now facing about twelve untouchable dead versions each. The
+    HOT rate collapses to 28.9%, index writes climb to 711,445, and the heap
+    <em>doubles</em>, from 13.2&nbsp;MB to 27.2&nbsp;MB. Drop fillfactor to 70
+    at the same lag and it recovers to 99.2% — so the fix still works, it has
+    simply become much more expensive. This is the same pinned-horizon failure
+    that [[postgres-mvcc-vacuum|VACUUM]] has, arriving through a different door:
+    pruning obeys the same visibility test vacuum does, so the transaction
+    somebody left open in a psql window is silently setting your table's HOT
+    rate.
+  </p>
+
+  <p>
+    Two more things about the trade are easy to get wrong.
+  </p>
+
+  <p>
+    First, <b>the reserve is per-page and shared, not per-row</b>. A page
+    holding 59 rows with room for six versions supports six unprunable dead
+    versions across all 59 of those rows, not six updates per row. That is why
+    the lag matters so much, and it is why row width matters too. Widen the
+    <b>row width</b> slider to 400 bytes: the fillfactor-90 page still reserves
+    819 bytes, but a row version now costs 428, so the headroom falls from six
+    spare slots to two and the HOT rate slips from 100.0% to 98.7%. At
+    fillfactor 100 the same page has 36 bytes spare and manages 61.2%.
+    fillfactor is a percentage; HOT needs whole row versions. Fat rows need a
+    lower fillfactor to buy the same number of slots.
+  </p>
+
+  <p>
+    Second, <b><code>ALTER TABLE ... SET (fillfactor = 90)</code> does not
+    reorganise anything.</b> fillfactor is consulted when a row version is
+    placed on a page, so it governs pages built after the change. The pages you
+    already have stay packed to 8,168 bytes and will never spontaneously make
+    room. To apply it you have to rewrite the table — <code>VACUUM FULL</code>,
+    <code>CLUSTER</code>, or
+    [[postgres-vacuum-full-alternatives|pg_repack]] if you cannot take the
+    <code>ACCESS EXCLUSIVE</code> lock. Setting the parameter and watching
+    nothing change for a week is the single most common way this tuning attempt
+    fails.
+  </p>
+</section>
+
+<section>
+  <h2>Where the space goes when HOT does not happen</h2>
+
+  <p>
+    A non-HOT update does not necessarily grow the heap. Select
+    <code>status</code> and set fillfactor to 90, then read the decision log's
+    <b>outcome</b> line: of 200,000 cold updates, 199,926 still put the new
+    version on the same page. They had the room. They were simply not allowed
+    to skip the index writes. Postgres asks the two questions separately, and so
+    should you. Same-page placement is a free-space question. Skipping the
+    indexes is a column-overlap question. <code>n_tup_newpage_upd</code>, which
+    PostgreSQL 16 added to <code>pg_stat_all_tables</code>, counts only the
+    first kind of failure — which is exactly what makes it the diagnostic that
+    tells the two apart.
+  </p>
+
+  <p>
+    When a version does have to move, Postgres asks
+    [[postgres-free-space-map|the free space map]] for a page with at least
+    <code>tuple size + fillfactor reserve</code> free, and extends the file if
+    there is none. The reserve applies here and not to the same-page case, which
+    is a detail with a visible consequence: at a low fillfactor a page can be
+    simultaneously eligible to receive a HOT update from a row already on it and
+    ineligible to receive a migrating row from elsewhere. Postgres protects the
+    reserve against newcomers and spends it on residents.
+  </p>
+
+  <p>
+    Pruning is what keeps the page map from filling up with red, and it is worth
+    being precise about how much work it is doing: at the defaults it reclaims
+    195,861 dead row versions over the run, 22.4&nbsp;MB, without a single
+    vacuum and without touching an index. That is HOT's second gift and it is
+    larger than the first. Vacuum is left with only the line pointers and the
+    index entries — which is why a HOT-friendly table can survive on a much
+    lazier [[postgres-autovacuum-tuning|autovacuum schedule]] than a
+    HOT-hostile one of the same size.
+  </p>
+
+  <p>
+    The index entries themselves are the part that does not recover on its own.
+    Autovacuum deletes the entries pointing at
+    removed heap tuples and marks the leaf pages reusable, but a B-tree never
+    merges partly-full pages and never returns them to the operating system, so
+    a burst of non-HOT updates leaves an index that is permanently larger than
+    its contents — see [[postgres-index-bloat|index bloat]]. PostgreSQL 14 added
+    a strong mitigation here, <b>bottom-up index deletion</b>: when a leaf page
+    is about to split because of version churn, nbtree first tries to delete the
+    obsolete duplicate versions on that page, and usually succeeds. It targets
+    precisely the indexes that were <em>not</em> logically modified by the
+    <code>UPDATE</code> — the innocent bystanders in the "all indexes get an
+    entry" rule. It is not modelled in the panel, so treat the index sizes there
+    as the pre-14 worst case for the B-trees that share no column with the
+    update.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    Start with the ratio, per table. This is the one number that tells you
+    whether any of this applies to you:
+  </p>
+
+  <pre class="dc-code"><code>SELECT relname,
+       n_tup_upd,
+       n_tup_hot_upd,
+       n_tup_newpage_upd,                       -- PostgreSQL 16 and later
+       round(100.0 * n_tup_hot_upd / nullif(n_tup_upd, 0), 1) AS hot_pct
+FROM pg_stat_user_tables
+WHERE n_tup_upd &gt; 0
+ORDER BY n_tup_upd DESC
+LIMIT 20;</code></pre>
+
+  <p>
+    A table with millions of updates and <code>hot_pct</code> near zero is
+    paying full index write amplification on every statement. Before you reach
+    for fillfactor, find out <em>which</em> condition is failing, because the
+    two have completely different fixes. On PostgreSQL 16 and later
+    <code>n_tup_newpage_upd</code> answers it directly: if it is close to
+    <code>n_tup_upd - n_tup_hot_upd</code>, your problem is space and fillfactor
+    is the lever. If it is near zero while <code>hot_pct</code> is also near
+    zero, the new versions are fitting on their pages perfectly well and you are
+    failing the column test.
+  </p>
+
+  <p>
+    Then find out which column. This lists the columns that are in
+    <code>hot_attrs</code> for a table — the ones whose modification forfeits
+    HOT:
+  </p>
+
+  <pre class="dc-code"><code>SELECT DISTINCT a.attname, i.relname AS index_name, am.amname
+FROM pg_index x
+JOIN pg_class i     ON i.oid = x.indexrelid
+JOIN pg_class t     ON t.oid = x.indrelid
+JOIN pg_am    am    ON am.oid = i.relam
+JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY (x.indkey)
+WHERE t.relname = 'orders'
+  AND am.amname &lt;&gt; 'brin'      -- the only summarizing AM in core, so the only one that does not block HOT
+ORDER BY a.attname;</code></pre>
+
+  <p>
+    <code>indkey</code> covers key and <code>INCLUDE</code> columns. Columns
+    that appear only in an expression or a partial-index predicate show up as
+    attribute number 0 in <code>indkey</code> and have to be read out of
+    <code>pg_get_indexdef(x.indexrelid)</code> instead — which is worth doing,
+    because an expression index on a column you update every second is a
+    completely invisible way to lose HOT.
+  </p>
+
+  <p>
+    Cross that list against the columns your hot statement writes. The fix, in
+    order of preference: stop writing the column if the write is spurious
+    (<code>SET updated_at = now()</code> on a row whose other columns did not
+    change is the classic); drop the index if nothing needs it — check
+    <code>pg_stat_user_indexes.idx_scan</code> first; or move the churning
+    column into a narrow side table keyed by the same primary key, so the
+    churn happens on a table with one index instead of seven.
+  </p>
+
+  <p>
+    Only when the column test is passing and <code>n_tup_newpage_upd</code> is
+    high does fillfactor become the answer:
+  </p>
+
+  <pre class="dc-code"><code>ALTER TABLE orders SET (fillfactor = 85);
+-- existing pages are unaffected until the table is rewritten:
+VACUUM FULL orders;        -- ACCESS EXCLUSIVE, needs 2x the space
+-- or, without the outage:
+pg_repack -t orders</code></pre>
+
+  <p>
+    Verify with a before-and-after on <code>hot_pct</code>, having reset the
+    counters with <code>pg_stat_reset_single_table_counters('orders'::regclass)</code>
+    so you are comparing the new steady state rather than the table's whole
+    history. 85 to 90 is the usual landing spot; below about 70 you are paying
+    more in extra pages read per sequential scan than you are saving in index
+    writes, and the panel's <b>heap on disk</b> readout at fillfactor 10 shows
+    how far that can go.
+  </p>
+
+  <div class="dc-quiz" id="dc-hot-quiz">
+    <p class="dc-quiz-q">
+      A table has seven indexes. One is on <code>status</code>; the other six
+      are on completely unrelated columns. Your hot statement is
+      <code>UPDATE jobs SET status = 'done', finished_at = now() WHERE id = $1</code>.
+      You set <code>fillfactor = 70</code> and rewrite the table with pg_repack.
+      What happens to <code>n_tup_hot_upd</code>?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="up">It rises sharply — there is now room on every page</button>
+      <button type="button" data-choice="zero" data-correct="1">It stays at zero</button>
+      <button type="button" data-choice="some">It rises for the six unrelated indexes only</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: what happens to those index entries afterwards, in
+    [[postgres-index-bloat|why a B-tree never shrinks]]; and the visibility
+    rule that all of this sits on top of, in
+    [[postgres-mvcc-vacuum|MVCC and what VACUUM does not do]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-hot-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    up: "Free space was never the binding constraint here. The statement writes status, status is in an index, and the column test fails before free space is even consulted. You have made the table 30% larger for nothing.",
+    zero: "Right. HOT needs both conditions, and the first one fails on every statement. The 70% fillfactor does buy same-page placement, so n_tup_newpage_upd will fall and the heap will stop growing — but every UPDATE still writes seven index entries.",
+    some: "HOT is one decision per statement, not per index. If any non-summarizing index references a modified column, the new version gets a line pointer of its own and every index must be told about it — all seven."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>
+

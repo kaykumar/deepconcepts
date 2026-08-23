@@ -1,0 +1,144 @@
+{
+  "slug": "spark-statistics",
+  "title": "Spark Table Statistics",
+  "aliases": [
+    "ANALYZE TABLE",
+    "COMPUTE STATISTICS",
+    "sizeInBytes",
+    "cost-based optimizer",
+    "spark.sql.cbo.enabled",
+    "spark.sql.defaultSizeInBytes",
+    "spark.sql.sources.fileCompressionFactor",
+    "spark.sql.statistics.histogram.enabled"
+  ],
+  "technology": "Spark",
+  "subsystem": [
+    "sql",
+    "optimizer"
+  ],
+  "difficulty": 4,
+  "readMinutes": 15,
+  "status": "published",
+  "tier": "pro",
+  "summary": "Every plan node carries one number, sizeInBytes, which the planner uses to choose join strategies; for a file table it starts as the compressed bytes on disk, a filter does not reduce it at all unless the cost-based optimizer is on and row counts exist, and a join multiplies its two children together.",
+  "misconception": "That Spark knows how big your data is, so a table small enough to broadcast will be broadcast. Spark plans with an estimate that is the compressed on-disk size, is unchanged by any WHERE clause by default, and is the product of both sides above a join — so it is routinely wrong by 100x in both directions, and the join strategy follows the estimate rather than the data.",
+  "edges": [
+    {
+      "slug": "spark-broadcast-join",
+      "kind": "next",
+      "note": "The decision that this estimate actually drives, and the failure modes on both sides of the threshold."
+    },
+    {
+      "slug": "spark-aqe",
+      "kind": "next",
+      "note": "The runtime replacement for these estimates, and why it can only act after a shuffle write."
+    },
+    {
+      "slug": "spark-partitioning",
+      "kind": "prerequisite",
+      "note": "Partition pruning is the one filter that does change the estimate, because it changes which files are listed."
+    },
+    {
+      "slug": "spark-sort-merge-join",
+      "kind": "contrasts-with",
+      "note": "What you get whenever the estimate says the small side is not small."
+    },
+    {
+      "slug": "databricks-zorder-data-skipping",
+      "kind": "mentions",
+      "note": "File-level min/max statistics, which are a different set of numbers used for a different decision."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://stackoverflow.com/questions/53720134",
+      "source": "stackoverflow",
+      "signal": "7 votes, 4,720 views",
+      "weight": 4720,
+      "note": "Title is the misconception exactly: \"Why spark (sql) is not doing broadcast join even when size under autoBroadcastJoinThreshold?\"",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/67225487",
+      "source": "stackoverflow",
+      "signal": "3 votes, 1,758 views",
+      "weight": 1758,
+      "note": "The mirror image of the same confusion — a file larger than the threshold gets broadcast — which is what makes it clear the number being compared is not the file size people expect.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/50560544",
+      "source": "stackoverflow",
+      "signal": "4 votes, 3,596 views",
+      "weight": 3596,
+      "note": "\"Spark show cost based optimizer statistics\": people cannot find out what the optimizer currently believes, which is why the estimate stays invisible until a plan goes wrong.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/56169219",
+      "source": "stackoverflow",
+      "signal": "1 vote, 2,237 views",
+      "weight": 2237,
+      "note": "\"Spark is broadcasting large dataset not meant for broadcasting\" — the underestimate direction, which ends in a driver failure rather than a slow job.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/46950007",
+      "source": "stackoverflow",
+      "signal": "8 votes, 837 views",
+      "weight": 837,
+      "note": "Asks whether table statistics do anything at all, which is a reasonable question given the cost-based optimizer is off by default.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/51942589",
+      "source": "stackoverflow",
+      "signal": "3 votes, 417 views",
+      "weight": 417,
+      "note": "Row counts silently missing after ANALYZE on a partitioned table — the case where the numbers exist but the optimizer still cannot use them.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/apache/spark/blob/v3.5.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/statsEstimation/SizeInBytesOnlyStatsPlanVisitor.scala",
+      "source": "github",
+      "signal": "primary source: the default estimator",
+      "note": "visitFilter delegates to visitUnaryNode, which keeps the child's row count; the default for a binary node is the product of its children's sizes.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/apache/spark/blob/v3.5.1/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/HadoopFsRelation.scala#L67",
+      "source": "github",
+      "signal": "primary source: sizeInBytes for a file table",
+      "note": "sizeInBytes = listed file bytes x spark.sql.sources.fileCompressionFactor, whose own documentation says the default of 1.0 leads to \"a heavily underestimated result\".",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://spark.apache.org/docs/3.5.1/sql-ref-syntax-aux-analyze-table.html",
+      "source": "docs",
+      "signal": "official SQL reference",
+      "note": "Defines what COMPUTE STATISTICS, NOSCAN and FOR COLUMNS each collect, without saying which of them the planner uses when the cost-based optimizer is off.",
+      "capturedAt": "2026-08-13"
+    }
+  ],
+  "symptoms": [
+    "why is spark not broadcasting my small table",
+    "broadcast join not happening under threshold",
+    "spark broadcast join OOM driver",
+    "does ANALYZE TABLE do anything spark",
+    "sortmergejoin instead of broadcasthashjoin",
+    "spark estimates wrong size after filter",
+    "sizeInBytes 8.0 EiB in explain cost",
+    "spark cbo not working",
+    "explain cost shows no rowCount",
+    "join order is wrong spark",
+    "broadcast timeout 300 seconds",
+    "spark plans changed after adding a where clause"
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-13",
+  "review": {
+    "passedAt": "2026-08-13",
+    "reviewer": "self-verified (author)",
+    "accuracyNotes": "Self-verified by the author against primary sources; this lesson was not put through an independent quality gate. Verified against Apache Spark v3.5.1 source: SizeInBytesOnlyStatsPlanVisitor.scala, where visitFilter delegates to visitUnaryNode with the comment 'Assume there will be the same number of rows as child has', and where default(p) for a non-leaf returns the product of its children's sizeInBytes, with visitJoin falling back to that product unless one side's distinctKeys cover the join keys, in which case it is the sum; FilterEstimation.scala, where estimate returns None if childStats.rowCount is empty and evaluateEquality returns 1/distinctCount when there is no histogram; HadoopFsRelation.scala line 67, where sizeInBytes = listed bytes x spark.sql.sources.fileCompressionFactor; and joins.scala, where canBroadcastBySize tests sizeInBytes <= autoBroadcastJoinThreshold and uses spark.sql.adaptive.autoBroadcastJoinThreshold when the statistics are runtime. Defaults read from SQLConf.scala and internal/config: autoBroadcastJoinThreshold 10MB, cbo.enabled false, cbo.joinReorder.enabled false, statistics.histogram.enabled false, statistics.size.autoUpdate.enabled false, sources.fileCompressionFactor 1.0, defaultSizeInBytes Long.MaxValue. The claim that fileCompressionFactor's default underestimates is quoted from that config's own doc string. The three ANALYZE TABLE forms are from the Spark 3.5.1 SQL reference page for ANALYZE TABLE. Simplified: all byte sizes, the 5x decompression expansion and the 1 GB driver budget are illustrative and captioned as such; the Parquet-to-hash-relation expansion factor is real but varies by schema, so no specific ratio is claimed as typical beyond a stated 3-10x range; the lookup panel models joins on a shared key where real row counts do not multiply, which is stated in the panel's own log. An earlier draft claimed the product rule stops sibling dimension tables from being broadcast; that was corrected before publication, because canBroadcastBySize judges each build side on its own statistics, and the product rule only blocks broadcasting a join's own result."
+  }
+}

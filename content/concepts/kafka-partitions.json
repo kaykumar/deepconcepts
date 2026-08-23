@@ -1,0 +1,162 @@
+{
+  "slug": "kafka-partitions",
+  "title": "Kafka Partitions",
+  "aliases": [
+    "num.partitions",
+    "unit of parallelism",
+    "key-to-partition",
+    "murmur2",
+    "DefaultPartitioner",
+    "BuiltInPartitioner",
+    "createPartitions",
+    "kafka-topics --alter --partitions",
+    "per-key ordering"
+  ],
+  "technology": "Kafka",
+  "subsystem": [
+    "storage",
+    "topics",
+    "parallelism"
+  ],
+  "difficulty": 3,
+  "readMinutes": 14,
+  "status": "published",
+  "tier": "free",
+  "summary": "A partition is simultaneously the unit of parallelism and the unit of ordering: it is the only thing a consumer group can hand to one member at a time, and the only scope inside which Kafka guarantees the order records were written.",
+  "misconception": "That the partition count is a throughput dial you can turn up when you need more consumers and back down when you do not. It is neither reversible nor free. Kafka refuses to reduce it — the controller answers \"would not be an increase\" — so every expansion is permanent. And because the producer picks a partition with murmur2(key) & 0x7fffffff % numPartitions, changing the divisor remaps most keys: a key's old records stay in the partition they were written to while its new records go somewhere else, and the two are consumed independently. The per-key ordering guarantee people rely on is not weakened by adding a partition, it is broken for every key that moved.",
+  "edges": [
+    {
+      "slug": "kafka-consumer-groups",
+      "kind": "next",
+      "note": "The group is the mechanism that hands one partition to exactly one member, which is where the parallelism ceiling comes from."
+    },
+    {
+      "slug": "kafka-consumer-rebalancing",
+      "kind": "next",
+      "note": "Adding a partition changes the subscription's metadata and therefore triggers a rebalance of the whole group."
+    },
+    {
+      "slug": "kafka-consumer-lag",
+      "kind": "next",
+      "note": "Lag is measured per partition, and a partition that no consumer can be added for is a lag you cannot scale away."
+    },
+    {
+      "slug": "spark-partitioning",
+      "kind": "contrasts-with",
+      "note": "Spark repartitions a dataset freely because its partitions are transient; Kafka's are durable logs on disk, which is exactly why the count only goes up."
+    },
+    {
+      "slug": "kafka-offset-commits",
+      "kind": "mentions",
+      "note": "Offsets are per topic-partition, so a new partition starts with no committed offset and auto.offset.reset decides where it begins."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://stackoverflow.com/questions/33677871/is-it-possible-to-add-partitions-to-an-existing-topic-in-kafka-0-8-2",
+      "source": "stackoverflow",
+      "signal": "129 votes, 206,595 views, 7 answers",
+      "weight": 206595,
+      "note": "The most-viewed partition question on the site. Two hundred thousand people want to change the count, and the top answers tell them how without telling them what it does to their keys.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/25896109/in-apache-kafka-why-cant-there-be-more-consumer-instances-than-partitions",
+      "source": "stackoverflow",
+      "signal": "120 votes, 106,300 views, 6 answers",
+      "weight": 106300,
+      "note": "\"Why can't there be more consumer instances than partitions\" — the parallelism ceiling stated as a question, which is how people discover it: after deploying replicas that do nothing.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/37511922/topics-partitions-and-keys",
+      "source": "stackoverflow",
+      "signal": "61 votes, 80,884 views, 2 answers",
+      "weight": 80884,
+      "note": "Eighty thousand views on the relationship between a key and a partition, with only two answers — the mapping is a one-line function that almost nobody has read.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/29820384/apache-kafka-order-of-messages-with-multiple-partitions",
+      "source": "stackoverflow",
+      "signal": "77 votes, 72,687 views, 6 answers",
+      "weight": 72687,
+      "note": "Ordering across partitions, asked as though it were a configuration problem rather than a definition.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/45497878/how-to-decrease-number-partitions-kafka-topic",
+      "source": "stackoverflow",
+      "signal": "37 votes, 50,408 views, 6 answers",
+      "weight": 50408,
+      "note": "Fifty thousand views asking to undo an expansion. Every answer is a variant of \"you cannot\", which is what makes the decision to expand worth simulating first.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/64096005/how-kafka-guarantee-the-messages-order-while-we-increase-the-partitions-in-runti",
+      "source": "stackoverflow",
+      "signal": "8 votes, 2,299 views, 1 answer",
+      "weight": 2299,
+      "note": "The exact question this lesson answers, asked plainly and answered once. Low traffic because people do not know to ask it until after the incident.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/61526124/how-to-add-partition-to-kafka-topic-and-keep-same-key-message-in-same-partition",
+      "source": "stackoverflow",
+      "signal": "9 votes, 2,993 views, 1 answer",
+      "weight": 2993,
+      "note": "Someone who understood the problem in advance and wanted the affinity preserved — the answer is a custom partitioner, which is the only real option.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/32950503/can-i-have-100s-of-thousands-of-topics-in-a-kafka-cluster",
+      "source": "stackoverflow",
+      "signal": "50 votes, 39,855 views, 2 answers",
+      "weight": 39855,
+      "note": "The other end of the same decision: partitions are not free, and the cost of over-provisioning them is what makes people under-provision and then need to expand.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://kafka.apache.org/documentation/#basic_ops_modify_topic",
+      "source": "docs",
+      "signal": "primary reference for modifying topics",
+      "note": "States both halves: \"Kafka does not currently support reducing the number of partitions for a topic\", and that on an increase \"messages with the same key may be routed to different partitions after the expansion, potentially affecting message ordering guarantees for existing keys\".",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/apache/kafka/blob/trunk/clients/src/main/java/org/apache/kafka/clients/producer/internals/BuiltInPartitioner.java",
+      "source": "github",
+      "signal": "primary source for the key-to-partition function",
+      "note": "partitionForKey() is one line: Utils.toPositive(Utils.murmur2(serializedKey)) % numPartitions. The simulation in this lesson runs a port of exactly this, checked against Kafka's own murmur2 test vectors.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/apache/kafka/blob/trunk/metadata/src/main/java/org/apache/kafka/controller/ReplicationControlManager.java",
+      "source": "github",
+      "signal": "primary source for the refusal to shrink",
+      "note": "createPartitions() throws InvalidPartitionsException with the message \"currently has N partition(s); M would not be an increase\" — the refusal is in the controller, not the CLI, so no client can work around it.",
+      "capturedAt": "2026-08-13"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "symptoms": [
+    "adding partitions broke message ordering",
+    "how to decrease number of partitions kafka",
+    "would not be an increase InvalidPartitionsException",
+    "more consumers than partitions doing nothing",
+    "consumer idle no partitions assigned",
+    "same key going to different partitions",
+    "one partition much bigger than the others",
+    "kafka hot partition skew",
+    "events processed out of order after scaling kafka",
+    "how many partitions should my topic have",
+    "new partition has no data kafka",
+    "adding partitions triggered a rebalance"
+  ],
+  "publishedAt": "2026-08-13",
+  "review": {
+    "passedAt": "2026-08-21",
+    "reviewer": "adversarial audit (document-order replay)",
+    "accuracyNotes": "AUDIT 2026-08-21 — re-gated after publication. Six defects found, all corrected; lesson stays published.\n(1) BLOCKING, self-contradiction. 'What \"same key, same partition\" actually promises' told the reader 'read the hero number: at 6 to 12, 83% of keys move'. The hero reads 53%. The same lesson says 53% twice elsewhere (free preview, and 'the readout says 53% moved' three paragraphs later) and the gcd law derived in the intervening paragraph predicts 50%. 83% was a stale figure. Corrected to 53%, 127 of 240.\n(2) BLOCKING, same stale figure in the quiz. The marked-correct feedback said 'What did change: 83% of the other keys moved partitions' about a 12 -> 24 expansion. gcd(12,24)/24 = 1/2, so half stay; measured independently over user-0..user-19999 with a Python port of murmur2, 49.5% move. Reworded to 'roughly half', with the gcd reason.\n(3) BLOCKING carry-over, the checkbox variant. 'The ceiling, and why extra consumers are silent about it' says 'set partitions now to 4 and drag consumers from 1 to 16. Effective parallelism climbs to 4 and then stops dead. At 16 consumers, twelve of them own nothing.' The free preview leaves 'apply the expansion' TICKED and nothing unticks it, so the reader's topic has 12 partitions, not 4: the readouts show 12 of 16 and 4 idle, not 4 of 16 and 12 idle. The whole section's demonstration fails. The instruction now unticks the expansion first and says why. This also fixes the assignor paragraph two paragraphs later, which quotes a 7-partition RangeAssignor/RoundRobinAssignor layout that only appears with the expansion off.\n(4) Carry-over. 'The expansion is one-way' quotes 'The topic orders currently has 12 partition(s); 6 would not be an increase.' The reader arrives from the assignor paragraph with partitions now = 7, so the sim prints 'currently has 7 partition(s)'. The instruction now sets 12 and 6 explicitly.\n(5) Unreachable figure. The skew section quoted the busiest partition's share 'at 240 — one partition per key — it is 25.6%'. The --alter slider stops at 48. Rewritten so the reachable readings (35.0 / 32.5 / 26.2 / 25.7 at 6 / 12 / 24 / 48) carry the argument and 25.6% is stated as the floor the count cannot reach rather than a setting to try. Also corrected 'quadrupled ... last four percentage points' to 'octupled ... last nine'.\n(6) Accessibility. Six generated strings disagreed with their own count at 1 partition or 1 consumer: 'Traffic across 1 partitions', 'RoundRobinAssignor over 1 partitions and 1 consumers', '1 of 1 consumers own nothing', '1 consumers own nothing', '1 partitions across 1 consumers', 'keeps 1 partitions'. All reachable (p1 and cons both start at 1). Added plural() and fixed nouns and verbs. Re-swept 2,500 sampled control states: the only remaining '(s)' is inside Kafka's own exception string, which is verbatim and must stay.\nRE-VERIFIED INDEPENDENTLY, not taken from the previous review: murmur2 reimplemented from Utils.murmur2's algorithm and checked against all six Kafka UtilsTest vectors ('21' -> -973932308, 'foobar' -> -790332482, 'a-little-bit-long-string' -> -985981536, 'a-little-bit-longer-string' -> -1486304829, the 47-char string -> -58897971, 'abc' -> 479470107) — all match, and murmur2('user-0') = 637506763, which is 1 mod 6 and 7 mod 12 exactly as the lesson says. gcd law confirmed empirically at 6->12 (127/240), 6->18, 6->24, 6->7, 8->12. Both InvalidPartitionsException strings confirmed verbatim in ReplicationControlManager.createPartitions on apache/kafka trunk, including the 'partition(s)' hedge. Doc quotations confirmed verbatim and correctly located in apache/kafka trunk: docs/operations/basic-kafka-operations.md for 'Kafka does not currently support reducing the number of partitions for a topic', 'Kafka will not attempt to automatically redistribute existing data', 'messages with the same key may be routed to different partitions after the expansion', the internal-topics warning naming __consumer_offsets / __transaction_state / __share_group_state / __cluster_metadata and 'can break coordinator mapping logic, cause state inconsistencies, and lead to data corruption or system failures', the by_duration recommendation with metadata.max.age.ms at 300000 ms client-side for classic groups, and 'the partition count impacts the maximum parallelism of your consumers'; docs/design/design.md for 'each of which is consumed by exactly one consumer within each subscribing consumer group at any given time'. Document-order replay after the fixes: 30 assertions, 0 mismatches. Free preview served anonymously contains dc-part. PREVIOUS REVIEW NOTES (2026-08-13) retained below.\n\nVERIFIED from Kafka source, not documentation: BuiltInPartitioner.partitionForKey is Utils.toPositive(Utils.murmur2(serializedKey)) % numPartitions, reached from KafkaProducer.partition() only when the record has no explicit partition, no custom partitioner.class is set, the serialized key is non-null and partitioner.ignore.keys is false — the lesson states each of those conditions. Utils.murmur2 uses seed 0x9747b28c with little-endian 4-byte reads (INT_HANDLE is byteArrayViewVarHandle(int[].class, LITTLE_ENDIAN)) and Utils.toPositive is `number & 0x7fffffff`. THE SIMULATION'S HASH IS A PORT OF THAT FUNCTION AND WAS CHECKED AGAINST KAFKA'S OWN UtilsTest.testMurmur2 VECTORS before the lesson was written: \"21\" -> -973932308, \"foobar\" -> -790332482, \"a-little-bit-long-string\" -> -985981536, \"a-little-bit-longer-string\" -> -1486304829, \"lkjh234lh9fiuh90y23oiuhsafujhadof229phr9h19h89h8\" -> -58897971, \"abc\" -> 479470107. All six match exactly, so the partition each key lands in on this page is the partition a real producer would choose. The refusal to shrink was verified in ReplicationControlManager.createPartitions in the KRaft controller: the quoted InvalidPartitionsException messages (\"Topic already has N partition(s).\" and \"currently has N partition(s); M would not be an increase.\") are that code's own strings. The documentation quotes — \"Kafka does not currently support reducing the number of partitions for a topic\", \"will not attempt to automatically redistribute existing data\", \"messages with the same key may be routed to different partitions after the expansion\", the internal-topics warning, the auto.offset.reset=by_duration recommendation with metadata.max.age.ms at 300000 ms, \"the partition count impacts the maximum parallelism of your consumers\", and the design doc's \"each of which is consumed by exactly one consumer within each subscribing consumer group at any given time\" — are verbatim from the Kafka docs in apache/kafka trunk. DERIVED AND CHECKED: the claim that the fraction of keys keeping their partition is gcd(p1,p2)/p2 is proved in the lesson via the Chinese remainder theorem and was then confirmed empirically against the simulation at 2048 keys for 6->7 (14% vs 14.3% predicted), 6->12 (49% vs 50%), 6->18 (32% vs 33.3%), 6->24 (26% vs 25%), 6->48 (12% vs 12.5%), 8->12 (35% vs 33.3%) and 6->9 (32% vs 33.3%). EVERY NUMBER IN THE PROSE was read back from the simulation running in a headless harness: 53% of 240 keys moving at 6->12, user-0 hashing to 637506763 and landing on p1 then p7, the ten-second reordering window at a 20,000-record backlog, the RangeAssignor and RoundRobinAssignor layouts at 7 partitions and 4 consumers, and the skew floor of 35.0% -> 32.5% -> 26.2% -> 25.7% -> 25.6% as the count rises from 6 to 240. Evidence signals are figures read from live Stack Exchange API responses on 2026-08-13. NOT VERIFIED and labelled as illustrative in the simulation's own caption: the 2,000 records per second per consumer used to turn a backlog into a number of seconds. It is a scale factor on the reordering window and nothing else; the window's existence and its proportionality to the backlog are the real claims. The Zipf distribution is a modelling choice for traffic skew, not a measurement of any topic. Self-review by the author, not an independent gate."
+  }
+}

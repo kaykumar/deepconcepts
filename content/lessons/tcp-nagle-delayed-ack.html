@@ -1,0 +1,1285 @@
+<section>
+  <p class="dc-lede">
+    The 40 millisecond stall people blame on Nagle's algorithm is real, and
+    <code>TCP_NODELAY</code> does remove it. Both of the things you probably
+    believe about why are wrong: Linux does not implement the rule RFC 896
+    specifies, and the 40 ms is not a constant the network charges you. It is a
+    property of the shape of your writes, and you can move it by one byte.
+  </p>
+
+  <p>
+    Two mechanisms have to line up for the stall to happen. On the sending
+    side, <b>Nagle's algorithm</b> refuses to put a segment smaller than one
+    maximum segment size (MSS) on the wire while an earlier segment is
+    unacknowledged, so that an application writing four bytes at a time does
+    not produce a packet per keystroke. On the receiving side, the
+    <b>delayed acknowledgement</b> holds the ACK back for up to 40 ms hoping to
+    carry it on a reply, so that a request-response protocol sends two packets
+    per exchange instead of three. Each is a reasonable optimisation. Put them
+    on the same connection and the sender is waiting for an acknowledgement the
+    receiver is deliberately not sending.
+  </p>
+
+  <p>
+    The panel below is not a diagram of that. It is both stacks: a sender with
+    <code>snd_una</code>, <code>snd_nxt</code> and <code>snd_sml</code> running
+    Linux's <code>tcp_nagle_check</code> on every partial segment, and a
+    receiver with a quick-acknowledgement budget, a ping-pong counter and an
+    adaptive timeout running <code>__tcp_ack_snd_check</code> on every arrival.
+    The latency falls out of those two state machines talking to each other.
+    Start by dragging <b>body size</b> one stop, from 1,447 bytes to 1,448.
+  </p>
+
+  <div class="dc-sim" id="dc-nagle">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Write pattern<b data-out="opat">write, write, read</b></span>
+          <select data-in="pat" aria-label="Application write pattern">
+            <option value="ww" selected>write(header); write(body); read()</option>
+            <option value="wv">writev(header, body); read()</option>
+            <option value="www">write(header); write(body); write(trailer); read()</option>
+            <option value="bh">write(body); write(header); read()</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Header size<b data-out="ohdr">4 B</b></span>
+          <input type="range" min="0" max="6" value="0" step="1" data-in="hdr" aria-label="Header write size in bytes">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Body size<b data-out="obody">1,000 B</b></span>
+          <input type="range" min="0" max="9" value="3" step="1" data-in="body" aria-label="Body write size in bytes">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Round-trip time<b data-out="ortt">0.2 ms</b></span>
+          <input type="range" min="0" max="6" value="0" step="1" data-in="rtt" aria-label="Round-trip propagation time">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Server handler time<b data-out="othink">0.1 ms</b></span>
+          <input type="range" min="0" max="5" value="0" step="1" data-in="think" aria-label="Server handler time before it writes the response">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Exchanges<b data-out="on">24</b></span>
+          <input type="range" min="1" max="40" value="24" step="1" data-in="n" aria-label="Number of request-response exchanges">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="nodelay"> <span>TCP_NODELAY on the client</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="cork"> <span>TCP_CORK on the client</span></label>
+        </div>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">TCP_QUICKACK on the server<b data-out="oqack">off</b></span>
+          <select data-in="qack" aria-label="TCP_QUICKACK setting on the server">
+            <option value="off" selected>off</option>
+            <option value="once">set once, after accept()</option>
+            <option value="rearm">re-armed after every recv()</option>
+          </select>
+        </label>
+        <fieldset class="dc-fieldset">
+          <legend class="dc-ctl-label">Nagle rule</legend>
+          <label class="dc-toggle"><input type="radio" name="dc-nagle-rule" value="linux" checked> <span>Linux (Minshall): block on an unacked <em>small</em> segment</span></label>
+          <label class="dc-toggle"><input type="radio" name="dc-nagle-rule" value="rfc"> <span>RFC 896 / RFC 1122: block on <em>any</em> unacked data</span></label>
+        </fieldset>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Trace exchange<b data-out="otrace">2</b></span>
+          <input type="range" min="1" max="40" value="2" step="1" data-in="trace" aria-label="Which exchange to draw and explain">
+        </label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      One connection, a 1448-byte MSS, a 512-byte response written in one
+      <code>write()</code>, and back-to-back exchanges with no think time on
+      the client. The kernel constants are Linux's:
+      <code>TCP_ATO_MIN</code> and <code>TCP_DELACK_MIN</code> of 40 ms,
+      <code>TCP_DELACK_MAX</code> of 200 ms, <code>TCP_MAX_QUICKACKS</code>
+      of 16, <code>TCP_MIN_MSS</code> of 88, and
+      <code>net.ipv4.tcp_pingpong_thresh</code> of 1.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="p50">—</b><span>median request latency</span></div>
+      <div class="dc-readout"><b data-out="first">—</b><span>exchange 1</span></div>
+      <div class="dc-readout"><b data-out="last">—</b><span>last exchange</span></div>
+      <div class="dc-readout"><b data-out="stalled">—</b><span>exchanges hitting the delack timer</span></div>
+      <div class="dc-readout"><b data-out="lost">—</b><span>time held by Nagle</span></div>
+      <div class="dc-readout"><b data-out="pkts">—</b><span>client packets sent</span></div>
+      <div class="dc-readout"><b data-out="bpp">—</b><span>request bytes per packet</span></div>
+      <div class="dc-readout"><b data-out="rps">—</b><span>exchanges per second</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Latency of every exchange</figcaption>
+      <div class="dc-bars" data-out="bars" role="img" aria-label="Per-exchange latency"></div>
+      <p class="dc-caption">
+        One bar per exchange, left to right.
+        <span class="dc-swatch dc-swatch--hot"></span> magenta is an exchange
+        that waited on a delayed acknowledgement;
+        <span class="dc-swatch dc-swatch--calm"></span> teal is one that did
+        not. The bar height is the exchange's latency against the tallest in
+        the run.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>What happened during the traced exchange</figcaption>
+      <div data-out="seq"></div>
+      <p class="dc-caption">
+        One row per event, in order, with the elapsed milliseconds of the
+        exchange in the left column. Thick arrows carry data, thin arrows are
+        pure acknowledgements, a
+        <span class="dc-swatch dc-swatch--hot"></span> magenta block on the
+        client line is an application write Nagle is holding, and an
+        <span class="dc-swatch dc-swatch--warm"></span> amber block on the
+        server line is a delayed-acknowledgement timer being armed. Any gap
+        longer than half a millisecond gets a row of its own, because the
+        interesting exchanges have five events inside a tenth of a millisecond
+        and then one long wait.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption dc-caption--model">
+      A deliberately small model. One connection, no loss, no
+      [[tcp-congestion-control|congestion window]] limit, no segmentation
+      offload, no receive-window limit, and
+      propagation split evenly between the directions. What it does implement
+      follows the source: <code>tcp_nagle_check</code> with Minshall's
+      <code>snd_sml</code> test and the <code>TCP_NAGLE_CORK</code> branch,
+      <code>tcp_minshall_update</code>, <code>tcp_measure_rcv_mss</code>
+      growing <code>rcv_mss</code> from <code>TCP_MIN_MSS</code> toward the
+      advertised MSS, the three arms of <code>__tcp_ack_snd_check</code>, the
+      <code>icsk_ack.ato</code> adaptation in <code>tcp_event_data_recv</code>,
+      the quick-acknowledgement budget of
+      <code>rcv_wnd / (2 * rcv_mss)</code> capped at 16, the ping-pong
+      increment in <code>tcp_event_data_sent</code>, and the bound in
+      <code>tcp_send_delayed_ack</code>. Treat the mechanism as real and the
+      sub-millisecond figures as illustrative.
+    </p>
+  </div>
+
+  <p>
+    Three things to do, in order. <b>One:</b> leave everything as it loads and
+    move <b>body size</b> from 1,000 bytes to 1,447. Nothing happens — the
+    median is <b>40.5 ms</b> either way. Now move it one more stop, to 1,448,
+    and the median drops to <b>0.30 ms</b>. One byte of payload removed a 40 ms
+    latency floor, and no socket option was involved. <b>Two:</b> put the body
+    back to 1,000 bytes and switch <b>write pattern</b> to
+    <code>writev(header, body)</code>. The median is <b>0.30 ms</b> again, and
+    the client sent <b>24 packets</b> instead of 48. <b>Three:</b> put the
+    pattern back to <code>write; write; read</code> and tick
+    <b>TCP_NODELAY</b>. Same 0.30 ms — and <b>48 packets</b>. Both fixes remove
+    the stall. Only one of them also stops sending twice as many packets as the
+    request needs, which is the thing Nagle was put there to prevent.
+  </p>
+
+<style>
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-stack { display: flex; flex-direction: column; gap: 1rem; }
+  .dc-seq { display: block; width: 100%; height: auto; }
+  .dc-caption--model { margin-top: 1.5rem; color: var(--muted); }
+  .dc-readout[data-state="bad"] b { color: var(--hot); }
+  .dc-readout[data-state="good"] b { color: var(--calm); }
+  .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 7.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.45rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.62rem;
+    padding-top: 0.3rem;
+    color: var(--muted);
+  }
+  .dc-log-row[data-kind="bad"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log b { font-weight: 600; }
+  @media (max-width: 620px) {
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-nagle");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  // ---- kernel constants, all from include/net/tcp.h and net/ipv4 ---------
+  var MSS = 1448;              // what Linux negotiates on Ethernet with timestamps
+  var ADVMSS = 1448;           // the receiver's own advertised MSS, caps rcv_mss
+  var MIN_MSS = 88;            // TCP_MIN_MSS, what rcv_mss starts at
+  var ATO_MIN = 40;            // TCP_ATO_MIN, HZ/25
+  var DELACK_MIN = 40;         // TCP_DELACK_MIN, HZ/25
+  var DELACK_MAX = 200;        // TCP_DELACK_MAX, HZ/5
+  var MAX_QUICKACKS = 16;      // TCP_MAX_QUICKACKS
+  var RTO = 200;               // TCP_RTO_MIN, the floor a fast path sits at
+  var PINGPONG_THRESH = 1;     // net.ipv4.tcp_pingpong_thresh
+  var RCV_WND = 262144;        // a scaled receive window, sets the quickack budget
+  var RESP = 512;              // the server's response, written in one write()
+
+  var HDRS = [4, 16, 64, 200, 512, 1448, 1460];
+  var BODIES = [1, 64, 512, 1000, 1447, 1448, 1449, 4096, 16384, 65536];
+  var RTTS = [0.2, 0.5, 1, 5, 20, 40, 80];
+  var THINKS = [0.1, 1, 5, 20, 39, 60];
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  // ---- formatting ---------------------------------------------------------
+  function num(n) { return Math.round(n).toLocaleString("en-US"); }
+  function plural(n, one, many) { return num(n) + " " + (Math.round(n) === 1 ? one : many); }
+  function ms(n) {
+    if (n >= 1000) return (n / 1000).toFixed(2) + " s";
+    if (n >= 100) return n.toFixed(0) + " ms";
+    if (n >= 10) return n.toFixed(1) + " ms";
+    return n.toFixed(n < 1 ? 2 : 1) + " ms";
+  }
+  function bytes(b) {
+    if (b >= 1024 && b % 1024 === 0) return (b / 1024) + " KB";
+    return num(b) + " B";
+  }
+  function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;"); }
+
+  function writeList(cfg) {
+    var h = cfg.hdr, b = cfg.body;
+    if (cfg.pat === "wv") return [{ name: "header + body", len: h + b }];
+    if (cfg.pat === "www") return [{ name: "header", len: h }, { name: "body", len: b }, { name: "trailer", len: 8 }];
+    if (cfg.pat === "bh") return [{ name: "body", len: b }, { name: "header", len: h }];
+    return [{ name: "header", len: h }, { name: "body", len: b }];
+  }
+
+  // ---- the model ----------------------------------------------------------
+  // Two TCP endpoints and an application on each. Nothing here is a formula:
+  // segments are emitted when the send test allows them, acknowledgements are
+  // emitted when the acknowledgement test allows them, and the latency is the
+  // wall clock between the client's first write and its last read.
+  function endpoint(name) {
+    return {
+      name: name,
+      sndUna: 0, sndNxt: 0, sndSml: 0, segEnds: [], queue: 0,
+      rcvNxt: 0, rcvWup: 0, rcvMss: MIN_MSS, quick: 0, pingpong: 0,
+      ato: 0, lrcvtime: -1e9, delackAt: -1, ackSched: false
+    };
+  }
+
+  function simulate(cfg) {
+    var half = cfg.rtt / 2;
+    var writes = writeList(cfg);
+    var reqBytes = 0;
+    writes.forEach(function (w) { reqBytes += w.len; });
+
+    var C = endpoint("client"), S = endpoint("server");
+    C.peer = S; S.peer = C;
+
+    var evs = [], order = 0;
+    function at(t, fn) { evs.push({ t: t, i: order++, fn: fn }); }
+
+    var lat = [], stalledFlags = [], lostTotal = 0, pktsCS = 0, acksSC = 0;
+    var trace = Math.min(cfg.trace, cfg.n);
+    var seq = [], notes = [];
+    var exch = 0, exStart = 0, exLost = 0, exStall = false;
+    var holdSince = -1, holdLogged = false, releaseIsDelack = false;
+    var corked = cfg.cork, done = false, qackUsed = false;
+    var reqStart = 0, respStart = 0;
+
+    function tracing() { return exch === trace; }
+    function mark(kind, from, t, text) {
+      if (tracing() && seq.length < 30) seq.push({ kind: kind, from: from, t: t, text: text });
+    }
+    function say(kind, tag, text) {
+      if (tracing() && notes.length < 20) notes.push({ kind: kind, tag: tag, text: text });
+    }
+
+    // --- the send test, structurally verbatim from tcp_nagle_check ---------
+    function nagleBlocks(ep, partial) {
+      if (!partial) return null;                        // a full segment always goes
+      if (ep === C && corked) return "cork";            // (nonagle & TCP_NAGLE_CORK)
+      if (ep === C && cfg.nodelay) return null;         // TCP_NAGLE_OFF, so !nonagle is false
+      if (cfg.rule === "rfc") return ep.sndNxt > ep.sndUna ? "rfc" : null;
+      if (ep.segEnds.length === 0) return null;          // tp->packets_out
+      // tcp_minshall_check: after(snd_sml, snd_una) && !after(snd_sml, snd_nxt)
+      if (ep.sndSml > ep.sndUna && ep.sndSml <= ep.sndNxt) return "minshall";
+      return null;
+    }
+
+    function deliver(peer, len, tArrive) {
+      at(tArrive, function () { recv(peer, len, tArrive); });
+    }
+
+    function push(ep, t) {
+      while (ep.queue > 0) {
+        var len = Math.min(MSS, ep.queue);
+        var partial = len < MSS;
+        var why = nagleBlocks(ep, partial);
+        if (why) {
+          if (ep === C) {
+            if (holdSince < 0) holdSince = t;
+            if (!holdLogged) {
+              holdLogged = true;
+              say("bad", "nagle holds",
+                "The tail of the write queue is <b>" + plural(len, "byte", "bytes") +
+                "</b>, under the " + MSS + "-byte MSS, so it is a partial segment. " +
+                (why === "cork"
+                  ? "<code>TCP_CORK</code> is set and <code>tcp_nagle_check</code> blocks every partial " +
+                    "segment while it is — the branch is <code>(nonagle &amp; TCP_NAGLE_CORK)</code>, " +
+                    "and cork is stronger than <code>TCP_NODELAY</code>. <b>Held.</b>"
+                  : why === "rfc"
+                  ? "Under RFC 1122's statement of Nagle the sender buffers all user data while " +
+                    "<code>SND.NXT &gt; SND.UNA</code>, and it does: <code>snd_nxt</code> is " +
+                    num(ep.sndNxt) + " against <code>snd_una</code> " + num(ep.sndUna) + ". <b>Held.</b>"
+                  : "<code>tcp_minshall_check</code> asks only whether the last <em>small</em> segment is " +
+                    "still unacknowledged. <code>snd_sml</code> is " + num(ep.sndSml) +
+                    ", <code>snd_una</code> is " + num(ep.sndUna) + ", and " +
+                    plural(ep.segEnds.length, "segment is", "segments are") + " in flight. <b>Held.</b>"));
+              mark("hold", "client", t, plural(len, "byte", "bytes") + " held");
+            }
+          }
+          return;
+        }
+        if (ep === C && holdSince >= 0) {
+          // A hold released in the same instant it was taken — which is what
+          // uncorking does — cost nothing. A hold released by a delayed
+          // acknowledgement timer is the stall this lesson is about; one
+          // released by an ordinary acknowledgement cost a round trip.
+          if (t - holdSince > 1e-9) {
+            exLost += t - holdSince;
+            if (releaseIsDelack) exStall = true;
+          }
+          holdSince = -1;
+        }
+        ep.queue -= len;
+        ep.sndNxt += len;
+        ep.segEnds.push(ep.sndNxt);
+        if (partial) ep.sndSml = ep.sndNxt;             // tcp_minshall_update
+        if (ep === C) pktsCS++;
+        dataSent(ep, t);
+        var endSeq = ep.sndNxt;
+        // deliver() takes the length as an argument on purpose: `len` is a
+        // var inside this loop, so a closure over it would read whatever the
+        // last iteration left behind.
+        deliver(ep.peer, len, t + half);
+        if (ep === C) {
+          say("", "segment out",
+            "<b>" + plural(len, "byte", "bytes") + "</b> on the wire" +
+            (partial
+              ? " — partial, so <code>tcp_minshall_update</code> moves <code>snd_sml</code> to " + num(endSeq)
+              : " — full-sized, so <code>snd_sml</code> stays at " + num(ep.sndSml)) +
+            ". <code>snd_nxt</code> is now " + num(endSeq) + ".");
+          mark("data", "client", t, plural(len, "byte", "bytes"));
+        } else {
+          mark("data", "server", t, plural(len, "byte", "bytes") + " response");
+        }
+      }
+    }
+
+    // tcp_event_data_sent: a reply sent within ato of the last packet received
+    // is what makes the kernel decide this socket is interactive.
+    function dataSent(ep, t) {
+      if (ep.ato > 0 && t - ep.lrcvtime < ep.ato && ep.pingpong < 255) {
+        ep.pingpong++;
+        if (ep === S && ep.pingpong === PINGPONG_THRESH) {
+          say("warn", "pingpong",
+            "The server replied <b>" + ms(t - ep.lrcvtime) + "</b> after the last byte it received, " +
+            "inside its <code>ato</code> of " + ms(ep.ato) + ". <code>tcp_event_data_sent</code> " +
+            "increments the ping-pong counter to " + ep.pingpong + " and " +
+            "<code>net.ipv4.tcp_pingpong_thresh</code> is <b>1</b>, so from here " +
+            "<code>tcp_in_quickack_mode</code> is false however much quick-acknowledgement budget " +
+            "is left. One fast reply is all it takes.");
+        }
+      }
+      if (ep.ackSched) ackTaken(ep, t, true, false);    // the data carries the ACK
+    }
+
+    function incrQuickack(ep) {
+      var q = Math.floor(RCV_WND / (2 * ep.rcvMss));
+      if (q === 0) q = 2;
+      q = Math.min(q, MAX_QUICKACKS);
+      if (q > ep.quick) ep.quick = q;
+    }
+
+    function recv(ep, len, t) {
+      if (len >= ep.rcvMss) ep.rcvMss = Math.min(len, ADVMSS);   // tcp_measure_rcv_mss
+      if (ep.ato === 0) { incrQuickack(ep); ep.ato = ATO_MIN; }  // tcp_event_data_recv
+      else {
+        var m = t - ep.lrcvtime;
+        if (m <= ATO_MIN / 2) ep.ato = ep.ato / 2 + ATO_MIN / 2;
+        else if (m < ep.ato) ep.ato = Math.min(ep.ato / 2 + m, RTO, DELACK_MAX);
+        else if (m > RTO) incrQuickack(ep);
+      }
+      ep.lrcvtime = t;
+      ep.rcvNxt += len;
+      ep.ackSched = true;
+      // setsockopt(TCP_QUICKACK, 1) calls inet_csk_exit_pingpong_mode(). It is
+      // not sticky: the next reply inside ato puts the socket straight back.
+      if (ep === S && (cfg.qack === "rearm" || (cfg.qack === "once" && !qackUsed))) {
+        qackUsed = true;
+        ep.pingpong = 0;
+        incrQuickack(ep);
+      }
+
+      var loud = ep === S;
+      var unacked = ep.rcvNxt - ep.rcvWup;
+      if (unacked > ep.rcvMss) {
+        if (loud) say("ok", "ack now",
+          "The server holds <b>" + plural(unacked, "byte", "bytes") + "</b> unacknowledged against an " +
+          "<code>rcv_mss</code> of " + num(ep.rcvMss) + ". The first arm of " +
+          "<code>__tcp_ack_snd_check</code> fires — more than one full frame has arrived — so it " +
+          "acknowledges immediately. This is RFC 1122's \"in a stream of full-sized segments there " +
+          "SHOULD be an ACK for at least every second segment\", and it is why bulk transfer never " +
+          "stalls.");
+        ackTaken(ep, t, false, false);
+      } else if (ep.quick > 0 && ep.pingpong < PINGPONG_THRESH) {
+        if (loud) say("ok", "quickack",
+          "Only " + plural(unacked, "byte", "bytes") + " unacknowledged, under the " +
+          "<code>rcv_mss</code> of " + num(ep.rcvMss) + ", so that is not a full frame. But the " +
+          "socket is still in quick-acknowledgement mode with <b>" +
+          plural(ep.quick, "quickack", "quickacks") + "</b> of budget and no ping-pong recorded, so " +
+          "it acknowledges immediately anyway.");
+        ackTaken(ep, t, false, false);
+      } else {
+        var ato = ep.ato;                                        // tcp_send_delayed_ack
+        if (ato > DELACK_MIN) {
+          var maxAto = ep.pingpong >= PINGPONG_THRESH ? DELACK_MAX : 500;
+          var rttBound = Math.max(cfg.rtt, DELACK_MIN);
+          if (rttBound < maxAto) maxAto = rttBound;
+          ato = Math.min(ato, maxAto);
+        }
+        ato = Math.min(ato, DELACK_MAX);
+        var when = t + ato;
+        if (ep.delackAt >= 0 && ep.delackAt < when) when = ep.delackAt;
+        ep.delackAt = when;
+        if (loud) say("bad", "delayed ack",
+          "Only " + plural(unacked, "byte", "bytes") + " unacknowledged, under the " +
+          "<code>rcv_mss</code> of " + num(ep.rcvMss) + ", and " +
+          (ep.quick > 0
+            ? "the quick-acknowledgement budget of " + plural(ep.quick, "quickack", "quickacks") +
+              " is unusable because the socket is in ping-pong mode"
+            : "the quick-acknowledgement budget is exhausted") +
+          ". <code>tcp_send_delayed_ack</code> arms a timer for <b>" + ms(ato) +
+          "</b>. Note what bounds it: <code>ato</code> is clamped against " +
+          "<code>max_t(int, srtt, TCP_DELACK_MIN)</code>, so a " + ms(cfg.rtt) +
+          " round trip cannot pull the delay below 40 ms.");
+        if (loud) mark("timer", "server", t, "delack " + ms(ato));
+        at(when, function () {
+          if (ep.delackAt < 0 || Math.abs(ep.delackAt - when) > 1e-9) return;
+          ackTaken(ep, when, false, true);
+        });
+      }
+      appRecv(ep, t);
+    }
+
+    // Emitting an acknowledgement, on its own or carried by data.
+    // fromTimer distinguishes an acknowledgement the delayed-ACK timer had to
+    // fire to produce from one the receiver sent the moment data arrived. Only
+    // the first kind is the stall this lesson is about, and a pending timer can
+    // exist at the moment of the second kind, so the caller has to say which.
+    function ackTaken(ep, t, piggyback, fromTimer) {
+      if (!ep.ackSched) return;
+      var wasDelayed = !!fromTimer;
+      ep.rcvWup = ep.rcvNxt;                            // tcp_select_window
+      ep.ackSched = false;
+      ep.delackAt = -1;
+      if (ep.quick > 0) { ep.quick--; if (ep.quick === 0) ep.ato = ATO_MIN; }
+      var ack = ep.rcvNxt;
+      var peer = ep.peer;
+      if (!piggyback && ep === S) {
+        acksSC++;
+        mark("ack", "server", t, wasDelayed ? "delayed ACK" : "ACK");
+      }
+      at(t + half, function () { ackArrives(peer, ack, t + half, wasDelayed); });
+    }
+
+    function ackArrives(ep, ack, t, wasDelayed) {
+      releaseIsDelack = !!wasDelayed;
+      if (ack > ep.sndUna) ep.sndUna = ack;
+      // In-flight accounting lives here and in push(), nowhere else.
+      var keep = [];
+      for (var k = 0; k < ep.segEnds.length; k++) {
+        if (ep.segEnds[k] > ep.sndUna) keep.push(ep.segEnds[k]);
+      }
+      ep.segEnds = keep;
+      if (ep === C && ep.queue > 0 && nagleBlocks(ep, Math.min(MSS, ep.queue) < MSS) === null) {
+        say("ok", "released",
+          "The acknowledgement lands. <code>snd_una</code> moves to " + num(ep.sndUna) +
+          ", which is at or past <code>snd_sml</code>, so the send test is false and the held " +
+          "write goes out — " + ms(t - holdSince) + " after the application asked for it.");
+      }
+      push(ep, t);
+    }
+
+    // ---- the applications --------------------------------------------------
+    function appRecv(ep, t) {
+      if (ep === S) {
+        if (ep.rcvNxt - reqStart >= reqBytes) {
+          reqStart += reqBytes;
+          at(t + cfg.think, function () {
+            say("", "handler", "The handler finished after " + ms(cfg.think) +
+              " and wrote its " + RESP + "-byte response in one <code>write()</code>.");
+            S.queue += RESP;
+            push(S, t + cfg.think);
+          });
+        }
+      } else if (ep.rcvNxt - respStart >= RESP) {
+        respStart += RESP;
+        finishExchange(t);
+      }
+    }
+
+    function startExchange(t) {
+      exch++;
+      if (exch > cfg.n) { done = true; return; }
+      exStart = t; exLost = 0; exStall = false;
+      holdSince = -1; holdLogged = false;
+      if (tracing()) {
+        say("", "exchange " + exch,
+          "The client application runs its write pattern. The connection is already open and " +
+          (C.sndUna === C.sndNxt ? "has nothing unacknowledged" : "still has data unacknowledged") +
+          " at this point, and the server's socket " +
+          (S.pingpong >= PINGPONG_THRESH ? "is already in ping-pong mode" :
+            "has " + plural(S.quick, "quickack", "quickacks") + " of budget and is not in ping-pong mode") +
+          ".");
+      }
+      corked = cfg.cork;                       // setsockopt(TCP_CORK, 1) before the batch
+      writes.forEach(function (w, i) {
+        if (tracing()) {
+          say("", "write " + (i + 1),
+            "<code>write(" + w.name + ")</code>, <b>" + plural(w.len, "byte", "bytes") +
+            "</b>, appended to the send queue and pushed.");
+        }
+        C.queue += w.len;
+        push(C, t);
+      });
+      if (cfg.cork) {
+        // The cork stays off from here. Re-corking while a partial segment is
+        // still queued would strand it: cork has no timer to release it and no
+        // acknowledgement can, which is the hazard the prose warns about and
+        // not something an application that uncorks correctly ever does.
+        corked = false;
+        if (tracing()) say("", "uncork",
+          "The application clears <code>TCP_CORK</code> after its last write, which calls " +
+          "<code>tcp_push_pending_frames</code> and releases everything cork was holding.");
+        push(C, t);
+      }
+    }
+
+    function finishExchange(t) {
+      lat.push(t - exStart);
+      stalledFlags.push(exStall);
+      lostTotal += exLost;
+      if (tracing()) {
+        say(exStall ? "bad" : "ok", "exchange done",
+          "The client has the whole response. This exchange took <b>" + ms(t - exStart) + "</b>" +
+          (exStall
+            ? ", of which <b>" + ms(exLost) + "</b> was the client sitting on data it had already " +
+              "written, waiting for an acknowledgement the server was deliberately not sending."
+            : ", with nothing held."));
+      }
+      startExchange(t);
+    }
+
+    startExchange(0);
+
+    var guard = 0;
+    while (evs.length && !done && guard++ < 200000) {
+      var best = 0;
+      for (var i = 1; i < evs.length; i++) {
+        if (evs[i].t < evs[best].t || (evs[i].t === evs[best].t && evs[i].i < evs[best].i)) best = i;
+      }
+      evs.splice(best, 1)[0].fn();
+    }
+
+    var sorted = lat.slice().sort(function (a, b) { return a - b; });
+    var p50 = sorted.length ? sorted[Math.floor((sorted.length - 1) / 2)] : 0;
+    var nStalled = 0;
+    stalledFlags.forEach(function (f) { if (f) nStalled++; });
+    var total = 0;
+    lat.forEach(function (v) { total += v; });
+
+    return {
+      lat: lat, stalled: stalledFlags, p50: p50, nStalled: nStalled, lostTotal: lostTotal,
+      pkts: pktsCS, acks: acksSC, reqBytes: reqBytes, total: total,
+      seq: seq, notes: notes, trace: trace, writes: writes, finished: lat.length === cfg.n,
+      rcvMssEnd: S.rcvMss, quickEnd: S.quick, pingpong: S.pingpong
+    };
+  }
+
+  // ---- the sequence diagram ------------------------------------------------
+  // Laid out by event order rather than by a linear time axis: the interesting
+  // exchanges have five events inside a tenth of a millisecond and then one
+  // 40 ms gap, and a linear axis draws all five on top of each other. Gaps
+  // above half a millisecond get a row of their own, labelled.
+  function seqChart(m) {
+    var W = 1000, LX = 250, RX = 750, PITCH = 30, TOP = 50;
+    var rows = [], i;
+    for (i = 0; i < m.seq.length; i++) {
+      if (i > 0 && m.seq[i].t - m.seq[i - 1].t > 0.5) {
+        rows.push({ gap: m.seq[i].t - m.seq[i - 1].t });
+      }
+      rows.push({ ev: m.seq[i] });
+    }
+    var H = TOP + Math.max(1, rows.length) * PITCH + 16;
+    var exT = m.lat.length >= m.trace ? m.lat[m.trace - 1] : 0;
+    var t0 = m.seq.length ? m.seq[0].t : 0;
+    var s = '<svg class="dc-seq" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' +
+      esc("Sequence diagram of exchange " + m.trace + ": " +
+          plural(m.seq.length, "event", "events") + " over " + ms(exT) +
+          ", client on the left, server on the right.") + '">';
+    s += '<line x1="' + LX + '" y1="34" x2="' + LX + '" y2="' + (H - 8) +
+         '" stroke="var(--rule)" stroke-width="2"/>';
+    s += '<line x1="' + RX + '" y1="34" x2="' + RX + '" y2="' + (H - 8) +
+         '" stroke="var(--rule)" stroke-width="2"/>';
+    s += '<text x="' + LX + '" y="22" font-size="18" font-family="var(--mono)" fill="var(--muted)" text-anchor="middle">client</text>';
+    s += '<text x="' + RX + '" y="22" font-size="18" font-family="var(--mono)" fill="var(--muted)" text-anchor="middle">server</text>';
+    s += '<text x="6" y="22" font-size="16" font-family="var(--mono)" fill="var(--muted)">t, ms</text>';
+    rows.forEach(function (row, k) {
+      var y = TOP + k * PITCH;
+      if (row.gap !== undefined) {
+        s += '<line x1="' + LX + '" y1="' + (y - 14) + '" x2="' + LX + '" y2="' + (y + 8) +
+             '" stroke="var(--hot)" stroke-width="3" stroke-dasharray="4 4"/>';
+        s += '<line x1="' + RX + '" y1="' + (y - 14) + '" x2="' + RX + '" y2="' + (y + 8) +
+             '" stroke="var(--hot)" stroke-width="3" stroke-dasharray="4 4"/>';
+        s += '<text x="' + ((LX + RX) / 2) + '" y="' + (y + 4) +
+             '" font-size="18" font-family="var(--mono)" fill="var(--hot)" text-anchor="middle">' +
+             esc(ms(row.gap) + " of nothing on the wire") + "</text>";
+        return;
+      }
+      var ev = row.ev;
+      s += '<text x="6" y="' + (y + 5) + '" font-size="16" font-family="var(--mono)" fill="var(--muted)">' +
+           esc((ev.t - t0).toFixed(2)) + "</text>";
+      if (ev.kind === "hold") {
+        s += '<rect x="' + (LX - 7) + '" y="' + (y - 5) + '" width="14" height="11" fill="var(--hot)"/>';
+        s += '<text x="' + (LX - 18) + '" y="' + (y + 5) +
+             '" font-size="17" font-family="var(--mono)" fill="var(--hot)" text-anchor="end">' +
+             esc(ev.text) + "</text>";
+        return;
+      }
+      if (ev.kind === "timer") {
+        s += '<rect x="' + RX + '" y="' + (y - 5) + '" width="11" height="11" fill="var(--warm)"/>';
+        s += '<text x="' + (RX + 18) + '" y="' + (y + 5) +
+             '" font-size="17" font-family="var(--mono)" fill="var(--warm)">' + esc(ev.text) + "</text>";
+        return;
+      }
+      var l2r = ev.from === "client";
+      var x1 = l2r ? LX : RX, x2 = l2r ? RX : LX;
+      var col = ev.kind === "ack" ? "var(--muted)" : "var(--ink)";
+      var wgt = ev.kind === "ack" ? 1.3 : 2.6;
+      s += '<line x1="' + x1 + '" y1="' + y + '" x2="' + x2 + '" y2="' + y +
+           '" stroke="' + col + '" stroke-width="' + wgt + '"/>';
+      var hx = l2r ? x2 - 4 : x2 + 4;
+      s += '<path d="M' + hx + " " + (y - 6) + "L" + x2 + " " + y + "L" + hx + " " + (y + 6) +
+           '" fill="none" stroke="' + col + '" stroke-width="' + wgt + '"/>';
+      s += '<text x="' + ((x1 + x2) / 2) + '" y="' + (y - 7) +
+           '" font-size="17" font-family="var(--mono)" fill="' + col + '" text-anchor="middle">' +
+           esc(ev.text) + "</text>";
+    });
+    s += "</svg>";
+    return s;
+  }
+
+  // ---- the decision log ----------------------------------------------------
+  function rows(m) {
+    var r = [], add = function (k, t, x) { r.push({ kind: k, tag: t, text: x }); };
+    var tail = m.writes[m.writes.length - 1];
+    var names = [];
+    m.writes.forEach(function (w) { names.push(w.name + " " + num(w.len)); });
+
+    add("", "the shape",
+      "The request is " + plural(m.reqBytes, "byte", "bytes") + " sent as " +
+      plural(m.writes.length, "write", "writes") + ": " + names.join(", ") +
+      ". The last write is " + plural(tail.len, "byte", "bytes") + ", " +
+      (tail.len % MSS === 0
+        ? "an exact multiple of the " + MSS + "-byte MSS, so it produces only full-sized segments and " +
+          "Nagle never gets a vote on it."
+        : tail.len < MSS
+        ? "which is entirely one partial segment, so Nagle gets a vote on the whole of it."
+        : "so it produces " + plural(Math.floor(tail.len / MSS), "full-sized segment", "full-sized segments") +
+          " that Nagle cannot touch and a tail of " + plural(tail.len % MSS, "byte", "bytes") +
+          " that it can.") +
+      (m.writes.length === 1
+        ? " With a single write there is nothing unacknowledged at the moment it is pushed, so the " +
+          "send test is false whatever the size."
+        : ""));
+
+    m.notes.forEach(function (nn) { add(nn.kind, nn.tag, nn.text); });
+
+    add("", "the receiver",
+      "By the end of the run the server's <code>rcv_mss</code> had grown from " + MIN_MSS + " to <b>" +
+      num(m.rcvMssEnd) + "</b>: <code>tcp_measure_rcv_mss</code> raises it to the largest segment it " +
+      "has seen, capped at the advertised MSS, and the \"more than one full frame\" test is measured " +
+      "against it. The quick-acknowledgement budget ended at <b>" + num(m.quickEnd) +
+      "</b> and the ping-pong counter at <b>" + num(m.pingpong) + "</b> against a threshold of " +
+      PINGPONG_THRESH + ". " +
+      (m.pingpong >= PINGPONG_THRESH
+        ? "In ping-pong mode that budget is unusable, which is why it can read non-zero and still buy " +
+          "you nothing."
+        : "It never entered ping-pong mode, so every remaining unit of that budget is a real " +
+          "immediate acknowledgement."));
+
+    var perEx = m.pkts / Math.max(1, m.lat.length);
+    add("", "packets",
+      "The client sent <b>" + plural(m.pkts, "packet", "packets") + "</b> for " +
+      plural(m.lat.length, "exchange", "exchanges") + ", which is " + perEx.toFixed(1) +
+      " per exchange carrying " + num(m.reqBytes / Math.max(0.001, perEx)) + " bytes each. " +
+      (perEx <= 1.05
+        ? "That is already one packet per request, so there is nothing left for Nagle to coalesce and " +
+          "it can only cost you."
+        : "Coalescing those into one is the entire thing Nagle is for; the question is whether you " +
+          "would rather do it in the application, where it is free."));
+
+    var verdict;
+    if (m.nStalled === 0) {
+      verdict = "No exchange waited on an acknowledgement. Median <b>" + ms(m.p50) +
+        "</b>. Whatever limits this connection, it is not the interaction between Nagle and the " +
+        "delayed acknowledgement.";
+    } else if (m.nStalled === m.lat.length) {
+      verdict = "<b>Every one</b> of " + plural(m.lat.length, "exchange", "exchanges") +
+        " waited on an acknowledgement, <b>" + ms(m.lostTotal) + "</b> in total. Median <b>" +
+        ms(m.p50) + "</b>. This is the shape that gives a service a latency floor it cannot get " +
+        "under: the number is a kernel constant, not a measurement of the network.";
+    } else {
+      verdict = plural(m.nStalled, "exchange", "exchanges") + " out of " + m.lat.length +
+        " waited on an acknowledgement, <b>" + ms(m.lostTotal) + "</b> in total. The early ones did " +
+        "not, which is exactly what makes this hard to catch: a short benchmark measures the " +
+        "quick-acknowledgement budget instead of the steady state.";
+    }
+    add(m.nStalled === 0 ? "ok" : m.nStalled === m.lat.length ? "bad" : "warn", "verdict", verdict);
+    return r;
+  }
+
+  // ---- wiring --------------------------------------------------------------
+  function read() {
+    return {
+      pat: input("pat").value,
+      hdr: HDRS[+input("hdr").value],
+      body: BODIES[+input("body").value],
+      rtt: RTTS[+input("rtt").value],
+      think: THINKS[+input("think").value],
+      n: +input("n").value,
+      trace: +input("trace").value,
+      nodelay: input("nodelay").checked,
+      cork: input("cork").checked,
+      qack: input("qack").value,
+      rule: root.querySelector('input[name="dc-nagle-rule"]:checked').value
+    };
+  }
+
+  var PATNAMES = {
+    ww: "write, write, read", wv: "writev, read",
+    www: "three writes, read", bh: "body first, read"
+  };
+  var QACKNAMES = { off: "off", once: "set once", rearm: "re-armed" };
+
+  function render() {
+    var cfg = read();
+    var m = simulate(cfg);
+
+    out.opat.textContent = PATNAMES[cfg.pat];
+    out.ohdr.textContent = bytes(cfg.hdr);
+    out.obody.textContent = bytes(cfg.body);
+    out.ortt.textContent = ms(cfg.rtt);
+    out.othink.textContent = ms(cfg.think);
+    out.on.textContent = String(cfg.n);
+    out.oqack.textContent = QACKNAMES[cfg.qack];
+    out.otrace.textContent = String(m.trace);
+
+    out.p50.textContent = ms(m.p50);
+    out.first.textContent = m.lat.length ? ms(m.lat[0]) : "—";
+    out.last.textContent = m.lat.length ? ms(m.lat[m.lat.length - 1]) : "—";
+    out.stalled.textContent = m.nStalled + " / " + m.lat.length;
+    out.lost.textContent = ms(m.lostTotal);
+    out.pkts.textContent = num(m.pkts);
+    out.bpp.textContent = num(m.reqBytes * m.lat.length / Math.max(1, m.pkts)) + " B";
+    out.rps.textContent = m.total > 0 ? num(m.lat.length / (m.total / 1000)) : "—";
+
+    out.p50.parentNode.dataset.state = m.p50 >= 20 ? "bad" : "good";
+    out.stalled.parentNode.dataset.state = m.nStalled > 0 ? "bad" : "good";
+    out.lost.parentNode.dataset.state = m.lostTotal > 0 ? "bad" : "good";
+
+    var top = 0.001, lo = 1e18;
+    m.lat.forEach(function (v) { if (v > top) top = v; if (v < lo) lo = v; });
+    if (lo > 1e17) lo = 0;
+    var html = "";
+    m.lat.forEach(function (v, i) {
+      html += '<div class="dc-bar" style="height:' + (v / top * 100).toFixed(1) + '%"' +
+        (m.stalled[i] ? ' data-kind="max"' : "") + "></div>";
+    });
+    out.bars.innerHTML = html;
+    out.bars.setAttribute("aria-label",
+      plural(m.lat.length, "exchange", "exchanges") + ", " +
+      plural(m.nStalled, "of them stalled", "of them stalled") + ", latency from " +
+      ms(lo) + " to " + ms(top) + ", median " + ms(m.p50) + ".");
+
+    out.seq.innerHTML = seqChart(m);
+
+    var lh = "";
+    rows(m).forEach(function (row) {
+      lh += '<div class="dc-log-row"' + (row.kind ? ' data-kind="' + row.kind + '"' : "") +
+        '><div class="dc-log-tag">' + row.tag + "</div><div>" + row.text + "</div></div>";
+    });
+    out.log.innerHTML = lh;
+  }
+
+  var pending = null;
+  function schedule() {
+    if (pending) return;
+    pending = setTimeout(function () { pending = null; render(); }, 0);
+  }
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (el) {
+    el.addEventListener("input", schedule);
+    el.addEventListener("change", schedule);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>The rule Linux runs is not the rule you have read</h2>
+
+  <p>
+    RFC 896, John Nagle's 1984 note, states the algorithm in one sentence:
+    <q>The solution is to inhibit the sending of new TCP segments when new
+    outgoing data arrives from the user if any previously transmitted data on
+    the connection remains unacknowledged.</q> RFC 1122 §4.2.3.4's discussion
+    restates it the same way, with the one exemption that keeps bulk transfer
+    working: <q>If there is unacknowledged data (i.e., SND.NXT &gt; SND.UNA),
+    then the sending TCP buffers all user data (regardless of the PSH bit),
+    until the outstanding data has been acknowledged or until the TCP can send
+    a full-sized segment (Eff.snd.MSS bytes; see Section 4.2.2.6).</q> The same
+    section makes the escape hatch mandatory: <q>A TCP SHOULD implement the
+    Nagle Algorithm [TCP:9] to coalesce short segments. However, there MUST be
+    a way for an application to disable the Nagle algorithm on an individual
+    connection.</q> That is where <code>TCP_NODELAY</code> comes from — it is
+    not a Linux extension, it is a requirement of the host requirements
+    document. The panel's <b>RFC 896 / RFC 1122</b> setting implements exactly
+    that paragraph, full-sized-segment exemption included.
+  </p>
+
+  <p>
+    <em>Any</em> previously transmitted data. Linux does not test that. Here is
+    the whole of <code>tcp_nagle_check</code> from
+    <code>net/ipv4/tcp_output.c</code>:
+  </p>
+
+  <ul>
+    <li><code>return partial &amp;&amp;</code></li>
+    <li><code>&nbsp;&nbsp;((nonagle &amp; TCP_NAGLE_CORK) ||</code></li>
+    <li><code>&nbsp;&nbsp;&nbsp;(!nonagle &amp;&amp; tp-&gt;packets_out &amp;&amp; tcp_minshall_check(tp)));</code></li>
+  </ul>
+
+  <p>
+    and <code>tcp_minshall_check</code>, which the comment above it labels
+    <q>Minshall's variant of the Nagle send check</q>:
+  </p>
+
+  <ul>
+    <li><code>return after(tp-&gt;snd_sml, tp-&gt;snd_una) &amp;&amp;</code></li>
+    <li><code>&nbsp;&nbsp;!after(tp-&gt;snd_sml, tp-&gt;snd_nxt);</code></li>
+  </ul>
+
+  <p>
+    <code>snd_sml</code> is the sequence number at the end of the last
+    <em>small</em> segment the sender transmitted — <code>tcp_minshall_update</code>
+    advances it only when <code>skb-&gt;len &lt; pcount * mss</code>. So Linux
+    blocks a partial segment when the last sub-MSS segment is unacknowledged,
+    not when any segment is. A sender that has 400 kilobytes of full-sized
+    segments in flight and then writes eight bytes puts those eight bytes on
+    the wire immediately.
+  </p>
+
+  <p>
+    Reproduce it. Untick <b>TCP_NODELAY</b>, which the free preview left on,
+    then move <b>header size</b> to <b>1,448 B</b> — one exact full-sized
+    segment — and leave the body at 1,000. The median is
+    <b>0.30 ms</b> and nothing stalls. Now switch the <b>Nagle rule</b> radio
+    to <b>RFC 896 / RFC 1122</b> without touching anything else: the median
+    jumps to <b>40.5 ms</b> and 23 of 24 exchanges hit the delayed-ACK timer.
+    The write pattern did not change. The application did not change. The only
+    thing that changed is which of two published descriptions of Nagle's
+    algorithm the kernel is running, and it is worth 135 times the latency.
+  </p>
+
+  <p>
+    There is a second exemption, in <code>tcp_write_xmit</code>, which passes
+    <code>tcp_skb_is_last(sk, skb) ? nonagle : TCP_NAGLE_PUSH</code>. Nagle is
+    consulted only for the buffer at the tail of the write queue; anything
+    behind another buffer is pushed unconditionally, because the comment says
+    such frames <q>have no chances to get new data</q>. Both exemptions push in
+    the same direction: Linux's Nagle blocks far less often than the
+    specification says, which is why the stall feels arbitrary when you meet
+    it. It is not arbitrary. It requires a partial segment at the tail of the
+    write queue with an unacknowledged small segment ahead of it, and that is a
+    much narrower target than <q>any unacknowledged data</q>.
+  </p>
+
+  <p>
+    Put the header back to <b>4 B</b> and the rule back to <b>Linux
+    (Minshall)</b> before going on; the numbers below assume both.
+  </p>
+</section>
+
+<section>
+  <h2>The receiver decides, and it decides in three tests</h2>
+
+  <p>
+    Nothing above forces a 40 ms wait. Nagle only holds data until an
+    acknowledgement arrives, so how long the hold lasts is entirely the
+    receiver's choice. Linux makes that choice in <code>__tcp_ack_snd_check</code>,
+    which tests three things in order and acknowledges immediately if any of
+    them is true.
+  </p>
+
+  <ul>
+    <li><b>More than one full frame has arrived.</b>
+      <code>(tp-&gt;rcv_nxt - tp-&gt;rcv_wup) &gt; icsk-&gt;icsk_ack.rcv_mss</code>,
+      and — the conjunct that is easy to miss — the right edge of the window
+      has to advance far enough with it, or <code>tcp_recvmsg()</code> is left
+      to send the acknowledgement instead.
+      This is RFC 1122 §4.2.3.2's requirement that <q>in a stream of full-sized
+      segments there SHOULD be an ACK for at least every second segment</q>,
+      and it is why bulk transfer never stalls. Note what it is measured
+      against: <code>rcv_mss</code> is not the negotiated MSS, it is the
+      largest segment this receiver has actually seen.
+      <code>tcp_measure_rcv_mss</code> starts it at <code>TCP_MIN_MSS</code>,
+      which is 88 bytes, and raises it toward the advertised MSS as bigger
+      segments arrive. The decision log prints where it ended up.</li>
+    <li><b>The socket is in quick-acknowledgement mode.</b> On the first data
+      packet of a connection, <code>tcp_event_data_recv</code> calls
+      <code>tcp_incr_quickack</code>, which grants a budget of
+      <code>rcv_wnd / (2 * rcv_mss)</code> capped at
+      <code>TCP_MAX_QUICKACKS</code>, 16. Each acknowledgement that covers new
+      data spends one. While the budget lasts, every acknowledgement is
+      immediate.</li>
+    <li><b>A protocol state demands one</b> — <code>ICSK_ACK_NOW</code>. Not
+      reachable in this panel.</li>
+  </ul>
+
+  <p>
+    If none of the three fires, <code>tcp_send_delayed_ack</code> arms a timer
+    and the sender waits. The catch is in the second test, because
+    <code>tcp_in_quickack_mode</code> is
+    <code>icsk-&gt;icsk_ack.dst_quick_ack || (icsk-&gt;icsk_ack.quick
+    &amp;&amp; !inet_csk_in_pingpong_mode(sk))</code>. The first disjunct is a
+    route attribute, set with <code>ip route ... quickack 1</code>, and it is
+    the one per-path override that does not need the application's
+    cooperation. Along the ordinary path, budget alone is not enough. The socket must also not have decided that this
+    connection is interactive, and it decides that in four lines of
+    <code>tcp_event_data_sent</code>: if this host sends data less than
+    <code>ato</code> after the last packet it received, the ping-pong counter
+    goes up. <code>net.ipv4.tcp_pingpong_thresh</code> is <b>1</b>. One fast
+    reply, and the budget is dead weight for the rest of the connection.
+  </p>
+
+  <p>
+    That is what the first exchange in the panel is showing you. The
+    <b>exchange 1</b> readout says <b>0.50 ms</b> while the median says
+    <b>40.5 ms</b>, and the difference is entirely that the server had not yet
+    replied to anything when the first request arrived.
+  </p>
+
+  <p>
+    Now make the socket refuse to enter ping-pong mode, and watch what replaces
+    it. Set <b>server handler time</b> to <b>60 ms</b>, which is longer than
+    <code>ato</code>, so <code>tcp_event_data_sent</code>'s
+    <code>now - lrcvtime &lt; ato</code> test is never true. Then set
+    <b>exchanges</b> to <b>8</b>: <b>0 of 8</b> hit the delayed-ACK timer, and
+    the median is 60.4 ms, all of it the handler. Now set exchanges to
+    <b>24</b>. Suddenly <b>16 of 24</b> stall and the median is <b>100 ms</b>.
+    The first eight exchanges spent the 16-acknowledgement budget, two per
+    exchange, and from the ninth onward there is nothing left. Set exchanges to
+    <b>17</b> and you can find the exact edge: <b>9 of 17</b>.
+  </p>
+
+  <p>
+    This is the single best reason the interaction survives code review. A
+    benchmark that runs ten requests measures the quick-acknowledgement budget.
+    A service that runs for a week measures the steady state. They are
+    different numbers and the loop is identical.
+  </p>
+
+  <p>
+    Put <b>server handler time</b> back to <b>0.1 ms</b> and <b>exchanges</b>
+    back to <b>24</b> before the next section.
+  </p>
+</section>
+
+<section>
+  <h2>The 40 ms is a constant, not a measurement</h2>
+
+  <p>
+    The delay is <code>icsk_ack.ato</code>, which starts at
+    <code>TCP_ATO_MIN</code> and adapts toward the interval between arrivals.
+    <code>tcp_send_delayed_ack</code> then bounds it, and the bound is the part
+    that matters:
+  </p>
+
+  <ul>
+    <li><code>int rtt = max_t(int, usecs_to_jiffies(tp-&gt;srtt_us &gt;&gt; 3), TCP_DELACK_MIN);</code></li>
+    <li><code>if (rtt &lt; max_ato) max_ato = rtt;</code></li>
+    <li><code>ato = min(ato, max_ato);</code></li>
+  </ul>
+
+  <p>
+    The round-trip time can shorten the delay, but only down to
+    <code>TCP_DELACK_MIN</code>, and <code>TCP_DELACK_MIN</code> is
+    <code>HZ / 25</code>: <b>40 ms</b> on every mainstream configuration. There
+    is no path short enough to make it smaller. A loopback connection with a
+    0.05 ms round trip waits the same 40 ms as one across a campus.
+  </p>
+
+  <p>
+    Walk <b>round-trip time</b> and read the <b>median</b> at each stop, then
+    tick <code>TCP_NODELAY</code> and read it again. At 0.2 ms: <b>40.5 ms</b>
+    against <b>0.30 ms</b>. At 5 ms: <b>50.1 ms</b> against <b>5.1 ms</b>. At
+    20 ms: <b>80.1 ms</b> against <b>20.1 ms</b>. At 80 ms: <b>200 ms</b>
+    against <b>80.1 ms</b>. The penalty at each stop is 40 ms of timer plus
+    exactly one extra round trip, because the held write cannot leave until the
+    acknowledgement arrives — 40.2 ms, 45 ms, 60 ms and 120 ms. The timer half
+    never moves. The ratio does, from <b>135 times</b> the unblocked latency on
+    a datacentre path down to <b>2.5 times</b> across a continent, which is why
+    this gets discovered by people running services in one availability zone
+    and dismissed by people testing across the internet.
+  </p>
+
+  <p>
+    The ceiling is <code>TCP_DELACK_MAX</code>, <code>HZ / 5</code>, 200 ms,
+    which is where <code>ato</code> saturates when arrivals are far apart.
+    RFC 1122 permits considerably worse: <q>the delay MUST be less than
+    0.5 seconds</q>. Linux is well inside the specification at both ends. The
+    40 ms is not a bug and it is not tunable through
+    <code>/proc</code> — it is a compile-time constant, and the only per-socket
+    control over it is <code>TCP_QUICKACK</code>.
+  </p>
+
+  <p>
+    Put <b>round-trip time</b> back to <b>0.2 ms</b>.
+  </p>
+</section>
+
+<section>
+  <h2>Four fixes, and what each one costs</h2>
+
+  <p>
+    All four work in the panel. They are not equivalent.
+  </p>
+
+  <p>
+    <b><code>TCP_NODELAY</code> on the client.</b> Median <b>0.30 ms</b>,
+    <b>48 packets</b> for 24 exchanges, 502 request bytes per packet. It works
+    by making the sender stop caring, which means the two-write pattern now
+    puts two packets on the wire for every request forever. On one connection
+    that is invisible. On a proxy holding fifty thousand of them it is the
+    packet rate Nagle was written to prevent, and RFC 896's original argument —
+    that tinygrams congest the network — was not wrong, it was just written
+    about a network where 41-byte packets were a meaningful fraction of the
+    load.
+  </p>
+
+  <p>
+    <b><code>writev()</code>, or any buffered writer.</b> Set <b>write
+    pattern</b> to <code>writev(header, body)</code> with
+    <code>TCP_NODELAY</code> off. Median <b>0.30 ms</b>, <b>24 packets</b>,
+    1,004 request bytes per packet. Identical latency, half the packets, and
+    the socket option is not involved at all. Nagle never gets a vote because
+    at the moment the single write is pushed there is nothing unacknowledged to
+    block on — the decision log says so on the <b>the shape</b> row. This is the
+    fix, and the reason it is the fix is that the two-write pattern was never
+    something you wanted; it is an artefact of how the serialiser was written.
+  </p>
+
+  <p>
+    <b><code>TCP_CORK</code>.</b> Tick it with the pattern back on
+    <code>write; write; read</code>. Median <b>0.30 ms</b> and <b>24
+    packets</b>, the same as <code>writev</code>, because that is what it is:
+    the kernel accumulating your writes until you clear the option. Note
+    <code>tcp_nagle_check</code>'s first branch — <code>(nonagle &amp;
+    TCP_NAGLE_CORK)</code> is tested before the <code>TCP_NODELAY</code>
+    branch, so cork is <em>stronger</em> than nodelay and a socket with both
+    set behaves as corked. The hazard is the one Nagle does not have: cork
+    holds partial data with no acknowledgement to release it, so an application
+    that forgets to uncork holds it indefinitely.
+  </p>
+
+  <p>
+    <b><code>TCP_QUICKACK</code> on the server.</b> Untick
+    <code>TCP_CORK</code> first — the last fix left it on, and it hides this
+    one — then set the selector to
+    <b>set once, after accept()</b>. The median is <b>40.5 ms</b>, exactly the
+    same as <b>off</b>. This is the important negative result on this page.
+    <code>__tcp_sock_set_quickack</code> calls
+    <code>inet_csk_exit_pingpong_mode</code>, which zeroes the counter; and
+    then the server's very next reply within <code>ato</code> calls
+    <code>inet_csk_inc_pingpong_cnt</code> and puts it straight back, because
+    the threshold is 1. Now set the selector to <b>re-armed after every
+    recv()</b>: median <b>0.50 ms</b>, 0 of 24 stalls. It does work — if you
+    call <code>setsockopt</code> after every single read, forever. And notice
+    the cost: 0.50 ms rather than the 0.30 ms the other fixes give, because the
+    acknowledgement is now a packet of its own instead of riding on the
+    response, and the client still waits a round trip for it.
+  </p>
+
+  <p>
+    The ranking follows from that. Fix the write pattern; it is free and it
+    reduces packets. If you cannot — the writes are in a library you do not
+    own — set <code>TCP_NODELAY</code> and accept the packet count. Use
+    <code>TCP_CORK</code> only where you genuinely are assembling a message
+    from pieces and will reliably uncork, which is the
+    header-then-<code>sendfile</code> case it was added for. Use
+    <code>TCP_QUICKACK</code> only when you control the receiving loop tightly
+    enough to re-arm it, and know that you are paying an extra packet per
+    exchange to do the same job.
+  </p>
+
+  <p>
+    One more boundary. Turn <b>TCP_NODELAY</b> off and everything else back to
+    the defaults, then set <b>body size</b> to <b>16 KB</b>. The median is
+    <b>0.50 ms</b> with <b>0 of 24</b> delayed-ACK stalls, even though the
+    write pattern is still two writes and Nagle is still on. The first arm of
+    <code>__tcp_ack_snd_check</code> is doing the work: a 16 KB body is twelve
+    segments, more than one full frame arrives immediately, and the receiver
+    acknowledges without consulting any timer. Nagle plus delayed
+    acknowledgement is a small-message problem, and it stops being a problem at
+    exactly the point the receiver has two full frames to acknowledge.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    The signature is a latency distribution with a hard floor at a multiple of
+    40 ms and nothing underneath it. Confirm it in this order.
+  </p>
+
+  <ul>
+    <li><code>ss -ti</code> on the socket while it is slow.
+      <code>rcv_mss:</code> tells you what the receiver's
+      <q>more than one full frame</q> test is being measured against, which is
+      the number the first arm of <code>__tcp_ack_snd_check</code> compares to;
+      <code>ato:</code> is the current delayed-acknowledgement timeout in
+      milliseconds, and if it reads <code>ato:40</code> you are looking at
+      <code>TCP_ATO_MIN</code>. <code>unacked:</code> above zero on an
+      otherwise idle connection is the sender holding data.</li>
+    <li><code>nstat -az TcpExtDelayedACKs TcpExtDelayedACKLocked TcpExtTCPAutoCorking</code>,
+      or the same counters in <code>/proc/net/netstat</code>. Divide
+      <code>DelayedACKs</code> by the request count. If it is near one per
+      request, every request is paying a timer.
+      <code>TCPAutoCorking</code> counts a different thing worth knowing about:
+      <code>net.ipv4.tcp_autocorking</code> defaults to <b>1</b>, and
+      <code>tcp_should_autocork</code> withholds a partial buffer when the
+      retransmit queue is non-empty <em>and</em> there is already an skb of
+      yours in the qdisc or NIC queue
+      (<code>sk_wmem_alloc &gt; skb-&gt;truesize</code>) — not merely a bare
+      acknowledgement, which the comment above it says it deliberately
+      ignores. That is a
+      third small-packet mechanism, it has no timer, and it is on by
+      default.</li>
+    <li><code>strace -tt -e trace=write,writev,sendto,sendmsg,recvfrom</code> on
+      the client. You are looking for two send syscalls with no read between
+      them, and then a read that returns roughly 40 ms after the second send.
+      That is the whole diagnosis, and it takes ten seconds. If the two writes
+      are there, you have found the bug and it is in your code, not in the
+      kernel.</li>
+    <li><code>tcpdump -ttt -i any 'tcp port 5432'</code> and read the delta
+      column. The stall shows as a gap of <code>00:00:00.040</code> between
+      your first segment and the peer's bare ACK, with your second segment
+      immediately after it. A bare ACK arriving 40 ms after data, carrying no
+      payload, is the delayed-acknowledgement timer and nothing else looks like
+      it.</li>
+    <li>Then check the obvious thing last, because it is the thing people check
+      first: <code>getsockopt(fd, IPPROTO_TCP, TCP_NODELAY)</code>. Some
+      runtimes set it for you and some do not, and the difference is not
+      guessable. Go's <code>newTCPConn</code> calls
+      <code>setNoDelay(fd, true)</code> on every connection it constructs, and
+      <code>net/tcpsock.go</code> documents it: <q>The default is true (no
+      delay), meaning that data is sent as soon as possible after a Write.</q>
+      .NET's <code>TcpClient.NoDelay</code>, by contrast, is a plain
+      pass-through to the socket option with no default of its own, so it
+      inherits whatever the operating system does, which is Nagle. Check the
+      value on a live socket rather than reasoning about your runtime. If it is
+      already set, the 40 ms you are looking at is something else, and
+      [[tcp-slow-start|slow start]] or your own server's queueing is where to
+      look next.</li>
+  </ul>
+
+  <p>
+    The confirming experiment is a one-line change: replace the two writes with
+    one and re-measure. If the floor disappears, it was this. If it does not,
+    nothing you do to socket options will help, and it is worth knowing that
+    before you ship a configuration change.
+  </p>
+
+  <div class="dc-quiz" id="dc-nagle-quiz">
+    <p class="dc-quiz-q">
+      A service in one availability zone calls another over a pooled,
+      long-lived connection. Round-trip time is 0.3 ms. p50 is 0.6 ms, p99 is
+      40.8 ms, and nothing sits between 1 ms and 40 ms. The client library
+      writes a 12-byte length prefix and then the 900-byte payload, in two
+      <code>write()</code> calls, and does not set <code>TCP_NODELAY</code>. A
+      load test of 200 requests against a local instance shows p99 of 0.7 ms
+      and cannot reproduce it. What explains the load test?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="warm">The local instance has a warmer page cache, so the handler returns faster</button>
+      <button type="button" data-choice="budget" data-correct="1">200 requests is more than the 16-acknowledgement quickack budget, so the load test should reproduce it after roughly the eighth request — unless the load test opens a new connection per request</button>
+      <button type="button" data-choice="loopback">Loopback has no delayed acknowledgement, so the interaction cannot occur locally</button>
+      <button type="button" data-choice="mss">Loopback has a 65,536-byte MSS, so the 912-byte request is one full-sized segment and Nagle never blocks it</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Related: the other reason a small response sits still on an idle link is
+    [[tcp-slow-start|slow start]], which withholds bytes the sender is allowed
+    to send rather than bytes the application has already written; the opposite
+    failure, where the network holds far too much of your data instead of too
+    little, is [[tcp-bufferbloat|bufferbloat]]; and the window arithmetic
+    underneath both is [[tcp-bandwidth-delay-product|the bandwidth-delay
+    product]]. None of them is fixed by a socket option, which is the pattern
+    worth taking away.
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-nagle-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    warm: "A warmer cache would move the whole distribution, not carve out the 1 ms to 40 ms band. A bimodal distribution with an empty middle and a mode at a kernel constant is a timer, not a resource.",
+    budget: "Right. Linux grants a quick-acknowledgement budget of rcv_wnd/(2*rcv_mss) capped at TCP_MAX_QUICKACKS of 16, spent at roughly two acknowledgements per exchange, so a connection reused for 200 requests starts stalling around the ninth. A load test that does not reproduce it is almost always opening a fresh connection per request, which resets the budget and the ping-pong counter every time. Reuse one connection in the load test and the p99 appears.",
+    loopback: "Loopback runs the same tcp_output.c and tcp_input.c as any other interface. It has no propagation delay, which makes the 40 ms worse relative to everything else, not absent.",
+    mss: "Loopback does have a 65,536-byte MTU, but that reasoning runs backwards. A larger MSS makes a 912-byte request a smaller fraction of a segment, so it is more certainly a partial segment and Nagle is more likely to hold it, not less. In the panel the stall is present at every body size below the MSS and absent at every size at or above it."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

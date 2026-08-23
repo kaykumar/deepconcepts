@@ -1,0 +1,131 @@
+{
+  "slug": "graphrag-community-detection",
+  "title": "GraphRAG Community Detection",
+  "aliases": [
+    "hierarchical leiden",
+    "leiden algorithm",
+    "leiden clustering",
+    "max_cluster_size",
+    "cluster_graph",
+    "community hierarchy",
+    "use_lcc"
+  ],
+  "technology": "Graph RAG",
+  "subsystem": [
+    "indexing",
+    "graph rag",
+    "clustering"
+  ],
+  "difficulty": 4,
+  "readMinutes": 16,
+  "status": "published",
+  "tier": "pro",
+  "summary": "GraphRAG partitions the extracted entity graph with hierarchical Leiden: one modularity-optimal partition at level 0, then any community larger than max_cluster_size is re-partitioned into a deeper level, and every community at every level gets its own model-written summary.",
+  "misconception": "That a community is a topic and that max_cluster_size is the knob for how fine-grained your topics are. A community is whatever maximises modularity on the extracted edge list — the clustering never reads your text — and max_cluster_size does not change the level-0 partition at all; it only decides which already-formed communities get split into a deeper level. The parameter that really decides how many communities exist, Leiden's resolution, is hard-coded to 1.0 in the source and is not a configuration key.",
+  "symptoms": [
+    "graphrag communities do not match my topics",
+    "which community level should I use",
+    "graphrag community reports are too generic",
+    "max_cluster_size does not change my communities",
+    "how do I change the leiden resolution in graphrag",
+    "graphrag produced one giant community",
+    "community assignments change every time I index",
+    "why does graphrag have so many communities",
+    "entities missing from community reports graphrag",
+    "graphrag community level 0 vs level 2",
+    "entities with no community assignment",
+    "how many communities should graphrag produce"
+  ],
+  "edges": [
+    {
+      "slug": "graphrag-entity-resolution",
+      "kind": "prerequisite",
+      "note": "Clustering runs on whatever edge list resolution produced; entities fragmented into several nodes cannot be clustered together."
+    },
+    {
+      "slug": "graphrag-global-search-fanout",
+      "kind": "next",
+      "note": "The covering set global search reads is the leaf set of the hierarchy this lesson builds."
+    },
+    {
+      "slug": "graphrag-indexing-cost",
+      "kind": "next",
+      "note": "One community report is generated per community at every level, so the shape of this tree is a bill."
+    },
+    {
+      "slug": "graphrag-multi-hop-traversal",
+      "kind": "contrasts-with",
+      "note": "Communities are a global partition of the graph; traversal is a local walk. They fail in opposite ways."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://github.com/microsoft/graphrag/issues/1532",
+      "source": "github",
+      "signal": "1 reaction, 2 comments, closed",
+      "weight": 2,
+      "note": "\"How do we choose a community level given a query? Is this something that we need to experiment with manually?\" — the level flag has no documented meaning to users.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/microsoft/graphrag/issues/2348",
+      "source": "github",
+      "signal": "0 reactions, 0 comments, closed",
+      "weight": 1,
+      "note": "Entities with no community assignment are silently dropped by the level filter because NaN <= level is False — reported as 10 of 151 entities surviving into the query context.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/microsoft/graphrag/issues/2407",
+      "source": "github",
+      "signal": "0 reactions, 0 comments, open",
+      "weight": 1,
+      "note": "A feature request to replace Leiden, opening with the observation that \"Leiden is stochastic (seed-dependent)\" — the property nobody expects from an index.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/microsoft/graphrag/pull/2259",
+      "source": "github",
+      "signal": "1 reaction, 1 comment, open",
+      "weight": 1,
+      "note": "\"preserve nodes with unassigned community level in filtering\" — one of four independent pull requests open against the same dropped-entity bug.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=42545986",
+      "source": "hackernews",
+      "signal": "230 points, 80 comments",
+      "weight": 230,
+      "note": "KAG launch thread; the argument about whether graph structure beats embeddings runs for 80 comments with no shared idea of what a community is.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://arxiv.org/abs/1810.08473",
+      "source": "docs",
+      "signal": "primary source: Traag, Waltman & van Eck, Scientific Reports 9:5233 (2019)",
+      "note": "The Leiden paper: Louvain \"may yield arbitrarily badly connected communities\", with up to 25% badly connected and up to 16% disconnected in their experiments.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://arxiv.org/abs/physics/0607100",
+      "source": "docs",
+      "signal": "primary source: Fortunato & Barthelemy, PNAS 104(1):36-41 (2007)",
+      "note": "The resolution limit: modularity optimisation may fail to resolve modules whose internal link count is of the order of sqrt(2L) or smaller, even when they are unambiguously defined.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://arxiv.org/abs/2404.16130",
+      "source": "docs",
+      "signal": "primary source: the GraphRAG paper, v2 revised 2025-02-19",
+      "note": "Specifies Leiden for the community hierarchy and community summaries as the retrieval unit, without discussing resolution or how deep the tree goes.",
+      "capturedAt": "2026-08-13"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-13",
+  "review": {
+    "passedAt": "2026-08-13",
+    "reviewer": "self-verified (author)",
+    "accuracyNotes": "Self-verified by the author; this lesson did not pass an independent quality gate, so treat the review as an author's checklist rather than a second opinion. Verified against primary sources: the two-stage clustering (one Leiden partition, then re-partition anything over max_cluster_size into a deeper level) and the largest-connected-component filter against packages/graphrag/graphrag/index/operations/cluster_graph.py and graphrag/graphs/stable_lcc.py; the hard-coded call gn.hierarchical_leiden(..., resolution=1.0, randomness=0.001, use_modularity=True, iterations=1) against graphrag/graphs/hierarchical_leiden.py, and the absence of any resolution key against config/defaults.py (ClusterGraphDefaults exposes only max_cluster_size=10, use_lcc=True, seed=0xDEADBEEF); one report per community per level, generated deepest level first, against index/workflows/create_community_reports.py, operations/summarize_communities/summarize_communities.py and utils.get_levels (sorted reverse); community_reports.max_length=2000 against config/defaults.py; the presence of modularity metrics in graphrag/graphs/modularity.py. The Louvain defect figures (up to 25% badly connected, up to 16% disconnected) are quoted from the abstract of Traag, Waltman & van Eck, arXiv 1810.08473v3 / Scientific Reports 9:5233. The resolution-limit bound sqrt(2L) is quoted from Fortunato & Barthelemy, arXiv physics/0607100v2 / PNAS 104(1):36-41. Deliberately simplified and captioned as such in the lesson: the corpus is synthetic (65 planted entities) and the 1-10 relationship strengths are drawn from a plausible range rather than produced by an extraction model; the clustering implemented in the browser is modularity local moving with aggregation plus a connected-component split standing in for Leiden's refinement phase, which optimises the same objective and enforces the same connectivity guarantee but is not the graspologic-native Rust implementation, so exact community counts are this simulation's, not a real index's; 'groups recovered' is a scoring rule invented for the simulation and has no counterpart in a real run. No timing or dollar figure appears in this lesson. The claim that the level-0 partition is independent of max_cluster_size follows from the two-stage structure in cluster_graph.py and is reproduced emergently by the simulation rather than asserted."
+  }
+}

@@ -1,0 +1,212 @@
+{
+  "slug": "llm-quantization",
+  "title": "What Quantization Actually Changes",
+  "aliases": [
+    "INT4 weight-only",
+    "W4A16",
+    "W8A8",
+    "GPTQ",
+    "AWQ",
+    "SmoothQuant",
+    "LLM.int8()",
+    "FP8 E4M3",
+    "weight-only quantization",
+    "activation quantization",
+    "post-training quantization",
+    "per-tensor scale",
+    "group-wise scales",
+    "load_in_4bit"
+  ],
+  "technology": "LLM internals",
+  "subsystem": [
+    "inference",
+    "serving",
+    "numerics"
+  ],
+  "difficulty": 4,
+  "readMinutes": 17,
+  "status": "published",
+  "tier": "pro",
+  "summary": "Quantizing a model is four independent decisions — the weights, the activations, the KV cache and the accumulator — and the bit width is only half of each one; the other half is how finely the scale factors are allowed to vary, which is what decides whether the low bits land anywhere useful.",
+  "misconception": "That quantization is a single dial: pick INT8 or INT4, the model gets that much smaller and that much faster, and you pay for it in a little accuracy. Every part of that is wrong in a way that costs money. Weight-only INT4 shrinks the checkpoint about 2.7x, not 4x, because the embeddings and the language-model head stay in 16 bits and the per-group scales cost another 0.16 bits per weight. It speeds up decoding, where the GPU is waiting on memory, by close to the byte ratio — and it speeds up prefill by exactly nothing, because the dequantized matmul still runs at BF16 rate, so a big enough batch turns a 3x win into a measured slowdown. It does not shrink the KV cache at all; that is a separate flag. And the accuracy cost is not set by the bit width alone but by the scale granularity: the same INT4 weights are unusable per-tensor and fine in groups of 128, because a scale shared with an outlier throws away most of the sixteen levels for everyone else.",
+  "edges": [
+    {
+      "slug": "llm-arithmetic-intensity",
+      "kind": "prerequisite",
+      "note": "Whether fewer bytes buys any time at all is a roofline question; quantization only pays where the kernel was memory-bound."
+    },
+    {
+      "slug": "llm-kv-cache",
+      "kind": "prerequisite",
+      "note": "The decode step reads the weights plus the whole cache; you need that byte budget before quantizing either half of it makes sense."
+    },
+    {
+      "slug": "llm-paged-attention",
+      "kind": "next",
+      "note": "Once the cache dtype is chosen, how the cache is allocated is the next thing that decides how many sequences fit."
+    },
+    {
+      "slug": "llm-grouped-query-attention",
+      "kind": "contrasts-with",
+      "note": "The other way to shrink the cache: fewer KV heads is an architecture change, FP8 is a dtype change, and they multiply."
+    },
+    {
+      "slug": "llm-tensor-parallelism",
+      "kind": "contrasts-with",
+      "note": "The two levers people pick between when the KV cache pool runs out: quantization shrinks the same bytes on one GPU, tensor parallelism spreads them over several — and past num_key_value_heads it stops spreading, which is exactly where quantization is still working."
+    },
+    {
+      "slug": "llm-speculative-decoding",
+      "kind": "contrasts-with",
+      "note": "The other way to buy decode speed from the memory system. Quantization shrinks the weight read itself and gets cheaper as the batch grows; speculation spends idle arithmetic and gets more expensive as the batch grows."
+    },
+    {
+      "slug": "llm-continuous-batching",
+      "kind": "mentions",
+      "note": "The scheduler's batch size is the variable that decides whether weight-only quantization is a 3x win or a 1.0x no-op."
+    },
+    {
+      "slug": "llm-chunked-prefill",
+      "kind": "mentions",
+      "note": "A chunked prefill is exactly the large-token forward pass where a W4A16 kernel stops helping."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/4359",
+      "source": "github",
+      "signal": "1 reaction, 15 comments",
+      "weight": 15,
+      "note": "The issue title is the warning vLLM prints at startup — 'GPTQ/AWQ quantization is not fully optimized yet. The speed can be slower than non-quantized models' — filed as a bug by someone who did not expect it to be true.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/21266",
+      "source": "github",
+      "signal": "1 reaction, 6 comments",
+      "weight": 6,
+      "note": "'GPTQ w4a16 Quantization slower than FP16 (Please Help)' — the misconception hitting production, with the batch size that causes it never mentioned in the report.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/44529",
+      "source": "github",
+      "signal": "0 reactions, 1 comment",
+      "weight": 1,
+      "note": "The same report again on a different model, two years later, which is what a misconception rather than a bug looks like.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/28234",
+      "source": "github",
+      "signal": "1 reaction, 3 comments",
+      "weight": 3,
+      "note": "FP8 slower than BF16 on a card whose FP8 tensor cores are twice as fast — the case where the arithmetic was never the limit.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/33480",
+      "source": "github",
+      "signal": "12 reactions, 16 comments",
+      "weight": 12,
+      "note": "A feature request for INT8 KV cache 'currently FP8-only', which shows people already know the cache dtype is a separate decision from the weight dtype — and how few knobs they actually get.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/pull/1112",
+      "source": "github",
+      "signal": "30 reactions, 82 comments",
+      "weight": 30,
+      "note": "The most-discussed quantization change in vLLM's history, and it had to bundle KV-cache quantization with W8A8 because they are separate mechanisms that people wanted at the same time.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/77791839/why-the-weight-of-a-8-bit-quantized-llm-using-gptq-is-float-16",
+      "source": "stackoverflow",
+      "signal": "2 votes, 246 views, 0 answers",
+      "weight": 246,
+      "note": "Unanswered: someone opened a GPTQ checkpoint, found float16 tensors in it, and could not reconcile that with '8-bit'. The scales and the unquantized layers are exactly what they found.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/77630013/how-to-run-any-quantized-gguf-model-on-cpu-for-local-inference",
+      "source": "stackoverflow",
+      "signal": "18 votes, 47,696 views, 5 answers",
+      "weight": 47696,
+      "note": "Forty-seven thousand people arriving at one question about running a quantized checkpoint, which is the size of the audience picking a format with no model of what the format changes.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/AutoGPTQ/AutoGPTQ/issues/201",
+      "source": "github",
+      "signal": "0 reactions, 4 comments",
+      "weight": 4,
+      "note": "'inference with desc_act + group_size no longer works, produces gibberish' — the interaction between activation reordering and group boundaries, met as a mystery rather than as a mechanism.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=36271112",
+      "source": "hackernews",
+      "signal": "135 points, 23 comments",
+      "weight": 135,
+      "note": "The LLM.int8() front-page discussion, where the comments argue about whether 8-bit inference is free — the paper's own answer is that it is free only above 6.7B parameters and slower below it.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://arxiv.org/abs/2210.17323",
+      "source": "other",
+      "signal": "primary source: Frantar et al., GPTQ (ICLR 2023)",
+      "note": "One-shot weight-only quantization with second-order error compensation: 175B parameters in about four GPU hours, 'around 3.25x' end-to-end speedup on an A100 and 4.5x on an A6000 — both single-stream generation numbers.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://arxiv.org/abs/2306.00978",
+      "source": "other",
+      "signal": "primary source: Lin et al., AWQ (MLSys 2024 best paper)",
+      "note": "'Protecting only 1% salient weights can greatly reduce quantization error', with salience read off the activation distribution rather than the weight distribution; Table 4 gives the INT4-g128 WikiText perplexities this lesson quotes.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://arxiv.org/abs/2208.07339",
+      "source": "other",
+      "signal": "primary source: Dettmers et al., LLM.int8() (NeurIPS 2022)",
+      "note": "Establishes the emergent activation outliers at 6.7B parameters, the alpha = 6.0 threshold, the 0.1% of dimensions that carry them, and that the quantization overhead can make small models slower than FP16.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://arxiv.org/abs/2211.10438",
+      "source": "other",
+      "signal": "primary source: Xiao et al., SmoothQuant (ICML 2023)",
+      "note": "The per-channel smoothing factor that migrates quantization difficulty from activations into weights, reported as up to 1.56x speedup and 2x memory reduction for W8A8.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://huggingface.co/Qwen/Qwen3-8B-AWQ/blob/main/config.json",
+      "source": "docs",
+      "signal": "published checkpoint: bits 4, group_size 128, zero_point true",
+      "note": "The ground truth this lesson's byte arithmetic is checked against — the quantization_config block, and the file sizes that follow from it to within the safetensors header.",
+      "capturedAt": "2026-08-13"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "symptoms": [
+    "GPTQ model slower than fp16",
+    "AWQ int4 no speedup vllm",
+    "why is my int4 model only 2.7x smaller not 4x",
+    "quantization is not fully optimized yet the speed can be slower",
+    "load_in_4bit slower than full precision",
+    "quantized model outputs gibberish",
+    "does quantization reduce kv cache memory",
+    "fp8 slower than bf16 on h100",
+    "GPTQ vs AWQ which is better",
+    "group_size 128 vs 32 accuracy difference",
+    "int8 quantization perplexity increase",
+    "why does a quantized checkpoint still contain float16 tensors"
+  ],
+  "publishedAt": "2026-08-14",
+  "review": {
+    "passedAt": "2026-08-21",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "SECOND RETROACTIVE AUDIT, 2026-08-21, opened to fix the known SmoothQuant defect the first audit diagnosed but did not repair. FIXED THE LAYER, DID NOT CUT THE SECTION. ROOT CAUSE, corrected: the toy layer divided every outlier channel's weights by sqrt(strength), so the channels carrying big activations had small weights. SmoothQuant's s_j = sqrt(max|x_j|/max|w_j|) then evened the per-input-channel magnitudes out, which is exactly what a group-wise scale wants, and the spread NARROWED under smoothing (13.8x to 8.0x) - the reverse of the paper's Figure 4. That line is gone; weight magnitude is now drawn independently of outlier status, and the spread WIDENS under smoothing (8.9x to 12.8x at 20x outliers, 28.7x at 100x), as the paper describes. THE DECORRELATION ALONE DID NOT MAKE THE LAYER-OUTPUT ERROR RISE, and that turned out not to be a construction artefact at all: measured at every granularity in both worlds, SmoothQuant lowers layer-output error. The reason is structural. Layer-output error weights each channel by its activation magnitude, and SmoothQuant's alpha=0.5 vector is dominated by sqrt(max|x_j|) - the same salient-channel boost AWQ uses - so it collects AWQ's benefit whatever the weight distribution. An activation-weighted metric cannot show difficulty landing in the weights. So rather than cut, the instrument was given the readout that can: a WEIGHT TENSOR ERROR readout, the relative Frobenius error of the dequantized weights against the originals with the smoothing scale undone, which is not weighted by anything. At INT4 group 128, 20x outliers, 16-bit activations it reads 11.60% and rises to 17.33% with SmoothQuant on, to 24.25% at 50x and 31.99% at 100x, while the untransformed baseline stays at 11.60% at every outlier strength. That is the abstract's sentence as a monotone number. The prose now instructs the reader to watch that readout, states plainly that the falling output number is AWQ's mechanism arriving by accident rather than SmoothQuant working, and then sends them to the setting where the migration is paid for: INT8 per-output-channel weights with INT8 per-token activations, 2.97% to 0.877%, bought with weight error rising 0.781% to 1.26%. EVERY FIGURE FROM THE FIRST SIMULATION RE-DERIVED in the fixed world. INT4 granularity ladder 27.73 / 14.16 / 12.76 / 10.16 (was 38.5 / 23.1 / 21.1 / 15.3); INT8 ladder 1.61 / 0.846 / 0.718 / 0.489 (was 3.0 / 1.6 / 1.4 / 0.9); FP8 weight ladder 2.68 / 2.65 / 2.69 / 2.75 / 2.37, still flat; GPTQ 12.76 to 4.68 with weight tensor error going the other way, 11.60 to 24.45; GPTQ plus AWQ 2.12. Note what the fix also corrected substantively: the baseline weight-only error is now nearly flat against outlier magnitude (11.89% at 1x to 13.00% at 100x) instead of exploding to 63%. That flatness is the physics - with 16-bit activations, relative layer error is independent of the activation distribution when the weight error is uniform - and the old explosion was the removed line, not quantization. Activation outliers are an ACTIVATION-quantization problem here, which is what the lesson argues; the old world made them look like a weight problem for a reason no checkpoint supplies. AWQ's benefit now grows with outlier strength (10.24% at 1x to 4.33% at 100x), which is the direction its paper reports. FOUR MORE DEFECTS FOUND AND CORRECTED, three of them pre-existing and independent of the layer fix. (1) DOMINANT ERROR SOURCE was computed from a medAct<=12 heuristic and read 'weights' at INT8 per-output-channel with INT8 activations, where weights contribute 0.781% of a 2.97% total - i.e. it was wrong at exactly the settings the activation-format paragraph tells the reader to use. It is now measured: the same quantized weights are run against unquantized activations, and the two contributions are compared. (2) CONTROL-STATE CARRY-OVER, severe: the activation-format paragraph followed the paragraph that leaves GPTQ and AWQ both ticked, and AWQ divides the activations by its scale. Standing there, INT8 activations read 0.718% against FP8's 1.69% - the comparison the paragraph makes, reversed. The paragraph now tells the reader to untick both and says what the reversal looks like. (3) CONTROL-STATE CARRY-OVER in the serving panel: the paragraph that tells the reader to select the generic dequant kernel never restores it, and the next paragraph asserts 'INT4 is 0.95x' where the page reads 0.55x. Restoration is now instructed. Also 'beats eight bits by 2.88x to 1.79x at batch 1' held only at 4,096 tokens of context, and the reader was standing at 128, where it reads 3.11x to 1.85x; both states are now named. And the byte-section comparison of group 128 with group 32 required going back to INT4 after the INT8 ladder, which it did not say. (4) PLURAL AGREEMENT: the serving panel's capacity log read '1 sequences at 32,768 tokens' for Qwen3-32B on an A100, in 60 of 9,504 swept states. Fixed with a plural helper, which also covers the 'never become resident' verb. SWEEPS. First simulation, 8,800 states (5 weight formats x 5 granularities x 4 activation formats x 11 outlier strengths x 8 toggle combinations): no throw, no NaN, no missing aria-label, no singular-plural mismatch, minimum median activation levels 20 and minimum median weight levels 6, so no readout can reach 1. Serving panel, 9,504 states: same, clean. RESERVE-THE-STRONG-WORD, both theses asserted unreachable-as-false. The lesson's strongest serving claim is that weight-only quantization is worth nothing once arithmetic is the constraint: across all 150 reachable states where the BF16 BASELINE is itself arithmetic-bound, no weight-only scheme reads above 1.00x. (189 states show a weight-only gain above 1 with the readout saying 'arithmetic', but in every one of them the BF16 baseline was still memory-bound and slower - the quantized model crossed into the compute-bound region and still won. Not a defect; recorded rather than 'fixed'.) The strongest first-simulation claim is that scale granularity dominates at four bits: across 1,632 INT4 and INT3 configurations, group 32 is never worse than per-tensor. 82 of 960 adjacent ladder steps are non-monotone, 56 of them at FP8, which is the paragraph that says the FP8 ladder hardly moves. DOCUMENT-ORDER REPLAY with scripts/replay.mjs, one step per instruction the prose gives, mutating only the controls that paragraph names: 89 assertions across both simulations, 0 mismatches. This is what found defects 2 and 3. CARRIED FORWARD FROM THE FIRST AUDIT and not re-derived except where noted: the byte accounting against Qwen3-8B-AWQ, Qwen3-32B-AWQ and Qwen3-8B-FP8 (predicted 6,098,479,104 against a published 6,098,581,864, and the two others), the published perplexities from the AWQ paper, the LLM.int8() alpha=6.0 and sub-6.7B slowdown quotes, the SmoothQuant abstract quote, and the H100 dense rates. Re-verified here: the per-tensor log's claim that the output-channel norms 'differ by more than 4x' - they differ by 7.8x. Quiz re-verified at the settings it names: group 32 reads 1.17x against group 128's 1.18x, W8A8 reads 1.12x, and FP8 cache reads 2.35x at 228 sequences against 114. Its kv feedback claimed the cache was '79% of the bytes moved at 100 sequences'; at the 114 the panel actually admits it is 64.1 GiB of 68.6, which is 93%, and the feedback now says that. CORRECTED IN PROSE, one claim that was simply wrong about the papers: SmoothQuant and AWQ were described as the same transformation 'spent on opposite objectives' and SmoothQuant's scale as draining outliers in the opposite direction to AWQ's. Both papers multiply the weights of high-activation channels UP - SmoothQuant by max|X_j|^alpha / max|W_j|^(1-alpha), AWQ by mean|X_j|^alpha. They point the same way; only the objective differs. DELIBERATELY SIMPLIFIED. The first panel is a synthetic 32x256 layer and its caption still says the link from layer error to model quality is not real - read ratios, never the absolute percentage. Two consequences of the decorrelation are now stated in that caption rather than hidden: the three outlier channels own most of the layer's output past about 10x, so the layer-output number understates what an INT8 activation grid does to the quiet channels (the levels readout is what shows that), and the activation-format paragraph says so at the point where it quotes 3.26%. With 256 input channels a realistic 0.1% outlier fraction is not representable; 3 channels is 1.2%, and the decision log attributes the 0.1% figure to the paper rather than to this layer. AWQ's alpha is fixed at 0.5 rather than searched. The 'INT8, one scale per channel' activation option exists to be refused. The serving panel prices a decode step from bytes and FLOPs at fixed 80% bandwidth and 55% MFU; absolute milliseconds are a sketch and the ratios are the lesson, and its speedup readout is a THROUGHPUT ratio, not a step-time ratio - at 1.18x the step times are identical and the whole gain comes from admitting 17 more sequences."
+  }
+}

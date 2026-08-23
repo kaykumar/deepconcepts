@@ -1,0 +1,144 @@
+{
+  "slug": "spark-executor-memory",
+  "title": "Spark Executor Memory",
+  "aliases": [
+    "spark.executor.memory",
+    "spark.memory.fraction",
+    "spark.memory.storageFraction",
+    "spark.executor.memoryOverhead",
+    "unified memory management",
+    "UnifiedMemoryManager",
+    "ExecutionMemoryPool",
+    "spark.memory.offHeap.enabled"
+  ],
+  "technology": "Spark",
+  "subsystem": [
+    "execution",
+    "memory"
+  ],
+  "difficulty": 4,
+  "readMinutes": 16,
+  "status": "published",
+  "tier": "pro",
+  "summary": "An executor's heap is split into a fixed 300 MiB reserve, a user region, and one unified region shared by execution and storage; a running task's ceiling is that region divided by the number of tasks on the executor, which is why cores and memory have to be tuned together.",
+  "misconception": "That an executor out of memory, or spilling, means the executor is too small, so raising spark.executor.memory fixes it. Raising memory raises every task's ceiling equally, so it stops the skewed task spilling without making it any less skewed \u2014 the stage is still gated by the one task holding 40x the rows, and the only visible change is that the spill metric disappears.",
+  "edges": [
+    {
+      "slug": "spark-shuffle",
+      "kind": "prerequisite",
+      "note": "Where the oversized partition comes from in the first place."
+    },
+    {
+      "slug": "spark-partitioning",
+      "kind": "prerequisite",
+      "note": "What decides how many rows a single task has to fit in its share."
+    },
+    {
+      "slug": "spark-aqe",
+      "kind": "next",
+      "note": "The mitigation that changes partition sizes rather than the budget they have to fit in."
+    },
+    {
+      "slug": "spark-driver-memory",
+      "kind": "contrasts-with",
+      "note": "A different budget with different failure modes, and the one a broadcast actually threatens."
+    },
+    {
+      "slug": "k8s-memory-limits-oomkill",
+      "kind": "contrasts-with",
+      "note": "The same container-limit kill seen from the orchestrator's side rather than the JVM's."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://stackoverflow.com/questions/40716849",
+      "source": "stackoverflow",
+      "signal": "7 votes, 11,963 views",
+      "weight": 11963,
+      "note": "\"SPARK: YARN kills containers for exceeding memory limits\" \u2014 the failure that has nothing to do with the heap and is therefore not fixed by raising spark.executor.memory.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/45553492",
+      "source": "stackoverflow",
+      "signal": "6 votes, 5,645 views",
+      "weight": 5645,
+      "note": "\"Spark Task Memory allocation\": people do not know that a task's ceiling is the pool divided by the number of concurrent tasks.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/74784139",
+      "source": "stackoverflow",
+      "signal": "8 votes, 3,757 views",
+      "weight": 3757,
+      "note": "\"Why is the default value of spark.memory.fraction so low?\" \u2014 the 0.6 and the 300 MiB reserve are treated as arbitrary rather than as a budget for user objects.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/43637913",
+      "source": "stackoverflow",
+      "signal": "6 votes, 3,111 views",
+      "weight": 3111,
+      "note": "A plain heap OutOfMemoryError where the accepted advice is to raise memory, which is the reflex this lesson exists to interrupt.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/31506615",
+      "source": "stackoverflow",
+      "signal": "6 votes, 2,133 views",
+      "weight": 2133,
+      "note": "Asks which fraction uncached RDD computation uses, which is exactly the execution-versus-storage boundary people cannot see.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/70003111",
+      "source": "stackoverflow",
+      "signal": "0 votes, 2,377 views",
+      "weight": 2377,
+      "note": "Someone lowering spark.memory.fraction to reduce caching and asking why that is the wrong lever \u2014 the borrow-and-evict rule is invisible from the configuration names.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/apache/spark/blob/v3.5.1/core/src/main/scala/org/apache/spark/memory/UnifiedMemoryManager.scala",
+      "source": "github",
+      "signal": "primary source: the memory model",
+      "note": "The 300 MiB reserve, the 0.6 and 0.5 fractions, and computeMaxExecutionPoolSize = maxMemory - min(storageUsed, storageRegionSize).",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/apache/spark/blob/v3.5.1/core/src/main/scala/org/apache/spark/memory/ExecutionMemoryPool.scala#L127",
+      "source": "github",
+      "signal": "primary source: the per-task ceiling",
+      "note": "maxMemoryPerTask = maxPoolSize / numActiveTasks and minMemoryPerTask = poolSize / (2 * numActiveTasks).",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://spark.apache.org/docs/3.5.1/tuning.html",
+      "source": "docs",
+      "signal": "official tuning guide",
+      "note": "Describes the regions and recommends leaving the fractions alone, without connecting the per-task division to executor cores.",
+      "capturedAt": "2026-08-13"
+    }
+  ],
+  "symptoms": [
+    "spark executor out of memory",
+    "container killed by YARN for exceeding memory limits",
+    "ExecutorLostFailure exit code 143",
+    "spill to disk spark how to stop",
+    "java.lang.OutOfMemoryError: Java heap space spark",
+    "should I use more cores or more memory per executor",
+    "what is spark.memory.fraction",
+    "increased executor memory still slow",
+    "spark memory overhead exceeded",
+    "cached dataframe evicted spark",
+    "why is my shuffle spilling to disk",
+    "spark executor GC time very high"
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-13",
+  "review": {
+    "passedAt": "2026-08-13",
+    "reviewer": "orchestrator (scoped)",
+    "accuracyNotes": "The authoring agent completed this lesson and its record \u2014 evidence, symptoms, misconception and read time are all the author's work \u2014 but was terminated by an account session limit before setting status to published, so the orchestrator flipped it. Structural checks passed: the page renders, the paywall splits correctly, and content-build reports no errors. NOT VERIFIED by the orchestrator: the simulation model, the factual claims, and the author's evidence counts. This lesson has had no independent accuracy gate. Run the review-lesson skill on it for a full review."
+  }
+}

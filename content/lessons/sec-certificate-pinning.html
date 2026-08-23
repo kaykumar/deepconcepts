@@ -1,0 +1,1016 @@
+<section>
+  <p class="dc-lede">
+    Pinning does not decide whether a certificate is acceptable. It decides
+    whether an already-acceptable certificate is <em>yours</em>. The client
+    builds a chain and validates it exactly as it always did — dates,
+    signatures, a path to a trusted root, the hostname — and only if all of that
+    passes does it ask one more question: is one of the public keys I was
+    compiled with somewhere in that chain? A pin is a filter on a set that has
+    already been accepted, which is why it cannot save a connection its trust
+    store rejected, and why every shipping implementation has documented
+    conditions under which it silently asks nothing at all.
+  </p>
+
+  <p>
+    Four terms before the panel. A <b>SubjectPublicKeyInfo</b> — SPKI — is the
+    field inside an X.509 certificate that holds the public key together with
+    its algorithm identifier. It is the part of the certificate that stays the
+    same when the certificate around it is reissued. <b>DER</b> is the binary
+    encoding those fields are serialised in, and it is what gets hashed, so the
+    same key always produces the same bytes. A <b>certificate signing
+    request</b> — CSR — is the file you send a certificate authority containing
+    that public key and the names you want on the certificate; generating a new
+    one with a fresh key is what the panel calls a fresh key pair. And a
+    <b>pin</b> is the SHA-256 hash of the SPKI, base64-encoded. Not a hash of
+    the certificate. RFC 7469 §2.4 says why in one sentence: "We pin public
+    keys, rather than entire certificates, to enable operators to generate new
+    certificates containing old public keys."
+  </p>
+
+  <p>
+    Below is a client with a pin set compiled into it, connecting to
+    <code>api.example.com</code>. It starts in the state a working deployment is
+    in: the leaf key is pinned, nothing on the server has changed yet, and the
+    real server is answering. The verdict reads <b>SERVER REACHED</b>, the pin
+    check reads <b>MATCH</b>, and the client compared <b>3 hashes vs 1 pin</b>.
+    Now change <b>what happened on the server</b> to <b>renewed — fresh key
+    pair</b> and watch the same client lock itself out of its own API.
+  </p>
+
+  <div class="dc-sim" id="dc-pin">
+    <div class="dc-controls">
+      <div class="dc-pin-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">what the pin set contains</span>
+          <select data-in="what">
+            <option value="leafspki" selected>the leaf's SPKI — the key in your CSR</option>
+            <option value="interspki">the issuing CA's SPKI — the intermediate</option>
+            <option value="rootspki">the root CA's SPKI</option>
+            <option value="leafcert">the leaf certificate's fingerprint</option>
+          </select>
+        </label>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="backup"> <span>plus a backup pin for an offline key pair (RFC 7469 §4.3)</span></label>
+        </div>
+      </div>
+
+      <div class="dc-pin-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">what happened on the server</span>
+          <select data-in="event">
+            <option value="none" selected>nothing yet — the chain you pinned against</option>
+            <option value="samekey">renewed — the same key pair, CSR reused</option>
+            <option value="newkey">renewed — fresh key pair</option>
+            <option value="interca">the CA rotated its issuing intermediate</option>
+            <option value="newca">you moved to a different certificate authority</option>
+            <option value="rotate">key leaked — you deployed the offline backup key</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">who is answering</span>
+          <select data-in="who">
+            <option value="server" selected>your server</option>
+            <option value="localca">an interception proxy whose root is installed on the device</option>
+            <option value="misissued">a certificate for your name, mis-issued by another public CA</option>
+            <option value="untrusted">an interception proxy whose root is not installed</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="dc-pin-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">pin pattern configured (OkHttp)</span>
+          <select data-in="pattern">
+            <option value="exact" selected>api.example.com</option>
+            <option value="one">*.example.com</option>
+            <option value="two">**.example.com</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">host this request goes to</span>
+          <select data-in="host">
+            <option value="api" selected>api.example.com</option>
+            <option value="eu">eu.api.example.com</option>
+            <option value="apex">example.com</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="dc-pin-stack">
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="bypass" checked> <span>Chromium: bypass a pin violation when the chain ends at a locally-installed root</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="expired"> <span>Android: the <code>&lt;pin-set expiration&gt;</code> date has passed</span></label>
+        </div>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      One pin checker, with each documented skip rule switchable and labelled
+      with the implementation it comes from — no single product ships all of
+      them. The pattern semantics are OkHttp's
+      <code>CertificatePinner.Pin.matchesHostname</code>. The local-anchor
+      bypass is Chromium's <code>CheckPins</code>, whose
+      <code>enable_pkp_bypass_for_local_trust_anchors_</code> defaults to
+      <code>true</code>. The expiration switch is Android's
+      <code>&lt;pin-set expiration&gt;</code>. Fingerprints below are generated
+      from the key names for the panel; they are illustrative, not real keys.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="outcome">—</b><span>what happens</span></div>
+      <div class="dc-readout"><b data-out="pincheck">—</b><span>pin check</span></div>
+      <div class="dc-readout"><b data-out="matchedon">—</b><span>matched on</span></div>
+      <div class="dc-readout"><b data-out="compared">—</b><span>comparisons made</span></div>
+      <div class="dc-readout"><b data-out="chainlen">—</b><span>chain the client built</span></div>
+      <div class="dc-readout"><b data-out="proves">—</b><span>a connection here proves</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>The chain the client built, and the pin set it was compiled with</figcaption>
+      <div class="dc-pin-chain" data-out="chain" role="img" aria-label="the certificate chain the client built"></div>
+      <div class="dc-pin-pins" data-out="pins" role="img" aria-label="the pin set compiled into the client"></div>
+      <p class="dc-caption">
+        Each row is one certificate in the chain the client's trust manager
+        built, and each pin below it is one SHA-256 hash the client will look
+        for. <span class="dc-swatch dc-swatch--calm"></span> this key is in the
+        pin set · <span class="dc-swatch dc-swatch--hot"></span> pinned and no
+        longer present · <span class="dc-swatch dc-swatch--merged"></span> in
+        the chain but not pinned, which is the normal state of most of a chain.
+      </p>
+    </figure>
+
+    <div class="dc-pin-event" data-out="event" aria-live="polite"></div>
+    <div class="dc-pin-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+  <p>
+    Two things to notice on that excursion. The connection did not fail because
+    anything was wrong with the new certificate — it is signed by the same
+    certificate authority, in date, for the right name, and every browser on
+    earth accepts it. It failed because the client is holding a hash of a key
+    that no longer exists, and it will keep failing until the app is
+    redeployed. And the reader is now looking at the difference between the two
+    renewal options: <b>the same key pair, CSR reused</b> still reads
+    <b>MATCH</b>. The certificate changed and the pin did not care, because the
+    pin was never about the certificate.
+  </p>
+<style>
+  .dc-sim .dc-pin-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+
+  .dc-pin-chain, .dc-pin-pins { display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-pin-pins { margin-top: 0.9rem; padding-top: 0.9rem; border-top: 1px solid var(--rule); }
+  .dc-pin-row {
+    display: grid;
+    grid-template-columns: minmax(7rem, 9rem) minmax(0, 1fr) minmax(8rem, 11rem);
+    gap: 0.3rem 0.9rem;
+    align-items: baseline;
+    font: 400 0.72rem/1.45 var(--mono);
+  }
+  .dc-pin-role { color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; font-size: 0.62rem; }
+  .dc-pin-row b { font-weight: 600; }
+  .dc-pin-fp { color: var(--muted); overflow-wrap: anywhere; }
+  .dc-pin-fp b { color: var(--ink); }
+  .dc-pin-note { text-align: right; color: var(--muted); }
+  .dc-pin-row[data-kind="hit"] .dc-pin-fp b { color: var(--calm); }
+  .dc-pin-row[data-kind="hit"] .dc-pin-note { color: var(--calm); }
+  .dc-pin-row[data-kind="miss"] .dc-pin-fp b { color: var(--hot); }
+  .dc-pin-row[data-kind="miss"] .dc-pin-note { color: var(--hot); }
+  .dc-pin-row[data-kind="unbuilt"] { opacity: 0.55; }
+  .dc-pin-row[data-kind="unbuilt"] .dc-pin-note { color: var(--hot); }
+
+  .dc-pin-event {
+    margin-top: 1.4rem;
+    border: 1px solid var(--rule);
+    padding: 0.8rem 0.9rem;
+    font: 400 0.76rem/1.6 var(--mono);
+    overflow-x: auto;
+  }
+  .dc-pin-event[data-kind="bad"] { border-color: var(--hot); background: var(--hot-wash); }
+  .dc-pin-event[data-kind="warn"] { border-color: var(--warm); background: var(--warm-wash); }
+  .dc-pin-event[data-kind="ok"] { border-color: var(--calm); background: var(--calm-wash); }
+  .dc-pin-event .dc-pin-head {
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    font-size: 0.62rem;
+    color: var(--muted);
+    margin-bottom: 0.35rem;
+  }
+
+  .dc-pin-log {
+    margin-top: 1.4rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-pin-log .dc-pin-logrow {
+    display: grid;
+    grid-template-columns: 6.8rem 1fr;
+    gap: 0.9rem;
+    padding: 0.45rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-pin-log .dc-pin-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+    color: var(--muted);
+  }
+  .dc-pin-log .dc-pin-logrow[data-kind="refuse"] .dc-pin-tag { color: var(--hot); }
+  .dc-pin-log .dc-pin-logrow[data-kind="block"] .dc-pin-tag { color: var(--hot); }
+  .dc-pin-log .dc-pin-logrow[data-kind="skip"] .dc-pin-tag { color: var(--warm); }
+  .dc-pin-log .dc-pin-logrow[data-kind="pass"] .dc-pin-tag { color: var(--calm); }
+  .dc-pin-log .dc-pin-logrow[data-kind="match"] .dc-pin-tag { color: var(--calm); }
+  .dc-pin-log b { font-weight: 600; }
+
+  @media (max-width: 640px) {
+    .dc-pin-row { grid-template-columns: 1fr; }
+    .dc-pin-note { text-align: left; }
+    .dc-pin-log .dc-pin-logrow { grid-template-columns: 1fr; gap: 0.2rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-pin");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  function plural(n, one, many) { return n + " " + (n === 1 ? one : many); }
+
+  // Deterministic stand-in fingerprints. These are generated from the key name
+  // so the panel stays reproducible; they are not hashes of any real key.
+  var fpCache = {};
+  function fp(id) {
+    if (fpCache[id]) return fpCache[id];
+    var s = "spki|" + id, h = 0x811c9dc5, g = 0x01000193, i;
+    for (i = 0; i < s.length; i++) {
+      h = ((h ^ s.charCodeAt(i)) >>> 0);
+      h = (h * 16777619) >>> 0;
+      g = (g + ((h >>> 7) ^ (h << 3))) >>> 0;
+    }
+    var A = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    var x = h || 1, y = g || 2, o = "";
+    for (i = 0; i < 43; i++) {
+      x ^= (x << 13); x >>>= 0;
+      x ^= (x >>> 17);
+      x ^= (x << 5); x >>>= 0;
+      y = (y + 0x9e3779b9) >>> 0;
+      o += A.charAt(((x ^ y) >>> 0) % 64);
+    }
+    fpCache[id] = o + "=";
+    return fpCache[id];
+  }
+
+  var HOSTS = { api: "api.example.com", eu: "eu.api.example.com", apex: "example.com" };
+  var PATTERNS = { exact: "api.example.com", one: "*.example.com", two: "**.example.com" };
+
+  function params() {
+    return {
+      what: input("what").value,
+      backup: input("backup").checked,
+      event: input("event").value,
+      who: input("who").value,
+      pattern: input("pattern").value,
+      host: input("host").value,
+      bypass: input("bypass").checked,
+      expired: input("expired").checked
+    };
+  }
+
+  // OkHttp's Pin.matchesHostname, in the three forms it accepts.
+  function matchesHostname(pattern, host) {
+    if (pattern === "two") return host === "api" || host === "eu" || host === "apex";
+    if (pattern === "one") return host === "api";
+    return host === "api";
+  }
+
+  function serverChain(ev) {
+    var leafKey = "leaf-key-1", certId = "leaf-cert-1";
+    var interKey = "issuing-r3", interName = "CN=Public CA Issuing R3";
+    var rootKey = "root-x1", rootName = "CN=Public CA Root X1";
+    var changed = "";
+    if (ev === "samekey") { certId = "leaf-cert-2"; changed = "leaf"; }
+    if (ev === "newkey") { leafKey = "leaf-key-2"; certId = "leaf-cert-2"; changed = "leaf"; }
+    if (ev === "interca") {
+      certId = "leaf-cert-2";
+      interKey = "issuing-r4"; interName = "CN=Public CA Issuing R4"; changed = "inter";
+    }
+    if (ev === "newca") {
+      certId = "leaf-cert-3";
+      interKey = "second-e1"; interName = "CN=Second CA Issuing E1";
+      rootKey = "second-root-e1"; rootName = "CN=Second CA Root E1"; changed = "ca";
+    }
+    if (ev === "rotate") { leafKey = "backup-key"; certId = "leaf-cert-4"; changed = "leaf"; }
+    return {
+      certId: certId,
+      changed: changed,
+      certs: [
+        { role: "leaf", name: "CN=api.example.com", key: leafKey },
+        { role: "intermediate", name: interName, key: interKey },
+        { role: "root", name: rootName, key: rootKey }
+      ]
+    };
+  }
+
+  function world(p) {
+    if (p.who === "server") {
+      var s = serverChain(p.event);
+      return { chainOk: true, knownRoot: true, attacker: false, certs: s.certs, changed: s.changed, certId: s.certId };
+    }
+    if (p.who === "localca") {
+      return {
+        chainOk: true, knownRoot: false, attacker: true, changed: "", certId: "proxy-cert",
+        certs: [
+          { role: "leaf", name: "CN=api.example.com", key: "proxy-leaf-key" },
+          { role: "root", name: "CN=corp-inspect (installed on this device)", key: "proxy-root-key" }
+        ]
+      };
+    }
+    if (p.who === "misissued") {
+      return {
+        chainOk: true, knownRoot: true, attacker: true, changed: "", certId: "misissued-cert",
+        certs: [
+          { role: "leaf", name: "CN=api.example.com", key: "misissued-leaf-key" },
+          { role: "intermediate", name: "CN=Other Public CA G3", key: "other-g3" },
+          { role: "root", name: "CN=Other Public CA Root", key: "other-root" }
+        ]
+      };
+    }
+    return {
+      chainOk: false, knownRoot: false, attacker: true, changed: "", certId: "untrusted-cert",
+      certs: [
+        { role: "leaf", name: "CN=api.example.com", key: "untrusted-leaf-key" },
+        { role: "root", name: "CN=corp-inspect (not in the trust store)", key: "untrusted-root-key" }
+      ]
+    };
+  }
+
+  function pinSet(p) {
+    var pins = [];
+    if (p.what === "leafspki") pins.push({ label: "leaf SPKI", kind: "spki", key: "leaf-key-1" });
+    if (p.what === "interspki") pins.push({ label: "issuing CA SPKI", kind: "spki", key: "issuing-r3" });
+    if (p.what === "rootspki") pins.push({ label: "root CA SPKI", kind: "spki", key: "root-x1" });
+    if (p.what === "leafcert") pins.push({ label: "leaf certificate fingerprint", kind: "cert", key: "cert:leaf-cert-1" });
+    if (p.backup) pins.push({ label: "backup key SPKI (offline)", kind: "spki", key: "backup-key" });
+    return pins;
+  }
+
+  function simulate(p) {
+    var log = [];
+    var w = world(p);
+    var pins = pinSet(p);
+    var host = HOSTS[p.host];
+    var pattern = PATTERNS[p.pattern];
+
+    // 1. The platform builds and validates a chain. Pinning is downstream of this.
+    if (!w.chainOk) {
+      log.push({ kind: "refuse", text: "trust manager: no signature path from the presented certificate to any root in the store. <b>PKIX path building failed</b>. The handshake is over before <code>CertificatePinner.check()</code> is called — pinning is not what stopped this, and pinning could not have allowed it either." });
+      return {
+        outcome: "HANDSHAKE REFUSED", pincheck: "NOT REACHED", matchedon: "—",
+        compared: plural(0, "hash", "hashes") + " vs " + plural(pins.length, "pin", "pins"),
+        chainlen: "0 certificates", proves: "nothing — no connection",
+        chain: w.certs, pins: pins, log: log, hitKeys: {}, w: w,
+        event: { kind: "warn", head: "SSLHandshakeException", text: "PKIX path building failed: unable to find valid certification path to requested target" }
+      };
+    }
+    log.push({ kind: "pass", text: "trust manager: chain built and validated to " + (w.knownRoot ? "a root that shipped with the platform" : "a root installed on this device") + ", dates in range, and <b>" + host + "</b> matched the certificate's names. Everything below is an extra check on a chain that has already been accepted." });
+
+    // 2. Hostname patterns. OkHttp: findMatchingPins, then `if (pins.isEmpty()) return`.
+    var patternHit = pins.length > 0 && matchesHostname(p.pattern, p.host);
+    if (!patternHit) {
+      log.push({ kind: "skip", text: "<code>findMatchingPins(\"" + host + "\")</code> returned an empty list: the only pattern configured is <code>" + pattern + "</code>" + (p.pattern === "one" ? ", and a single asterisk matches exactly one label — <code>eu.api</code> is two and the bare apex is none" : (p.pattern === "exact" ? ", which is an exact hostname and matches nothing else" : "")) + ". <code>check()</code> returns on <code>if (pins.isEmpty()) return</code>. No hash is computed and no error is raised." });
+      return finish(p, w, pins, log, "NOT RUN", null, 0);
+    }
+    log.push({ kind: "pass", text: "pattern <code>" + pattern + "</code> matches <b>" + host + "</b>, so " + plural(pins.length, "pin applies", "pins apply") + " to this request." });
+
+    // 3. Android's <pin-set expiration>.
+    if (p.expired) {
+      log.push({ kind: "skip", text: "the <code>expiration</code> date on this <code>&lt;pin-set&gt;</code> is in the past. The platform documentation defines that attribute as the date \"on which the pins expire, thus disabling pinning\". The configuration is still there, still parsed, and no longer enforced." });
+      return finish(p, w, pins, log, "NOT RUN", null, 0);
+    }
+
+    // 4. Hash every certificate in the cleaned chain, intersect with the pin set.
+    var comparisons = w.certs.length * pins.length;
+    var hit = null, hitKeys = {};
+    w.certs.forEach(function (c) {
+      pins.forEach(function (pin) {
+        if (pin.kind === "spki" && pin.key === c.key) {
+          hitKeys[c.key] = pin.label;
+          if (!hit) hit = { cert: c, pin: pin };
+        }
+      });
+    });
+    var certPin = pins.filter(function (x) { return x.kind === "cert"; })[0];
+    if (certPin) {
+      log.push({ kind: "block", text: "one pin in the set is a hash of a whole certificate, not of a key. The client compares against <code>publicKey.encoded.toByteString().sha256()</code> — SHA-256 over the DER SubjectPublicKeyInfo — so a certificate fingerprint cannot match any entry in any chain, on any day." });
+    }
+    log.push({
+      kind: hit ? "match" : "block",
+      text: "computed the SPKI hash of each of the " + plural(w.certs.length, "certificate", "certificates") +
+        " in the cleaned chain and intersected them with " + plural(pins.length, "pin", "pins") + " — " +
+        plural(comparisons, "comparison", "comparisons") + ". " +
+        (hit
+          ? "<b>" + hit.pin.label + "</b> matched the " + hit.cert.role + " (<code>" + fp(hit.cert.key) + "</code>). RFC 7469 §2.6: \"If there is set intersection, the UA continues with the connection as normal.\""
+          : "The intersection is empty. RFC 7469 §2.6: \"Otherwise, the UA MUST treat this Pin Validation failure as a non-recoverable error.\"")
+    });
+
+    if (hit) return finish(p, w, pins, log, "MATCH", hit, comparisons, hitKeys);
+
+    // 5. Chromium's local-anchor escape hatch, which only exists for a violation.
+    if (!w.knownRoot && p.bypass) {
+      log.push({ kind: "skip", text: "the pin did not match, but <code>is_issued_by_known_root</code> is false and <code>enable_pkp_bypass_for_local_trust_anchors_</code> is on, so <code>CheckPins</code> returns <code>PKPStatus::BYPASSED</code> instead of <code>VIOLATED</code>. A root that someone put on this device is treated as that person's decision, and the violation is not even reported." });
+      return finish(p, w, pins, log, "BYPASSED", null, comparisons, hitKeys);
+    }
+    return finish(p, w, pins, log, "NO MATCH", null, comparisons, hitKeys);
+  }
+
+  function finish(p, w, pins, log, verdict, hit, comparisons, hitKeys) {
+    hitKeys = hitKeys || {};
+    var blocked = verdict === "NO MATCH";
+    var outcome, proves, ev;
+
+    if (blocked) {
+      outcome = w.attacker ? "INTERCEPTOR BLOCKED" : "APP OFFLINE";
+      proves = "nothing — the connection was refused";
+      ev = {
+        kind: "bad", head: "SSLPeerUnverifiedException",
+        text: "Certificate pinning failure!<br>&nbsp;&nbsp;Peer certificate chain:<br>" +
+          w.certs.map(function (c) { return "&nbsp;&nbsp;&nbsp;&nbsp;sha256/" + fp(c.key) + ": " + c.name; }).join("<br>") +
+          "<br>&nbsp;&nbsp;Pinned certificates for " + HOSTS[p.host] + ":<br>" +
+          pins.map(function (x) { return "&nbsp;&nbsp;&nbsp;&nbsp;sha256/" + fp(x.key); }).join("<br>")
+      };
+      if (!w.attacker) {
+        log.push({ kind: "block", text: "this is your own server, correctly configured, refused by your own client. Nothing on the network is wrong and no retry will help: the fix is a new build of the client, shipped to every device, and until then this endpoint does not exist for them." });
+      } else {
+        log.push({ kind: "block", text: "the pin check did the job it exists for: a chain that the trust store accepted was rejected anyway, because none of its keys is one you compiled in." });
+      }
+    } else {
+      outcome = w.attacker ? "INTERCEPTOR READS IT" : "SERVER REACHED";
+      if (verdict === "MATCH") {
+        proves = "a key you pinned is in this chain";
+      } else if (verdict === "BYPASSED") {
+        proves = "only that a root was installed here";
+      } else {
+        proves = "only that a public CA vouched for the name";
+      }
+      ev = {
+        kind: verdict === "MATCH" ? "ok" : "warn",
+        head: verdict === "MATCH" ? "connection established, pin satisfied" : "connection established, pin not enforced",
+        text: verdict === "MATCH"
+          ? "GET https://" + HOSTS[p.host] + "/ — 200, on a chain containing " + hit.pin.label + "."
+          : "GET https://" + HOSTS[p.host] + "/ — 200. No pin was compared" + (verdict === "BYPASSED" ? " successfully, and the failure was suppressed" : "") + ", and nothing in any log records that."
+      };
+      if (w.attacker && verdict !== "MATCH") {
+        log.push({ kind: "block", text: "the request completed and the interception proxy holds the plaintext. The pin set is present in the binary, syntactically valid, and had no effect on this request." });
+      }
+    }
+
+    return {
+      outcome: outcome,
+      pincheck: verdict,
+      matchedon: hit ? hit.cert.role + (hit.pin.key === "backup-key" ? " \u00b7 backup pin" : "") : "\u2014",
+      compared: plural(verdict === "NOT RUN" ? 0 : w.certs.length, "hash", "hashes") + " vs " +
+        plural(verdict === "NOT RUN" ? 0 : pins.length, "pin", "pins"),
+      chainlen: plural(w.certs.length, "certificate", "certificates"),
+      proves: proves,
+      chain: w.certs, pins: pins, log: log, hitKeys: hitKeys, w: w, event: ev
+    };
+  }
+
+  function render() {
+    var p = params();
+    var r = simulate(p);
+
+    out.outcome.textContent = r.outcome;
+    out.outcome.parentNode.setAttribute("data-state",
+      (r.outcome === "SERVER REACHED" || r.outcome === "INTERCEPTOR BLOCKED") ? "" : "warn");
+    out.pincheck.textContent = r.pincheck;
+    out.matchedon.textContent = r.matchedon;
+    out.compared.textContent = r.compared;
+    out.chainlen.textContent = r.chainlen;
+    out.proves.textContent = r.proves;
+
+    var pinnedKeys = {};
+    r.pins.forEach(function (x) { if (x.kind === "spki") pinnedKeys[x.key] = x.label; });
+
+    var html = "";
+    r.chain.forEach(function (c) {
+      var kind = "";
+      if (!r.w.chainOk) kind = "unbuilt";
+      else if (r.hitKeys[c.key]) kind = "hit";
+      else if (pinnedKeys[c.key] !== undefined) kind = "hit";
+      var note;
+      if (!r.w.chainOk) note = "not validated";
+      else if (kind === "hit") note = "in the pin set";
+      else note = "not pinned";
+      html += '<div class="dc-pin-row" data-kind="' + kind + '">' +
+        '<span class="dc-pin-role">' + c.role + "</span>" +
+        '<span class="dc-pin-fp">' + c.name + "<br><b>sha256/" + fp(c.key) + "</b></span>" +
+        '<span class="dc-pin-note">' + note + "</span></div>";
+    });
+    out.chain.innerHTML = html;
+    out.chain.setAttribute("aria-label",
+      (r.w.chainOk
+        ? "the client built a chain of " + plural(r.chain.length, "certificate", "certificates")
+        : "the client could not build a chain; " + plural(r.chain.length, "certificate", "certificates") + " were presented and none validated") +
+      ", ending at " + (r.w.knownRoot ? "a root that shipped with the platform" : "a locally-installed root") +
+      "; pin check " + r.pincheck.toLowerCase());
+
+    var chainKeys = {};
+    r.chain.forEach(function (c) { chainKeys[c.key] = c.role; });
+    var phtml = "";
+    r.pins.forEach(function (x) {
+      var present = r.w.chainOk && x.kind === "spki" && chainKeys[x.key] !== undefined;
+      var kind = present ? "hit" : "miss";
+      var note = present ? "found: " + chainKeys[x.key]
+        : (x.kind === "cert" ? "hashes a certificate" : "not in this chain");
+      phtml += '<div class="dc-pin-row" data-kind="' + kind + '">' +
+        '<span class="dc-pin-role">pin</span>' +
+        '<span class="dc-pin-fp">' + x.label + "<br><b>sha256/" + fp(x.key) + "</b></span>" +
+        '<span class="dc-pin-note">' + note + "</span></div>";
+    });
+    if (!r.pins.length) {
+      phtml = '<div class="dc-pin-row"><span class="dc-pin-role">pin</span><span class="dc-pin-fp">the pin set is empty</span><span class="dc-pin-note">nothing to check</span></div>';
+    }
+    out.pins.innerHTML = phtml;
+    var found = r.pins.filter(function (x) { return r.w.chainOk && x.kind === "spki" && chainKeys[x.key] !== undefined; }).length;
+    out.pins.setAttribute("aria-label",
+      plural(r.pins.length, "pin", "pins") + " compiled into this client, of which " +
+      plural(found, "is", "are") + " present in the chain above");
+
+    out.event.setAttribute("data-kind", r.event.kind);
+    out.event.innerHTML = '<div class="dc-pin-head">' + r.event.head + "</div>" + r.event.text;
+
+    var logHtml = "";
+    r.log.forEach(function (l) {
+      logHtml += '<div class="dc-pin-logrow" data-kind="' + l.kind + '"><span class="dc-pin-tag">' +
+        l.kind + '</span><span>' + l.text + "</span></div>";
+    });
+    out.log.innerHTML = logHtml;
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (el) {
+    el.addEventListener("input", render);
+    el.addEventListener("change", render);
+  });
+  Array.prototype.forEach.call(root.querySelectorAll("select"), function (el) {
+    el.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>What is actually being compared</h2>
+
+  <p>
+    Forty lines of OkHttp, the most widely deployed pin checker in existence,
+    are the whole mechanism. <code>CertificatePinner.check()</code> takes a
+    hostname and a function that produces the <em>cleaned</em> peer certificate
+    chain, and its own documentation comment states the contract: "Confirms that
+    at least one of the certificates pinned for <code>hostname</code> is in
+    <code>peerCertificates</code>. Does nothing if there are no certificates
+    pinned for <code>hostname</code>. OkHttp calls this after a successful TLS
+    handshake, but before the connection is used."
+  </p>
+
+  <p>
+    Three facts are packed into that sentence. It runs <em>after</em> a
+    successful handshake, so it can only remove chains, never add them. It
+    compares against the cleaned chain — the path the trust manager built and
+    verified, not the bag of certificates the server sent — which is the same
+    rule RFC 7469 §2.6 states as "The UA MUST ignore superfluous certificates in
+    the chain that do not form part of the validating chain." And "does
+    nothing" is a literal description of a code path, not a figure of speech.
+  </p>
+
+  <p>
+    What it hashes is one line at the bottom of the same file:
+  </p>
+
+  <pre><code>fun X509Certificate.sha256Hash(): ByteString = publicKey.encoded.toByteString().sha256()</code></pre>
+
+  <p>
+    <code>publicKey.encoded</code> is the DER-encoded SubjectPublicKeyInfo. So
+    the value being compared is a hash over the key, and the certificate's
+    serial number, validity dates, extensions and issuer signature are all
+    outside it. Put <b>what happened on the server</b> back to <b>nothing yet</b>
+    — the last section left it on a renewal — and set the pin to <b>the leaf
+    certificate's fingerprint</b>, which is what
+    <code>openssl x509 -fingerprint -sha256</code> prints. The pin check reads
+    <b>NO MATCH</b> on the very first connection, with nothing renewed and the
+    real server answering, because a hash of the whole certificate is being
+    compared against a set of hashes of public keys. This is the single most
+    common way a first pinning deployment fails, and the error message says
+    "Certificate pinning failure!" which points at the certificate and hides the
+    actual cause. Set the pin back to <b>the leaf's SPKI — the key in your
+    CSR</b> before continuing, and leave the server event on <b>nothing yet</b>;
+    every figure below assumes both.
+  </p>
+
+  <p>
+    RFC 7469 Appendix A gives the non-normative program that produces the right
+    value, and it is worth reading as a definition rather than as a recipe:
+  </p>
+
+  <pre><code>openssl x509 -noout -in certificate.pem -pubkey | \
+    openssl asn1parse -noout -inform pem -out public.key
+openssl dgst -sha256 -binary public.key | openssl enc -base64</code></pre>
+
+  <p>
+    Extract the public key. Re-encode it as DER. Hash that. Base64 the hash.
+    Nothing in there touches the certificate as a whole, which is the entire
+    reason the <b>same key pair, CSR reused</b> renewal survives a pin and the
+    <b>fresh key pair</b> renewal does not.
+  </p>
+</section>
+
+<section>
+  <h2>A pin cannot rescue a chain, and mostly it is not a chain's problem</h2>
+
+  <p>
+    Set <b>who is answering</b> to <b>an interception proxy whose root is not
+    installed</b>, leaving the pin on the leaf SPKI. The hero readout is
+    <b>HANDSHAKE REFUSED</b> and the pin check reads <b>NOT REACHED</b>. Nothing
+    about pinning was involved. The proxy was stopped by
+    [[sec-tls-chain-validation|ordinary path validation]], which found no
+    signature path from the certificate it presented to any root in the trust
+    store — the check that has been running since long before anyone pinned
+    anything.
+  </p>
+
+  <p>
+    Now the case a pin is actually for. Switch <b>who is answering</b> to <b>a
+    certificate for your name, mis-issued by another public CA</b>. Every check
+    in the previous lesson passes: real certificate authority, real signature
+    chain, in date, correct hostname. A browser with no pin connects. The pin
+    check reads <b>NO MATCH</b> over <b>3 hashes vs 1 pin</b> and the verdict is
+    <b>INTERCEPTOR BLOCKED</b>. This is the entire value proposition, stated
+    narrowly: pinning converts "any of the hundreds of certificate authorities
+    in the store may speak for my name" into "one key may". Nothing else in this
+    panel does that.
+  </p>
+
+  <p>
+    An interception proxy is only interesting once its root <em>is</em> in the
+    trust store, because that is the state in which normal validation says yes.
+    Switch to <b>an interception proxy whose root is installed on the
+    device</b>. The chain the client built is now <b>2 certificates</b> long,
+    neither key is one you pinned, and the pin check reads <b>BYPASSED</b>
+    rather than the <b>NO MATCH</b> the mis-issued row gave: Chromium's
+    <code>CheckPins</code> reaches this branch verbatim —
+  </p>
+
+  <pre><code>if (!is_issued_by_known_root &amp;&amp; enable_pkp_bypass_for_local_trust_anchors_) {
+  return PKPStatus::BYPASSED;
+}</code></pre>
+
+  <p>
+    — and <code>transport_security_state.h</code> declares that member as
+    <code>bool enable_pkp_bypass_for_local_trust_anchors_ = true;</code>. The
+    verdict is <b>INTERCEPTOR READS IT</b>, with pinning configured, enabled,
+    and correct. Untick the Chromium bypass and the same row becomes
+    <b>INTERCEPTOR BLOCKED</b> — the same verdict the mis-issued row reaches on
+    a default configuration. That is the difference the flag makes: against a
+    public CA the pin fires, and against the device's own administrator it
+    fires only if you turn off a default that Chromium ships on and advises
+    against changing. Tick the bypass again before moving on.
+  </p>
+
+  <p>
+    The rationale is not carelessness. A locally-installed root is, definitionally,
+    something an administrator or the device's owner put there, and a browser that
+    refused those connections would break every corporate proxy and every debugging
+    tool by fiat. Chromium's own header comment on the flag reads
+    "Disabling the bypass for local trust anchors is highly discouraged."
+    The consequence, though, is exact: pinning in a browser is a defence against a
+    <em>public</em> certificate authority issuing a certificate it should not have,
+    and it is not a defence against anyone who can add a root to the machine.
+  </p>
+
+  <p>
+    There is one common tool that does not work this way, and it is worth
+    knowing because it inverts the rule. curl's <code>--pinnedpubkey</code>
+    documentation states: "This option is independent of option --insecure. If
+    you use both options together then the peer is still verified by public
+    key." curl also extracts the key from the server's own certificate rather
+    than searching a chain — "A public key is extracted from this certificate
+    and if it does not exactly match the public key provided to this option,
+    curl aborts the connection". So in curl a pin is a standalone check on the
+    leaf. In OkHttp, Android and Chromium it is an additional check on a chain.
+    Reading advice written for one and applying it to the other is how people
+    conclude that pinning replaces validation.
+  </p>
+</section>
+
+<section>
+  <h2>The four ways it quietly does not run</h2>
+
+  <p>
+    Each of these has the same signature in production: everything works, no
+    error is logged, and the security property you believe you have is absent.
+    Reset the panel to its opening state first — pin on <b>the leaf's SPKI</b>,
+    <b>nothing yet</b>, <b>your server</b>, pattern <b>api.example.com</b>, host
+    <b>api.example.com</b>, Chromium bypass ticked, expiration unticked — and
+    then take them one at a time.
+  </p>
+
+  <p>
+    <b>The pattern does not match the host.</b> Leave the pattern on
+    <code>api.example.com</code> and change the host to
+    <code>eu.api.example.com</code>. The pin check reads <b>NOT RUN</b> and the
+    comparisons readout drops to <b>0 hashes vs 0 pins</b>, because
+    <code>findMatchingPins</code> returned an empty list and
+    <code>if (pins.isEmpty()) return</code> ended the function. OkHttp's own
+    documentation is blunt about the wildcard forms: a single asterisk like
+    <code>*.publicobject.com</code> matches "exactly one prefix", and "Be
+    careful with this approach as no pinning will be enforced if additional
+    prefixes are present, or if no prefixes are present." Switch the pattern to
+    <code>*.example.com</code> with the host still on
+    <code>eu.api.example.com</code> and it is still <b>NOT RUN</b> — two labels
+    is not one. Only <code>**.example.com</code> covers it. Set the host back to
+    <code>api.example.com</code> and the pattern back to
+    <code>api.example.com</code> before the next paragraph.
+  </p>
+
+  <p>
+    <b>The pins expired.</b> Tick the Android expiration switch. The pin check
+    reads <b>NOT RUN</b> again, and this one is by design: the platform
+    documentation defines the attribute as "The date, in yyyy-MM-dd format, on
+    which the pins expire, thus disabling pinning", and explains the trade in
+    the next breath — "Expiration helps prevent connectivity issues in apps
+    which do not get updates to their pin set, such as when the user disables
+    app updates. However, setting an expiration time on pins may enable
+    attackers to bypass your pinned certificates." An app on an old version in
+    the store is not failing; it is unprotected, and there is no signal
+    anywhere that says so. Untick it before continuing.
+  </p>
+
+  <p>
+    <b>The chain ends at a local root.</b> The previous section. Default on in
+    Chromium.
+  </p>
+
+  <p>
+    <b>Debug builds are exempt.</b> Android's network security configuration
+    documents <code>debug-overrides</code> as applying whenever
+    <code>android:debuggable</code> is true, and states the consequence
+    directly: "Trust anchors specified in <code>debug-overrides</code> are added
+    to all other configurations, and certificate pinning is not performed when
+    the server's certificate chain uses one of these debug-only trust anchors."
+    This is the correct design — it is the reason a debug build can be proxied —
+    and it is also why "I tested pinning and my proxy still worked" is not
+    evidence of anything until you check which build you tested.
+  </p>
+
+  <p>
+    Underneath all four is the fact that a pin lives on a device you do not
+    control. The most-discussed pinning thread on Hacker News is a write-up of
+    removing pinning from a shipped messenger client, and the tooling for it is
+    routine: patch the pin set out of the binary, or hook the check at runtime.
+    Pinning raises the cost of intercepting your own app's traffic from
+    "install a root certificate" to "attach a debugger". It does not make it
+    impossible, and a threat model that treats it as a control against the
+    device's owner is mis-specified.
+  </p>
+</section>
+
+<section>
+  <h2>Why the header version died, and what replaced it</h2>
+
+  <p>
+    HTTP Public Key Pinning (HPKP) was the browser-delivered form: a
+    <code>Public-Key-Pins</code> response header with a list of hashes and a
+    lifetime, noted by the user agent exactly the way
+    [[sec-hsts-strict-transport-security|Strict-Transport-Security]] is noted.
+    Chrome's entry for its removal gives the reason plainly: "It has very low
+    adoption, and although it provides security against certificate
+    misissuance, it also creates risks of denial of service and hostile
+    pinning." Status: removed, Chrome 72. <code>Expect-CT</code>, the header
+    that asked browsers to require Certificate Transparency for a site, is
+    marked deprecated as of Chrome 107 — it became unnecessary once CT was
+    enforced by default for all publicly trusted certificates.
+  </p>
+
+  <p>
+    "Denial of service" here means the outage the panel produces on its second
+    click. "Hostile pinning" means an attacker who obtains one valid certificate
+    for a host can serve a long-lived pin set of keys only they control, and
+    every browser that sees it is locked to the attacker for the life of the
+    pin. Both risks are properties of a mechanism that lets an unauthenticated
+    header make a site unreachable in the future, and neither is a claim that
+    pin validation does not work.
+  </p>
+
+  <p>
+    Which is why the mechanism is alive everywhere the delivery is a build
+    artifact rather than a header. Chromium still enforces its own built-in pin
+    list — <code>GetStaticPKPState</code>, an updateable set of pinsets shipped
+    with the browser — which is pinning with the deployment risk moved to
+    people who can roll it back. Android ships
+    <code>&lt;pin-set&gt;</code> in the network security configuration. Apple
+    ships <code>NSPinnedDomains</code> in the app's
+    <code>Info.plist</code>. OkHttp ships <code>CertificatePinner</code>. In all
+    four the pins ship with the client, which is the actual precondition:
+    <em>pinning is safe in proportion to how fast you can change the client</em>.
+    A browser vendor can push a list in hours. A mobile app is at the mercy of a
+    store review and users who do not update, which is the same constraint that
+    governs [[sec-jwks-key-rotation|rotating a signing key that clients have
+    cached]] — you need an overlap window, and you need it to be longer than
+    your slowest client.
+  </p>
+</section>
+
+<section>
+  <h2>The boundary: what to pin, and the pin that saves you</h2>
+
+  <p>
+    Walk the panel across the three pin targets with <b>the CA rotated its
+    issuing intermediate</b> selected, and the trade becomes a table rather than
+    an opinion. On <b>the leaf's SPKI</b> the check still reads <b>MATCH</b>: the
+    CA re-signed the same key, and the leaf key is what you pinned. On <b>the
+    issuing CA's SPKI</b> it reads <b>NO MATCH</b> and the app is offline —
+    that intermediate is gone. On <b>the root CA's SPKI</b> it reads
+    <b>MATCH</b>, because roots outlive intermediates by a decade. Now change
+    the event to <b>you moved to a different certificate authority</b>: leaf
+    SPKI survives it, and both CA pins do not.
+  </p>
+
+  <p>
+    So pinning the intermediate — the advice RFC 7469 §4 offers as the
+    compromise, "Pinning to an intermediate issuer, or even to a trust anchor or
+    root, still significantly reduces the number of issuers who can issue
+    end-entity certificates for the Known Pinned Host" — buys operational
+    flexibility at the cost of depending on a certificate whose rotation
+    schedule belongs to someone else. Public CAs do rotate issuing
+    intermediates, on their own timetable, and they are not obliged to tell you.
+    A pin on a root is very nearly no restriction at all, since the root will
+    sign anything its own policies allow, but it does exclude every other CA in
+    the store, which is the entire misissuance threat.
+  </p>
+
+  <p>
+    Whichever you choose, the load-bearing part is the second pin. Set the event
+    to <b>key leaked — you deployed the offline backup key</b> with the pin on
+    the leaf SPKI and the backup pin unticked: <b>APP OFFLINE</b>. The one thing
+    you must be able to do in an emergency — stop using a key that leaked — is
+    the thing a single pin forbids. Tick <b>plus a backup pin for an offline key
+    pair</b>: <b>SERVER REACHED</b>, on <b>3 hashes vs 2 pins</b>. That is the
+    whole of RFC 7469 §4.3: "Because having a backup key pair is so important to
+    recovery, UAs MUST require that hosts set a Backup Pin."
+  </p>
+
+  <p>
+    Note what the specification did with that requirement. §2.5 makes it a
+    condition for the pins being stored at all: a user agent notes the pins only
+    if "The given set of Pins contains at least one Pin that does NOT refer to
+    an SPKI in the certificate chain." A header that pins only what is currently
+    being served is not a weak configuration, it is an ignored one. No
+    app-level pinning implementation enforces that rule for you, so it becomes
+    a review checklist item: at least one pin in the set must correspond to a
+    key that is not in production, and must not be reachable from the machines
+    that serve it.
+  </p>
+
+  <p>
+    The backup key is itself a liability, and the RFC says so in the same
+    section — "if an attacker gains control of the private key, she will be able
+    to perform a MITM attack without being discovered." MITM is
+    machine-in-the-middle: whoever holds a pinned private key can answer for you
+    and every pinned client will accept it, which is the one attack pinning is
+    supposed to prevent. A pinned backup key
+    sitting in the same secrets manager as the live key is not a backup, it is a
+    second live key that nobody is watching. Offline means offline.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a system you actually have</h2>
+
+  <p>
+    Four checks, in the order that resolves an incident fastest.
+  </p>
+
+  <p>
+    <b>Compute the pin from what is being served right now</b> and compare it to
+    what shipped. This is the one that ends most arguments, because it produces
+    the same string the client computes:
+  </p>
+
+  <pre><code>openssl s_client -connect api.example.com:443 -servername api.example.com &lt;/dev/null 2&gt;/dev/null \
+  | openssl x509 -pubkey -noout \
+  | openssl pkey -pubin -outform der \
+  | openssl dgst -sha256 -binary \
+  | openssl enc -base64</code></pre>
+
+  <p>
+    Run it once against production and once against the certificate in your pin
+    configuration. If they differ, the key changed. Add
+    <code>-showcerts</code> and repeat the pipeline for each certificate in the
+    chain to get the intermediate's and root's pins — those are the values that
+    tell you whether a CA rotated something underneath you.
+  </p>
+
+  <p>
+    <b>Read the exception, all of it.</b> OkHttp builds a failure message that
+    contains both sides of the comparison — the peer chain with a computed pin
+    per certificate, then the configured pins for that hostname:
+  </p>
+
+  <pre><code>javax.net.ssl.SSLPeerUnverifiedException: Certificate pinning failure!
+  Peer certificate chain:
+    sha256/afwiKY3RxoMmLkuRW1l7QsPZTJPwDS2pdDROQjXw8ig=: CN=publicobject.com, OU=PositiveSSL
+    sha256/klO23nT2ehFDXCfx3eHTDRESMz3asj1muO+4aIdjiuY=: CN=COMODO RSA Secure Server CA
+  Pinned certificates for publicobject.com:
+    sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</code></pre>
+
+  <p>
+    Everything you need is in it. The number of rows under "Peer certificate
+    chain" is the cleaned chain length. If your configured pin appears nowhere
+    in that list, a key rotated. If the chain is shorter than you expect, the
+    trust manager built a different path than you assumed.
+  </p>
+
+  <p>
+    <b>Confirm pinning is running at all.</b> The failure modes in this lesson
+    are silent, so the check has to be positive rather than negative: deliberately
+    break it. Change one character of a pin in a debug build, hit the endpoint, and
+    confirm you get the exception. If you do not, pinning is not enforced for that
+    host — the pattern does not match, the expiration passed, or the build is
+    exempt. That is exactly OkHttp's own suggested workflow: "The easiest way to
+    pin a host is turn on pinning with a broken configuration and read the expected
+    configuration when the connection fails."
+  </p>
+
+  <p>
+    <b>Before you ship, answer three questions in writing.</b> Which key are you
+    pinning and who controls its rotation schedule. Where is the backup key and
+    is it genuinely offline. How many days does it take you to get a new pin set
+    onto the slowest client you have — and is that number shorter than your
+    certificate lifetime. If the last answer is longer than the third, you have
+    scheduled an outage rather than configured a control. That question is why
+    pinning is a deliberately unusual choice today rather than a default, and
+    why "no pinning, plus [[sec-tls-chain-validation|the validation you already
+    have]], plus Certificate Transparency monitoring for certificates issued in
+    your name" is the configuration most services should be running.
+  </p>
+
+  <div class="dc-quiz" id="dc-pin-quiz">
+    <p class="dc-quiz-q">
+      A mobile app pins the leaf SPKI for <code>api.example.com</code> with a
+      pattern of <code>api.example.com</code>, and the pins have no expiration.
+      A tester installs an interception proxy's root certificate on the device
+      and reports that they can read the app's traffic. Assuming the app uses
+      OkHttp's <code>CertificatePinner</code> in a release build, what is the
+      most likely explanation?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="bypass">Pinning was bypassed because the chain ended at a locally-installed root</button>
+      <button type="button" data-choice="host" data-correct="1">The traffic they read went to a host the pattern does not cover</button>
+      <button type="button" data-choice="weak">The proxy's key happened to satisfy the pin</button>
+      <button type="button" data-choice="normal">This is expected — pinning never applies to a trusted root</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    From here, the check pinning narrows is
+    [[sec-tls-chain-validation|chain validation and hostname matching]], and the
+    other way to stop trusting the public CA set entirely — by making both ends
+    present certificates from a private one — is
+    [[sec-mutual-tls|mutual TLS]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-pin-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var fb = root.querySelector('[data-out="feedback"]');
+  var notes = {
+    bypass: "That bypass is Chromium's, not OkHttp's. CertificatePinner has no local-trust-anchor exemption: set the panel to an interception proxy whose root is installed, keep the pin on the leaf SPKI, and untick the Chromium bypass — the row reads INTERCEPTOR BLOCKED, which is what an OkHttp client does on that chain.",
+    host: "Correct. CertificatePinner.check() calls findMatchingPins(hostname) first and returns immediately when the list is empty, so any host the pattern does not cover is unpinned and silent. Set the panel's pattern to api.example.com and the host to eu.api.example.com: the pin check reads NOT RUN and the comparisons readout is 0 hashes vs 0 pins.",
+    weak: "A SHA-256 collision on a SubjectPublicKeyInfo is not the explanation for anything you will see this year. Every other option in this list happens weekly.",
+    normal: "Backwards. Pinning applies precisely to chains that already validated — that is the only kind it ever sees. Put the panel back to its opening state, with your server answering and the pin on the leaf SPKI: that chain ends at a trusted root, and the pin check reads MATCH, which means it ran."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) {
+        o.setAttribute("data-state", o.getAttribute("data-correct") ? "right" : "");
+      });
+      if (!b.getAttribute("data-correct")) b.setAttribute("data-state", "wrong");
+      fb.textContent = notes[b.getAttribute("data-choice")] || "";
+    });
+  });
+})();
+</script>

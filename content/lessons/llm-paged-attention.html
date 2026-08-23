@@ -1,0 +1,1149 @@
+<section>
+  <p class="dc-lede">
+    PagedAttention does not make the KV cache smaller. Not by one byte. It
+    stores exactly the same keys and values, computes exactly the same numbers,
+    and reads exactly the same bytes on every decode step. What it changes is
+    who owns the memory a request has <em>not filled yet</em> — and on a real
+    workload that is most of the pool.
+  </p>
+
+  <p>
+    The KV cache is the per-layer keys and values a transformer keeps so it
+    never recomputes the past; [[llm-kv-cache|the KV cache lesson]] does the
+    arithmetic that fixes its size. A serving engine has to put that cache
+    somewhere. Until 2023 every engine put each request's cache in one
+    contiguous slab, because that is what attention kernels needed, and it had
+    to size that slab when the request arrived — before knowing how long the
+    answer would be. So it sized it for the client's declared
+    <code>max_tokens</code>.
+  </p>
+
+  <p>
+    A request that declares <code>max_tokens: 2048</code> and writes a
+    280-token answer holds 1,768 token slots that nothing will ever be written
+    into, for its entire lifetime. Kwon et al. measured this on real traces and
+    found that only 20.4% to 38.2% of KV cache memory in existing systems was
+    holding actual token states. The rest was reservation, rounding and holes.
+  </p>
+
+  <p>
+    PagedAttention's answer is the one operating systems reached in 1962: give
+    up contiguity. Cut the pool into fixed-size <b>blocks</b> of 16 tokens, hand
+    a request blocks as it fills them, and keep a per-sequence <b>block
+    table</b> — a small array mapping the sequence's logical block <i>n</i> to
+    whatever physical block currently holds it. The attention kernel is rewritten
+    to walk that table instead of striding through a slab.
+  </p>
+
+  <p>
+    Below is that allocator, running against a saturated queue. Switch between
+    the three policies and watch the memory map. Then move <b>declared
+    max_tokens</b> — the one number the engine does not control.
+  </p>
+
+  <div class="dc-sim" id="dc-pa">
+    <div class="dc-controls">
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">allocator</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-pa-mode" value="reserve" checked> <span>contiguous — reserve the declared <code>max_tokens</code></span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-pa-mode" value="oracle"> <span>contiguous — oracle: reserve the true output length</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-pa-mode" value="paged"> <span>paged — fixed blocks, allocated on demand</span></label>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="buddy" checked> <span>round chunks up to a power of two (buddy allocator)</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="share"> <span>share the system prompt's blocks across requests</span></label>
+        </div>
+      </fieldset>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">declared max_tokens<b data-out="dm">2,048</b></span>
+          <input type="range" min="8" max="14" value="11" step="1" data-in="dm">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">output-length spread<b data-out="spread">55%</b></span>
+          <input type="range" min="0" max="100" value="55" step="5" data-in="spread">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">block_size<b data-out="bs">16</b></span>
+          <input type="range" min="0" max="8" value="4" step="1" data-in="bs">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">memory map at step<b data-out="stepv">—</b></span>
+          <input type="range" min="0" max="1" value="1" step="1" data-in="step">
+        </label>
+        <p class="dc-help">
+          Every request asks for a 1,000-token system prompt plus 256 to 16,384
+          tokens of its own, and generates 256 output tokens on average.
+          <b>output-length spread</b> changes how much answer lengths vary
+          around that average without changing the average.
+          <b>block_size</b> only affects the paged allocator; the two
+          contiguous ones ignore it.
+        </p>
+      </div>
+    </div>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="tps">—</b><span>decode tokens / step</span></div>
+      <div class="dc-readout"><b data-out="res">—</b><span>sequences resident</span></div>
+      <div class="dc-readout"><b data-out="eff">—</b><span>of held memory holding tokens</span></div>
+      <div class="dc-readout"><b data-out="wastebytes">—</b><span>held but empty</span></div>
+      <div class="dc-readout"><b data-out="frag">—</b><span>largest free run</span></div>
+      <div class="dc-readout"><b data-out="bt">—</b><span>block table</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>The KV pool, by address — 55.65 GiB, 405,239 token slots</figcaption>
+      <div class="dc-map" data-out="map" role="img" aria-label="KV pool memory map"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> slots holding a real key
+        and value ·
+        <span class="dc-swatch dc-swatch--hot"></span> held by a request and
+        empty — reserved for tokens not yet generated, or lost to rounding ·
+        <span class="dc-swatch dc-swatch--warm"></span> the unfilled tail of a
+        partly-written block · unshaded is free pool. Each cell is 528 token
+        slots and takes the colour of whatever owns most of it. Under the
+        contiguous allocators the picture is spatial, and the gaps between
+        chunks are the problem. Under paging there are no gaps, because any
+        free block will do for any request — which is the entire point.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Same workload, same GPU, three allocators</figcaption>
+      <div class="dc-cmp" data-out="cmp" role="img" aria-label="Throughput comparison across allocators"></div>
+      <p class="dc-caption">
+        Decode tokens per step, which under a bandwidth-bound decode is the
+        thing you are buying: one forward pass costs roughly the same whether it
+        carries 12 sequences or 95, so the batch <em>is</em> the throughput. See
+        [[llm-arithmetic-intensity|arithmetic intensity]] for why that holds.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      What is real: the pool size comes from Qwen3-8B's published
+      <code>config.json</code> — 2 × 36 layers × 8 KV heads × 128 head_dim × 2
+      bytes = 144 KiB per token — on an 80 GiB H100 at a
+      <code>gpu_memory_utilization</code> of 0.90 (vLLM's own default is 0.92),
+      and <code>max_num_seqs</code> is vLLM's default of 128. The allocators,
+      the free list, the block accounting, the admission test and the
+      preemption rule are simulated request by request and step by step;
+      every number above falls out of that run. What is a model: one step
+      generates one token for every resident sequence, so the step's actual
+      cost in milliseconds is not simulated at all. In particular the 20–26%
+      slower attention kernel that paging really costs is <em>not</em> in these
+      numbers — it is applied by hand in the section on where paging stops
+      helping. The contiguous allocator is first-fit with coalescing;
+      the vLLM paper assumes a buddy allocator, which strands more, not less.
+    </p>
+  </div>
+
+  <p>
+    Start at the defaults. The contiguous allocator holds 44 sequences and gets
+    43.7 tokens per step, with <b>48%</b> of the memory it is holding actually
+    holding tokens. Switch to <b>paged</b>: 95 sequences, 95.4 tokens per step,
+    99.8% effective. Nothing about the model, the GPU or the requests changed.
+    The same 55.65 GiB now holds twice the work because the allocator stopped
+    holding space for tokens that had not been asked for yet.
+  </p>
+
+  <p>
+    Now drag <b>declared max_tokens</b> to 16,384 — a client-side default
+    nobody thinks about, on requests that still write 256-token answers. The
+    contiguous allocator collapses to 12 sequences and 12.0 tokens per step, at
+    13.5% effective. Paged does not move: 95.4. The gap went from 2.2× to
+    7.9× and the only thing that changed was a number in the request body.
+    That is the shape of this mechanism. Its value is not a property of
+    PagedAttention; it is a property of how badly your clients over-declare.
+  </p>
+<style>
+  .dc-sim .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-sim .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-sim .dc-fieldset .dc-toggles { margin-top: 0.55rem; padding-top: 0.55rem; border-top: 1px solid var(--rule); }
+  .dc-sim .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-sim .dc-readout b { font-variant-numeric: tabular-nums; }
+
+  .dc-map {
+    display: grid;
+    grid-template-columns: repeat(64, 1fr);
+    gap: 1px;
+    background: var(--rule);
+    border: 1px solid var(--ink);
+    padding: 1px;
+  }
+  .dc-map i { display: block; height: 9px; background: var(--paper); }
+  .dc-map i[data-kind="used"] { background: var(--calm); }
+  .dc-map i[data-kind="waste"] { background: var(--hot); }
+  .dc-map i[data-kind="pad"] { background: var(--warm); }
+
+  .dc-cmp { display: flex; flex-direction: column; gap: 0.5rem; }
+  .dc-cmp-row { display: grid; grid-template-columns: 15rem 1fr 8.5rem; gap: 0.7rem; align-items: center; }
+  .dc-cmp-name { font: 500 0.7rem/1.3 var(--mono); color: var(--muted); }
+  .dc-cmp-row[data-sel="1"] .dc-cmp-name { color: var(--ink); font-weight: 700; }
+  .dc-cmp-track { height: 14px; background: var(--rule); }
+  .dc-cmp-fill { display: block; height: 100%; background: var(--calm); opacity: 0.4; transition: width 140ms ease; }
+  .dc-cmp-row[data-sel="1"] .dc-cmp-fill { opacity: 1; }
+  .dc-cmp-row[data-kind="worst"] .dc-cmp-fill { background: var(--hot); }
+  .dc-cmp-val { font: 500 0.72rem/1.3 var(--mono); color: var(--ink); font-variant-numeric: tabular-nums; text-align: right; }
+
+  .dc-code {
+    font: 400 0.78rem/1.6 var(--mono);
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.7rem 0.9rem;
+    margin: 1.2rem 0;
+    overflow-x: auto;
+  }
+  .dc-code code { font: inherit; background: none; padding: 0; }
+
+  .dc-log { margin-top: 1.5rem; border-top: 1px solid var(--rule); font: 400 0.78rem/1.55 var(--mono); }
+  .dc-log-row { display: grid; grid-template-columns: 6.5rem 1fr; gap: 0.9rem; padding: 0.4rem 0; border-bottom: 1px solid var(--rule); }
+  .dc-log-tag { font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; font-size: 0.64rem; padding-top: 0.25rem; }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="blocked"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="info"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+
+  @media (max-width: 640px) {
+    .dc-cmp-row { grid-template-columns: 9rem 1fr 6rem; }
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+    .dc-map { grid-template-columns: repeat(32, 1fr); }
+  }
+</style>
+<script>
+(function () {
+  var root = document.getElementById("dc-pa");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var GiB = 1073741824;
+  // Qwen3-8B, BF16: 2 (K and V) x 36 layers x 8 kv heads x 128 head_dim x 2 bytes.
+  var KV_PER_TOKEN = 2 * 36 * 8 * 128 * 2;
+  var USABLE = 0.90 * 80 * GiB;          // H100 80GB at gpu_memory_utilization 0.90
+  var WEIGHTS = 8.19e9 * 2;              // 8.19B parameters at BF16
+  var RESERVE = GiB + 2048 * 12288 * 2 * 2;  // runtime + activations for a 2048-token pass
+  var POOL = Math.floor((USABLE - WEIGHTS - RESERVE) / KV_PER_TOKEN);
+  var SYS = 1000;                        // shared system prompt, in tokens
+  var MAX_SEQS = 128;                    // vLLM's default max_num_seqs
+  var MAX_MODEL_LEN = 40960;             // Qwen3-8B max_position_embeddings
+  var CELLS = 768;
+  var MEAN_OUT = 256;
+  var STEPS = 3000, WARM = 1000;
+  var BLOCK_SIZES = [1, 2, 4, 8, 16, 32, 64, 128, 256];
+
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      var t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function pow2(n) { var p = 1; while (p < n) p *= 2; return p; }
+
+  // The request stream. Same seed every run, so the three allocators are
+  // always compared on identical work.
+  function maker(spread, declaredMax) {
+    var rnd = mulberry32(20230912);
+    var sigma = (spread / 100) * 1.4;
+    var next = 0;
+    return function () {
+      var u1 = Math.max(rnd(), 1e-9), u2 = rnd();
+      var r = Math.sqrt(-2 * Math.log(u1));
+      var z1 = r * Math.cos(2 * Math.PI * u2);
+      var z2 = r * Math.sin(2 * Math.PI * u2);
+      var body = Math.round(3072 * Math.exp(0.8 * z1 - 0.32));
+      body = Math.min(16384, Math.max(256, body));
+      // exp(sigma*z - sigma^2/2) has mean 1, so spread changes the variance
+      // of output length without moving its average.
+      var out = Math.round(MEAN_OUT * Math.exp(sigma * z2 - (sigma * sigma) / 2));
+      out = Math.min(declaredMax, Math.max(8, out));
+      return { id: ++next, prompt: SYS + body, out: out };
+    };
+  }
+
+  function FreeList(size) { this.free = [{ s: 0, n: size }]; }
+  FreeList.prototype.alloc = function (n) {
+    for (var i = 0; i < this.free.length; i++) {
+      if (this.free[i].n >= n) {
+        var s = this.free[i].s;
+        this.free[i].s += n; this.free[i].n -= n;
+        if (this.free[i].n === 0) this.free.splice(i, 1);
+        return s;
+      }
+    }
+    return -1;
+  };
+  FreeList.prototype.release = function (s, n) {
+    var i = 0;
+    while (i < this.free.length && this.free[i].s < s) i++;
+    this.free.splice(i, 0, { s: s, n: n });
+    if (i + 1 < this.free.length && s + n === this.free[i + 1].s) {
+      this.free[i].n += this.free[i + 1].n; this.free.splice(i + 1, 1);
+    }
+    if (i > 0 && this.free[i - 1].s + this.free[i - 1].n === s) {
+      this.free[i - 1].n += this.free[i].n; this.free.splice(i, 1);
+    }
+  };
+  FreeList.prototype.stats = function () {
+    var t = 0, m = 0;
+    for (var i = 0; i < this.free.length; i++) { t += this.free[i].n; if (this.free[i].n > m) m = this.free[i].n; }
+    return { total: t, largest: m, runs: this.free.length };
+  };
+
+  // Squash an address-ordered segment list down to CELLS cells; each cell takes
+  // the kind that owns the most slots inside it.
+  function raster(segs) {
+    var cells = new Uint8Array(CELLS);
+    var acc = new Float64Array(CELLS * 3);
+    var cursor = 0, per = POOL / CELLS;
+    for (var i = 0; i < segs.length; i++) {
+      var kind = segs[i].kind, n = segs[i].n, pos = cursor;
+      cursor += n;
+      if (kind === "free" || n <= 0) continue;
+      var k = kind === "used" ? 0 : kind === "waste" ? 1 : 2;
+      var c0 = Math.floor(pos / per), c1 = Math.min(CELLS - 1, Math.floor((pos + n - 1) / per));
+      for (var c = c0; c <= c1; c++) {
+        var lo = Math.max(pos, c * per), hi = Math.min(pos + n, (c + 1) * per);
+        if (hi > lo) acc[c * 3 + k] += hi - lo;
+      }
+    }
+    for (var d = 0; d < CELLS; d++) {
+      var u = acc[d * 3], w = acc[d * 3 + 1], p = acc[d * 3 + 2], best = 0;
+      if (u >= w && u >= p) { if (u > 0) best = 1; }
+      else if (w >= p) { if (w > 0) best = 2; }
+      else if (p > 0) best = 3;
+      cells[d] = best;
+    }
+    return cells;
+  }
+
+  function run(opts) {
+    var mode = opts.mode, bs = opts.blockSize, buddy = !!opts.buddy, share = !!opts.share;
+    var declaredMax = opts.declaredMax, light = !!opts.light;
+    var paged = mode === "paged";
+    var nextReq = maker(opts.spread, declaredMax);
+
+    var totalBlocks = Math.floor(POOL / bs);
+    var freeBlocks = totalBlocks;
+    var fl = paged ? null : new FreeList(POOL);
+    var sharedBlocks = (paged && share) ? Math.floor(SYS / bs) : 0;
+    var sharedHeld = false;
+
+    var waiting = [], running = [], log = [], frames = [];
+    var preemptions = 0, wasted = 0, tokens = 0, extFail = 0, poolFail = 0;
+    var aborted = null, firstBlock = null;
+    var accUsed = 0, accAlloc = 0, accRes = 0, accFree = 0, accLargest = 0, nAcc = 0;
+    var SAMPLE = 12;
+
+    function chunkFor(r) {
+      var n = r.prompt + (mode === "reserve" ? declaredMax : r.out);
+      return buddy ? pow2(n) : n;
+    }
+    function ownBlocks(len) {
+      var b = Math.ceil(len / bs);
+      return share ? Math.max(0, b - sharedBlocks) : b;
+    }
+    function liveUsed() {
+      var u = 0;
+      for (var i = 0; i < running.length; i++) u += running[i].len;
+      // The shared prefix is stored once, not once per resident sequence.
+      if (share && sharedHeld && running.length > 1) u -= (running.length - 1) * sharedBlocks * bs;
+      return u;
+    }
+
+    function snap(step) {
+      var segs = [], used = 0, waste = 0, pad = 0, largest, freeTotal, runs;
+      if (paged) {
+        var alloc = (totalBlocks - freeBlocks) * bs;
+        used = liveUsed();
+        pad = alloc - used;
+        freeTotal = POOL - alloc; largest = freeTotal; runs = 1;
+        segs = [{ kind: "used", n: used }, { kind: "pad", n: pad }, { kind: "free", n: freeTotal }];
+      } else {
+        var sorted = running.slice().sort(function (a, b) { return a.start - b.start; });
+        var cursor = 0;
+        for (var j = 0; j < sorted.length; j++) {
+          var q = sorted[j];
+          if (q.start > cursor) segs.push({ kind: "free", n: q.start - cursor });
+          segs.push({ kind: "used", n: q.len });
+          segs.push({ kind: "waste", n: q.chunk - q.len });
+          used += q.len; waste += q.chunk - q.len;
+          cursor = q.start + q.chunk;
+        }
+        if (cursor < POOL) segs.push({ kind: "free", n: POOL - cursor });
+        var st = fl.stats(); largest = st.largest; freeTotal = st.total; runs = st.runs;
+      }
+      return {
+        step: step, used: used, waste: waste, pad: pad, alloc: used + waste + pad,
+        largest: largest, freeTotal: freeTotal, runs: runs, resident: running.length,
+        waitingN: waiting.length, cells: raster(segs)
+      };
+    }
+
+    for (var step = 0; step < STEPS; step++) {
+      while (waiting.length < 8) waiting.push(nextReq());   // saturated: the queue never empties
+
+      while (waiting.length && running.length < MAX_SEQS) {
+        var r = waiting[0];
+        if (paged) {
+          var need = ownBlocks(r.prompt) + ((share && !sharedHeld) ? sharedBlocks : 0);
+          if (need > freeBlocks) {
+            poolFail++;
+            if (!firstBlock) firstBlock = { id: r.id, need: need * bs, free: freeBlocks * bs, largest: freeBlocks * bs, step: step, why: "pool" };
+            break;
+          }
+          freeBlocks -= need;
+          if (share) sharedHeld = true;
+          waiting.shift();
+          r.len = r.prompt; r.made = 0; r.blocks = ownBlocks(r.prompt);
+          running.push(r);
+        } else {
+          var c = chunkFor(r);
+          if (c > POOL) {
+            aborted = "request " + r.id + " needs " + fmt(c) + " contiguous slots and the entire pool is " +
+              fmt(POOL) + ". It can never be admitted, whatever else finishes.";
+            break;
+          }
+          var s = fl.alloc(c);
+          if (s < 0) {
+            var st2 = fl.stats();
+            var why = st2.total >= c ? "external" : "pool";
+            if (why === "external") extFail++; else poolFail++;
+            if (!firstBlock || (why === "external" && firstBlock.why !== "external")) {
+              firstBlock = { id: r.id, need: c, free: st2.total, largest: st2.largest, runs: st2.runs, step: step, why: why };
+            }
+            break;
+          }
+          waiting.shift();
+          r.start = s; r.chunk = c; r.len = r.prompt; r.made = 0;
+          running.push(r);
+        }
+      }
+      if (aborted) break;
+      if (!firstBlock && waiting.length && running.length >= MAX_SEQS) {
+        firstBlock = { id: waiting[0].id, step: step, why: "max_num_seqs" };
+      }
+      if (!light && step % SAMPLE === 0) frames.push(snap(step));
+
+      for (var k = 0; k < running.length; k++) {
+        var q2 = running[k];
+        if (paged) {
+          var want = ownBlocks(q2.len + 1);
+          while (want > q2.blocks) {
+            if (freeBlocks > 0) { freeBlocks--; q2.blocks++; }
+            else {
+              // vLLM's FCFS scheduler pops the most recently admitted request.
+              var vi = running.length - 1;
+              if (running[vi] === q2) vi--;
+              if (vi < 0) { aborted = "the pool cannot hold even one request at this length"; break; }
+              var victim = running[vi];
+              running.splice(vi, 1);
+              if (vi < k) k--;
+              freeBlocks += victim.blocks;
+              // Counted over the measurement window only, so the preemption
+              // count and the discarded-token count describe the same steps.
+              if (step >= WARM) {
+                preemptions++;
+                wasted += victim.made;
+                if (log.length < 3) log.push({ kind: "blocked", tag: "preempt",
+                  text: "step " + fmt(step) + ": request " + victim.id + " was preempted so request " + q2.id +
+                    " could take one more block. Its <b>" + fmt(victim.blocks) + " blocks</b> were freed and its <b>" +
+                    fmt(victim.made) + " generated tokens</b> discarded; it returns to the front of the queue and " +
+                    "recomputes from the prompt." });
+              }
+              victim.len = 0; victim.made = 0; victim.blocks = 0;
+              waiting.unshift(victim);
+            }
+          }
+          if (aborted) break;
+        }
+        q2.len++; q2.made++;
+        if (step >= WARM) tokens++;
+      }
+      if (aborted) break;
+
+      if (step >= WARM) {
+        var u2 = 0, a2 = 0;
+        if (paged) { u2 = liveUsed(); a2 = (totalBlocks - freeBlocks) * bs; accFree += POOL - a2; accLargest += POOL - a2; }
+        else {
+          for (var z = 0; z < running.length; z++) { u2 += running[z].len; a2 += running[z].chunk; }
+          var st3 = fl.stats(); accFree += st3.total; accLargest += st3.largest;
+        }
+        accUsed += u2; accAlloc += a2; accRes += running.length; nAcc++;
+      }
+
+      for (var m = running.length - 1; m >= 0; m--) {
+        var f = running[m];
+        if (f.made >= f.out) {
+          running.splice(m, 1);
+          if (paged) freeBlocks += f.blocks; else fl.release(f.start, f.chunk);
+        }
+      }
+    }
+
+    var win = Math.max(1, STEPS - WARM);
+    return {
+      tps: (tokens - wasted) / win, wasted: wasted, preemptions: preemptions,
+      avgResident: nAcc ? accRes / nAcc : 0,
+      effective: accAlloc ? accUsed / accAlloc : 0,
+      heldEmpty: nAcc ? (accAlloc - accUsed) / nAcc : 0,
+      avgLargest: nAcc ? accLargest / nAcc : 0,
+      extFail: extFail, poolFail: poolFail, firstBlock: firstBlock, log: log,
+      frames: frames, aborted: aborted, sharedBlocks: sharedBlocks,
+      btBytes: MAX_SEQS * Math.ceil(MAX_MODEL_LEN / bs) * 4
+    };
+  }
+
+  // --- wiring ---------------------------------------------------------------
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  function mode() {
+    var r = root.querySelector('input[name="dc-pa-mode"]:checked');
+    return r ? r.value : "reserve";
+  }
+  function fmt(n) { return Math.round(n).toLocaleString("en-US"); }
+  function bytes(b) {
+    if (b >= GiB) return (b / GiB).toFixed(b >= 10 * GiB ? 1 : 2) + " GiB";
+    if (b >= 1048576) return (b / 1048576).toFixed(b >= 100 * 1048576 ? 0 : 2) + " MiB";
+    return Math.round(b / 1024) + " KiB";
+  }
+  function pct(x, d) { return (x * 100).toFixed(d === undefined ? 1 : d) + "%"; }
+
+  var cellNodes = [];
+  (function buildMap() {
+    var html = "";
+    for (var i = 0; i < CELLS; i++) html += "<i></i>";
+    out.map.innerHTML = html;
+    cellNodes = out.map.querySelectorAll("i");
+  })();
+
+  var KINDS = ["", "used", "waste", "pad"];
+  var last = null;
+
+  function opts(m, light) {
+    return {
+      mode: m,
+      blockSize: BLOCK_SIZES[+input("bs").value],
+      buddy: input("buddy").checked,
+      share: input("share").checked,
+      declaredMax: Math.pow(2, +input("dm").value),
+      spread: +input("spread").value,
+      light: light
+    };
+  }
+
+  var NAMES = {
+    reserve: "contiguous, reserve max_tokens",
+    oracle: "contiguous, oracle length",
+    paged: "paged blocks on demand"
+  };
+
+  function drawCmp(results, sel) {
+    var top = Math.max(results.reserve.tps, results.oracle.tps, results.paged.tps, 1e-9);
+    var lo = Math.min(results.reserve.tps, results.oracle.tps, results.paged.tps);
+    var html = "";
+    ["reserve", "oracle", "paged"].forEach(function (m) {
+      var v = results[m].tps;
+      html += '<div class="dc-cmp-row" data-sel="' + (m === sel ? "1" : "0") +
+        '" data-kind="' + (v === lo && lo !== top ? "worst" : "") + '">' +
+        '<span class="dc-cmp-name">' + NAMES[m] + "</span>" +
+        '<span class="dc-cmp-track"><span class="dc-cmp-fill" style="width:' +
+        (v / top * 100).toFixed(1) + '%"></span></span>' +
+        '<span class="dc-cmp-val">' + v.toFixed(1) + " tok/step</span></div>";
+    });
+    out.cmp.innerHTML = html;
+    out.cmp.setAttribute("aria-label",
+      "Decode tokens per step: contiguous reserving max_tokens " + results.reserve.tps.toFixed(1) +
+      ", contiguous with oracle output lengths " + results.oracle.tps.toFixed(1) +
+      ", paged " + results.paged.tps.toFixed(1) + ".");
+  }
+
+  function buildLog(s, results, sel, bs) {
+    var log = [];
+    var dm = Math.pow(2, +input("dm").value);
+    var paged = sel === "paged";
+
+    if (s.aborted) {
+      log.push({ kind: "blocked", tag: "stuck", text: s.aborted });
+      return log;
+    }
+
+    log.push({
+      kind: "info", tag: "pool",
+      text: "Qwen3-8B on one 80 GiB H100 leaves <b>" + bytes(POOL * KV_PER_TOKEN) +
+        "</b> of KV pool — <b>" + fmt(POOL) + " token slots</b> at " + bytes(KV_PER_TOKEN) +
+        " per token. " + (paged
+          ? "Cut into " + fmt(Math.floor(POOL / bs)) + " blocks of " + bs + " tokens."
+          : "Handed out as variable-length contiguous chunks.")
+    });
+
+    if (sel === "reserve") {
+      log.push({
+        kind: "warn", tag: "reserve",
+        text: "every request is given <b>prompt + " + fmt(dm) + "</b> slots at admission, because " +
+          "its answer might run that long. It writes " + fmt(MEAN_OUT) + " tokens on average, so " +
+          "most of that is held and never written."
+      });
+    } else if (sel === "oracle") {
+      log.push({
+        kind: "info", tag: "oracle",
+        text: "this allocator is given the true output length in advance — impossible in practice, " +
+          "and the upper bound on what any reservation scheme can do. Reserved waste is now zero; " +
+          "what is left is rounding and geometry."
+      });
+    } else {
+      log.push({
+        kind: "ok", tag: "on demand",
+        text: "a request is admitted with <b>ceil(prompt / " + bs + ")</b> blocks and gains one more " +
+          "every " + bs + " tokens. Nothing is held for tokens that have not been generated."
+      });
+    }
+
+    if (input("buddy").checked && !paged) {
+      log.push({
+        kind: "warn", tag: "rounding",
+        text: "chunk sizes are rounded up to a power of two, as the vLLM paper assumes for a buddy " +
+          "allocator. A request wanting " + fmt(4072 + (sel === "reserve" ? dm : MEAN_OUT)) +
+          " slots is given <b>" + fmt(pow2(4072 + (sel === "reserve" ? dm : MEAN_OUT))) +
+          "</b>. Turn it off to see how much of the loss is rounding alone."
+      });
+    }
+
+    if (input("share").checked) {
+      log.push({
+        kind: paged ? "ok" : "warn", tag: "sharing",
+        text: paged
+          ? "the " + fmt(SYS) + "-token system prompt occupies <b>" + fmt(s.sharedBlocks) +
+            " blocks</b> once, referenced by every resident sequence. Blocks are shared whole, so <b>" +
+            fmt(s.sharedBlocks * bs) + " of " + fmt(SYS) + "</b> prompt tokens are actually shared; the " +
+            "remaining " + fmt(SYS - s.sharedBlocks * bs) + " fall in a partial block each request owns privately."
+          : "sharing is switched on and does nothing here. A contiguous allocator gives each request one " +
+            "slab, so two requests cannot point at the same system prompt even when it is byte-identical. " +
+            "Sharing is a consequence of the block table, not an independent feature."
+      });
+    }
+
+    if (s.firstBlock && s.firstBlock.why === "external") {
+      log.push({
+        kind: "blocked", tag: "external",
+        text: "at step " + fmt(s.firstBlock.step) + " request " + s.firstBlock.id + " needed <b>" +
+          fmt(s.firstBlock.need) + " contiguous slots</b>. The pool had <b>" + fmt(s.firstBlock.free) +
+          " free</b> — more than enough — spread across " + fmt(s.firstBlock.runs) +
+          " runs, the largest of which was <b>" + fmt(s.firstBlock.largest) +
+          "</b>. It waited on geometry, not on capacity. On <b>" + fmt(s.extFail) + " of the run's " +
+          fmt(STEPS) + " steps</b> the request at the head of the queue was blocked for this reason."
+      });
+    } else if (s.firstBlock && s.firstBlock.why === "pool") {
+      log.push({
+        kind: "warn", tag: "full",
+        text: "at step " + fmt(s.firstBlock.step) + " request " + s.firstBlock.id + " needed <b>" +
+          fmt(s.firstBlock.need) + "</b> slots and <b>" + fmt(s.firstBlock.free) +
+          "</b> were free. It waited on capacity, which is the honest reason to wait." +
+          (paged ? " There are no holes here: every free block is usable by anyone." : "")
+      });
+    } else if (s.firstBlock && s.firstBlock.why === "max_num_seqs") {
+      log.push({
+        kind: "ok", tag: "knob",
+        text: "the pool is not the limit — the batch stopped at <b>max_num_seqs = " + MAX_SEQS +
+          "</b> with memory to spare. This is the one case where turning the knob up would help."
+      });
+    }
+
+    log.push({
+      kind: s.effective > 0.9 ? "ok" : (s.effective > 0.5 ? "warn" : "blocked"),
+      tag: "effective",
+      text: "on average the engine is holding memory for " + s.avgResident.toFixed(1) +
+        " sequences, and <b>" + pct(s.effective) + "</b> of what it holds is holding tokens. " +
+        "The other " + bytes(s.heldEmpty * KV_PER_TOKEN) + " is held and empty. The vLLM paper " +
+        "measured 20.4%–38.2% effective on real traces with contiguous allocators."
+    });
+
+    if (paged && s.preemptions > 0) {
+      log.push({
+        kind: "blocked", tag: "preempt",
+        text: "<b>" + fmt(s.preemptions) + " preemptions</b> in the " + fmt(STEPS - WARM) +
+          "-step measurement window, discarding <b>" +
+          fmt(s.wasted) + " generated tokens</b> that had to be recomputed. On-demand allocation " +
+          "means a request can be admitted and still run out later; that is the bargain paging makes."
+      });
+      log = log.concat(s.log);
+    } else if (paged) {
+      log.push({
+        kind: "ok", tag: "preempt",
+        text: "no preemptions: completions freed blocks faster than resident requests claimed new ones. " +
+          "Drop output-length spread to 0 to make every request finish in lockstep and watch this change."
+      });
+    }
+
+    var best = results.paged.tps, mine = results[sel].tps;
+    if (sel !== "paged") {
+      log.push({
+        kind: "info", tag: "vs paged",
+        text: "paging gets <b>" + (best / Math.max(mine, 1e-9)).toFixed(2) + "×</b> this allocator's " +
+          "tokens per step on the same requests — " + results.paged.tps.toFixed(1) + " against " +
+          mine.toFixed(1) + ". Charge it the 20–26% attention-kernel penalty the paper measures and " +
+          "it is still <b>" + (best * 0.77 / Math.max(mine, 1e-9)).toFixed(2) + "×</b> ahead."
+      });
+    } else {
+      var rival = Math.max(results.reserve.tps, results.oracle.tps);
+      log.push({
+        kind: best * 0.77 > rival ? "ok" : "blocked", tag: "kernel",
+        text: "paging is at " + best.toFixed(1) + " tokens per step against the better contiguous " +
+          "allocator's " + rival.toFixed(1) + ". The paged attention kernel is 20–26% slower than a " +
+          "contiguous one, so on wall-clock throughput this is worth roughly <b>" +
+          (best * 0.77 / Math.max(rival, 1e-9)).toFixed(2) + "×</b>." +
+          (best * 0.77 > rival ? "" : " Below 1.0 — here the allocator is not buying enough batch to pay for its kernel.")
+      });
+    }
+
+    log.push({
+      kind: "info", tag: "block table",
+      text: "the mapping costs <b>" + bytes(s.btBytes) + "</b>: an int32 tensor of " + MAX_SEQS +
+        " rows × ceil(" + fmt(MAX_MODEL_LEN) + " / " + bs + ") = " + fmt(Math.ceil(MAX_MODEL_LEN / bs)) +
+        " columns × 4 bytes. That is " + pct(s.btBytes / (POOL * KV_PER_TOKEN), 4) +
+        " of the pool it manages. The block table is not the cost; the kernel is."
+    });
+
+    return log;
+  }
+
+  function drawMap(frame) {
+    for (var i = 0; i < CELLS; i++) {
+      var k = KINDS[frame.cells[i]];
+      if (cellNodes[i].getAttribute("data-kind") !== k) {
+        if (k) cellNodes[i].setAttribute("data-kind", k);
+        else cellNodes[i].removeAttribute("data-kind");
+      }
+    }
+    out.map.setAttribute("aria-label",
+      "At step " + fmt(frame.step) + ": " + frame.resident + " sequences resident, holding " +
+      fmt(frame.alloc) + " of " + fmt(POOL) + " token slots, of which " + fmt(frame.used) +
+      " hold real keys and values and " + fmt(frame.waste + frame.pad) + " are empty. " +
+      fmt(frame.freeTotal) + " slots are free in " + fmt(frame.runs) +
+      (frame.runs === 1 ? " run." : " separate runs; the largest is " + fmt(frame.largest) + "."));
+  }
+
+  function render(scrubOnly) {
+    var sel = mode();
+    if (!scrubOnly || !last) {
+      var results = {
+        reserve: run(opts("reserve", sel !== "reserve")),
+        oracle: run(opts("oracle", sel !== "oracle")),
+        paged: run(opts("paged", sel !== "paged"))
+      };
+      last = { results: results, sel: sel, bs: BLOCK_SIZES[+input("bs").value] };
+      var s = results[sel];
+
+      var scrub = input("step");
+      scrub.max = String(Math.max(0, s.frames.length - 1));
+      scrub.value = scrub.max;
+      scrub.disabled = s.frames.length < 2;
+
+      out.tps.textContent = s.tps.toFixed(1);
+      out.res.textContent = s.avgResident.toFixed(1);
+      out.eff.textContent = pct(s.effective);
+      out.eff.parentNode.dataset.state = s.effective < 0.6 ? "warn" : "";
+      out.wastebytes.textContent = bytes(s.heldEmpty * KV_PER_TOKEN);
+      out.wastebytes.parentNode.dataset.state = s.heldEmpty > POOL * 0.2 ? "warn" : "";
+      out.frag.textContent = bytes(s.avgLargest * KV_PER_TOKEN);
+      out.bt.textContent = bytes(s.btBytes);
+
+      drawCmp(results, sel);
+      out.log.innerHTML = buildLog(s, results, sel, last.bs).map(function (l) {
+        return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+          '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+      }).join("");
+    }
+
+    out.dm.textContent = fmt(Math.pow(2, +input("dm").value));
+    out.spread.textContent = input("spread").value + "%";
+    out.bs.textContent = String(BLOCK_SIZES[+input("bs").value]);
+
+    var frames = last.results[last.sel].frames;
+    if (frames.length) {
+      var idx = Math.min(frames.length - 1, Math.max(0, +input("step").value));
+      out.stepv.textContent = fmt(frames[idx].step);
+      drawMap(frames[idx]);
+    } else {
+      out.stepv.textContent = "—";
+      for (var i = 0; i < CELLS; i++) cellNodes[i].removeAttribute("data-kind");
+      out.map.setAttribute("aria-label", "No steps to show: the allocator could not admit a request.");
+    }
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    var scrub = n.getAttribute("data-in") === "step";
+    n.addEventListener("input", function () { render(scrub); });
+    n.addEventListener("change", function () { render(scrub); });
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Three wastes wearing one name</h2>
+
+  <p>
+    "Fragmentation" is doing too much work in most explanations of this. The
+    vLLM paper separates three things, and they respond to different fixes.
+  </p>
+
+  <ul>
+    <li><b>Reserved.</b> Slots the request will eventually use, held from the
+      moment it is admitted. Not waste in the end — but held for the whole
+      lifetime, so nobody else can use them meanwhile. Set <b>declared
+      max_tokens</b> to 256 and this nearly vanishes: the contiguous allocator
+      recovers to 60.0 tokens per step and 66% effective.</li>
+    <li><b>Internal fragmentation.</b> The slots inside a request's chunk that
+      it will never reach, because the chunk was sized for a maximum it did not
+      approach. This is the one that scales with over-declaration, and it is
+      only <em>known</em> to be waste after the request has finished.</li>
+    <li><b>External fragmentation.</b> Free slots that exist but are in the
+      wrong places. Turn off <b>round chunks up to a power of two</b> and set
+      <b>output-length spread</b> to 100 with the <b>oracle</b> allocator —
+      an allocator that magically knows each request's true output length in
+      advance. It still cannot reach the pool it can see. The log prints the
+      moment it first happened: request 96 needed 2,712 contiguous slots, 3,881
+      slots were free, and they were split across three runs whose largest was
+      1,689. The request at the head of the queue was blocked for that reason
+      on 2,938 of the run's 3,000 steps.</li>
+  </ul>
+
+  <p>
+    Paging kills the second and third outright. Internal fragmentation is
+    bounded at one partial block per sequence — at <code>block_size</code> 16
+    that is at most 15 token slots per sequence, or 2.11 MiB of key-value cache,
+    so at most 200 MiB across 95 resident sequences. The simulation measures
+    101 MiB held-and-empty on average, because a partial block is on average
+    about half full. External
+    fragmentation cannot exist, because every block is the same size and
+    therefore interchangeable; there is no such thing as a hole that is the
+    wrong shape. Reserved memory it removes by simply not reserving: a request
+    holds blocks for the tokens it has written and not one more.
+  </p>
+
+  <p>
+    This is the same trade [[postgres-free-space-map|Postgres made with its free
+    space map]] — fixed 8 KiB pages plus a map of who has room, instead of
+    variable-length contiguous extents. Fixed-size units plus an indirection is
+    the standard answer to a variable-size allocation problem, and it has been
+    since virtual memory. The novelty in PagedAttention is not the idea. It is
+    that attention kernels had always assumed contiguity, so somebody had to
+    write the kernel that does not.
+  </p>
+
+  <p>
+    Notice what is <em>not</em> on the list: the cache itself. Bytes per token
+    are set by layers, KV head count and dtype — see
+    [[llm-grouped-query-attention|grouped-query attention]] for the head-count
+    term and [[llm-quantization|quantization]] for the dtype term. Paging does
+    not touch any of them. If your problem is that one 32k-token request costs
+    4.5 GiB, paging will not help you; it helps when you are holding memory for
+    requests that are not using it.
+  </p>
+</section>
+
+<section>
+  <h2>What the block table costs</h2>
+
+  <p>
+    Three costs, in increasing order of how much they actually matter.
+  </p>
+
+  <p>
+    <b>The table itself is negligible, and this surprises people.</b> In vLLM it
+    is one dense <code>int32</code> tensor of shape
+    <code>[max_num_reqs, max_num_blocks_per_req]</code>. With
+    <code>max_num_seqs 128</code>, a 40,960-token context and
+    <code>block_size 16</code> that is 128 × 2,560 × 4 bytes = 1.25 MiB, against
+    a 55.65 GiB pool: 0.002%. Watch the <b>block table</b> readout as you drag
+    <code>block_size</code> down to 1 — it grows to 20 MiB, which is still
+    nothing. The block table is not why <code>block_size</code> is 16.
+  </p>
+
+  <p>
+    <b>The kernel is the real cost.</b> A contiguous attention kernel reads keys
+    and values with a single strided load. A paged one must read the block
+    table, resolve each logical block to a physical one, and gather. The paper
+    measures it directly: 20–26% higher attention-kernel latency than
+    FasterTransformer's contiguous implementation. That penalty is paid on every
+    decode step of every sequence, forever, and it is not in the simulation
+    above. It is worth paying when the batch doubles. It is not worth paying
+    when the batch does not.
+  </p>
+
+  <p>
+    <b>The scheduler now has to be able to fail.</b> A contiguous engine makes
+    one decision per request, at admission, and once a request is in it can
+    never run out of memory. A paged engine allocates a block at a time, so a
+    request can be running happily and then find, at token 900, that there is no
+    block left. vLLM's answer is to preempt: under the default
+    first-come-first-served policy it pops the <em>most recently admitted</em>
+    request off the running list, frees all of its blocks, and puts it back at
+    the front of the queue to recompute from the prompt. Every token it had
+    generated is discarded.
+  </p>
+
+  <p>
+    You can see this in the simulation. In paged mode the decision log prints
+    each preemption, naming the request that needed the block, the victim, and
+    how many tokens went in the bin. It is the same optimistic-admission bargain
+    as [[k8s-pod-priority-preemption|pod preemption in Kubernetes]]: you admit
+    more than you can guarantee, and you accept eviction as the price. The
+    difference in an inference server is that the evicted work is not merely
+    delayed — it is repeated.
+  </p>
+</section>
+
+<section>
+  <h2>Where paging stops helping</h2>
+
+  <p>
+    Set the allocator to <b>oracle</b>, turn <b>round chunks up to a power of
+    two</b> off, and drag <b>output-length spread</b> to 0. Now every request
+    generates exactly 256 tokens, the allocator knows it in advance, and it
+    reserves precisely that much with no rounding.
+  </p>
+
+  <p>
+    The contiguous allocator gets 96.7 tokens per step at 96.9% effective. Paged
+    gets 96.3. Paging is <em>behind</em> — and that is before charging it the
+    20–26% kernel penalty. The log applies the penalty as a 0.77× factor:
+    74.2 effective tokens per step against the contiguous allocator's 96.7,
+    which is roughly a quarter behind on wall-clock throughput. Every one of
+    PagedAttention's gains came from uncertainty about
+    output length. Remove the uncertainty and there is nothing left to recover,
+    only overhead to pay.
+  </p>
+
+  <p>
+    This is not a hypothetical corner. It is what a fixed-shape batch inference
+    job looks like: 50,000 documents, one classification token each, output
+    length known exactly. It is also roughly the regime the paper itself
+    reports for OPT-175B on the Alpaca trace, where vLLM's advantage over
+    Orca (Oracle) shrinks because there is enough KV memory and the sequences
+    are short — the system becomes compute-bound, and memory management stops
+    being the question.
+  </p>
+
+  <p>
+    The other boundary is preemption. Because paging admits on the prompt's
+    blocks alone, the pool can be full and every resident request still needs a
+    new block every <code>block_size</code> tokens. At the defaults the
+    simulation preempts 45 times over its 2,000-step measurement window and
+    throws away 120 generated tokens, against the 190,800 it delivers in the
+    same window. That is a rounding error. Push
+    <b>output-length spread</b> to 0 and it climbs to 83 preemptions and 4,917
+    discarded tokens, because identical output lengths make every request start
+    and finish in lockstep, so demand for new blocks arrives in synchronised
+    waves instead of being smeared out. Uniform workloads are harder on this
+    allocator than varied ones, which is the opposite of what most people
+    expect.
+  </p>
+
+  <p>
+    Preemption is also where paging and scheduling get confused for each other.
+    [[llm-continuous-batching|Continuous batching]] decides <em>when</em> a
+    request joins the batch; paging decides <em>how much memory it holds while
+    it is there</em>. You can have either without the other — Orca had
+    iteration-level scheduling and contiguous reservation, which is exactly the
+    "contiguous, reserve max_tokens" row above running at 43.7 tokens per step.
+    The two mechanisms shipped a year apart and are routinely credited with each
+    other's numbers.
+  </p>
+
+  <p>
+    So what <em>does</em> <code>block_size</code> trade? Not memory, mostly.
+    Drag it from 16 to 256 and throughput falls from 95.4 to 93.0 — a 2.5%
+    loss to bigger partial blocks. The paper's own ablation found block sizes
+    from 16 to 128 all performed well on the ShareGPT trace, and that only the
+    Alpaca trace, whose sequences are shorter than the larger blocks, degraded
+    badly. Two things it does trade:
+  </p>
+
+  <ul>
+    <li><b>Kernel parallelism.</b> A very small block hands the kernel too few
+      KV positions per gather to keep the GPU's threads busy. vLLM never left
+      that to the user: the CUDA kernel compiled exactly three block sizes. In
+      <code>csrc/attention/attention_kernels.cu</code> at v0.2.0 the launcher
+      switches on <code>case 8</code>, <code>case 16</code> and
+      <code>case 32</code>; 1, 2, 4, 64, 128 and 256 sit in the file as
+      commented-out cases and fall through to
+      <code>TORCH_CHECK(false, "Unsupported block size: ", block_size)</code>.
+      That is the <code>RuntimeError: Unsupported block size: 64</code> people
+      hit when they ask for a bigger block. The default is 16 rather than 1
+      even though 1 has zero internal fragmentation.</li>
+    <li><b>Sharing granularity.</b> Turn on <b>share the system prompt's
+      blocks</b>. Blocks are shared whole or not at all, so a 1,000-token system
+      prompt shares 992 tokens at <code>block_size</code> 16 and only 768 at
+      256 — the remainder falls in a partial block that each request must own
+      privately. Throughput goes 122.9 versus 112.6. Bigger blocks quietly cost
+      you sharing.</li>
+  </ul>
+</section>
+
+<section>
+  <h2>Sharing is the part that pays twice</h2>
+
+  <p>
+    A block table is a level of indirection, and the moment you have one, two
+    sequences can point their logical block 0 at the same physical block. Add a
+    reference count and copy-on-write for the block that diverges, and you get
+    sharing for free — this is the second half of the paper and the reason
+    PagedAttention outlived the specific throughput numbers.
+  </p>
+
+  <p>
+    In the simulation, turning sharing on takes 95.4 tokens per step to 122.9,
+    a 29% gain, purely because 1,000 tokens of identical system prompt are
+    stored once instead of 95 times. The paper measures the same effect on real
+    traces: 6.1%–9.8% memory saved on parallel sampling and 37.6%–55.2% on beam
+    search with the Alpaca trace, rising to 16.2%–30.5% and 44.3%–66.3% on
+    ShareGPT. For a workload where prompts share a long prefix it reports
+    1.67× the throughput of Orca (Oracle) with an 80-token shared prefix and
+    3.58× with a 341-token one.
+  </p>
+
+  <p>
+    Note what the simulation does <em>not</em> model: it only saves the memory.
+    The larger win in practice is that the shared prefix does not have to be
+    recomputed at all, which is [[llm-prefix-caching|prefix caching]] — a
+    separate mechanism that paging makes possible, enabled by default in vLLM
+    since the V1 engine. That one attacks time to first token rather than
+    memory, and it is usually the cheapest win in a serving stack.
+  </p>
+
+  <p>
+    One thing to keep straight: [[llm-flash-attention|FlashAttention]] and
+    PagedAttention are not alternatives and are not competitors. FlashAttention
+    removes the materialised N × N attention-score matrix by tiling the softmax;
+    PagedAttention removes allocator waste from the KV cache. Both compute
+    numerically exact attention. Modern kernels do both at once — which is worth
+    saying explicitly, because "is paged attention an exact attention" is a
+    question people ask and nobody answers. Yes. The block-wise softmax is
+    rescaled and combined exactly as FlashAttention's is; splitting the sum over
+    blocks does not change it.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    Read the boot line first. vLLM prints the pool it carved out and what that
+    means for concurrency:
+  </p>
+
+  <pre class="dc-code"><code>GPU KV cache size: 405,239 tokens, Maximum concurrency
+for 40,960 tokens per request: 9.89x</code></pre>
+
+  <p>
+    That "maximum concurrency" is computed against
+    <code>max_model_len</code>, not against your actual prompts. If your p95
+    request is 4k tokens rather than 41k, your real ceiling is ten times what
+    the line says. Divide the token count by your real p95 context to get the
+    number that matters.
+  </p>
+
+  <p>
+    Then, under load, watch two fields in the steady-state log line —
+    <code>GPU KV cache usage</code> and <code>Preemptions</code>. The second
+    only appears once preemption has actually happened, so its mere presence is
+    the alert. In Prometheus they are <code>vllm:kv_cache_usage_perc</code> and
+    the counter registered as <code>vllm:num_preemptions</code>, exported with a
+    <code>_total</code> suffix. A steady non-zero preemption rate means you are
+    paying for prompts twice.
+  </p>
+
+  <p>
+    If you see it, the fix is almost never <code>--block-size</code>. In order:
+  </p>
+
+  <ol>
+    <li><b>Cap <code>max_tokens</code> server-side.</b> On a paged engine this
+      does not reserve memory, so it is not the lever it was on Orca — but it
+      stops one runaway generation holding blocks for an hour. Move the slider
+      above to see what the same cap would have cost you on a contiguous
+      allocator.</li>
+    <li><b>Lower <code>max_num_seqs</code>.</b> Preemption means the scheduler
+      admitted more sequences than the pool can grow. Fewer residents, each
+      with room to grow, beats more residents thrashing. This is the one knob
+      that directly trades the two.</li>
+    <li><b>Check the prefix cache hit rate</b> before adding hardware. If your
+      requests share a system prompt and the hit rate is low, something is
+      defeating the block hash — a per-request timestamp in the prompt, a
+      user id at the front instead of the back, or a prefix shorter than one
+      block. Blocks hash whole, so a 12-token shared prefix at
+      <code>block_size</code> 16 shares nothing at all.</li>
+    <li><b>Then look at the cache itself</b>: FP8 KV, fewer KV heads, shorter
+      contexts, more cards. Those change bytes per token, which is the term
+      paging never touches.</li>
+  </ol>
+
+  <p>
+    And if you are comparing engines, compare on <em>your</em> output-length
+    distribution. A benchmark with fixed <code>max_tokens</code> equal to the
+    real output length is the boundary case above: it measures the kernel
+    penalty and none of the benefit, and it will tell you paging is a
+    regression.
+  </p>
+
+  <div class="dc-quiz" id="dc-pa-quiz">
+    <p class="dc-quiz-q">
+      Your engine reports <code>GPU KV cache usage: 99%</code> and a rising
+      <code>Preemptions</code> counter. Someone proposes raising
+      <code>--block-size</code> from 16 to 128 to "reduce block table overhead
+      and fragmentation". What actually happens?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="better">Fragmentation falls and preemption stops</button>
+      <button type="button" data-choice="worse" data-correct="1">Slightly worse memory use, and less prefix sharing</button>
+      <button type="button" data-choice="same">No change — block size only affects the kernel</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: the scheduler that decides who is in the batch at all,
+    [[llm-continuous-batching|continuous batching]]; the mechanism that makes a
+    shared prefix free rather than merely small,
+    [[llm-prefix-caching|prefix caching]]; and the other way to spend a decode
+    step's idle arithmetic, [[llm-speculative-decoding|speculative decoding]].
+    If your prefills are stalling decodes rather than starving them of memory,
+    that is [[llm-chunked-prefill|chunked prefill]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-pa-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    better: "Neither. External fragmentation is already zero — every block is the same size, so no hole can be the wrong shape. And bigger blocks make internal fragmentation worse, not better: the unfilled tail of a sequence's last block grows from at most 15 slots to at most 127. In the simulation, moving block_size from 16 to 256 costs 2.5% of throughput.",
+    worse: "Right. The block table was never the problem — 1.25 MiB against a 55.65 GiB pool. Bigger blocks cost you a larger partial tail per sequence and, more importantly, coarser sharing: a 1,000-token shared prefix gives up 992 tokens of sharing at block_size 16 but only 768 at 256. The real fix for preemption is lowering max_num_seqs so residents have room to grow.",
+    same: "Block size does affect the kernel — vLLM's CUDA kernel compiled only block sizes 8, 16 and 32, and everything else raised 'Unsupported block size'. But it also sets the size of each sequence's partial last block and the granularity at which prefixes can be shared, and both get worse at 128."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

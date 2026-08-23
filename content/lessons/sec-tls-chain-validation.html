@@ -1,0 +1,706 @@
+<section>
+  <p class="dc-lede">
+    When a TLS client says the certificate is valid it has made four separate
+    decisions, and they can fail one at a time. Does a chain of signatures lead
+    from this certificate to a root already in my trust store? Is every
+    certificate on that chain inside its validity window? Has any of them been
+    revoked? And does the name I typed appear in the certificate I got back?
+    The fourth is the one that stops a connection reaching the wrong server, and
+    it is the one that is not in the specification the other three come from.
+  </p>
+
+  <p>
+    Two definitions before the panel. A <b>trust anchor</b> — usually called a
+    root — is a certificate your client already has on disk and believes without
+    checking; validation succeeds by reaching one. A <b>subjectAltName</b>
+    (SAN) is the extension inside a certificate that lists the names it speaks
+    for, as DNS names or IP addresses.
+  </p>
+
+  <p>
+    Below is a client opening a connection. On the left is what the server
+    presented and what the client asked for; on the right, the checks this
+    client performs. Start on <b>library defaults, no hostname supplied</b> —
+    chain and dates only — and leave everything legitimate. It connects. Now
+    change the name in the certificate.
+  </p>
+
+  <div class="dc-sim" id="dc-tls">
+    <div class="dc-controls">
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">What the server presented</legend>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">the chain</span>
+          <select data-in="chain">
+            <option value="full">leaf + intermediate, root is in this client's store</option>
+            <option value="nointer">leaf only — the intermediate was not sent</option>
+            <option value="unknownroot">leaf + intermediate from a private CA not in the store</option>
+            <option value="selfsigned">one self-signed certificate</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">validity windows</span>
+          <select data-in="dates">
+            <option value="ok">all in date</option>
+            <option value="expired">the leaf expired 3 days ago</option>
+            <option value="future">the leaf is not valid for another 4 hours</option>
+            <option value="interexpired">the leaf is fine; the intermediate expired last month</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">names in the leaf</span>
+          <select data-in="names">
+            <option value="exact">SAN dNSName: api.example.test</option>
+            <option value="wild">SAN dNSName: *.example.test</option>
+            <option value="other">SAN dNSName: api.other.test</option>
+            <option value="cnonly">no SAN at all; CN=api.example.test</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">the client is connecting to</span>
+          <select data-in="asked">
+            <option value="api">https://api.example.test/</option>
+            <option value="sub">https://eu.api.example.test/</option>
+            <option value="ip">https://203.0.113.10/</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">revocation status</span>
+          <select data-in="rev">
+            <option value="good">responder answers: good</option>
+            <option value="revoked">responder answers: revoked yesterday</option>
+            <option value="down">responder does not answer within the timeout</option>
+          </select>
+        </label>
+      </fieldset>
+
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">What this client checks</legend>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="chainc"> <span>Build a signature path to a trusted root</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="datesc"> <span>Check every certificate's validity window</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="revc"> <span>Check revocation status</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="hardfail"> <span>…and refuse if the answer does not arrive</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="hostc"> <span>Match the requested host against the certificate's names</span></label>
+        </div>
+        <div class="dc-presets">
+          <button type="button" data-preset="lib">library defaults, no hostname supplied</button>
+          <button type="button" data-preset="browser">browser</button>
+          <button type="button" data-preset="strict">fail closed</button>
+          <button type="button" data-preset="off">verification disabled</button>
+        </div>
+      </fieldset>
+    </div>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="verdict">—</b><span>this client says</span></div>
+      <div class="dc-readout"><b data-out="correct">—</b><span>a conforming client says</span></div>
+      <div class="dc-readout"><b data-out="stopped">—</b><span>stopped at</span></div>
+      <div class="dc-readout"><b data-out="proves">—</b><span>what the handshake proves</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>What is on the wire — all names and dates illustrative</figcaption>
+      <pre class="dc-wire" data-out="wire" aria-label="The certificate chain presented by the server and the client's own inputs"></pre>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Validation</figcaption>
+      <div class="dc-vlog" data-out="log" aria-live="polite"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> check ran ·
+        <span class="dc-swatch dc-swatch--merged"></span> nothing to check ·
+        <span class="dc-swatch dc-swatch--warm"></span> continued without an answer ·
+        <span class="dc-swatch dc-swatch--hot"></span> the gap this connection walked through
+      </p>
+    </figure>
+
+    <p class="dc-consequence" data-out="effect" aria-live="polite"></p>
+  </div>
+
+  <p>
+    The combination to sit with is <b>SAN api.other.test</b> with the library
+    preset. The chain is real. A genuine certificate authority signed it. Every
+    date is in order and nothing is revoked. The connection is encrypted with a
+    key nobody else has. And the certificate is for a different host, which the
+    client never checked, because nothing in the path validation algorithm asks
+    that question. Switch on the hostname check and the same certificate is
+    refused.
+  </p>
+
+<style>
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.75rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-sim select {
+    width: 100%;
+    font: inherit;
+    font-size: 0.85rem;
+    padding: 0.35rem 0.4rem;
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+  }
+  .dc-presets { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.35rem; }
+  .dc-presets button {
+    font: 500 0.72rem/1 var(--mono);
+    padding: 0.42rem 0.6rem;
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+    cursor: pointer;
+  }
+  .dc-presets button:hover { border-color: var(--ink); }
+  .dc-wire {
+    margin: 0;
+    padding: 0.9rem 0;
+    font: 400 0.74rem/1.65 var(--mono);
+    white-space: pre-wrap;
+    word-break: break-word;
+    color: var(--muted);
+  }
+  .dc-wire b { color: var(--ink); font-weight: 600; }
+  .dc-wire i { font-style: normal; color: var(--hot); }
+  .dc-wire u { text-decoration: none; color: var(--warm); }
+  .dc-vlog { border-top: 1px solid var(--rule); font: 400 0.78rem/1.55 var(--mono); }
+  .dc-vrow {
+    display: grid;
+    grid-template-columns: 6.2rem 1fr;
+    gap: 0.9rem;
+    padding: 0.45rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-vtag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-vrow[data-kind="pass"] .dc-vtag { color: var(--calm); }
+  .dc-vrow[data-kind="reject"] .dc-vtag { color: var(--calm); }
+  .dc-vrow[data-kind="gap"] .dc-vtag { color: var(--hot); }
+  .dc-vrow[data-kind="gap"] { background: var(--hot-wash); }
+  .dc-vrow[data-kind="soft"] .dc-vtag { color: var(--warm); }
+  .dc-vrow[data-kind="soft"] { background: var(--warm-wash); }
+  .dc-vrow[data-kind="skip"] .dc-vtag { color: var(--muted); }
+  .dc-vrow[data-kind="skip"] span:last-child { color: var(--muted); }
+  .dc-vlog b { font-weight: 600; }
+  .dc-consequence { margin: 1.25rem 0 0; font-size: 0.9rem; line-height: 1.6; min-height: 1.2em; }
+  .dc-consequence[data-kind="bad"] { color: var(--hot); }
+  .dc-consequence[data-kind="warn"] { color: var(--warm); }
+  .dc-consequence[data-kind="ok"] { color: var(--muted); }
+  .dc-readout--hero[data-state="ok"] b { color: var(--calm); }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-tls");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  // An illustrative model of one client's validation. Every name is a
+  // fictional .test name, every date is made up, and 203.0.113.10 is from the
+  // documentation range in RFC 5737.
+  var NOW = "2026-08-13 09:41 UTC";
+  var HOSTS = { api: "api.example.test", sub: "eu.api.example.test", ip: "203.0.113.10" };
+  var SANS = { exact: "api.example.test", wild: "*.example.test", other: "api.other.test", cnonly: null };
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (n) { return root.querySelector('[data-in="' + n + '"]'); };
+
+  function state() {
+    return {
+      chain: input("chain").value,
+      dates: input("dates").value,
+      names: input("names").value,
+      asked: input("asked").value,
+      rev: input("rev").value
+    };
+  }
+  function checks(all) {
+    if (all) return { chainc: 1, datesc: 1, revc: 1, hardfail: 1, hostc: 1 };
+    return {
+      chainc: input("chainc").checked,
+      datesc: input("datesc").checked,
+      revc: input("revc").checked,
+      hardfail: input("hardfail").checked,
+      hostc: input("hostc").checked
+    };
+  }
+
+  var hasIntermediate = function (s) { return s.chain === "full" || s.chain === "unknownroot"; };
+
+  // RFC 9525 §6.3: label-by-label, case-insensitive; a wildcard is valid only
+  // as the entire left-most label and matches exactly one label.
+  function nameMatch(s) {
+    var host = HOSTS[s.asked];
+    var san = SANS[s.names];
+    if (san === null) return { ok: false, why: "nosan" };
+    if (s.asked === "ip") return { ok: false, why: "ip" };
+    if (san.indexOf("*") === 0) {
+      var suffix = san.slice(1);              // ".example.test"
+      if (host.slice(-suffix.length) !== suffix) return { ok: false, why: "domain" };
+      var left = host.slice(0, host.length - suffix.length);
+      if (left.indexOf(".") !== -1) return { ok: false, why: "labels" };
+      return { ok: true, why: "wild" };
+    }
+    return san === host ? { ok: true, why: "exact" } : { ok: false, why: "domain" };
+  }
+
+  function wire(s) {
+    var L = [];
+    var leafFrom = s.dates === "future" ? "<i>2026-08-13 13:41</i>" : "2026-05-14 00:00";
+    var leafTo = s.dates === "expired" ? "<i>2026-08-10 00:00</i>" : "2026-11-11 00:00";
+    L.push("<b>PRESENTED BY THE SERVER</b>");
+    L.push("  [0] leaf          subject   CN=api.example.test");
+    if (SANS[s.names] === null) {
+      L.push("                    SAN       <i>(extension absent)</i>");
+    } else {
+      L.push("                    SAN       dNSName: " + (s.names === "other" ? "<i>" + SANS[s.names] + "</i>" : SANS[s.names]));
+    }
+    L.push("                    issuer    " + (s.chain === "selfsigned" ? "<i>CN=api.example.test  (its own issuer)</i>" : s.chain === "unknownroot" ? "CN=Acme Internal CA R1" : "CN=Example Intermediate CA R3"));
+    L.push("                    valid     " + leafFrom + "  to  " + leafTo);
+    if (hasIntermediate(s)) {
+      var iTo = s.dates === "interexpired" ? "<i>2026-07-12 00:00</i>" : "2029-01-01 00:00";
+      L.push("  [1] intermediate  subject   " + (s.chain === "unknownroot" ? "CN=Acme Internal CA R1" : "CN=Example Intermediate CA R3"));
+      L.push("                    issuer    " + (s.chain === "unknownroot" ? "CN=Acme Internal Root" : "CN=Example Root CA X1"));
+      L.push("                    valid     2024-01-01 00:00  to  " + iTo);
+      L.push("                    basicConstraints  cA:TRUE, pathLenConstraint:0");
+    } else if (s.chain === "nointer") {
+      L.push("  <u>[1] (nothing else sent — the issuing CA's certificate is missing)</u>");
+    }
+    L.push("");
+    L.push("<b>HELD BY THE CLIENT</b>");
+    L.push("  trust store       CN=Example Root CA X1, and 147 other roots" + (s.chain === "unknownroot" ? "\n                    <i>CN=Acme Internal Root is not among them</i>" : ""));
+    L.push("  connecting to     https://" + HOSTS[s.asked] + "/invoices");
+    L.push("  wall clock        " + NOW);
+    L.push("  revocation        " + (s.rev === "revoked" ? "<i>responder: revoked 2026-08-12, reason keyCompromise</i>" : s.rev === "down" ? "<u>responder: no answer within 2 s</u>" : "responder: good"));
+    return L.join("\n");
+  }
+
+  function run(s, c) {
+    var log = [], stopped = null, soft = false;
+    var add = function (tag, kind, text) { log.push({ tag: tag, kind: kind, text: text }); };
+    var stop = function (tag, text) { add(tag, "reject", text); stopped = tag; };
+
+    // 1. path to a trust anchor
+    if (c.chainc) {
+      if (s.chain === "full") {
+        add("chain", "pass", "leaf → <b>Example Intermediate CA R3</b> → <b>Example Root CA X1</b>, which is in the store. Each signature verifies with the next certificate's public key and each issuer name matches the subject above it — RFC 5280 §6.1.3 (a)(1) and (a)(4).");
+      } else if (s.chain === "nointer") {
+        stop("chain", "The leaf says its issuer is <b>Example Intermediate CA R3</b> and that certificate was not sent, so there is no path to any root. <b>unable to get local issuer certificate</b>. Note the shape of this bug: the server is misconfigured and the error appears on the client. Browsers often paper over it by fetching the missing certificate from the URL in the leaf's authorityInfoAccess extension; most command-line and library clients do not, which is why this is the classic works-in-Chrome-fails-in-curl failure.");
+      } else if (s.chain === "unknownroot") {
+        stop("chain", "The path ends at <b>Acme Internal Root</b>, which this client does not have. <b>x509: certificate signed by unknown authority</b>. Nothing is wrong with the certificate; trust is a local list, and this root is not on it. The fix is to add the root to the client's store, never to stop checking.");
+      } else {
+        stop("chain", "The certificate is its own issuer and is not in the trust store, so the path has length zero and ends nowhere. It also carries no <code>basicConstraints</code> with <code>cA:TRUE</code>, which RFC 5280 §6.1.4 (k) requires of anything acting as a CA in a path.");
+      }
+    } else {
+      add("chain", s.chain === "full" ? "skip" : "gap", s.chain === "full"
+        ? "Not built. The chain happens to be sound today."
+        : "Not built. Any certificate at all is accepted, from any issuer, including one generated a moment ago by whatever answered this connection.");
+    }
+    if (stopped) return { verdict: "refused", at: stopped, log: log, soft: soft };
+
+    // 2. validity windows — every certificate in the path
+    var dateProblem = s.dates === "expired" ? "leaf" : s.dates === "future" ? "future" :
+      (s.dates === "interexpired" && hasIntermediate(s)) ? "inter" : null;
+    if (c.datesc) {
+      if (!dateProblem) {
+        add("validity", "pass", s.dates === "interexpired"
+          ? "Every certificate presented is in date. There is no intermediate in this chain for the intermediate's expiry to apply to."
+          : "Every certificate in the path contains the current time. RFC 5280 §6.1.3 (a)(2) applies this to each certificate, not only the leaf.");
+      } else if (dateProblem === "leaf") {
+        stop("validity", "The leaf's <code>notAfter</code> was <b>3 days ago</b>. <b>certificate has expired</b>. This is a calendar event, not an attack, and it is the single most common way a healthy service goes dark — the certificate that was fine yesterday is a different fact from the certificate that is fine now.");
+      } else if (dateProblem === "future") {
+        stop("validity", "The leaf's <code>notBefore</code> is <b>4 hours in the future</b>. <b>certificate is not yet valid</b>. Almost always this means the client's clock is wrong, not the certificate — which is why a machine with a dead battery or a broken time sync cannot make TLS connections at all.");
+      } else {
+        stop("validity", "The leaf is in date. The <b>intermediate</b> expired last month, and RFC 5280 §6.1.3 (a)(2) is applied to every certificate in the path, so the path fails. This is the one that wastes an afternoon: your monitoring watches the certificate you renew, and the certificate that expired is the one your CA gave you to send alongside it.");
+      }
+    } else {
+      add("validity", dateProblem ? "gap" : "skip", dateProblem
+        ? "Not checked. A certificate outside its validity window was accepted, which means the window is decoration."
+        : "Not checked. Everything happens to be in date.");
+    }
+    if (stopped) return { verdict: "refused", at: stopped, log: log, soft: soft };
+
+    // 3. revocation
+    if (c.revc) {
+      if (s.rev === "good") {
+        add("revocation", "pass", "The responder says <b>good</b>. Read RFC 6960 §2.2 carefully on what that means: at minimum, no certificate with this serial number and currently inside its validity interval is revoked. It is a statement about revocation, not a statement that this certificate was ever issued.");
+      } else if (s.rev === "revoked") {
+        stop("revocation", "The responder says <b>revoked</b>, reason <code>keyCompromise</code>, as of yesterday. Refused. This is the only check in the list whose answer can change without anything on the wire changing.");
+      } else if (c.hardfail) {
+        stop("revocation", "No answer within the timeout, and this client fails closed. Refused. Honest, and it means an outage at the certificate authority is an outage for you — which is why almost nothing does this by default.");
+      } else {
+        soft = true;
+        add("revocation", "soft", "No answer within the timeout, and this client continues anyway — <b>soft-fail</b>. RFC 5280 §6.1.3 (a)(3) requires the client to determine that the certificate is not revoked; it does not say what to do when nobody will tell you. Note what soft-fail means for a revoked certificate: whoever holds it need only make the responder unreachable to turn this row back into a pass.");
+      }
+    } else {
+      add("revocation", s.rev === "revoked" ? "gap" : "skip", s.rev === "revoked"
+        ? "Not checked. A certificate revoked yesterday for key compromise was accepted as though nothing had happened."
+        : "Not checked, and the answer would not have changed anything today.");
+    }
+    if (stopped) return { verdict: "refused", at: stopped, log: log, soft: soft };
+
+    // 4. hostname — not part of RFC 5280 at all
+    var m = nameMatch(s);
+    var host = HOSTS[s.asked];
+    if (c.hostc) {
+      if (m.ok) {
+        add("hostname", "pass", m.why === "wild"
+          ? "<b>" + host + "</b> matches <b>*.example.test</b>: the wildcard stands for exactly one label and <code>api</code> is one label. RFC 9525 §6.3."
+          : "<b>" + host + "</b> equals the <code>dNSName</code> in the SAN, compared label by label. RFC 9525 §6.3.");
+      } else if (m.why === "nosan") {
+        stop("hostname", "There is no <code>subjectAltName</code>, so there is no name to match. The Common Name says <b>api.example.test</b> and that is not consulted: RFC 9525 §1.3 says do not include or check strings that look like domain names in the subject's Common Name. Browsers report this as <b>ERR_CERT_COMMON_NAME_INVALID</b>.");
+      } else if (m.why === "ip") {
+        stop("hostname", "The client dialled an <b>IP address</b>, so the reference identifier is an IP address, and matching it requires an <code>iPAddress</code> entry in the SAN — RFC 9525 §6.4. This certificate has only DNS names. Connecting by IP to a certificate issued for a name never matches, no matter which name.");
+      } else if (m.why === "labels") {
+        stop("hostname", "<b>" + host + "</b> against <b>*.example.test</b>: the wildcard matches one label, and <code>eu.api</code> is two. RFC 9525 §6.3 is explicit that this is not DNS wildcard matching. <b>certificate is valid for *.example.test, not eu.api.example.test</b> — and buying a second wildcard will not fix it; you need a certificate for the deeper name.");
+      } else {
+        stop("hostname", "The certificate speaks for <b>" + SANS[s.names] + "</b> and the client asked for <b>" + host + "</b>. Refused. Every earlier check passed: real CA, in date, not revoked. None of them was ever going to notice this.");
+      }
+    } else {
+      add("hostname", m.ok ? "skip" : "gap", m.ok
+        ? "Not checked. The name happens to match anyway, so nothing goes wrong today."
+        : "Not checked. The client asked for <b>" + host + "</b> and accepted a certificate that does not speak for it. This is the check that turns an encrypted connection into an authenticated one, and it is the one a TLS library cannot do for you unless the application tells it which name to expect.");
+    }
+    if (stopped) return { verdict: "refused", at: stopped, log: log, soft: soft };
+
+    return { verdict: "connected", at: null, log: log, soft: soft };
+  }
+
+  function render() {
+    var s = state();
+    var c = checks(false);
+    var mine = run(s, c);
+    var ideal = run(s, checks(true));
+
+    out.wire.innerHTML = wire(s);
+    out.verdict.textContent = mine.verdict;
+    out.correct.textContent = ideal.verdict;
+    out.stopped.textContent = mine.at || "nothing";
+
+    var m = nameMatch(s);
+    var chainOk = c.chainc && s.chain === "full";
+    var nameOk = c.hostc && m.ok;
+    out.proves.textContent = mine.verdict === "refused" ? "nothing — no connection"
+      : chainOk && nameOk ? "you reached " + HOSTS[s.asked]
+      : chainOk ? "a real CA vouched for some name"
+      : nameOk ? "the certificate names this host, unsigned by anyone you trust"
+      : "nothing about who answered";
+
+    var divergent = mine.verdict === "connected" && ideal.verdict === "refused";
+    out.verdict.parentNode.dataset.state = divergent ? "" : "ok";
+
+    out.log.innerHTML = mine.log.map(function (l) {
+      return '<div class="dc-vrow" data-kind="' + l.kind + '"><span class="dc-vtag">' +
+        l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+
+    if (divergent) {
+      out.effect.dataset.kind = "bad";
+      out.effect.innerHTML = "Connected, and it should not have been. The traffic is encrypted with a key only this connection's two ends hold — and one of those ends is whatever answered, not necessarily " + HOSTS[s.asked] + ". Encryption without authentication protects you from being read, not from talking to the wrong party.";
+    } else if (mine.soft && mine.verdict === "connected") {
+      out.effect.dataset.kind = "warn";
+      out.effect.innerHTML = "Connected. Every check that could be answered was answered, and one could not: the revocation status is unknown and this client chose to proceed. That is the ordinary default almost everywhere, and it is worth naming rather than assuming.";
+    } else if (mine.verdict === "connected") {
+      out.effect.dataset.kind = "ok";
+      out.effect.innerHTML = "Connected, correctly. Count the grey rows: those are the checks that would not have caught anything today, which is a different statement from the checks you do not need.";
+    } else {
+      out.effect.dataset.kind = "ok";
+      out.effect.innerHTML = "Refused at <b>" + mine.at + "</b>. Every later check never ran, which is why the one message in your logs is rarely the whole story about a certificate.";
+    }
+  }
+
+  var PRESETS = {
+    lib: { chainc: true, datesc: true, revc: false, hardfail: false, hostc: false },
+    browser: { chainc: true, datesc: true, revc: true, hardfail: false, hostc: true },
+    strict: { chainc: true, datesc: true, revc: true, hardfail: true, hostc: true },
+    off: { chainc: false, datesc: false, revc: false, hardfail: false, hostc: false }
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("[data-preset]"), function (b) {
+    b.addEventListener("click", function () {
+      var p = PRESETS[b.getAttribute("data-preset")];
+      for (var k in p) { input(k).checked = p[k]; }
+      render();
+    });
+  });
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  input("chainc").checked = true;
+  input("datesc").checked = true;
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Why hostname matching is a separate layer</h2>
+
+  <p>
+    Because it is specified in a different document, by different people, for a
+    reason. RFC 8446 §4.4.2.4 — the TLS 1.3 specification, at the exact point
+    where the client receives the server's certificate — says: "In general,
+    detailed certificate validation procedures are out of scope for TLS (see
+    [RFC5280])." TLS establishes an encrypted channel to whoever holds the
+    private key for the certificate it was shown. Deciding whether that
+    certificate is acceptable is somebody else's job.
+  </p>
+
+  <p>
+    RFC 5280 then defines path validation — the four per-certificate checks in
+    §6.1.3 — and it says what it is for in §6: "Certification path processing
+    verifies the binding between the subject distinguished name and/or subject
+    alternative name and subject public key." It binds a name to a key. It does
+    not know which name <em>you</em> wanted. It cannot: your intent is not on
+    the wire.
+  </p>
+
+  <p>
+    That missing piece is RFC 9525, <em>Service Identity in TLS</em>, published
+    in 2023 and replacing RFC 6125. Its §6.1.1 contains the sentence the whole
+    layer rests on: "The client MUST construct a list of acceptable reference
+    identifiers and MUST do so independently of the identifiers presented by the
+    server." Independently. The name you check against comes from the URL the
+    user typed or the configuration you loaded, never from the certificate — a
+    check that reads its expected value out of the thing being checked is not a
+    check.
+  </p>
+
+  <p>
+    So the layering is: TLS gets you a channel, RFC 5280 gets you a
+    name-to-key binding, RFC 9525 gets you the assurance that the name is the
+    one you asked for. Each is necessary. Skip the third and you have proved
+    that a public certificate authority vouched for <em>a</em> name — and the
+    public CA set will vouch for any name whose owner asks. That is precisely
+    the shape of mistake in
+    [[sec-jwt-validation|verifying a token's signature and not its claims]]:
+    the cryptography is impeccable and answers a question you did not ask.
+  </p>
+</section>
+
+<section>
+  <h2>The three rules of name matching that catch people</h2>
+
+  <p>
+    <b>A wildcard covers one label.</b> RFC 9525 §6.3 permits exactly one
+    wildcard character, only as the complete content of the left-most label, and
+    says plainly that it "can only match one label in a reference identifier".
+    So <code>*.example.test</code> matches <code>api.example.test</code> and
+    does not match <code>eu.api.example.test</code>. This surprises people
+    because DNS wildcards behave differently, and §6.3 calls that out
+    explicitly. The panel's <b>eu.api.example.test</b> option is this case;
+    the fix is a certificate for the deeper name, or a SAN entry listing it.
+  </p>
+
+  <p>
+    <b>The Common Name is not a name.</b> RFC 9525 §1.3 summarises the rule as
+    "Do not include or check strings that look like domain names in the
+    subject's Common Name." Modern clients enforce it, which is why a
+    certificate generated by an old script — CN set, no SAN — is refused by
+    everything now with a message about the common name being invalid. It is not
+    a downgrade in trust; it is the removal of a field that never had defined
+    matching semantics.
+  </p>
+
+  <p>
+    <b>An IP address is a different kind of identifier.</b> If the client dials
+    <code>https://203.0.113.10/</code>, the reference identifier is an IP
+    address and matching needs an <code>iPAddress</code> SAN entry (§6.4). A
+    certificate with a hundred DNS names in it matches none of them. This is
+    why health checks that hit a pod IP directly fail against a certificate
+    that works perfectly for the service name.
+  </p>
+
+  <p>
+    One more that is not a matching rule but lands in the same bug report:
+    wildcards are a blast radius. RFC 9525 §7.1 notes a wildcard certificate
+    "automatically vouches for any single-label hostnames within their domain",
+    which is convenient and also means the private key on your least-maintained
+    host speaks for every sibling.
+  </p>
+</section>
+
+<section>
+  <h2>Revocation is the check that does not really work</h2>
+
+  <p>
+    RFC 5280 §6.1.3 (a)(3) requires the client to establish that, at the current
+    time, the certificate is not revoked — "by obtaining the appropriate CRL, by
+    status information, or by out-of-band mechanisms". A <b>certificate
+    revocation list</b> (CRL) is a signed list of revoked serial numbers the
+    client downloads; <b>OCSP</b>, the Online Certificate Status Protocol, is a
+    per-certificate query to a responder run by the certificate authority.
+  </p>
+
+  <p>
+    Both have the same structural problem, and it is the one every distributed
+    system has: the answer is a statement about the past, delivered over a
+    network that can fail. What the specification does not say is what to do
+    when the answer does not arrive. There are only two options and both are
+    bad. <b>Fail closed</b> and a certificate authority's outage becomes your
+    outage — for a responder serving a large fraction of the web, a global one.
+    <b>Fail open</b> — soft-fail — and the check stops being a check, because
+    an unreachable responder produces the same outcome as a good one.
+  </p>
+
+  <p>
+    Set the panel to <b>revoked</b>, turn revocation checking on, and leave
+    fail-closed off. It is correctly refused. Now set the responder to
+    <b>no answer</b>: the client proceeds. The gap between those two rows is the
+    whole reason revocation is treated as advisory in practice, and it is why
+    the industry's real answer has been to shorten certificate
+    lifetimes instead — the same move, and for the same reason, as
+    [[sec-token-revocation|short access token lifetimes]]. Maximum lifetimes
+    have been cut repeatedly by CA/Browser Forum ballot, and the logic is the
+    one from the token lesson: a certificate that expires in weeks and cannot
+    be recalled is a smaller problem than a two-year one that theoretically
+    can. Check the current cap before quoting a number; it has moved several
+    times and is scheduled to move again.
+  </p>
+
+  <p>
+    Two mitigations worth knowing by name. <b>OCSP stapling</b> has the server
+    fetch its own status response and include it in the handshake, which removes
+    the client's round trip and its privacy leak but not the soft-fail question,
+    since a server can simply not staple. <b>OCSP must-staple</b> is a flag in
+    the certificate itself saying a response must be present, which converts
+    absence into a hard failure for that one certificate — the only form of
+    fail-closed that does not make you depend on a responder being up for
+    everybody else's certificates too.
+  </p>
+</section>
+
+<section>
+  <h2>Reading the failure you actually have</h2>
+
+  <p>
+    Four checks, four families of message. Sorting a failure into the right
+    family first is most of the work.
+  </p>
+
+  <ul>
+    <li>
+      <b>Chain.</b> <code>unable to get local issuer certificate</code>,
+      <code>x509: certificate signed by unknown authority</code>,
+      <code>PKIX path building failed</code>,
+      <code>self signed certificate in certificate chain</code>. Either the
+      server is not sending an intermediate or the client does not have the
+      root. Those are opposite fixes on opposite machines.
+    </li>
+    <li>
+      <b>Validity.</b> <code>certificate has expired</code>,
+      <code>certificate is not yet valid</code>. The second one is nearly always
+      the client's clock.
+    </li>
+    <li>
+      <b>Revocation.</b> Rare, and when you see it, believe it.
+    </li>
+    <li>
+      <b>Hostname.</b> <code>certificate is valid for X, not Y</code>,
+      <code>hostname verification failed</code>,
+      <code>ERR_CERT_COMMON_NAME_INVALID</code>. The certificate is fine; it is
+      for something else.
+    </li>
+  </ul>
+
+  <p>
+    The one command that separates them, run from the machine that is failing:
+  </p>
+
+  <pre><code>openssl s_client -connect api.example.test:443 -servername api.example.test -showcerts &lt;/dev/null</code></pre>
+
+  <p>
+    Read three things in the output. <b>How many certificates came back</b> — if
+    there is only one and it is not self-signed, the intermediate is missing and
+    the server is the thing to fix. <b>Verify return code</b> at the bottom, with
+    its number and text, which names the failing check directly. And the
+    <b>Subject Alternative Name</b> block in the leaf, which is the only place
+    the names live. Run the same command from a machine that works and diff the
+    two; the difference is almost always the trust store or the clock, both of
+    which are properties of the client rather than the certificate everyone is
+    staring at.
+  </p>
+
+  <p>
+    Then the two things to check in your own code, because they are how the
+    fourth check goes missing:
+  </p>
+
+  <ul>
+    <li>
+      <b>Any client that connects by IP address and passes the hostname
+      separately.</b> Service meshes, health checkers and connection pools do
+      this. If the expected name is not handed to the TLS layer — as
+      <code>-servername</code>, as an SNI value, as a
+      <code>HostnameVerifier</code>, as <code>server_hostname</code> — the name
+      is not being checked, and no error will tell you so.
+    </li>
+    <li>
+      <b>Anything that disables verification with a comment about a staging
+      environment.</b> <code>verify=False</code>,
+      <code>InsecureSkipVerify: true</code>, <code>-k</code>, a trust manager
+      whose methods are empty, a <code>HostnameVerifier</code> that returns
+      true. Each of these is the <em>verification disabled</em> preset in the
+      panel. Read the readout for what the handshake then proves. The correct
+      fix for an internal certificate authority is to add its root to the
+      client's trust store, which is a configuration change, not a code change,
+      and which leaves all four checks running.
+    </li>
+  </ul>
+
+  <div class="dc-quiz" id="dc-tls-quiz">
+    <p class="dc-quiz-q">
+      Your service connects to <code>https://internal-api.example.test/</code>.
+      The certificate chains to a public root, is in date, is not revoked, and
+      its only SAN entry is <code>internal-api.other-vendor.test</code>. Your
+      client builds the chain but was never given an expected hostname. What
+      happens, and what does it mean?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="fail">The handshake fails — the names do not match</button>
+      <button type="button" data-choice="ok" data-correct="1">It connects, and you have proved a CA signed something, not who answered</button>
+      <button type="button" data-choice="plain">It connects but the traffic is unencrypted</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Two directions from here: what to do when trusting the whole public CA set
+    is a bigger decision than you meant to make —
+    [[sec-certificate-pinning|pinning, and its failure modes]] — and the same
+    algorithm run in the other direction, where the server checks the client,
+    in [[sec-mutual-tls|mutual TLS]]. And once the connection is trustworthy,
+    the flow that runs over it:
+    [[sec-oauth-authorization-code-flow|the authorization code grant]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-tls-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    fail: "Only if the client was told which name to expect. RFC 5280 path validation has no idea what you dialled — the reference identifier comes from your URL, and RFC 9525 §6.1.1 requires the client to construct it independently. A library given no expected name has no name to compare.",
+    ok: "Right. The chain proves a public certificate authority issued a certificate for internal-api.other-vendor.test to whoever asked for that name. It says nothing about the host you connected to. The channel is encrypted, and the identity of the far end is unverified.",
+    plain: "The traffic is encrypted — that part of TLS worked. Encryption and authentication are separate properties, and this connection has the first without the second, which is the whole point of the check that was skipped."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

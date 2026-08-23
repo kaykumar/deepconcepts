@@ -1,0 +1,986 @@
+<section>
+  <p class="dc-lede">
+    In a conversational retrieval-augmented generation system — RAG, where
+    retrieved text is put into a model's prompt before it answers — the
+    retriever does not receive the user's question after the first turn. It
+    receives one sentence written by a separate model call, and the user's own
+    words are discarded before any search runs. There is no fallback. If that
+    sentence is wrong, nothing downstream can recover, because nothing
+    downstream ever saw what was asked.
+  </p>
+
+  <p>
+    Here is the whole of LangChain's
+    <code>create_history_aware_retriever</code>, which is what almost every
+    conversational RAG tutorial builds on:
+  </p>
+
+  <pre class="dc-qr-pre"><code>retrieve_documents = RunnableBranch(
+    (
+        # Both empty string and empty list evaluate to False
+        lambda x: not x.get("chat_history", False),
+        # If no chat history, then we just pass input to retriever
+        (lambda x: x["input"]) | retriever,
+    ),
+    # If chat history, then we pass inputs to LLM chain, then to retriever
+    prompt | llm | StrOutputParser() | retriever,
+)</code></pre>
+
+  <p>
+    Read the second branch. <code>x["input"]</code> — the thing the user typed —
+    appears in the first branch and nowhere else. Once
+    <code>chat_history</code> is non-empty, the retriever's entire input is
+    <code>StrOutputParser()</code>'s output: a string a language model produced
+    from a prompt you supplied. That model has never seen your index. It does not
+    know which words your documents are written in. It is guessing at a search
+    query for a corpus it has never read.
+  </p>
+
+  <p>
+    The prompt is where you might expect the corpus to enter, and it does not.
+    <code>create_history_aware_retriever</code> takes whatever prompt you pass
+    it, and its own docstring example pulls one off a hub
+    (<code>langchain-ai/chat-langchain-rephrase</code>). LangChain's shipped
+    default — <code>CONDENSE_QUESTION_PROMPT</code>, which
+    <code>ConversationalRetrievalChain.from_llm</code> uses and which most
+    tutorials copy verbatim — is six lines long, four of which are the labels and
+    slots around the history, and its only instruction is
+    "rephrase the follow up question to be a standalone question, in its original
+    language". Nothing in it mentions retrieval, an index, or a vocabulary.
+  </p>
+
+  <p>
+    The older <code>ConversationalRetrievalChain</code> goes one step further.
+    Its <code>rephrase_question</code> field defaults to <code>True</code>, and
+    the docstring says what that means: "will pass the new generated question
+    along" to the answering chain. So by default the model is not only searching
+    for a question the user did not ask, it is answering one. The most-reacted
+    bug report on the chain is titled "Why does
+    <code>ConversationalRetrievalChain</code> rephrase every human question?",
+    and its transcript shows the user typing <code>Sure</code> and the chain
+    turning it into <em>"Which of those activities is your personal
+    favorite?"</em>
+  </p>
+
+  <p>
+    Below is a five-turn conversation against an eleven-document corpus. The
+    retriever is real Okapi BM25 — the ranking function that scores a document
+    by how many of the query's rare words it contains, saturating on repetition
+    and penalising length. Start with the history window at <b>0</b>, which is
+    the empty-<code>chat_history</code> branch: no rewriting, the user's words go
+    straight through. Then move it to <b>1</b> and watch the hero number get
+    worse.
+  </p>
+
+  <div class="dc-sim" id="dc-qrewrite">
+    <div class="dc-controls">
+      <div class="dc-qr-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">history window, in turns<b data-out="win">0</b></span>
+          <input type="range" min="0" max="5" value="0" step="1" data-in="win" aria-describedby="dc-qr-help">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">the conversation</span>
+          <select data-in="convo" class="dc-qr-select">
+            <option value="shift" selected>the subject changes at turn 4</option>
+            <option value="single">one subject throughout</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="dc-qr-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">inspect turn<b data-out="turnlab">1</b></span>
+          <input type="range" min="1" max="5" value="1" step="1" data-in="turn">
+        </label>
+        <fieldset class="dc-qr-fieldset">
+          <legend class="dc-ctl-label">what counts as history</legend>
+          <label class="dc-toggle"><input type="checkbox" data-in="ai" checked> <span>include the assistant's turns, as <code>_get_chat_history</code> does</span></label>
+        </fieldset>
+      </div>
+    </div>
+
+    <div class="dc-qr-override">
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">override the query the retriever receives, for this turn</span>
+        <input type="text" data-in="q" class="dc-qr-text" placeholder="leave empty to use the rewriter's output">
+      </label>
+      <button type="button" data-in="clear" class="dc-qr-btn">clear</button>
+    </div>
+
+    <p class="dc-help" id="dc-qr-help">
+      A window of 0 is LangChain's no-history branch: the user's string reaches
+      the retriever untouched. Any other value runs the rewriter, and from that
+      point the retriever sees only what the rewriter produced. Try typing
+      <code>service accounts</code> into the override box on turn 3.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="score">—</b><span>turns whose answering document ranks first</span></div>
+      <div class="dc-readout"><b data-out="rank">—</b><span>rank of the answering document, this turn</span></div>
+      <div class="dc-readout"><b data-out="bm">—</b><span>its BM25 score</span></div>
+      <div class="dc-readout"><b data-out="own">—</b><span>turns whose own words reached the retriever</span></div>
+      <div class="dc-readout"><b data-out="calls">—</b><span>extra model calls, one per rewritten turn</span></div>
+      <div class="dc-readout"><b data-out="corpus">—</b><span>documents in the corpus</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>The conversation, and what the retriever was actually given</figcaption>
+      <div class="dc-qr-convo" data-out="convo"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> the document that answers
+        this turn came back first ·
+        <span class="dc-swatch dc-swatch--hot"></span> something else did. The
+        second line of each turn is the exact string handed to the retriever.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>BM25 over the corpus, for the turn you are inspecting</figcaption>
+      <div class="dc-bars" data-out="bars" role="img" aria-label="BM25 scores across the corpus"></div>
+      <div class="dc-qr-barlabels" data-out="barlabels" aria-hidden="true"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> the document that answers
+        the turn · <span class="dc-swatch dc-swatch--hot"></span> the document
+        that beat it · <span class="dc-swatch dc-swatch--merged"></span> the
+        rest. A bar at zero means the query and the document share no term at
+        all, which is what a rewrite in the wrong vocabulary produces.
+      </p>
+    </figure>
+
+    <div class="dc-qr-log" data-out="log" aria-live="polite"></div>
+
+    <figure class="dc-panel">
+      <figcaption>The corpus — this is the vocabulary the rewrite has to hit</figcaption>
+      <div class="dc-qr-docs" data-out="docs"></div>
+    </figure>
+
+    <p class="dc-caption">
+      <b>The rewriter here is not a language model; everything downstream of it
+      is real.</b> The rewriter is the simplest rule that reproduces what an
+      instruction-tuned model does with LangChain's
+      <code>CONDENSE_QUESTION_PROMPT</code>: replace each unresolved reference
+      with the most recent phrase of the right kind in the visible history. That
+      substitution rule is the stand-in, and the conversation and corpus are
+      written for this page. The retriever is not a stand-in. It is Okapi BM25
+      with Lucene's shipped constants — <code>k1 = 1.2</code>,
+      <code>b = 0.75</code>, and
+      <code>idf = log(1 + (N − n + 0.5) / (n + 0.5))</code> — computed live over
+      the eleven documents above, and it is handed the rewriter's string and
+      nothing else, exactly as the <code>RunnableBranch</code> wires it. No
+      timing is claimed anywhere on this page.
+    </p>
+  </div>
+
+  <p>
+    At a window of 0, three of the five turns land the right document first. At
+    a window of 1, two do. Rewriting made this conversation <em>worse</em>, and
+    it did so while genuinely improving two of the five turns.
+  </p>
+
+  <p>
+    Both things are true at once, which is why this is hard to see in
+    production. Turn 3 — <em>"what about the non-interactive ones?"</em> — is
+    unanswerable raw: its document ranks <b>11th of 11</b> with a BM25 score of
+    <b>0.00</b>, because the question shares no term with it. At a window of 2
+    the rewriter lifts it to <b>2nd</b>, at a score of 5.17. Turn 5 goes from
+    <b>8th</b> to <b>5th</b>. Those are real gains. But turn 4
+    — <em>"why does the gateway keep going after the client gives up?"</em> — is
+    a complete, self-contained question that needed no help at all, and the
+    rewriter had no way to know that. It rewrote it anyway, because the branch
+    condition is <code>not x.get("chat_history", False)</code> and nothing else.
+    The result was <em>"why does the session lifetime keep going after the
+    client gives up?"</em>, and that phrase moved the wrong document to the top:
+    the session-lifetime document scores <b>6.50</b> and the one that answers the
+    question scores <b>3.04</b>.
+  </p>
+
+  <p>
+    Now set the window to 2 and read the decision log for turn 4. The phrase it
+    substituted, "the session lifetime", was not something the user said. It was
+    introduced by the <em>assistant</em> at turn 3 — a turn whose retrieval had
+    already gone wrong. That is the compounding: a bad retrieval produces an
+    answer, the answer enters <code>chat_history</code>, and the next turn's
+    rewriter treats it as the most salient thing in the conversation.
+  </p>
+
+  <p>
+    You can watch the cascade run forwards. Type <code>service accounts</code>
+    into the override box on turn 3 — the correct search query, which we will
+    come back to — and then look at turn 4's decision log again. The phrase it
+    substitutes is now "the service account token", because that is what the
+    corrected retrieval put into the assistant's mouth. Turn 4 is still wrong,
+    and its document has moved from 2nd to <b>3rd</b>. The problem there was
+    never which topic got substituted. It was that anything did.
+  </p>
+
+<style>
+  .dc-qr-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-qr-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-qr-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-sim .dc-qr-select,
+  .dc-sim .dc-qr-text {
+    width: 100%;
+    font: 500 0.72rem/1.3 var(--mono);
+    color: var(--ink);
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.35rem 0.4rem;
+  }
+  .dc-qr-override {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: end;
+    gap: 0.6rem;
+    margin-top: 1.25rem;
+  }
+  .dc-sim .dc-qr-btn {
+    font: 500 0.7rem/1 var(--mono);
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    color: var(--ink);
+    border-radius: 2px;
+    padding: 0.5rem 0.7rem;
+    cursor: pointer;
+  }
+  .dc-sim .dc-qr-btn:hover { border-color: var(--ink); }
+
+  .dc-qr-pre {
+    font: 400 0.78rem/1.6 var(--mono);
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-left: 2px solid var(--hot);
+    padding: 0.9rem 1rem;
+    overflow-x: auto;
+  }
+  .dc-qr-pre code { background: none; border: 0; padding: 0; }
+
+  .dc-qr-convo { display: flex; flex-direction: column; gap: 2px; }
+  .dc-qr-turn {
+    display: grid;
+    grid-template-columns: 2.2rem 1fr 5.5rem;
+    gap: 0.7rem;
+    padding: 0.6rem 0.7rem;
+    background: var(--paper);
+    border-left: 2px solid var(--calm);
+    align-items: start;
+  }
+  .dc-qr-turn[data-bad="1"] { border-left-color: var(--hot); }
+  .dc-qr-turn[data-sel="1"] { background: var(--surface); outline: 1px solid var(--rule); }
+  .dc-qr-turnno { font: 500 0.62rem/1.6 var(--mono); color: var(--muted); }
+  .dc-qr-said { font: 400 0.82rem/1.5 var(--body); color: var(--ink); }
+  .dc-qr-sent {
+    font: 400 0.74rem/1.5 var(--mono);
+    color: var(--muted);
+    margin-top: 0.25rem;
+    word-break: break-word;
+  }
+  .dc-qr-sent b { color: var(--ink); font-weight: 600; }
+  .dc-qr-sent[data-changed="1"] b { color: var(--hot); }
+  .dc-qr-verdict {
+    font: 500 0.62rem/1.5 var(--mono);
+    text-align: right;
+    color: var(--muted);
+  }
+  .dc-qr-verdict b { display: block; font-size: 0.86rem; color: var(--calm); }
+  .dc-qr-turn[data-bad="1"] .dc-qr-verdict b { color: var(--hot); }
+
+  .dc-qr-barlabels { display: flex; gap: 2px; margin-top: 0.3rem; }
+  .dc-qr-barlabels span {
+    flex: 1 1 0;
+    min-width: 2px;
+    text-align: center;
+    font: 500 0.56rem/1.2 var(--mono);
+    color: var(--muted);
+  }
+
+  .dc-qr-log {
+    margin-top: 1.25rem;
+    font: 400 0.74rem/1.7 var(--mono);
+    border-top: 1px solid var(--rule);
+    padding-top: 0.9rem;
+  }
+  .dc-qr-log p { margin: 0 0 0.3rem; color: var(--muted); }
+  .dc-qr-log p b { color: var(--ink); font-weight: 600; }
+  .dc-qr-log p[data-kind="max"] b { color: var(--hot); }
+
+  .dc-qr-docs {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+    gap: 1px;
+    background: var(--rule);
+    border: 1px solid var(--rule);
+  }
+  .dc-qr-doc { background: var(--surface); padding: 0.6rem 0.7rem; }
+  .dc-qr-doc b { font: 600 0.66rem/1.4 var(--mono); display: block; color: var(--ink); }
+  .dc-qr-doc span { font: 400 0.72rem/1.5 var(--body); color: var(--muted); }
+  .dc-qr-doc[data-gold="1"] { background: var(--calm-wash); }
+
+  .dc-qr-matrix { display: flex; flex-direction: column; gap: 3px; }
+  .dc-qr-mrow { display: grid; grid-template-columns: 7.5rem repeat(5, 1fr); gap: 3px; align-items: center; }
+  .dc-qr-mlabel {
+    font: 500 0.62rem/1.2 var(--mono);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--muted);
+    text-align: right;
+    padding-right: 0.3rem;
+  }
+  .dc-qr-mhead {
+    font: 500 0.6rem/1.2 var(--mono);
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--muted);
+    text-align: center;
+  }
+  .dc-qr-cell {
+    height: 30px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font: 600 0.76rem/1 var(--mono);
+    background: var(--calm);
+    color: var(--surface);
+  }
+  .dc-qr-cell[data-kind="spill"] { background: var(--warm); }
+  .dc-qr-cell[data-kind="max"] { background: var(--hot); }
+</style>
+<script>
+(function () {
+  var root = document.getElementById("dc-qrewrite");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  // ---- corpus -----------------------------------------------------------
+  var DOCS = [
+  { id: "d1", title: "Interactive session lifetime",
+    text: "A session begins at interactive sign-in and lasts for auth_token_ttl_interactive, which defaults to 12h. This is an absolute wall-clock lifetime measured from the moment of issue. It is not a sliding window, so making a request does not extend a session, and there is no refresh path short of signing in again." },
+  { id: "d2", title: "Revocation and the introspection cache",
+    text: "The gateway caches introspection results for introspection_cache_ttl, default 30s. Because the cache holds positive results, a token revoked in the middle of its lifetime is still accepted until the cached entry expires. To revoke immediately you must flush the introspection cache, which is a separate operation." },
+  { id: "d3", title: "Public routes",
+    text: "A route marked public in routes.yaml is served with no identity attached, and the audit record carries an empty subject. The counter gw_requests_total for identity none is expected to be non-zero on any deployment that serves a login page. An empty subject is not an error." },
+  { id: "d4", title: "Clock skew",
+    text: "clock_skew_warn_threshold, default 30s, is compared against the difference between the gateway clock and the expiry returned by introspection. Exceeding it emits a WARN line tagged skew_exceeded and increments gw_clock_skew_warnings_total. There is no hard failure, and a gateway running ahead rejects tokens early." },
+  { id: "d5", title: "Signing key rotation",
+    text: "Rotating signing_key_id does not invalidate outstanding tokens, because validation happens through introspection rather than a signature check. signing_key_previous_id names the retained key, and auth_key_retention defaults to 720h. Retiring the previous key too early makes introspection fail with AUTH_KEY_NOT_FOUND." },
+  { id: "d6", title: "Upstream timeouts and retries",
+    text: "gw_upstream_timeout_ms, default 2500, applies per upstream attempt, and gw_upstream_retry_max, default 2, bounds retries. The two multiply, so a hanging upstream consumes up to 7500 ms before producing anything. Lower gw_upstream_timeout_ms until the timeout multiplied by the attempt count fits inside the caller budget." },
+  { id: "d7", title: "Abandoned requests",
+    text: "sdk_default_deadline_ms, default 5000, is the client deadline. When it expires the SDK stops waiting and logs deadline_exceeded, but the gateway keeps working on the request because deadlines are not propagated. A caller that has already given up still costs the upstream its full budget." },
+  { id: "d8", title: "Audit records",
+    text: "audit_sink_url receives one JSON object per request with the fields ts, trace_id, subject, route_id, status, latency_ms and identity_source. identity_source takes the values token, mtls and none. Records are written after the response is sent and are not part of the request path." },
+  { id: "d9", title: "Rate limiting",
+    text: "gw_rate_limit_rps is applied per client identity, and requests over the limit are rejected with HTTP 429 and a Retry-After header. Public routes share one anonymous bucket because they have no identity to key on, so a single noisy caller can exhaust it for everybody else." },
+  { id: "d10", title: "Mutual TLS identity",
+    text: "When a route sets require_mtls the gateway derives the subject from the client certificate rather than from a token, and identity_source is recorded as mtls. Introspection is skipped entirely on these routes, so lifetime and revocation settings have no effect on them." },
+  { id: "d11", title: "Service account tokens",
+    text: "Tokens minted for service accounts last for auth_token_ttl_service, which defaults to 720h. Service accounts have no sign-in and no refresh: a machine client holds one token until it expires and then requests another using its client credentials. auth_key_retention must be at least this long." }
+];
+
+  // ---- Okapi BM25, with Lucene's shipped constants and idf --------------
+  var K1 = 1.2, B = 0.75;
+  function terms(s) {
+    return s.toLowerCase().replace(/[^a-z0-9_]+/g, " ").split(/\s+/)
+      .filter(function (t) { return t.length > 1; });
+  }
+  var INDEX = (function () {
+    var docs = DOCS.map(function (d) {
+      var t = terms(d.title + " " + d.text), tf = {};
+      t.forEach(function (w) { tf[w] = (tf[w] || 0) + 1; });
+      return { id: d.id, title: d.title, len: t.length, tf: tf };
+    });
+    var df = {};
+    docs.forEach(function (d) {
+      Object.keys(d.tf).forEach(function (w) { df[w] = (df[w] || 0) + 1; });
+    });
+    var avg = docs.reduce(function (a, d) { return a + d.len; }, 0) / docs.length;
+    return { docs: docs, df: df, avg: avg, N: docs.length };
+  })();
+
+  function bm25(query) {
+    var qt = terms(query);
+    return INDEX.docs.map(function (d) {
+      var s = 0;
+      qt.forEach(function (w) {
+        var f = d.tf[w] || 0;
+        if (!f) return;
+        var idf = Math.log(1 + (INDEX.N - INDEX.df[w] + 0.5) / (INDEX.df[w] + 0.5));
+        s += idf * (f * (K1 + 1)) / (f + K1 * (1 - B + B * d.len / INDEX.avg));
+      });
+      return { id: d.id, title: d.title, score: s };
+    }).sort(function (a, b) { return b.score - a.score || (a.id < b.id ? -1 : 1); });
+  }
+
+  var CONVOS = {
+  shift: {
+    label: "the subject changes at turn 4",
+    turns: [
+      { user: "how long does a session last?", gold: "d1",
+        introduces: { entity: "a session", predicate: "how long does a session last" } },
+      { user: "and if we revoke one in the middle?", gold: "d2",
+        needs: ["entity"], template: "and if we revoke {entity} in the middle?",
+        introduces: { entity: "a revocation" } },
+      { user: "what about the non-interactive ones?", gold: "d11",
+        needs: ["predicate"], template: "{predicate} for the non-interactive ones?",
+        introduces: { entity: "the non-interactive ones" } },
+      { user: "why does the gateway keep going after the client gives up?", gold: "d7",
+        needs: ["entity"], template: "why does {entity} keep going after the client gives up?",
+        introduces: { predicate: "why does the gateway keep going after the client gives up" } },
+      { user: "and how do I stop it retrying?", gold: "d6",
+        needs: ["entity"], template: "and how do I stop {entity} retrying?",
+        introduces: {} }
+    ]
+  },
+  single: {
+    label: "one subject throughout",
+    turns: [
+      { user: "how long does a session last?", gold: "d1",
+        introduces: { entity: "a session", predicate: "how long does a session last" } },
+      { user: "and if we revoke one in the middle?", gold: "d2",
+        needs: ["entity"], template: "and if we revoke {entity} in the middle?",
+        introduces: { entity: "a revocation" } },
+      { user: "what about the non-interactive ones?", gold: "d11",
+        needs: ["predicate"], template: "{predicate} for the non-interactive ones?",
+        introduces: { entity: "the non-interactive ones" } },
+      { user: "does rotating signing_key_id end them early?", gold: "d5",
+        needs: ["entity"], template: "does rotating signing_key_id end {entity} early?",
+        introduces: { entity: "the previous key" } },
+      { user: "and how long is the previous one kept?", gold: "d5",
+        needs: ["entity"], template: "and how long is {entity} kept?",
+        introduces: {} }
+    ]
+  }
+};
+  var ANSWER_INTRODUCES = {
+  d1: { entity: "the session lifetime" }, d2: { entity: "the introspection cache" },
+  d3: { entity: "the public route" }, d4: { entity: "the clock skew" },
+  d5: { entity: "the previous signing key" }, d6: { entity: "the upstream timeout" },
+  d7: { entity: "the abandoned request" }, d8: { entity: "the audit record" },
+  d9: { entity: "the rate limit" }, d10: { entity: "mutual TLS" },
+  d11: { entity: "the service account token" }
+};
+
+  // ---- the mechanism ----------------------------------------------------
+  // windowN is how many prior turns the rewriter can see. 0 is LangChain's
+  // empty-chat_history branch: x["input"] goes to the retriever untouched.
+  function runConvo(convoKey, windowN, useAssistant, overrides) {
+    var turns = CONVOS[convoKey].turns;
+    var pool = [], out = [];
+    for (var i = 0; i < turns.length; i++) {
+      var t = turns[i];
+      var visible = pool.filter(function (p) {
+        return p.fromTurn >= i - windowN && p.fromTurn < i &&
+               (useAssistant || p.source !== "assistant");
+      });
+      var query, decisions = [], rewritten = false, overridden = false;
+      if (windowN === 0 || !t.needs) {
+        query = t.user;
+        decisions.push(windowN === 0
+          ? "chat_history is empty, so the branch sends the user's string to the retriever unchanged."
+          : "The rewriter ran — the branch always runs it once chat_history is non-empty — and returned the question as it stands.");
+      } else {
+        rewritten = true;
+        query = t.template;
+        t.needs.forEach(function (slot) {
+          var cands = visible.filter(function (p) { return p.slot === slot; });
+          var pick = cands.length ? cands[cands.length - 1] : null;
+          if (pick) {
+            query = query.replace("{" + slot + "}", pick.value);
+            decisions.push("The " + slot + " slot resolved to “" + pick.value +
+              "” — the most recent " + slot + " inside a " + windowN +
+              "-turn window, introduced by the " + pick.source + " at turn " + (pick.fromTurn + 1) + ".");
+          } else {
+            query = query.replace("{" + slot + "}", slot === "entity" ? "it" : "what");
+            decisions.push("The " + slot + " slot had no antecedent inside a " + windowN +
+              "-turn window, so the rewriter left it unresolved and the reference reached the retriever intact.");
+          }
+        });
+      }
+      if (overrides && overrides[i]) {
+        query = overrides[i];
+        overridden = true;
+        decisions.push("This query was typed by you, replacing whatever the rewriter produced.");
+      }
+      var ranked = bm25(query);
+      var rank = 0;
+      for (var j = 0; j < ranked.length; j++) if (ranked[j].id === t.gold) { rank = j + 1; break; }
+      out.push({
+        i: i, user: t.user, query: query, rewritten: rewritten, overridden: overridden,
+        ranked: ranked, gold: t.gold, rank: rank, ok: rank === 1,
+        goldScore: ranked[rank - 1].score, decisions: decisions
+      });
+      Object.keys(t.introduces || {}).forEach(function (slot) {
+        pool.push({ slot: slot, value: t.introduces[slot], fromTurn: i, source: "user" });
+      });
+      var ans = ANSWER_INTRODUCES[ranked[0].id] || {};
+      Object.keys(ans).forEach(function (slot) {
+        pool.push({ slot: slot, value: ans[slot], fromTurn: i, source: "assistant" });
+      });
+    }
+    return out;
+  }
+
+  function esc(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+  function ord(n) {
+    var t = n % 100;
+    if (t >= 11 && t <= 13) return n + "th";
+    return n + (["th", "st", "nd", "rd"][n % 10] || "th");
+  }
+  var DOCTITLE = {};
+  DOCS.forEach(function (d) { DOCTITLE[d.id] = d.title; });
+
+  // ---- simulation one ---------------------------------------------------
+  var winIn = root.querySelector('[data-in="win"]');
+  var convoIn = root.querySelector('[data-in="convo"]');
+  var turnIn = root.querySelector('[data-in="turn"]');
+  var aiIn = root.querySelector('[data-in="ai"]');
+  var qIn = root.querySelector('[data-in="q"]');
+  var clearBtn = root.querySelector('[data-in="clear"]');
+  var out = {};
+  root.querySelectorAll("[data-out]").forEach(function (el) {
+    out[el.getAttribute("data-out")] = el;
+  });
+
+  var overrides = { shift: {}, single: {} };
+
+  function render1(keepBox) {
+    var w = parseInt(winIn.value, 10);
+    var ck = convoIn.value;
+    var ti = parseInt(turnIn.value, 10) - 1;
+    var r = runConvo(ck, w, aiIn.checked, overrides[ck]);
+    var cur = r[ti];
+
+    out.win.textContent = w === 0 ? "0 — no rewrite" : w + (w === 1 ? " turn" : " turns");
+    out.turnlab.textContent = ti + 1;
+    out.score.textContent = r.filter(function (x) { return x.ok; }).length + " of " + r.length;
+    out.rank.textContent = cur.rank + " of " + DOCS.length;
+    out.rank.parentNode.setAttribute("data-state", cur.rank === 1 ? "" : "warn");
+    out.bm.textContent = cur.goldScore.toFixed(2);
+    var own = r.filter(function (x) { return !x.overridden && x.query === x.user; }).length;
+    out.own.textContent = own + " of " + r.length;
+    out.calls.textContent = (w === 0 ? 0 : r.length - 1) + " per conversation";
+    out.corpus.textContent = DOCS.length;
+
+    if (!keepBox) qIn.value = overrides[ck][ti] || "";
+    qIn.placeholder = cur.overridden ? "" : cur.query;
+
+    // transcript
+    out.convo.innerHTML = r.map(function (t) {
+      var changed = t.query !== t.user ? 1 : 0;
+      return '<div class="dc-qr-turn" data-bad="' + (t.ok ? 0 : 1) + '" data-sel="' +
+        (t.i === ti ? 1 : 0) + '"><div class="dc-qr-turnno">T' + (t.i + 1) +
+        '</div><div><div class="dc-qr-said">' + esc(t.user) +
+        '</div><div class="dc-qr-sent" data-changed="' + changed + '">retriever received: <b>' +
+        esc(t.query) + "</b></div></div>" +
+        '<div class="dc-qr-verdict"><b>' + (t.ok ? "rank 1" : "rank " + t.rank) + "</b>" +
+        esc(DOCTITLE[t.gold]) + "</div></div>";
+    }).join("");
+
+    // bars
+    var byId = {};
+    cur.ranked.forEach(function (x) { byId[x.id] = x; });
+    var top = cur.ranked[0];
+    var mx = Math.max(top.score, 0.001);
+    out.bars.innerHTML = DOCS.map(function (d) {
+      var s = byId[d.id].score;
+      var kind = d.id === cur.gold ? "calm" : (d.id === top.id ? "max" : "merged");
+      return '<div class="dc-bar" data-kind="' + kind + '" style="height:' +
+        Math.max(1, Math.round(132 * s / mx)) + 'px"></div>';
+    }).join("");
+    out.bars.setAttribute("aria-label",
+      "BM25 over " + DOCS.length + " documents for the query the retriever received at turn " +
+      (ti + 1) + ". The answering document, " + DOCTITLE[cur.gold] + ", is at rank " +
+      cur.rank + " with a score of " + cur.goldScore.toFixed(2) + ".");
+    out.barlabels.innerHTML = DOCS.map(function (d) {
+      return "<span>" + d.id + "</span>";
+    }).join("");
+
+    // decision log
+    var log = '<p>Turn ' + (ti + 1) + ' — the user typed <b>' + esc(cur.user) + "</b></p>";
+    cur.decisions.forEach(function (d) { log += "<p>· " + esc(d) + "</p>"; });
+    log += '<p>The retriever was handed <b>' + esc(cur.query) + "</b></p>";
+    if (cur.ok) {
+      log += '<p>BM25 puts <b>' + esc(DOCTITLE[cur.gold]) + "</b> first at " +
+        cur.goldScore.toFixed(2) + ". This turn is answerable.</p>";
+    } else {
+      log += '<p data-kind="max">BM25 puts <b>' + esc(top.title) + "</b> first at " +
+        top.score.toFixed(2) + ". The document that answers the turn, " +
+        esc(DOCTITLE[cur.gold]) + ", is <b>" + ord(cur.rank) + " of " + DOCS.length +
+        "</b> at " + cur.goldScore.toFixed(2) +
+        (cur.goldScore === 0 ? " — the query and that document share no term at all." : ".") + "</p>";
+    }
+    out.log.innerHTML = log;
+
+    out.docs.innerHTML = DOCS.map(function (d) {
+      return '<div class="dc-qr-doc" data-gold="' + (d.id === cur.gold ? 1 : 0) + '"><b>' +
+        d.id + " · " + esc(d.title) + "</b><span>" + esc(d.text) + "</span></div>";
+    }).join("");
+  }
+
+  winIn.addEventListener("input", function () { render1(false); });
+  turnIn.addEventListener("input", function () { render1(false); });
+  convoIn.addEventListener("change", function () { render1(false); });
+  aiIn.addEventListener("change", function () { render1(false); });
+  qIn.addEventListener("input", function () {
+    overrides[convoIn.value][parseInt(turnIn.value, 10) - 1] = qIn.value.trim();
+    render1(true);
+  });
+  clearBtn.addEventListener("click", function () {
+    overrides[convoIn.value][parseInt(turnIn.value, 10) - 1] = "";
+    qIn.value = "";
+    render1(false);
+  });
+  render1(false);
+
+  // The gated half of this lesson bootstraps separately, because a
+  // non-subscriber is served the free section alone and this script with it.
+  window.dcRewriteKit = { runConvo: runConvo };
+})();
+</script>
+
+
+</section>
+<!--PAYWALL-->
+<section>
+  <h2>The rewriter speaks the conversation's language</h2>
+
+  <p>
+    Put your cursor in the override box on turn 3 and type
+    <code>the non-interactive ones</code> — the user's actual phrase. The
+    answering document ranks <b>11th of 11</b>. Now replace it with
+    <code>service accounts</code>. The same document ranks <b>1st</b>, with a
+    score of <b>6.08</b>. Now try <code>auth_token_ttl_service</code>: also
+    <b>1st</b>.
+  </p>
+
+  <p>
+    Three phrasings of one question. Two of them are the corpus's own words and
+    win outright; the third is the conversation's own words and loses to every
+    document in the index. Nothing about the retriever changed between them.
+  </p>
+
+  <p>
+    This is the structural problem with putting a language model between the
+    user and the index. The rewriter's job is to produce a query. Its inputs are
+    the conversation and a prompt. Its inputs do not include the corpus, the
+    vocabulary, the field names, the product's own nouns, or a single retrieved
+    document. It resolves "the non-interactive ones" into whatever the
+    conversation established that phrase to mean, which is the correct linguistic
+    answer and the wrong search query — because your documentation says
+    <em>service account</em> and your users say <em>non-interactive</em>, and the
+    rewriter has only ever met the users.
+  </p>
+
+  <p>
+    That is also why the effect is worse on a
+    [[rag-hybrid-retrieval-fusion|BM25 leg]] than on a dense one. BM25 scores a
+    term the query and the document share; share none and the score is exactly
+    zero, with no partial credit. A
+    [[rag-vector-retrieval|dense retriever]] degrades more gracefully here,
+    because "non-interactive" and "service account" are close in embedding
+    space. It degrades. It does not stop degrading — and on the queries where
+    the distinguishing term is an identifier rather than a concept, the dense
+    leg has the same problem for its own reasons.
+  </p>
+
+  <h2>There is no window size that works</h2>
+
+  <p>
+    The obvious next move is to tune the history window. Send the rewriter fewer
+    turns and it cannot drag old topics in; send it more and it can resolve
+    references to things said earlier. Somewhere in between there should be a
+    number.
+  </p>
+
+  <p>
+    Below, every window size is run against both conversations and every turn,
+    and the cell shows where the answering document landed.
+  </p>
+
+  <div class="dc-sim" id="dc-qrsweep">
+    <div class="dc-controls dc-controls--tight">
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">the conversation</span>
+        <select data-in="convo" class="dc-qr-select">
+          <option value="shift" selected>the subject changes at turn 4</option>
+          <option value="single">one subject throughout</option>
+        </select>
+      </label>
+      <fieldset class="dc-qr-fieldset">
+        <legend class="dc-ctl-label">what counts as history</legend>
+        <label class="dc-toggle"><input type="checkbox" data-in="ai" checked> <span>include the assistant's turns</span></label>
+      </fieldset>
+    </div>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="best">—</b><span>best window, and what it scores</span></div>
+      <div class="dc-readout"><b data-out="perfect">—</b><span>windows that answer all five turns</span></div>
+      <div class="dc-readout"><b data-out="nofix">—</b><span>turns no window fixes</span></div>
+      <div class="dc-readout"><b data-out="broken">—</b><span>turns rewriting breaks</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Rank of the answering document, by history window and turn</figcaption>
+      <div class="dc-qr-matrix" data-out="matrix" role="img" aria-label="Rank of the answering document by window and turn"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> rank 1 ·
+        <span class="dc-swatch dc-swatch--warm"></span> ranks 2 and 3, which a
+        top-3 prompt still catches ·
+        <span class="dc-swatch dc-swatch--hot"></span> rank 4 or worse. Row 0 is
+        no rewriting at all. The number in each cell is the rank.
+      </p>
+    </figure>
+  </div>
+
+  <p>
+    On the conversation whose subject changes, the best row is <b>0</b> — no
+    rewriting — at three of five, and every window from 1 to 5 scores two. On
+    the conversation that stays on one subject, window 0 scores three and every
+    window from 1 to 5 scores four. The same rewriter, the same corpus, the same
+    retriever, opposite conclusions.
+  </p>
+
+  <p>
+    The reason there is no interior optimum is that the window is being asked to
+    do two incompatible jobs. Resolving a reference needs the window to reach
+    back to wherever the antecedent was introduced, which argues for a long
+    window. Not contaminating a new question needs the window to contain nothing
+    from before the subject changed, which argues for a window of zero at exactly
+    that turn. The right value is therefore a function of where the topic
+    boundaries in the conversation are, and the rewriter is the component that
+    would have to detect them — which is not what it was asked to do, and not
+    something the branch condition <code>not x.get("chat_history", False)</code>
+    can express.
+  </p>
+
+  <p>
+    Notice also which turns never turn green. Turn 3's document is at best
+    <b>2nd</b> at any window, because no amount of history supplies a word the
+    conversation never contained. That failure is not a window-size problem and
+    no window-size search will find it.
+  </p>
+
+  <h2>What the measurements actually say</h2>
+
+  <p>
+    None of this means rewriting is a mistake. The published numbers are
+    unambiguous that it helps, and they are equally unambiguous about how much it
+    still leaves on the table.
+  </p>
+
+  <p>
+    QReCC — a dataset of 14,000 conversations and 80,000 question-answer pairs
+    over 54 million passages, built specifically to separate the rewriting
+    subtask from the retrieval one — reports passage retrieval on the same
+    queries three ways. On the raw conversational question, mean reciprocal rank
+    (MRR, the average of one-over-the-rank of the first relevant passage) is
+    <b>0.0343</b> and recall@100 is <b>11.71%</b>. On the paper's best automatic
+    rewrite: MRR <b>0.1586</b>, recall@100 <b>41.51%</b>. On a human rewrite: MRR
+    <b>0.1994</b>, recall@100 <b>49.36%</b>. End to end, the F1 scores are
+    <b>9.07</b>, <b>19.10</b> and <b>21.82</b>. The model there is the paper's
+    own best rewriter, a 2020 encoder-decoder it calls Transformer++, so treat
+    the model column as a floor rather than as what a current model would do.
+  </p>
+
+  <p>
+    Read those in the right order. Rewriting is worth roughly a
+    <b>4.6×</b> improvement in MRR over doing nothing, which is why everyone does
+    it. And that rewriter still gave up another <b>26%</b> of MRR and almost
+    <b>8 points</b> of recall@100 against a human doing the same task by hand, on
+    a benchmark built by people who were trying to close exactly that gap.
+  </p>
+
+  <p>
+    The gap is not an artefact of one dataset or one rewriter. TREC CAsT, the
+    conversational search track, measured the same shape independently across 80
+    topics of about ten turns each — 30 for training, 50 for evaluation. Its
+    overview reports that "the results using the manually resolved queries
+    demonstrates a gap of approximately 35% over the best automatic system", and
+    separately that "the gap between the best manual and automatic runs is large,
+    a 26% relative difference in median and 35% relative difference in the best
+    runs". Two evaluations by different groups on different corpora, both finding
+    a double-digit residual between a machine rewrite and a human one. Neither
+    used a modern model, so the size of today's residual is an open question; its
+    existence is not, because the thing that produces it — a rewriter that cannot
+    see the corpus — has not changed.
+  </p>
+
+  <p>
+    So the honest statement is: rewriting converts an unusable retrieval into a
+    mediocre one, and whatever residual your own rewriter leaves is systematic
+    and invisible to everything downstream. Measuring it is step 4 below; no
+    metric you are already collecting reports it. A [[rag-reranking|cross-encoder reranker]] cannot
+    recover it — the reranker reorders the candidates the rewritten query
+    returned, so it inherits the rewrite whole. And
+    [[rag-query-rewriting-hyde|HyDE]] does not address it either: HyDE changes
+    what the query <em>looks like</em> to an encoder by generating a hypothetical
+    answer to embed, which is a fix for the asymmetry between short questions and
+    long passages. It has nothing to say about a pronoun, because it operates on
+    the query it is given, and the query it is given is the one with the pronoun
+    in it.
+  </p>
+
+  <h2>Checking it on your own system</h2>
+
+  <p>
+    All four of these are things you can do this afternoon, and the first one
+    changes how the rest look.
+  </p>
+
+  <ol>
+    <li>
+      <b>Log the rewritten query. It is almost certainly not logged today.</b>
+      Set <code>return_generated_question=True</code> on
+      <code>ConversationalRetrievalChain</code>, or attach a callback to the
+      <code>chat_retriever_chain</code> run that
+      <code>create_history_aware_retriever</code> names. Then put it next to the
+      user's raw input in the same log line. Most conversational RAG deployments
+      record the question and the answer and nothing in between, which means the
+      one string that determined the whole turn is the one string nobody kept.
+    </li>
+    <li>
+      <b>Diff the vocabularies.</b> Take a week of rewritten queries, take your
+      corpus, and list the query terms with zero document frequency. Those are
+      the terms your rewriter is producing that your index cannot match, and they
+      are usually a small, repeating set of user-side synonyms for things your
+      documents call something else. That list is directly actionable: it is
+      either a synonym map on the analyser or a paragraph of alternate phrasings
+      added to the documents.
+    </li>
+    <li>
+      <b>Measure per-turn, not per-conversation.</b> Compute
+      [[rag-evaluation-recall-at-k|recall@k]] separately for turn 1 and turns 2
+      onward. Turn 1 goes through the no-history branch and its recall is your
+      retriever's true capability; turns 2 onward go through the rewriter, and
+      the difference between the two numbers is the rewriter's cost, isolated. A
+      single averaged figure hides it completely, because turn 1 is usually the
+      largest and easiest slice.
+    </li>
+    <li>
+      <b>Run the ablation the benchmarks run.</b> Take fifty real multi-turn
+      questions, write the standalone version of each by hand, and retrieve with
+      both. The gap between your model rewrite and your hand rewrite is your
+      local version of QReCC's 0.1586-against-0.1994, and unlike the published
+      number it tells you which of <em>your</em> turns are losing and why. If the
+      gap is small, stop working on the rewriter. If it is large, the fix is
+      usually not a better prompt — it is retrieving on the union of the raw
+      question and the rewrite rather than on the rewrite alone, which costs one
+      extra retrieval call and restores the fallback the
+      <code>RunnableBranch</code> removed.
+    </li>
+  </ol>
+
+  <p>
+    That last one is worth stating plainly, because it is the mitigation the
+    framework's shape discourages. Nothing requires you to search on one string.
+    Retrieve with the raw question and with the rewrite, fuse the two result
+    lists, and a turn like turn 4 — self-contained and damaged by rewriting —
+    survives, because the raw question is still in the pool. The branch in
+    <code>create_history_aware_retriever</code> chooses between the two inputs.
+    Choosing is the bug.
+  </p>
+
+  <div class="dc-quiz" id="dc-qr-quiz">
+    <p class="dc-quiz-q">
+      Your conversational RAG scores recall@5 of 0.81 overall. Users complain
+      that it "loses the thread". You shorten the condense prompt's history to
+      the last two turns and overall recall@5 does not move. What is the most
+      likely explanation?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="turn1" data-correct="1">Turn 1 dominates the average and never goes through the rewriter at all</button>
+      <button type="button" data-choice="k">top_k of 5 is too small to show the effect</button>
+      <button type="button" data-choice="model">The rewriting model is too small and needs upgrading</button>
+      <button type="button" data-choice="fine">Two turns is the right window, so nothing was broken</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+</section>
+<script>
+(function () {
+  var kit = window.dcRewriteKit;
+  if (!kit) return;
+  var runConvo = kit.runConvo;
+
+  // ---- simulation two ---------------------------------------------------
+  var sweep = document.getElementById("dc-qrsweep");
+  if (sweep && !sweep.dataset.ready) {
+    sweep.dataset.ready = "1";
+    var sConvo = sweep.querySelector('[data-in="convo"]');
+    var sAi = sweep.querySelector('[data-in="ai"]');
+    var sOut = {};
+    sweep.querySelectorAll("[data-out]").forEach(function (el) {
+      sOut[el.getAttribute("data-out")] = el;
+    });
+
+    function render2() {
+      var ck = sConvo.value, useAi = sAi.checked;
+      var rows = [];
+      for (var w = 0; w <= 5; w++) rows.push(runConvo(ck, w, useAi, null));
+      var n = rows[0].length;
+
+      var html = '<div class="dc-qr-mrow"><div class="dc-qr-mlabel">window</div>';
+      for (var t = 0; t < n; t++) html += '<div class="dc-qr-mhead">turn ' + (t + 1) + "</div>";
+      html += "</div>";
+      rows.forEach(function (r, w) {
+        html += '<div class="dc-qr-mrow"><div class="dc-qr-mlabel">' +
+          (w === 0 ? "0 · no rewrite" : w) + "</div>";
+        r.forEach(function (x) {
+          var kind = x.rank === 1 ? "calm" : x.rank <= 3 ? "spill" : "max";
+          html += '<div class="dc-qr-cell" data-kind="' + kind + '" title="turn ' + (x.i + 1) +
+            ", window " + w + ": rank " + x.rank + '">' + x.rank + "</div>";
+        });
+        html += "</div>";
+      });
+      sOut.matrix.innerHTML = html;
+      var scores = rows.map(function (r) { return r.filter(function (x) { return x.ok; }).length; });
+      sOut.matrix.setAttribute("aria-label",
+        "Rank of the answering document for windows 0 to 5 across " + n +
+        " turns. Turns answered at rank 1 by window: " + scores.join(", ") + ".");
+
+      var best = 0;
+      for (var i = 1; i < scores.length; i++) if (scores[i] > scores[best]) best = i;
+      sOut.best.textContent = "window " + best + " — " + scores[best] + " of " + n;
+      sOut.perfect.textContent = scores.filter(function (s) { return s === n; }).length + " of 6";
+
+      var nofix = [], broken = [];
+      for (var t2 = 0; t2 < n; t2++) {
+        var ranks = rows.map(function (r) { return r[t2].rank; });
+        if (Math.min.apply(null, ranks) > 1) nofix.push(t2 + 1);
+        if (ranks[0] === 1 && Math.max.apply(null, ranks.slice(1)) > 1) broken.push(t2 + 1);
+      }
+      sOut.nofix.textContent = nofix.length ? "turn " + nofix.join(", ") : "none";
+      sOut.broken.textContent = broken.length ? "turn " + broken.join(", ") : "none";
+      sOut.broken.parentNode.setAttribute("data-state", broken.length ? "warn" : "");
+    }
+
+    sConvo.addEventListener("change", render2);
+    sAi.addEventListener("change", render2);
+    render2();
+  }
+
+  // ---- self-check -------------------------------------------------------
+  var quiz = document.getElementById("dc-qr-quiz");
+  if (quiz && !quiz.dataset.ready) {
+    quiz.dataset.ready = "1";
+    var fb = quiz.querySelector('[data-out="feedback"]');
+    var WHY = {
+      turn1: "Right. Turn 1 goes through the no-history branch, so the rewriter never touches it, and in most deployments it is the largest slice of traffic. Split the metric into turn 1 and turns 2 onward and the rewriter's cost becomes a number instead of a complaint.",
+      k: "A larger top_k would raise every bucket equally. It would not separate the turns the rewriter touched from the one it did not.",
+      model: "Possibly, but you cannot know yet. Until turn 1 and the later turns are measured separately, the aggregate cannot tell you whether the rewriter is helping or hurting.",
+      fine: "The complaint is specifically about later turns, and later turns are exactly the ones the aggregate is least sensitive to. An unmoved average is evidence of a badly chosen metric, not of a healthy system."
+    };
+    quiz.querySelectorAll("[data-choice]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var right = btn.hasAttribute("data-correct");
+        quiz.querySelectorAll("[data-choice]").forEach(function (b) { b.removeAttribute("data-state"); });
+        btn.setAttribute("data-state", right ? "right" : "wrong");
+        fb.textContent = WHY[btn.getAttribute("data-choice")] || "";
+      });
+    });
+  }
+})();
+</script>

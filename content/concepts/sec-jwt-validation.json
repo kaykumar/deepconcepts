@@ -1,0 +1,136 @@
+{
+  "slug": "sec-jwt-validation",
+  "title": "JWT Validation Is Not Signature Verification",
+  "aliases": [
+    "JWT validation",
+    "JWT algorithm confusion",
+    "alg none",
+    "JWT audience claim",
+    "aud claim",
+    "kid header",
+    "RS256 vs HS256",
+    "jwt.verify"
+  ],
+  "technology": "Security",
+  "subsystem": [
+    "security",
+    "authentication",
+    "tokens"
+  ],
+  "difficulty": 4,
+  "readMinutes": 13,
+  "status": "published",
+  "tier": "free",
+  "summary": "Accepting a JWT is a pipeline of independent decisions \u2014 pin the algorithm, resolve the key from the issuer's key set, verify the signature, then check exp, iss and aud \u2014 and a verifier is only as strong as the weakest step it was configured to run.",
+  "misconception": "That a JWT with a valid signature is a valid token. The signature establishes only that some key you hold signed these bytes. It says nothing about which issuer minted the token, which service it was minted for, whether it is still in date, or whether the algorithm and key were chosen by you or by the token \u2014 and a library called with defaults checks none of those.",
+  "symptoms": [
+    "JWT signature valid but wrong audience",
+    "IDX10501 Signature validation failed. Unable to match 'kid'",
+    "Jwt unable to valid issuer or audience",
+    "our API accepts a token issued for a different service",
+    "alg none token accepted",
+    "RS256 vs HS256 which should I use",
+    "invalid_token: the audience is invalid",
+    "do I need to check iss and aud if there is only one client",
+    "id_token works as a bearer token on our API",
+    "expired JWT still authenticates",
+    "jwt.verify passes but the user is wrong",
+    "how do I manually validate a JWT"
+  ],
+  "edges": [
+    {
+      "slug": "sec-oauth-authorization-code-flow",
+      "kind": "prerequisite",
+      "note": "These tokens arrive from an OAuth flow; knowing how they are issued explains what aud and iss mean."
+    },
+    {
+      "slug": "sec-oauth-pkce-state",
+      "kind": "next",
+      "note": "The flow that hands out the token, and the two parameters that protect it."
+    },
+    {
+      "slug": "sec-jwks-key-rotation",
+      "kind": "next",
+      "note": "kid resolution failures are usually rotation, not attack \u2014 a different diagnosis with the same log line."
+    },
+    {
+      "slug": "sec-token-revocation",
+      "kind": "mentions",
+      "note": "Validation is stateless, so nothing here can recall a token before exp."
+    },
+    {
+      "slug": "sec-tls-chain-validation",
+      "kind": "contrasts-with",
+      "note": "The same shape of mistake in a different protocol: one word, 'valid', standing in for four independent checks."
+    },
+    {
+      "slug": "sec-password-hashing-kdf",
+      "kind": "mentions",
+      "note": "The other half of authentication \u2014 what happens before a token is ever issued."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://stackoverflow.com/questions/39239051/rs256-vs-hs256-whats-the-difference",
+      "source": "stackoverflow",
+      "signal": "384 votes, 294,446 views, 5 answers",
+      "weight": 294446,
+      "note": "The canonical question shows how many engineers reach production without a model of which key verifies what \u2014 the precondition for algorithm confusion.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://security.stackexchange.com/questions/209318/jwt-why-is-audience-important",
+      "source": "stackoverflow",
+      "signal": "25 votes, 26,199 views, 5 answers on security.stackexchange.com",
+      "weight": 26199,
+      "note": "People ask what aud is for, which means they have shipped verifiers that ignore it.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://security.stackexchange.com/questions/256794/should-i-specify-jwt-audience-and-issuer-if-i-have-only-one-spa-client",
+      "source": "stackoverflow",
+      "signal": "5 votes, 20,946 views on security.stackexchange.com",
+      "weight": 20946,
+      "note": "The exact rationalisation this lesson answers: one client today, so the claim checks look redundant.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/52738604/jwt-unable-to-valid-issuer-or-audience",
+      "source": "stackoverflow",
+      "signal": "13 votes, 36,794 views",
+      "weight": 36794,
+      "note": "Issuer and audience failures arriving as an opaque error, with answers that mostly suggest turning the check off.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=48558147",
+      "source": "hackernews",
+      "signal": "492 points, 323 comments",
+      "weight": 48558,
+      "note": "'Stop Using JWTs' recurs every year and the argument is always partly about validation people did not know they had to do.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/54909343/idx10501-signature-validation-failed-unable-to-match-kid",
+      "source": "stackoverflow",
+      "signal": "2 votes, 945 views",
+      "weight": 945,
+      "note": "The key-resolution failure mode as it actually appears in logs, and why it gets confused with a signing problem.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://www.rfc-editor.org/rfc/rfc8725.txt",
+      "source": "docs",
+      "signal": "primary source: JWT Best Current Practices",
+      "note": "RFC 8725 \u00a72.1, \u00a72.7, \u00a72.8 name the attacks and \u00a73.1, \u00a73.8-3.12 give the required checks; this lesson is a simulation of that checklist.",
+      "capturedAt": "2026-08-12"
+    }
+  ],
+  "discoveredAt": "2026-08-12",
+  "publishedAt": "2026-08-13",
+  "review": {
+    "passedAt": "2026-08-13",
+    "reviewer": "self-verified (author)",
+    "accuracyNotes": "Self-verified by the author; no independent quality gate reviewed this lesson. Checked against primary sources: RFC 7519 \u00a74.1.3 (aud MUST be rejected when the processor is not named), \u00a74.1.4-4.1.5 (exp/nbf and the 'small leeway' clock-skew allowance), \u00a77.2 (the validation step list); RFC 7515 \u00a74.1.1 (alg is mandatory and must be understood), \u00a74.1.2/\u00a74.1.4/\u00a74.1.5 (jku, kid as a hint, x5u); RFC 8725 \u00a72.1 (alg none and the RS256-to-HS256 rewrite, citing CVE-2015-9235), \u00a72.7-2.8 (substitution and cross-JWT confusion), \u00a73.1 (algorithm allowlist, one algorithm per key), \u00a73.8 (keys must belong to the issuer), \u00a73.9 (audience MUST be validated), \u00a73.10 (kid/jku/x5u are untrusted input), \u00a73.11-3.12 (explicit typing and mutually exclusive validation rules). Deliberate simplifications: the simulation short-circuits at the first rejection and models one key per issuer, one audience per API, and a fixed wall clock; real verifiers may check nbf, iat and typ, and may accept audience arrays. The library behaviours in the last section describe default argument handling as of the widely deployed versions of jsonwebtoken, PyJWT, golang-jwt and Spring Security, and are stated as things to read at the call site rather than as version-pinned claims. The IDX10501 string is quoted from a Stack Overflow question title in the evidence; other vendor error codes are described rather than quoted. No exploit code, payloads or evasion techniques appear; the simulation is a model of validation logic and its inputs are fictional .test identifiers with a placeholder signature."
+  }
+}

@@ -1,0 +1,168 @@
+{
+  "slug": "sec-session-fixation",
+  "title": "Rotating the Session ID Protects the Login, Not the Session",
+  "aliases": [
+    "session fixation",
+    "session_regenerate_id",
+    "delete_old_session",
+    "session.use_strict_mode",
+    "session.use_only_cookies",
+    "session.use_trans_sid",
+    "session.cookie_httponly",
+    "uninitialized session id",
+    "session adoption",
+    "cycle_key",
+    "update_session_auth_hash",
+    "get_session_auth_hash",
+    "_auth_user_hash",
+    "reset_session",
+    "changeSessionId",
+    "session id rotation",
+    "privilege level change",
+    "log out everywhere",
+    "cookie shadowing",
+    "PHPSESSID"
+  ],
+  "technology": "Security",
+  "subsystem": [
+    "security",
+    "browser",
+    "sessions"
+  ],
+  "difficulty": 3,
+  "readMinutes": 15,
+  "status": "published",
+  "tier": "pro",
+  "summary": "A session identifier is a bearer credential for its whole lifetime, so replacing it at sign-in only removes the paths that depend on an attacker knowing it beforehand; every path that reads, overwrites, outlives or re-adopts the identifier afterwards is decided by the cookie's attributes, by what the server remembers about the session, and by whether the server will accept an identifier it never issued.",
+  "misconception": "That calling session_regenerate_id() — or cycle_key(), or reset_session() — at login is what fixes session fixation. It removes exactly the attacks whose whole method is planting an identifier before the victim signs in. It does nothing about the old record, which PHP keeps by default because delete_old_session defaults to false and deleting it immediately breaks concurrent requests. It does nothing about privilege changes that are not a login, such as a second-factor step-up. It does nothing about a password change, because with no server-side registry and no password-bound session the change writes one row in the users table and ends no session at all. And it does nothing on any code path that does not run the sign-in handler, such as a remember-me cookie restoring a session onto whatever identifier the browser presented — which the server will happily adopt, because session.use_strict_mode has defaulted to 0 since the day it was added.",
+  "symptoms": [
+    "session survives password change",
+    "session_regenerate_id does not invalidate the old session",
+    "how do I destroy all sessions for a user",
+    "concurrent requests lose the session after session_regenerate_id",
+    "cart empties on quick reload after regenerating the session id",
+    "does session_regenerate_id(true) break AJAX",
+    "should session.use_strict_mode be 1",
+    "how does an attacker set my session cookie",
+    "subdomain can overwrite my session cookie",
+    "log out all devices does nothing",
+    "session fixation still reported by the scanner after we regenerate",
+    "session id in the URL",
+    "do I need to regenerate the session id on privilege escalation",
+    "old session id still works after login"
+  ],
+  "edges": [
+    {
+      "slug": "sec-csrf-samesite-cookies",
+      "kind": "prerequisite",
+      "note": "How a cookie is attached to a request, and the fact that a site is not an origin, is the machinery every plant vector here runs on."
+    },
+    {
+      "slug": "sec-token-revocation",
+      "kind": "contrasts-with",
+      "note": "The same question — how do you end a credential you already issued — with the server-side record deliberately removed."
+    },
+    {
+      "slug": "sec-password-hashing-kdf",
+      "kind": "mentions",
+      "note": "Binding the session to a keyed hash of the stored password is what makes a password change end every session without a registry."
+    },
+    {
+      "slug": "sec-hsts-strict-transport-security",
+      "kind": "next",
+      "note": "Two of the paths here are an active network attacker on plain HTTP, which is the exact thing HSTS exists to remove."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://github.com/magento/magento2/issues/12362",
+      "source": "github",
+      "signal": "74 comments, opened 2017-11-20, since closed (fixed in 2.2.x and 2.3.x)",
+      "weight": 7400,
+      "note": "'Concurrent (quick reload) requests on checkout cause cart to empty - related to session_regenerate_id'. Seventy-four comments on the exact trade PHP's manual warns about, on a checkout page.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/expressjs/session/issues/865",
+      "source": "github",
+      "signal": "18 comments",
+      "weight": 1800,
+      "note": "'Destroying all sessions for a given user?' — the question you cannot answer without a server-side registry, asked of the most widely deployed session middleware in Node.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/symfony/symfony/issues/9258",
+      "source": "github",
+      "signal": "14 comments, opened 2013-10-09",
+      "weight": 1400,
+      "note": "'[Session] strict session / session fixation' — a framework working out whether it should refuse identifiers it never issued, which is the question session.use_strict_mode answers.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/spring-projects/spring-security/issues/2361",
+      "source": "github",
+      "signal": "14 comments, opened 2013-02-22",
+      "weight": 1401,
+      "note": "Spring Security debating migrateSession against changeSessionId, i.e. whether to copy the old session or rename it — the same delete-the-old-record decision PHP exposes as one boolean.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/jaredhanson/passport/issues/192",
+      "source": "github",
+      "signal": "13 comments, opened 2013-12-05",
+      "weight": 1300,
+      "note": "'session fixation attack' filed against Passport, the default authentication library for Express, where rotation was not automatic and users assumed it was.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/expressjs/session/issues/425",
+      "source": "github",
+      "signal": "18 comments",
+      "weight": 1801,
+      "note": "'Request: Option for refreshing the session ID' — people asking for rotation as a feature, which tells you what the default behaviour was.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://www.php.net/manual/en/function.session-regenerate-id.php",
+      "source": "docs",
+      "signal": "primary source: PHP manual, session_regenerate_id",
+      "note": "The signature with delete_old_session defaulting to false, and the warning that immediate deletion causes lost sessions, client-side races and the loss of hijack detection.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://www.php.net/manual/en/session.configuration.php",
+      "source": "docs",
+      "signal": "primary source: PHP manual, session runtime configuration",
+      "note": "session.use_strict_mode defaults to 0, session.cookie_secure and session.cookie_httponly default to 0, and session.cookie_samesite defaults to the empty string.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html",
+      "source": "docs",
+      "signal": "primary source: OWASP Session Management Cheat Sheet",
+      "note": "States that the identifier must be renewed after any privilege level change, not only at authentication, and that an application should only accept identifiers it generated itself.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://www.ietf.org/archive/id/draft-ietf-httpbis-rfc6265bis-22.txt",
+      "source": "docs",
+      "signal": "primary source: draft-ietf-httpbis-rfc6265bis-22, December 2025",
+      "note": "§8.6 Weak Integrity is the sibling-domain and plain-HTTP write paths verbatim; §4.1.3.2 and the storage-model steps 13, 16 and 21 are what the __Host- prefix does about them.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/django/django/blob/main/django/contrib/auth/__init__.py",
+      "source": "github",
+      "signal": "primary source: django/contrib/auth/__init__.py",
+      "note": "login() stores an HMAC of the password in the session and get_user() flushes the session when that hash stops matching, which is how a password change ends every session without a registry.",
+      "capturedAt": "2026-08-20"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-21",
+  "review": {
+    "passedAt": "2026-08-21",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "Document-order replay passed on the first attempt with 0 mismatches -- the only one of this batch that did. 9 readout assertions plus 8 per-row assertions parsed out of the rendered path table, applied cumulatively in prose order: the defaults (6 of 9 paths open, rotation credited with 3, nothing broken); rotation off giving 9; session_regenerate_id(true) closing F4 and breaking L1 in the same move; the __Host- cookie with rotation set back to never closing F1, F2, F3 AND F9 while leaving F4 and F7 open, which is the paragraph's actual claim; the password-bound hash closing F8 but not F4; the registry closing F8; and all four controls right giving 0 open. Every instruction in this lesson names the control it wants rather than relying on where the previous paragraph left the reader, which is why it survived the replay intact.\n\nInstrument-vs-thesis sweep over all 72 reachable control combinations. Three findings, all supporting the lesson: (1) exactly 6 configurations close all nine attack paths, and every one of them requires rotation at every privilege change -- there is no zero-open state without it, so 'the rotation was one of them' is exactly right rather than rhetorical; (2) every zero-open state also requires server-side session state, either the registry or the password-bound hash; (3) all 6 zero-open states carry exactly one broken legitimate request, so in this model you cannot close the ninth path without paying the concurrent-request race. That makes the trade the lesson describes unavoidable rather than incidental. A consequence worth recording for whoever edits this next: the verdict branch that reads 'Every path is closed. Four separate settings had to be right...' is therefore unreachable dead text -- the reachable message is always the one that names the cost. It is not shown to any reader, so it is not a live contradiction, but it should not be treated as a verified claim. No plural defects in any readout; the verdict string already handles '1 path' correctly.\n\nCORRECTED. The path table carried role=\"table\" with role=\"row\" children whose four spans had no cell role, which announces as a table of empty rows. Added role=\"cell\" to each. Also corrected this record's Magento evidence signal, which said 'open since 2017-11-20'; the issue has since been closed and marked fixed in 2.2.x and 2.3.x. The lesson's own prose says the thread 'ran to seventy-four comments', past tense, so it needed no change.\n\nSOURCES OPENED. draft-ietf-httpbis-rfc6265bis-22 fetched as text -- and note this is an Internet-Draft, NOT an RFC; the lesson is careful to call it 'the cookie specification' and never cites an RFC number for it, which is correct. Section 8.6 is titled 'Weak Integrity' and both long quotations are verbatim: the sibling-domain passage ('Cookies do not provide integrity guarantees for sibling domains (and their subdomains)... In the worst case, bar.site.example will be unable to distinguish this cookie from a cookie it set itself') and the active-attacker passage ('An active network attacker can also inject cookies into the Cookie header field sent to https://site.example/ by impersonating a response from http://site.example/ ... The HTTPS server at site.example will be unable to distinguish these cookies from cookies that it set itself'). The __Host- summary 'hews as closely as a cookie can to treating the origin as a security boundary' is verbatim. The three storage-model step numbers were checked one by one against section 5.7 and all three are right, which is the check most likely to have failed: step 13 really is 'If the request-uri does not denote a \"secure\" connection ... and the cookie's secure-only-flag is true, then abort these steps'; step 16 really is the rule that refuses a non-secure overwrite only 'if the cookie store contains one or more' matching cookies, which is exactly the 'only if it is already in the store' qualifier the lesson builds its __Host- argument on; step 21 really is the __Host- prefix rule. PHP manual, session_regenerate_id: signature 'session_regenerate_id(bool $delete_old_session = false): bool' confirmed, and both quotations verbatim -- the 'You should not destroy old session data immediately...' paragraph in full, and the unstable-network warning. 'Immediate session data deletion disables session hijack attack detection and prevention also' is the manual's own sentence, which is what the lesson paraphrases. PHP session configuration page: every default the lesson names is correct -- use_strict_mode 0, cookie_secure 0, cookie_httponly 0, cookie_samesite empty string, use_only_cookies 1, use_trans_sid 0 -- and 'the module does not accept uninitialized session IDs' is verbatim. OWASP Session Management Cheat Sheet: 'only accept session ID values that have been previously generated by the web application' is verbatim from the permissive-versus-strict section, the follow-on about treating it as suspicious matches 'this scenario should be detected as a suspicious activity and an alert should be generated', and 'The session ID must be renewed or regenerated by the web application after any privilege level change within the associated user session' is verbatim under the heading 'Renew the Session ID After Any Privilege Level Change'. The cheat sheet independently corroborates the lesson's strict-mode point by noting that PHP defaults to permissive. Django read from source on main, not from documentation: login() computes user.get_session_auth_hash() and assigns it to request.session[HASH_SESSION_KEY]; get_session_auth_hash's docstring is 'Return an HMAC of the password field' and it is implemented with salted_hmac, so 'a salted HMAC over the password field' is exact; get_user() compares the stored value with constant_time_compare and calls request.session.flush() on mismatch; cycle_key() is verbatim 'self.create()' then 'if key: self.delete(key)', which is precisely what the lesson says; update_session_auth_hash() exists for the reason given. Magento issue 12362's full title is 'Concurrent (quick reload) requests on checkout cause cart to empty - related to session_regenerate_id'; the lesson quotes it truncated before the suffix, and the suffix only strengthens the point being made.\n\nDELIBERATELY SIMPLIFIED. The nine paths are a curated inventory, not an exhaustive one, and the figure caption says browser-specific cookie partitioning is not modelled. The panel treats each path as deterministically open or closed by rules rather than assigning probabilities, which is the right shape here because every rule in it is a specification clause or a documented default rather than a rate. Django's SECRET_KEY_FALLBACKS branch in get_user() is omitted from the lesson's account of the flush; it is a key-rotation path, not a password-change path, so the omission does not affect the claim. Hostnames are .test placeholders.\n\nFree preview verified by anonymous curl of http://localhost:3000/c/sec-session-fixation: the complete simulation is above the gate (getElementById(\"dc-fixation\"), all four controls, all four readouts and the full nine-path table including the corrected cell roles), and all paywalled prose and the quiz are absent. content:check 0 errors / 0 warnings."
+  }
+}

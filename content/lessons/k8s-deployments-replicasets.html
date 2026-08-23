@@ -1,0 +1,784 @@
+<section>
+  <p class="dc-lede">
+    A Deployment never creates a Pod. It creates ReplicaSets — one per version of
+    the Pod template — and then does exactly one thing in a loop: move the
+    numbers in <code>.spec.replicas</code> on the new ReplicaSet up and on the
+    old ones down, bounded above by <code>replicas + maxSurge</code> and below by
+    <code>replicas - maxUnavailable</code>. Every guarantee people believe a
+    rollout gives them lives in that second bound, and the quantity it counts is
+    <code>.status.availableReplicas</code>. Available does not mean working. It
+    means Ready, and Ready for a Pod with no readiness probe means "the
+    containers started".
+  </p>
+
+  <p>
+    Three definitions. A <b>ReplicaSet</b> is the controller that keeps N copies
+    of one exact Pod template running; a Deployment owns several of them at once
+    during an update, told apart by a <code>pod-template-hash</code> label the
+    Deployment controller adds. <b>Ready</b> is a condition on a Pod, set by the
+    kubelet, that decides whether the Pod's address appears in a Service's
+    endpoints. <b>Available</b> is Ready plus <code>minReadySeconds</code>, which
+    defaults to 0 — so by default available and Ready are the same thing.
+  </p>
+
+  <p>
+    Below is one rolling update, run one controller pass at a time. Three
+    replicas, the defaults of 25% for both fenceposts, and a new version that is
+    healthy. Drag the <b>controller pass</b> slider from 0 to 6 and watch the two
+    ReplicaSets trade places: the readout says <b>surge 1 · unavail 0</b>, the
+    pods reach <b>old 0 · new 3</b>, and the worst moment of the whole rollout is
+    <b>3 of 3</b> serving. Then set <b>the new version</b> to <b>starts at once,
+    serves errors for 60 s</b> and read that last number again.
+  </p>
+
+  <div class="dc-sim" id="dc-dep">
+    <div class="dc-controls">
+      <div class="dc-dep-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">controller pass<b data-out="tick">0</b></span>
+          <input type="range" min="0" max="60" value="0" step="1" data-in="tick">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">.spec.replicas<b data-out="replicas">3</b></span>
+          <input type="range" min="1" max="24" value="3" step="1" data-in="replicas">
+        </label>
+      </div>
+
+      <div class="dc-dep-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">maxSurge<b data-out="surge">25%</b></span>
+          <input type="range" min="0" max="100" value="25" step="5" data-in="surge">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">maxUnavailable<b data-out="unavail">25%</b></span>
+          <input type="range" min="0" max="100" value="25" step="5" data-in="unavail">
+        </label>
+      </div>
+
+      <div class="dc-dep-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">the new version<b data-out="newver">healthy</b></span>
+          <select data-in="newver">
+            <option value="healthy" selected>healthy — serving 15 s after start</option>
+            <option value="warm">starts at once, serves errors for 60 s</option>
+            <option value="crash">crashes on start (CrashLoopBackOff)</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">minReadySeconds<b data-out="minready">0</b></span>
+          <input type="range" min="0" max="90" value="0" step="15" data-in="minready">
+        </label>
+      </div>
+
+      <div class="dc-dep-stack">
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="probe"> <span>the new Pods declare a <code>readinessProbe</code></span></label>
+        </div>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      The controller is <code>rolloutRolling</code> from
+      <code>kubernetes/kubernetes</code>: one pass scales the new ReplicaSet up
+      if it can, otherwise scales an old one down if it can, and does at most one
+      of the two. The fenceposts come from <code>ResolveFenceposts</code>. Passes
+      are drawn 15 s apart so <code>minReadySeconds</code> and the 600 s progress
+      deadline have units; a real controller re-syncs far more often than that
+      and idles when nothing changed. <b>Serving</b> is this simulation's ground
+      truth — whether a Pod would return 200 — and it is deliberately something
+      no field in the API reports.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="serving">—</b><span>pods actually serving now</span></div>
+      <div class="dc-readout"><b data-out="available">—</b><span>.status.availableReplicas</span></div>
+      <div class="dc-readout"><b data-out="sets">—</b><span>replicas per ReplicaSet</span></div>
+      <div class="dc-readout"><b data-out="fence">—</b><span>resolved fenceposts</span></div>
+      <div class="dc-readout"><b data-out="worst">—</b><span>worst moment of this rollout</span></div>
+      <div class="dc-readout"><b data-out="verdict">—</b><span>rollout condition</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>The two ReplicaSets, one Pod per cell</figcaption>
+      <div class="dc-dep-sets" data-out="grid" role="img" aria-label="pods in each ReplicaSet"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> Ready and serving ·
+        <span class="dc-swatch dc-swatch--hot"></span> counted as available and
+        <em>not</em> serving — the Pod this lesson is about ·
+        <span class="dc-swatch dc-swatch--warm"></span> in CrashLoopBackOff, not
+        Ready, blocking the rollout ·
+        <span class="dc-swatch dc-swatch--merged"></span> created, not Ready yet.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Capacity across the whole rollout, pass by pass</figcaption>
+      <div class="dc-dep-chart" data-out="chart" role="img" aria-label="available replicas and serving pods over the rollout"></div>
+      <p class="dc-caption">
+        Upper lane: <code>.status.availableReplicas</code>, which is what the
+        controller reads. Lower lane: Pods that would answer a request. The thin
+        rule is <code>replicas - maxUnavailable</code>, the floor the controller
+        is defending. It defends it in the upper lane only.
+      </p>
+    </figure>
+
+    <div class="dc-dep-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+  <p>
+    Nothing about the plan changed. The fenceposts are the same, the sequence of
+    scale-ups and scale-downs is the same, <code>kubectl rollout status</code>
+    reports the same steady progress, and every Pod the controller deleted was
+    replaced by one it had already confirmed available. The worst moment went
+    from <b>3 of 3</b> to <b>1 of 3</b>, and the only difference is that the new
+    Pods take 60 s to start serving and nothing in the cluster was told to care.
+  </p>
+
+  <style>
+    .dc-sim .dc-dep-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+
+    .dc-dep-sets { display: flex; flex-direction: column; gap: 0.7rem; }
+    .dc-dep-setrow { display: grid; grid-template-columns: minmax(9rem, 12rem) minmax(0, 1fr); gap: 0.9rem; align-items: center; }
+    .dc-dep-setname { font: 400 0.68rem/1.4 var(--mono); color: var(--muted); }
+    .dc-dep-setname b { display: block; font-weight: 600; color: var(--ink); font-size: 0.74rem; }
+    .dc-dep-cells { display: flex; flex-wrap: wrap; gap: 3px; }
+    .dc-dep-cell {
+      width: 26px; height: 26px;
+      background: var(--calm);
+      display: flex; align-items: center; justify-content: center;
+      font: 500 0.55rem/1 var(--mono);
+      color: var(--surface);
+    }
+    .dc-dep-cell[data-kind="lying"] { background: var(--hot); }
+    .dc-dep-cell[data-kind="crash"] { background: var(--warm); }
+    .dc-dep-cell[data-kind="pending"] { background: var(--ink); opacity: 0.35; }
+    .dc-dep-cell[data-kind="none"] { background: var(--rule); }
+
+    .dc-dep-chart { display: flex; flex-direction: column; gap: 4px; }
+    .dc-dep-lane { display: flex; gap: 1px; height: 46px; align-items: flex-end; position: relative; border-bottom: 1px solid var(--rule); }
+    .dc-dep-col { flex: 1 1 0; background: var(--ink); opacity: 0.3; min-height: 1px; }
+    .dc-dep-lane--serve .dc-dep-col { background: var(--calm); opacity: 1; }
+    .dc-dep-lane--serve .dc-dep-col[data-kind="under"] { background: var(--hot); }
+    .dc-dep-col[data-kind="now"] { outline: 1px solid var(--hot); outline-offset: 1px; }
+    .dc-dep-floor { position: absolute; left: 0; right: 0; border-top: 1px dashed var(--muted); }
+    .dc-dep-lanelabel { font: 400 0.62rem/1.4 var(--mono); color: var(--muted); }
+
+    .dc-dep-log {
+      margin-top: 1.4rem;
+      border-top: 1px solid var(--rule);
+      font: 400 0.78rem/1.55 var(--mono);
+    }
+    .dc-dep-log .dc-dep-logrow {
+      display: grid;
+      grid-template-columns: 7rem 1fr;
+      gap: 0.9rem;
+      padding: 0.45rem 0;
+      border-bottom: 1px solid var(--rule);
+    }
+    .dc-dep-log .dc-dep-tag {
+      font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase;
+      font-size: 0.64rem; padding-top: 0.25rem; color: var(--muted);
+    }
+    .dc-dep-log .dc-dep-logrow[data-kind="scale up"] .dc-dep-tag { color: var(--calm); }
+    .dc-dep-log .dc-dep-logrow[data-kind="scale down"] .dc-dep-tag { color: var(--warm); }
+    .dc-dep-log .dc-dep-logrow[data-kind="blocked"] .dc-dep-tag { color: var(--hot); }
+    .dc-dep-log .dc-dep-logrow[data-kind="fenceposts"] .dc-dep-tag { color: var(--muted); }
+    .dc-dep-log .dc-dep-logrow[data-kind="truth"] .dc-dep-tag { color: var(--hot); }
+    .dc-dep-log b { font-weight: 600; }
+
+    @media (max-width: 640px) {
+      .dc-dep-setrow { grid-template-columns: 1fr; gap: 0.25rem; }
+      .dc-dep-log .dc-dep-logrow { grid-template-columns: 1fr; gap: 0.2rem; }
+    }
+  </style>
+
+  <script>
+  (function () {
+    var root = document.getElementById("dc-dep");
+    if (!root || root.dataset.ready) return;
+    root.dataset.ready = "1";
+
+    var out = {};
+    Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+      out[n.getAttribute("data-out")] = n;
+    });
+    var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+    var TICK = 15;        // seconds between drawn controller passes
+    var MAXTICK = 60;
+    var DEADLINE = 600;   // .spec.progressDeadlineSeconds default
+    var INF = 1e9;
+
+    // ready: passes from creation to Ready with no readinessProbe
+    // readyProbe: passes to Ready when a readinessProbe is declared
+    // serve: passes until the container would actually answer a request
+    var VERSIONS = {
+      healthy: { ready: 1, readyProbe: 1, serve: 1, label: "healthy" },
+      warm: { ready: 1, readyProbe: 4, serve: 4, label: "60 s warm-up" },
+      crash: { ready: INF, readyProbe: INF, serve: INF, label: "CrashLoopBackOff" }
+    };
+
+    function plural(n, one, many) { return n + " " + (n === 1 ? one : many); }
+
+    // ResolveFenceposts: surge rounds up, unavailable rounds down, and if both
+    // land on zero the controller sets unavailable to 1 rather than wedging.
+    function fenceposts(replicas, surgePct, unavailPct) {
+      var surge = Math.ceil(surgePct * replicas / 100);
+      var unavail = Math.floor(unavailPct * replicas / 100);
+      var forced = false;
+      if (surge === 0 && unavail === 0) { unavail = 1; forced = true; }
+      if (unavail > replicas) unavail = replicas;
+      return { surge: surge, unavail: unavail, forced: forced };
+    }
+
+    function params() {
+      return {
+        tick: +input("tick").value,
+        replicas: +input("replicas").value,
+        surgePct: +input("surge").value,
+        unavailPct: +input("unavail").value,
+        newver: input("newver").value,
+        minready: +input("minready").value,
+        probe: input("probe").checked
+      };
+    }
+
+    function run(p) {
+      var f = fenceposts(p.replicas, p.surgePct, p.unavailPct);
+      var v = VERSIONS[p.newver];
+      var readyDelay = p.probe ? v.readyProbe : v.ready;
+      var minReadyTicks = Math.ceil(p.minready / TICK);
+      var minAvailable = p.replicas - f.unavail;
+
+      var pods = [];
+      for (var i = 0; i < p.replicas; i++) pods.push({ rs: "old", born: -9999, n: i + 1 });
+      var oldSpec = p.replicas, newSpec = 0, nextNew = 1;
+      var lastProgress = 0, prevAvail = p.replicas;
+      var frames = [];
+
+      function readyAt(pod) { return pod.rs === "old" ? -9999 : pod.born + readyDelay; }
+      function availAt(pod) { return pod.rs === "old" ? -9999 : readyAt(pod) + minReadyTicks; }
+      function serveAt(pod) { return pod.rs === "old" ? -9999 : pod.born + v.serve; }
+      function countAvail(t, rs) {
+        var c = 0;
+        pods.forEach(function (x) { if ((!rs || x.rs === rs) && availAt(x) <= t) c++; });
+        return c;
+      }
+      function countServe(t) {
+        var c = 0;
+        pods.forEach(function (x) { if (serveAt(x) <= t) c++; });
+        return c;
+      }
+
+      for (var t = 0; t <= MAXTICK; t++) {
+        var log = [];
+        log.push({ kind: "fenceposts", text: "ResolveFenceposts(" + p.surgePct + "%, " + p.unavailPct + "%, " + p.replicas + "): maxSurge = ceil(" + p.surgePct + " × " + p.replicas + " / 100) = <b>" + f.surge + "</b>, maxUnavailable = floor(" + p.unavailPct + " × " + p.replicas + " / 100) = <b>" + (f.forced ? 0 : f.unavail) + "</b>" + (f.forced ? ". Both resolved to zero, so the controller sets maxUnavailable to <b>1</b> — the source comment reads \"If both fenceposts resolve to zero, then we should set maxUnavailable to 1 on the theory that surge might not work due to quota.\"" : ". The two round in opposite directions, which is why they are rarely equal.") });
+
+        if (t > 0) {
+          var newAvail = countAvail(t, "new");
+          var allAvail = countAvail(t, null);
+          var acted = false;
+
+          // reconcileNewReplicaSet
+          if (newSpec < p.replicas) {
+            var allSpec = oldSpec + newSpec;
+            var maxTotal = p.replicas + f.surge;
+            if (allSpec < maxTotal) {
+              var up = Math.min(maxTotal - allSpec, p.replicas - newSpec);
+              if (up > 0) {
+                for (var k = 0; k < up; k++) { pods.push({ rs: "new", born: t, n: nextNew++ }); }
+                newSpec += up;
+                acted = true;
+                lastProgress = t;
+                log.push({ kind: "scale up", text: "NewRSNewReplicas: " + plural(allSpec, "pod exists", "pods exist") + " and replicas + maxSurge is " + maxTotal + ", so the new ReplicaSet may grow by " + plural(up, "pod", "pods") + " — now at <b>" + newSpec + "</b>. rolloutRolling returns here; a pass never scales up and down at once." });
+              }
+            } else {
+              log.push({ kind: "blocked", text: "NewRSNewReplicas: " + plural(allSpec, "pod already exists", "pods already exist") + " and replicas + maxSurge is " + maxTotal + ", so the new ReplicaSet cannot grow. The only way forward is to delete an old Pod." });
+            }
+          } else if (newSpec === p.replicas && oldSpec === 0) {
+            log.push({ kind: "scale up", text: "the new ReplicaSet holds all " + plural(p.replicas, "replica", "replicas") + " and every old one is at zero. Nothing left to reconcile." });
+          }
+
+          // reconcileOldReplicaSets
+          if (!acted && oldSpec > 0) {
+            var allSpec2 = oldSpec + newSpec;
+            var newUnavail = newSpec - newAvail;
+            var maxScaledDown = allSpec2 - minAvailable - newUnavail;
+            if (maxScaledDown <= 0) {
+              log.push({ kind: "blocked", text: "reconcileOldReplicaSets: allPodsCount " + allSpec2 + " − minAvailable " + minAvailable + " − unavailable pods in the new ReplicaSet " + newUnavail + " = <b>" + maxScaledDown + "</b>. Not positive, so no old Pod may go. The rollout waits on the new Pods becoming available, and on nothing else." });
+            } else if (allAvail <= minAvailable) {
+              log.push({ kind: "blocked", text: "scaleDownOldReplicaSetsForRollingUpdate: availablePodCount " + allAvail + " is not above minAvailable " + minAvailable + ", so nothing is deleted." });
+            } else {
+              var down = Math.min(allAvail - minAvailable, oldSpec);
+              var removed = 0;
+              for (var j = pods.length - 1; j >= 0 && removed < down; j--) {
+                if (pods[j].rs === "old") { pods.splice(j, 1); removed++; }
+              }
+              oldSpec -= removed;
+              lastProgress = t;
+              log.push({ kind: "scale down", text: "scaleDownOldReplicaSetsForRollingUpdate: availablePodCount " + allAvail + " − minAvailable " + minAvailable + " = " + (allAvail - minAvailable) + ", so " + plural(removed, "old Pod is", "old Pods are") + " deleted; the old ReplicaSet drops to <b>" + oldSpec + "</b>. Every Pod counted in that " + allAvail + " passed <code>availableReplicas</code>, which is Ready plus minReadySeconds." });
+            }
+          }
+
+          var availNow = countAvail(t, null);
+          if (availNow > prevAvail) lastProgress = t;
+          prevAvail = availNow;
+        }
+
+        var avail = countAvail(t, null);
+        var serve = countServe(t);
+        var stalledFor = (t - lastProgress) * TICK;
+        var complete = newSpec === p.replicas && oldSpec === 0 && countAvail(t, "new") === p.replicas;
+        var verdict = complete ? "COMPLETE" : (stalledFor >= DEADLINE ? "STALLED" : "PROGRESSING");
+
+        if (t > 0 && serve < avail) {
+          log.push({ kind: "truth", text: plural(avail - serve, "Pod is", "Pods are") + " counted in <code>availableReplicas</code> and would not answer a request. No field in the Deployment, the ReplicaSet or the Pod distinguishes them, and the Service is sending traffic to all of them." });
+        }
+        if (verdict === "STALLED") {
+          log.push({ kind: "blocked", text: "nothing has changed for " + stalledFor + " s, past <code>progressDeadlineSeconds</code> (600). The Deployment gets a condition with <code>type: Progressing</code>, <code>status: \"False\"</code>, <code>reason: ProgressDeadlineExceeded</code> — and that is the entire response. The documentation is explicit: \"Kubernetes takes no action on a stalled Deployment other than to report a status condition with reason: ProgressDeadlineExceeded.\"" });
+        }
+
+        frames.push({
+          t: t, oldSpec: oldSpec, newSpec: newSpec, avail: avail, serve: serve,
+          verdict: verdict, stalledFor: stalledFor, log: log,
+          pods: pods.map(function (x) {
+            var kind;
+            if (serveAt(x) <= t) kind = "ok";
+            else if (availAt(x) <= t) kind = "lying";
+            else if (v.serve >= INF) kind = "crash";
+            else kind = "pending";
+            return { rs: x.rs, n: x.n, kind: kind };
+          })
+        });
+      }
+
+      var worst = p.replicas;
+      frames.forEach(function (fr) { if (fr.serve < worst) worst = fr.serve; });
+      return { f: f, frames: frames, minAvailable: minAvailable, worst: worst, version: v };
+    }
+
+    function render() {
+      var p = params();
+      var r = run(p);
+      var fr = r.frames[p.tick];
+
+      out.tick.textContent = String(p.tick);
+      out.replicas.textContent = String(p.replicas);
+      out.surge.textContent = p.surgePct + "%";
+      out.unavail.textContent = p.unavailPct + "%";
+      out.newver.textContent = r.version.label;
+      out.minready.textContent = String(p.minready);
+
+      out.serving.textContent = fr.serve + " of " + p.replicas;
+      out.serving.parentNode.setAttribute("data-state", fr.serve < r.minAvailable ? "warn" : "");
+      out.available.textContent = String(fr.avail);
+      out.sets.textContent = "old " + fr.oldSpec + " · new " + fr.newSpec;
+      out.fence.textContent = "surge " + r.f.surge + " · unavail " + r.f.unavail + (r.f.forced ? " (forced)" : "");
+      out.worst.textContent = r.worst + " of " + p.replicas;
+      out.verdict.textContent = fr.verdict;
+
+      var byRs = { old: [], "new": [] };
+      fr.pods.forEach(function (x) { byRs[x.rs].push(x); });
+      var html = "";
+      [["old", "web-6f4c8d9b7", "revision 1"], ["new", "web-7d9f5a2c4", "revision 2"]].forEach(function (row) {
+        var list = byRs[row[0]];
+        var cells = list.map(function (x) {
+          return '<span class="dc-dep-cell" data-kind="' + x.kind + '">' + x.n + "</span>";
+        }).join("");
+        if (!cells) cells = '<span class="dc-dep-cell" data-kind="none"></span>';
+        html += '<div class="dc-dep-setrow"><span class="dc-dep-setname">' + row[2] +
+          "<b>" + row[1] + "</b>" + plural(list.length, "pod", "pods") + "</span>" +
+          '<span class="dc-dep-cells">' + cells + "</span></div>";
+      });
+      out.grid.innerHTML = html;
+      out.grid.setAttribute("aria-label",
+        "pass " + p.tick + ": the old ReplicaSet holds " + plural(byRs.old.length, "pod", "pods") +
+        " and the new one holds " + plural(byRs["new"].length, "pod", "pods") + "; " +
+        plural(fr.avail, "pod counts", "pods count") + " as available and " +
+        plural(fr.serve, "is", "are") + " actually serving");
+
+      var top = Math.max(p.replicas + r.f.surge, 1);
+      var lane = function (key, cls) {
+        var cols = r.frames.map(function (x) {
+          var val = key === "avail" ? x.avail : x.serve;
+          var kind = "";
+          if (key === "serve" && val < r.minAvailable) kind = "under";
+          if (x.t === p.tick) kind = "now";
+          return '<span class="dc-dep-col" data-kind="' + kind + '" style="height:' +
+            ((val / top) * 100).toFixed(2) + '%"></span>';
+        }).join("");
+        return '<div class="dc-dep-lane ' + cls + '">' + cols +
+          '<span class="dc-dep-floor" style="bottom:' + ((r.minAvailable / top) * 100).toFixed(2) + '%"></span></div>';
+      };
+      out.chart.innerHTML =
+        '<span class="dc-dep-lanelabel">availableReplicas, passes 0–' + MAXTICK + '</span>' +
+        lane("avail", "dc-dep-lane--avail") +
+        '<span class="dc-dep-lanelabel">pods actually serving</span>' +
+        lane("serve", "dc-dep-lane--serve");
+      out.chart.setAttribute("aria-label",
+        "across the rollout, availableReplicas never drops below " + r.minAvailable +
+        ", while the number of pods actually serving falls as low as " +
+        plural(r.worst, "pod", "pods") + " out of " + p.replicas);
+
+      var logHtml = "";
+      fr.log.forEach(function (l) {
+        logHtml += '<div class="dc-dep-logrow" data-kind="' + l.kind + '"><span class="dc-dep-tag">' +
+          l.kind + '</span><span>' + l.text + "</span></div>";
+      });
+      out.log.innerHTML = logHtml;
+    }
+
+    Array.prototype.forEach.call(root.querySelectorAll("input"), function (el) {
+      el.addEventListener("input", render);
+      el.addEventListener("change", render);
+    });
+    Array.prototype.forEach.call(root.querySelectorAll("select"), function (el) {
+      el.addEventListener("change", render);
+    });
+    render();
+  })();
+  </script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>The two fenceposts round in opposite directions</h2>
+
+  <p>
+    Before any Pod moves, the controller turns your two percentages into two
+    integers. The function is fourteen lines and it is worth reading as
+    arithmetic rather than as policy:
+  </p>
+
+  <pre><code>surge, err := intstrutil.GetScaledValueFromIntOrPercent(..., int(desired), true)
+unavailable, err := intstrutil.GetScaledValueFromIntOrPercent(..., int(desired), false)
+
+if surge == 0 &amp;&amp; unavailable == 0 {
+    // Validation should never allow the user to explicitly use zero values for both maxSurge
+    // maxUnavailable. Due to rounding down maxUnavailable though, it may resolve to zero.
+    // If both fenceposts resolve to zero, then we should set maxUnavailable to 1 on the
+    // theory that surge might not work due to quota.
+    unavailable = 1
+}</code></pre>
+
+  <p>
+    The trailing <code>true</code> and <code>false</code> are the rounding
+    direction. The documentation states both: for maxUnavailable, "The absolute
+    number is calculated from percentage by rounding down"; for maxSurge, "The
+    absolute number is calculated from the percentage by rounding up." Both
+    default to 25%.
+  </p>
+
+  <p>
+    At three replicas that is <code>ceil(0.75) = 1</code> and
+    <code>floor(0.75) = 0</code> — the panel's opening readout,
+    <b>surge 1 · unavail 0</b>. So the documented default for a three-replica
+    Deployment is not "one may be missing". It is "none may be missing, and one
+    extra may exist", which is a much stronger and much slower rollout than
+    people describe when they say 25%. Drag <b>.spec.replicas</b> from 3 up to
+    <b>10</b>: the readout becomes <b>surge 3 · unavail 2</b>, because 2.5 rounds
+    both ways. That asymmetry is not a bug and it is not documented as a
+    surprise; it is simply never the same number twice.
+  </p>
+
+  <p>
+    Now find the case the source comment is about. Leave replicas at 10, set
+    <b>maxSurge</b> to <b>0%</b> and <b>maxUnavailable</b> to <b>5%</b>. Surge is
+    <code>ceil(0) = 0</code>, unavailable is <code>floor(0.5) = 0</code>, both
+    fenceposts are zero, and a Deployment with both at zero can never move a
+    single Pod. The readout reads <b>surge 0 · unavail 1 (forced)</b>: the
+    controller quietly writes a 1 into the second one. Your manifest says 5% and
+    your cluster is running with an absolute 1, and no event, condition or
+    warning records the substitution. Put <b>.spec.replicas</b> back to
+    <b>3</b>, <b>maxSurge</b> back to <b>25%</b> and <b>maxUnavailable</b> back
+    to <b>25%</b> before the next section.
+  </p>
+</section>
+
+<section>
+  <h2>What the loop actually does, in one pass</h2>
+
+  <p>
+    <code>rolloutRolling</code> is short. It scales the new ReplicaSet up if it
+    can and returns; if it could not, it scales old ReplicaSets down if it can
+    and returns. At most one of the two things happens per pass, which is why
+    the panel's grid changes on some passes and not others.
+  </p>
+
+  <p>
+    The scale-up test is a ceiling on total Pods:
+  </p>
+
+  <pre><code>maxTotalPods := *(deployment.Spec.Replicas) + int32(maxSurge)
+if currentPodCount &gt;= maxTotalPods {
+    // Cannot scale up.
+    return *(newRS.Spec.Replicas), nil
+}</code></pre>
+
+  <p>
+    The scale-down test is a floor on available Pods, and it is the line this
+    whole lesson is about:
+  </p>
+
+  <pre><code>minAvailable := *(deployment.Spec.Replicas) - maxUnavailable
+newRSUnavailablePodCount := *(newRS.Spec.Replicas) - newRS.Status.AvailableReplicas
+maxScaledDown := allPodsCount - minAvailable - newRSUnavailablePodCount
+if maxScaledDown &lt;= 0 {
+    return false, nil
+}</code></pre>
+
+  <p>
+    Read the second term. The controller subtracts the new ReplicaSet's
+    <em>unavailable</em> Pods, so new Pods that have not come up yet hold the
+    old ones in place. That is a real and useful safety property, and the panel
+    demonstrates it: set <b>the new version</b> to <b>crashes on start</b> and
+    drag the pass slider to <b>6</b>. The old ReplicaSet is still at
+    <b>3</b> replicas, <b>3 of 3</b> are serving, and the log says the same
+    thing on every pass — <code>maxScaledDown</code> is 0, so no old Pod may go.
+    A crashing rollout at these settings takes nothing down.
+  </p>
+
+  <p>
+    Keep dragging to <b>41</b>. The condition readout flips to <b>STALLED</b>:
+    600 s have passed with no progress, so <code>progressDeadlineSeconds</code>
+    has been exceeded. Nothing else happens. The documentation says so in a
+    single note — "Kubernetes takes no action on a stalled Deployment other than
+    to report a status condition with <code>reason: ProgressDeadlineExceeded</code>"
+    — and the request for automatic rollback has been open, closed and reopened
+    since 2016. Your rollout will sit in this state until a human or a pipeline
+    runs <code>kubectl rollout undo</code>. Set the version back to
+    <b>healthy</b> and the pass slider back to <b>0</b> before continuing.
+  </p>
+</section>
+
+<section>
+  <h2>Available is a claim about a probe you did not write</h2>
+
+  <p>
+    <code>availableReplicas</code> is computed by the ReplicaSet controller from
+    Pods that are Ready and have been Ready for <code>minReadySeconds</code>.
+    <code>minReadySeconds</code> "defaults to 0 (the Pod will be considered
+    available as soon as it is ready)". So the entire weight of the guarantee
+    rests on Ready, and Ready rests on the readiness probe. The probe
+    documentation states the default in one sentence: "If a container does not
+    provide a particular probe, the kubelet always considers the result as
+    <code>Success</code>."
+  </p>
+
+  <p>
+    A container with no <code>readinessProbe</code> is therefore Ready the
+    moment it is running. Not when it has connected to its database, not when
+    its just-in-time compiler has warmed up, not when it has loaded its
+    configuration — when the process exists. Every framework that takes tens of seconds to boot produces
+    exactly this shape, and the Deployment controller treats those Pods as
+    interchangeable with the old ones it is deleting.
+  </p>
+
+  <p>
+    Set <b>the new version</b> to <b>starts at once, serves errors for 60 s</b>,
+    with replicas at <b>3</b>, both fenceposts at <b>25%</b>,
+    <code>minReadySeconds</code> at <b>0</b> and the readiness probe box clear.
+    Read the two lanes of the chart. The upper lane — what the controller sees —
+    never once dips below the dashed floor. The lower lane falls to <b>1 of
+    3</b>. Drag the pass slider to <b>4</b> to stand in the worst moment: the
+    grid shows one calm old Pod and two magenta new ones, and the log line under
+    it names the count that has no API field. Keep going to pass <b>6</b>: the
+    condition reads <b>COMPLETE</b>, the old ReplicaSet is at zero, and the
+    hero readout still says <b>1 of 3</b>. A finished rollout and a working
+    service are different claims, and only one of them has an API field.
+  </p>
+
+  <p>
+    Now tick <b>the new Pods declare a <code>readinessProbe</code></b>. The worst
+    moment becomes <b>3 of 3</b>. Nothing else changed — same fenceposts, same
+    version, same 60 s of warm-up. The probe did not make the application start
+    faster; it made the kubelet tell the truth, and the same arithmetic that
+    deleted old Pods too early now waits. Drag the pass slider along and watch
+    the condition reach <b>COMPLETE</b> at pass <b>15</b> instead of pass
+    <b>6</b>. That is the real trade: a correct rollout of a slow-starting application is slower, and
+    the version without the probe was never fast, only wrong.
+  </p>
+
+  <p>
+    <code>minReadySeconds</code> is the blunt instrument for the same problem
+    and it is worth knowing why it is second best. Untick the probe and set
+    <code>minReadySeconds</code> to <b>60</b>. The worst moment is <b>3 of 3</b>
+    again, because a Pod now has to have been Ready for four passes before it
+    counts. It works, and it works by delaying every Pod by a fixed amount
+    whether or not that Pod is ready, so it is a guess about your slowest start
+    rather than a measurement of this one. Put <code>minReadySeconds</code> back
+    to <b>0</b> and leave the probe unticked for the next section.
+  </p>
+</section>
+
+<section>
+  <h2>The parts of a rollout the Deployment does not control</h2>
+
+  <p>
+    Even a correct readiness probe does not give you a rollout with no dropped
+    requests, because two other systems are involved and neither is the
+    Deployment controller.
+  </p>
+
+  <p>
+    <b>Endpoint propagation is asynchronous.</b> When a Pod is deleted, the
+    kubelet starts termination and the EndpointSlice controller removes its
+    address — in parallel, not in order. Every kube-proxy, every ingress
+    controller and every service mesh sidecar then has to observe that change.
+    Requests routed in the interval land on a Pod that is shutting down. The
+    standard mitigation is a <code>preStop</code> hook that sleeps for a few
+    seconds before the container gets its <code>SIGTERM</code>, so the Pod keeps
+    serving while the removal propagates, plus a
+    <code>terminationGracePeriodSeconds</code> long enough to cover it. This is
+    the fix that people expect <code>maxUnavailable</code> to have made
+    unnecessary, and it is unrelated to it.
+  </p>
+
+  <p>
+    <b>Terminating Pods are invisible to the arithmetic.</b> The documentation
+    is direct about it: "Kubernetes doesn't count terminating Pods when
+    calculating the number of <code>availableReplicas</code>, which must be
+    between <code>replicas - maxUnavailable</code> and
+    <code>replicas + maxSurge</code>. As a result, you might notice that there
+    are more Pods than expected during a rollout, and that the total resources
+    consumed by the Deployment is more than <code>replicas + maxSurge</code>
+    until the <code>terminationGracePeriodSeconds</code> of the terminating Pods
+    expires." So <code>maxSurge</code> is not a resource ceiling either. If you
+    sized a namespace's quota against <code>replicas + maxSurge</code> and your
+    Pods take 30 s to drain, your rollout can fail on quota — which then shows up
+    as a <code>ReplicaFailure</code> condition with reason
+    <code>FailedCreate</code>, not as anything mentioning surge.
+  </p>
+
+  <p>
+    <b>Scaling during a rollout splits across both ReplicaSets.</b> If a
+    [[k8s-hpa|HorizontalPodAutoscaler]] changes <code>.spec.replicas</code> while
+    two ReplicaSets are active, the Deployment controller does not put the new
+    replicas on the new version. It distributes them proportionally to the sizes
+    the ReplicaSets already have — the documentation calls this "proportional
+    scaling" and explains it as balancing "the additional replicas in the
+    existing active ReplicaSets (ReplicaSets with Pods) in order to mitigate
+    risk". A scale-up in the middle of a stuck rollout therefore adds Pods of the
+    old version too, which is usually what you wanted and never what you
+    expected.
+  </p>
+</section>
+
+<section>
+  <h2>Checking this on a cluster you have</h2>
+
+  <p>
+    <b>Find out whether your Pods have a readiness probe at all.</b> This is the
+    first question and it is answerable in one line:
+  </p>
+
+  <pre><code>kubectl get deploy -A -o json | jq -r '
+  .items[] | select(
+    [.spec.template.spec.containers[].readinessProbe] | any(. == null)
+  ) | "\(.metadata.namespace)/\(.metadata.name)"'</code></pre>
+
+  <p>
+    Every Deployment that comes back is one where <code>maxUnavailable</code> is
+    describing process liveness rather than service health. That list is usually
+    longer than people expect, because a readiness probe is not required, not
+    defaulted, and not warned about.
+  </p>
+
+  <p>
+    <b>Watch a rollout as two ReplicaSets rather than as a progress bar.</b>
+    <code>kubectl rollout status</code> hides the mechanism.
+    This does not:
+  </p>
+
+  <pre><code>kubectl get rs -l app=web -w -o custom-columns=\
+NAME:.metadata.name,DESIRED:.spec.replicas,CURRENT:.status.replicas,READY:.status.readyReplicas,AVAILABLE:.status.availableReplicas</code></pre>
+
+  <p>
+    Two rows, and the numbers move in the pattern the panel draws: the new row's
+    DESIRED goes up, then AVAILABLE catches up, then the old row's DESIRED goes
+    down. If the new row's READY and AVAILABLE differ, you are watching
+    <code>minReadySeconds</code>. If DESIRED and READY differ for a long time and
+    nothing else moves, the rollout is waiting on the new Pods and will
+    eventually be marked <code>ProgressDeadlineExceeded</code>.
+  </p>
+
+  <p>
+    <b>Get the ground truth the API does not have.</b> The number the panel
+    calls "serving" has no field, so measure it from outside: run a request loop
+    against the Service during a deploy and count non-200 responses.
+  </p>
+
+  <pre><code>while true; do
+  code=$(curl -s -o /dev/null -w '%{http_code}' http://web.default.svc/healthz)
+  printf '%s %s\n' "$(date +%T)" "$code"
+  sleep 0.2
+done</code></pre>
+
+  <p>
+    If that stream is clean through a rollout, your probes and your
+    <code>preStop</code> are doing their job. If it is not, the timestamps tell
+    you which — errors clustered right after new Pods appear mean the readiness
+    probe is too optimistic; errors clustered right after old Pods disappear
+    mean endpoint propagation and <code>preStop</code>. Those are different
+    fixes and <code>maxUnavailable</code> is neither of them.
+  </p>
+
+  <p>
+    <b>Check what your rollback would actually roll back to.</b>
+    <code>kubectl rollout history deployment/web</code> lists the revisions still
+    on disk, which is <code>revisionHistoryLimit</code> old ReplicaSets — "By
+    default, 10 old ReplicaSets will be kept". Setting that to a small number to
+    tidy up <code>kubectl get rs</code> is quietly destroying the only copy of
+    those Pod templates, and the docs spell out the consequence of zero: "a new
+    Deployment rollout cannot be undone, since its revision history is cleaned
+    up."
+  </p>
+
+  <div class="dc-quiz" id="dc-dep-quiz">
+    <p class="dc-quiz-q">
+      A Deployment has 4 replicas, <code>maxUnavailable: 25%</code>,
+      <code>maxSurge: 25%</code>, and its containers have no readiness probe.
+      The new image starts instantly but takes about a minute to be useful. An
+      engineer proposes setting <code>maxUnavailable: 0</code> to stop the
+      errors. What happens?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="fixes">It fixes it — no old Pod can be deleted until a new one is available</button>
+      <button type="button" data-choice="nothing" data-correct="1">The errors continue, because the new Pods are counted as available immediately</button>
+      <button type="button" data-choice="invalid">The Deployment is rejected, because maxUnavailable cannot be 0</button>
+      <button type="button" data-choice="stall">The rollout never starts, because nothing can be deleted</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Two directions from here: the controller that writes the replica count this
+    one reads, in [[k8s-hpa|the HorizontalPodAutoscaler]], and what happens to
+    each new Pod before it can be Ready at all, in
+    [[k8s-scheduling|kube-scheduler's filter and score phases]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-dep-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var fb = root.querySelector('[data-out="feedback"]');
+  var notes = {
+    fixes: "This is the belief the lesson exists to break. Available is not the same as useful. In the panel: replicas 4, the 60 s warm-up version, no readiness probe, maxSurge 25% and maxUnavailable 0% — the fenceposts read surge 1, unavail 0, and the worst moment of the rollout is still 2 of 4.",
+    nothing: "Correct. maxUnavailable is compared against availableReplicas, and a container with no readinessProbe is Ready as soon as it is running. Set the panel to replicas 4, the 60 s warm-up version, no probe, maxSurge 25% and maxUnavailable 0%: the worst moment is 2 of 4. Tick the readiness probe box with everything else unchanged and it becomes 4 of 4 — the probe is the fix, not the fencepost.",
+    invalid: "It is only rejected when maxSurge is 0 as well; 0 with a non-zero maxSurge is a valid and common configuration. Set maxUnavailable to 0% and maxSurge to 25% in the panel and the rollout proceeds normally.",
+    stall: "Scale-up goes first. With maxSurge resolving to 1 the controller adds a new Pod before it needs to delete anything, so the rollout progresses — set maxSurge to 25% and maxUnavailable to 0% at 4 replicas and drag the pass slider; the condition reads COMPLETE well before the deadline."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) {
+        o.setAttribute("data-state", o.getAttribute("data-correct") ? "right" : "");
+      });
+      if (!b.getAttribute("data-correct")) b.setAttribute("data-state", "wrong");
+      fb.textContent = notes[b.getAttribute("data-choice")] || "";
+    });
+  });
+})();
+</script>

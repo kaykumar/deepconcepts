@@ -1,0 +1,142 @@
+{
+  "slug": "postgres-deadlocks",
+  "title": "Deadlocks: Nothing Is Watching Until Your Own Timer Fires",
+  "aliases": [
+    "deadlock detected",
+    "deadlock_timeout",
+    "40P01",
+    "deadlock_detected",
+    "waits-for graph",
+    "DeadLockCheck",
+    "soft edge",
+    "hard edge",
+    "wait queue rearrangement",
+    "log_lock_waits",
+    "ShareLock on transaction",
+    "canceling autovacuum task"
+  ],
+  "technology": "Postgres",
+  "subsystem": [
+    "concurrency",
+    "locking",
+    "deadlock detection"
+  ],
+  "difficulty": 4,
+  "readMinutes": 17,
+  "status": "published",
+  "tier": "pro",
+  "summary": "Postgres runs no deadlock monitor: a backend that cannot get a lock sleeps immediately, arms a one-shot timer for deadlock_timeout, and only when that fires does it walk the waits-for graph itself — aborting itself if it finds a cycle it belongs to, rearranging the wait queue if the cycle contains a soft edge, and deliberately ignoring any cycle it is not part of.",
+  "misconception": "That a deadlock detector is watching the lock table, so cycles are caught as they form, and that deadlock_timeout is how long the server tolerates one before breaking it. There is no watcher. The check is optimistic and self-service: it runs once per lock wait, deadlock_timeout after that wait began, and never again for that wait. Raising the setting does not prevent a single deadlock — in a contended workload it leaves the whole queue behind the cycle stuck for exactly that much longer, and it blinds log_lock_waits at the same time, because both use the same timer.",
+  "symptoms": [
+    "ERROR: deadlock detected",
+    "SQLSTATE 40P01 deadlock_detected",
+    "Process 41236 waits for ShareLock on transaction 8814; blocked by process 41231",
+    "two identical UPDATE statements deadlock with each other",
+    "how can two DELETE queries deadlock",
+    "deadlock with no explicit LOCK statement anywhere in my code",
+    "should I increase deadlock_timeout to stop deadlocks",
+    "which transaction does postgres choose to kill in a deadlock",
+    "deadlock detected but the query looks single-row",
+    "deadlocks after adding a foreign key",
+    "deadlocks on INSERT ... ON CONFLICT DO UPDATE",
+    "processes blocking each other but no deadlock is reported",
+    "ERROR: canceling autovacuum task"
+  ],
+  "edges": [
+    {
+      "slug": "postgres-select-for-update",
+      "kind": "prerequisite",
+      "note": "Every deadlock here is made of row locks, and a row lock is a wait on the holder's transaction id — you need that mechanism before the cycle makes sense."
+    },
+    {
+      "slug": "postgres-serialization-failure-retry",
+      "kind": "contrasts-with",
+      "note": "40P01 and 40001 are both transient and both need a retry loop, but one is a lock cycle and the other is a snapshot conflict, and the fixes are opposites."
+    },
+    {
+      "slug": "postgres-transaction-isolation-levels",
+      "kind": "mentions",
+      "note": "Deadlock detection is orthogonal to isolation: raising the level does not reduce lock cycles."
+    },
+    {
+      "slug": "postgres-free-space-map",
+      "kind": "mentions",
+      "note": "A backend blocked by an autovacuum worker cancels the worker instead of itself, and a cancelled vacuum leaves its freed space unadvertised."
+    },
+    {
+      "slug": "postgres-autovacuum-tuning",
+      "kind": "mentions",
+      "note": "The autovacuum-cancel path is reached through the same deadlock_timeout timer."
+    },
+    {
+      "slug": "postgres-transaction-id-wraparound",
+      "kind": "mentions",
+      "note": "The autovacuum-cancel branch is exempt for anti-wraparound workers (PROC_VACUUM_FOR_WRAPAROUND), so the one vacuum a backend cannot cancel is the one racing the freeze limit."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/storage/lmgr/README",
+      "source": "github",
+      "signal": "primary source, design document, section \"The Deadlock Detection Algorithm\"",
+      "note": "States the optimistic-waiting design outright, and defines hard versus soft edges and the rule that a cycle not containing the checking process is ignored.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/18/runtime-config-locks.html",
+      "source": "docs",
+      "signal": "official parameter reference, PostgreSQL 18",
+      "note": "\"Increasing this value reduces the amount of time wasted in needless deadlock checks, but slows down reporting of real deadlock errors\" — the sentence people read as though it reduced deadlocks.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/59017059/postgres-sharelock-deadlock-on-transaction",
+      "source": "stackoverflow",
+      "signal": "13 votes, 22,539 views, 1 answer",
+      "note": "The ShareLock-on-transaction wording in the DETAIL line reads as a table lock to people who never took one.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/45621347/how-can-two-delete-queries-deadlock-in-postgres",
+      "source": "stackoverflow",
+      "signal": "7 votes, 5,524 views, 1 answer",
+      "note": "Two runs of the same statement deadlocking, which is impossible if you believe the lock order is the one you wrote.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/51070813/postgresql-deadlock-detected-select-for-update-in-transaction",
+      "source": "stackoverflow",
+      "signal": "9 votes, 11,317 views, 2 answers",
+      "note": "SELECT ... FOR UPDATE used as a deadlock cure, producing deadlocks.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/195477/what-kind-of-deadlock-the-deadlock-timeout-config-parameter-detects-in-postgresq",
+      "source": "stackoverflow",
+      "signal": "3 votes, 7,325 views, 1 answer",
+      "note": "Directly asks what deadlock_timeout does, on the assumption that it selects a class of deadlock.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/71574208/does-postgres-guarantee-complete-deadlock-detection",
+      "source": "stackoverflow",
+      "signal": "1,492 views, 1 answer",
+      "note": "Asks whether every cycle is found, which is the right question once you know the check is per-process and one-shot.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/22389882/how-can-a-deadlock-occur-when-no-row-or-table-locks-are-set-caused-by-rails-ac",
+      "source": "stackoverflow",
+      "signal": "4 votes, 3,325 views, 1 answer",
+      "note": "A deadlock from an ORM that issues no LOCK statement at all — the row locks are implicit in the UPDATEs.",
+      "capturedAt": "2026-08-20"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-20",
+  "review": {
+    "passedAt": "2026-08-20",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "Primary sources opened, all at REL_18_STABLE: src/backend/storage/lmgr/README (the phrase 'optimistic waiting' and the paragraph explaining it, 'if a process cannot acquire the lock it wants immediately, it goes to sleep without any deadlock check... sets a delay timer, with a delay of DeadlockTimeout milliseconds (typically set to one second)'; case 3 of the search, verbatim 'resolving such a deadlock is the responsibility of the processes involved --- killing our start-point process would not resolve the deadlock'; the soft/hard edge definitions and the topological-sort rearrangement, 'Note that if B already holds any locks conflicting with A's request, then their relationship is a hard edge not a soft edge'). src/backend/storage/lmgr/proc.c: enable_timeout_after(DEADLOCK_TIMEOUT, DeadlockTimeout) is called once before sleeping and is not re-armed anywhere in the wait loop; CheckDeadLock takes every lock partition with LWLockAcquire(..., LW_EXCLUSIVE) in a loop over NUM_LOCK_PARTITIONS and sets deadlock_state = DeadLockCheck(MyProc); JoinWaitQueue's early_deadlock path carries the literal comments 'Must he wait for me?' and 'Must I wait for him ?' and returns PROC_WAIT_STATUS_ERROR; the four log_lock_waits messages ('avoided deadlock for %s on %s by rearranging queue order after', 'detected deadlock while waiting for', 'still waiting for', 'acquired %s on %s after') are quoted from this file and all four are timed from get_timeout_start_time(DEADLOCK_TIMEOUT), which is what makes deadlock_timeout the logging threshold too. src/backend/utils/misc/guc_tables.c: deadlock_timeout default 1000 ms, log_lock_waits default false (confirmed still false in 18 - the parameter added in 18 is log_lock_failures, which is a different thing). src/backend/tcop/postgres.c: 'canceling autovacuum task' is raised under AmAutoVacuumWorkerProcess(). src/backend/access/transam/xact.c for subtransaction lock handling. PostgreSQL 18 docs: explicit-locking.html '(Exactly which transaction will be aborted is difficult to predict and should not be relied upon.)' and runtime-config-locks.html 'This is not the number of rows that can be locked; that value is unlimited.' CORRECTED: (1) The autovacuum-cancel paragraph claimed the blocking worker always dies. proc.c sends the SIGINT only when (statusFlags & PROC_IS_AUTOVACUUM) && !(statusFlags & PROC_VACUUM_FOR_WRAPAROUND), so an anti-wraparound vacuum is exempt and the backend waits it out; the carve-out is now stated and linked to postgres-transaction-id-wraparound, with a matching edge added to this record. The same paragraph implied the waiting backend logs 'canceling autovacuum task'; it is the worker that raises it, from its own interrupt handler. (2) The retry advice justified 'do not retry from a savepoint' with 'the abort has already released every row lock the transaction held', which is not what happens - ROLLBACK TO SAVEPOINT keeps the transaction id and every lock taken before the savepoint. Replaced with the reason that is unambiguously true. (3) The decision log hardcoded 'total time the eight sessions spent blocked' while sessions is a control, so it contradicted its own session-seconds figure at every value except 8; now interpolated. (4) findCycleFrom's DFS had no memo, so a dense waits-for graph went exponential: the corner at 16 sessions / 6 rows / 8-row pool / 10 ms timeout took 1,669 ms per render, which freezes the tab while a slider is dragged. Added a 'dead' set memoising nodes already proven to have no path back to the start; worst render across 3,600 combinations fell to 99 ms and every one of those 3,600 outputs is byte-identical to the pre-fix run, which was verified by diffing both versions. (5) The timeline legend called red 'waiting inside a cycle that has already formed'; the red span actually covers the victim's whole wait, which begins before the cycle closes, and the caption now says so. VERIFIED AND UNCHANGED: the simulation is seeded (rng(20260820)) and every number in the prose was re-derived from it at the control values named - defaults 376 commits / 34 deadlocks / 90 per 1,000 / 33 ignored cycles; deadlock_timeout 10 ms giving 994 deadlocks, 7,744 commits and 128 per 1,000; 5 s giving 5 deadlocks, 67 commits and a 10,019 ms longest wait; sorted giving 10,699 commits, zero deadlocks and a detector that never runs; heap order giving 38 deadlocks across 528 commits; 6 rows per transaction giving 9 commits, 36 rollbacks and 4,000 per 1,000; a 200-row pool giving 20,633 commits and no detector runs. 3,600 control combinations produced no exception and no NaN/Infinity/undefined. Free preview verified by anonymous curl: the whole simulation and all six controls are present and no gated section leaks. Graph: contrasts-with with postgres-serialization-failure-retry exists in both directions, and the prerequisite on postgres-select-for-update is paired with that record's 'next' back to here rather than a second prerequisite, so there is no cycle. DELIBERATELY SIMPLIFIED: the 3 ms per row lock, 2 ms commit and 5 ms retry delay are invented and set only the scale of contention, as the sim's own caption says; process ids and transaction ids in the sample error are fabricated. The model implements hard edges, soft edges, the one-shot timer, self-abort and the ignore-a-cycle-you-are-not-in rule, but resolves a soft cycle by swapping two queue entries rather than by Postgres's full topological sort with a lookaside table, so it can differ from the server on which rearrangements are possible when several soft edges interact. Row locks are modelled as one queue per row; the real tuple lock plus ShareLock-on-transactionid two-step is described in the prose but not simulated. The early_deadlock lock-upgrade case and the autovacuum branch are described, not modelled."
+  }
+}

@@ -1,0 +1,759 @@
+<section>
+  <p class="dc-lede">
+    Multi-head attention — MHA — is not several attention layers running side by
+    side. It is one attention layer whose model dimension has been cut into
+    <var>h</var> slices. The block holds the same number of weights and does the
+    same number of multiplications whether you give it 1 head or 512. What the
+    head count buys you is not size. It is how many different things the layer
+    can pay attention to at once, and it is paid for out of how complicated any
+    one of those things is allowed to be.
+  </p>
+
+  <p>
+    The panel is one attention layer of the original Transformer:
+    <code>d_model</code> is 512, exactly as in Vaswani et al. Underneath it are
+    four projection matrices — <code>W_Q</code>, <code>W_K</code>,
+    <code>W_V</code> and the output projection <code>W_O</code> — and a job list.
+    A <b>job</b> is an attention pattern the layer is required to produce: attend
+    to the previous token, attend to the first token, and so on. Each job is
+    handed to a head. If there are more jobs than heads, a head carries several
+    and has to compromise between them.
+  </p>
+
+  <p>
+    Move <b>heads</b> across its whole range and watch two things at once: the
+    parameter count in the top-left readout, and the bar chart. One of them never
+    moves.
+  </p>
+
+  <div class="dc-sim" id="dc-mha">
+    <div class="dc-controls">
+      <div>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Heads <b data-out="hv">8</b> &middot; head_dim <b data-out="dhv">64</b></span>
+          <input type="range" data-in="heads" min="0" max="9" step="1" value="3">
+        </label>
+        <p class="dc-help">
+          <code>d_model</code> is fixed at 512. Every position on this slider is
+          a divisor of it, so <code>head_dim</code> is <code>512/h</code>.
+        </p>
+        <label class="dc-toggle" style="margin-top:0.5rem"><input type="checkbox" data-in="pin"> <span>Pin <code>head_dim</code> at 128 instead, as Qwen3-4B's config does</span></label>
+      </div>
+
+      <div>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Context length <b data-out="nv">8192</b> tokens</span>
+          <input type="range" data-in="ctx" min="0" max="4" step="1" value="3">
+        </label>
+        <p class="dc-help">
+          Only the arithmetic readouts and the rank ceiling use this. The grids
+          below are always 12 tokens, so they fit on the page.
+        </p>
+      </div>
+
+      <fieldset class="dc-mfs">
+        <legend class="dc-ctl-label">Jobs this layer must do</legend>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="prev" checked> <span>Attend to the previous token</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="first" checked> <span>Attend to the first token</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="same" checked> <span>Attend to tokens with the same identity</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="mean" checked> <span>Average everything seen so far</span></label>
+        </div>
+      </fieldset>
+    </div>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="params">—</b><span>weights in the block</span></div>
+      <div class="dc-readout"><b data-out="proj">—</b><span>projection MACs / token</span></div>
+      <div class="dc-readout"><b data-out="score">—</b><span>score + value MACs / token</span></div>
+      <div class="dc-readout"><b data-out="rank">—</b><span>rank ceiling per head</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>How well the layer does its jobs, at every head count</figcaption>
+      <div class="dc-bars" data-out="bars"></div>
+      <div class="dc-mticks" data-out="ticks" aria-hidden="true"></div>
+      <p class="dc-caption">
+        Height is the mean agreement between the attention each job asked for and
+        the attention its head can actually produce; 1.0 is the pattern exactly.
+        The outlined bar is where the slider is. This is a model of the
+        <em>constraint</em>, not a trained network: no learning happens here, and
+        the numbers are agreement scores, not accuracy on any task.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Why each job scored what it scored</figcaption>
+      <div class="dc-mlog" data-out="log" aria-live="polite"></div>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Asked for, and achievable — 12 tokens, rows are queries</figcaption>
+      <div class="dc-mgrids" data-out="grids"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> attention weight, darker
+        is more &middot; the upper triangle is empty because a token cannot see
+        the future. The right-hand grid is the best rank-limited approximation of
+        the left-hand one that this head's <code>head_dim</code> permits.
+      </p>
+    </figure>
+
+    <p class="dc-msays" data-out="effect" aria-live="polite"></p>
+  </div>
+
+  <p>
+    The weight count is <b>1,048,576</b> at 1 head, at 8 heads and at 512 heads.
+    So is the projection arithmetic. The score and value arithmetic does not move
+    either: at a context of 8,192 tokens it is <b>8,388,608</b> multiply-
+    accumulates per token whatever the slider says. Vaswani et al. put this in
+    one sentence in section 3.2.2: <q>Due to the reduced dimension of each head,
+    the total computational cost is similar to that of single-head attention with
+    full dimensionality.</q> Every head you add makes every head narrower, and
+    the two effects cancel exactly.
+  </p>
+
+  <p>
+    The bar chart does move, and not in the direction people expect. It rises
+    from <b>0.471</b> at one head to <b>1.000</b> by four heads — and then falls
+    back to <b>0.686</b> at 512. Nothing was made cheaper or more expensive
+    anywhere along that curve.
+  </p>
+
+<style>
+  .dc-mfs { border: 0; padding: 0; margin: 0; }
+  .dc-mfs legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-bar[data-now="1"] { outline: 2px solid var(--ink); outline-offset: -1px; }
+  .dc-mticks {
+    display: flex;
+    gap: 2px;
+    margin-top: 0.3rem;
+    font: 400 0.62rem/1.3 var(--mono);
+    color: var(--muted);
+  }
+  .dc-mticks span { flex: 1 1 0; min-width: 2px; text-align: center; }
+  .dc-mticks span[data-now="1"] { color: var(--ink); font-weight: 600; }
+  .dc-mlog { border-top: 1px solid var(--rule); font: 400 0.78rem/1.55 var(--mono); }
+  .dc-mrow {
+    display: grid;
+    grid-template-columns: 4rem 1fr;
+    gap: 0.9rem;
+    padding: 0.45rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-mscore { font-weight: 600; color: var(--calm); padding-top: 0.05rem; }
+  .dc-mrow[data-kind="bad"] .dc-mscore { color: var(--hot); }
+  .dc-mrow[data-kind="warn"] .dc-mscore { color: var(--warm); }
+  .dc-mrow[data-kind="idle"] .dc-mscore,
+  .dc-mrow[data-kind="idle"] .dc-mtext { color: var(--muted); }
+  .dc-mgrids { display: flex; flex-wrap: wrap; gap: 1.4rem; margin-top: 1rem; }
+  .dc-mpair { flex: 0 0 auto; }
+  .dc-mpair h4 {
+    font: 600 0.68rem/1.3 var(--mono);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+    margin: 0 0 0.4rem;
+    max-width: 22rem;
+  }
+  .dc-mtwo { display: flex; gap: 0.8rem; align-items: flex-start; }
+  .dc-mone { text-align: center; }
+  .dc-mone span {
+    display: block;
+    font: 400 0.62rem/1.6 var(--mono);
+    color: var(--muted);
+  }
+  .dc-mgrid {
+    display: grid;
+    grid-template-columns: repeat(12, 11px);
+    grid-auto-rows: 11px;
+    gap: 1px;
+    background: var(--rule);
+    border: 1px solid var(--rule);
+  }
+  .dc-mgrid .dc-cell { background: var(--calm); }
+  .dc-mgrid .dc-cell[data-kind="void"] { background: var(--surface); opacity: 1; }
+  .dc-msays { margin: 1.25rem 0 0; font-size: 0.9rem; line-height: 1.6; color: var(--muted); min-height: 1.2em; }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-mha");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var D = 512;
+  var N = 12;
+  var IDS = [0, 1, 2, 3, 0, 4, 2, 5, 1, 0, 3, 2];
+  var HEADS = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512];
+  var CTX = [128, 512, 2048, 8192, 32768];
+  var BOOST = 8;
+  var JOB_ORDER = ["prev", "first", "same", "mean"];
+  var JOBS = {
+    prev: { label: "attend to the previous token", fn: function (t, s) { return s === t - 1 ? BOOST : 0; } },
+    first: { label: "attend to the first token", fn: function (t, s) { return s === 0 ? BOOST : 0; } },
+    same: { label: "attend to tokens with the same identity", fn: function (t, s) { return IDS[s] === IDS[t] ? BOOST : 0; } },
+    mean: { label: "average everything seen so far", fn: function () { return 0; } }
+  };
+
+  function target(job) {
+    var M = [], t, s;
+    for (t = 0; t < N; t++) { M.push([]); for (s = 0; s < N; s++) M[t].push(JOBS[job].fn(t, s)); }
+    return M;
+  }
+  function avg(mats) {
+    var M = [], t, s, i;
+    for (t = 0; t < N; t++) {
+      M.push([]);
+      for (s = 0; s < N; s++) { var a = 0; for (i = 0; i < mats.length; i++) a += mats[i][t][s]; M[t].push(a / mats.length); }
+    }
+    return M;
+  }
+  function causalSoftmax(S) {
+    var A = [], t, i;
+    for (t = 0; t < N; t++) {
+      var row = [], m = -Infinity, sum = 0;
+      for (i = 0; i <= t; i++) if (S[t][i] > m) m = S[t][i];
+      for (i = 0; i < N; i++) {
+        if (i > t) { row.push(0); continue; }
+        var e = Math.exp(S[t][i] - m); row.push(e); sum += e;
+      }
+      for (i = 0; i <= t; i++) row[i] /= sum;
+      A.push(row);
+    }
+    return A;
+  }
+  function fidelity(Aa, Ab) {
+    var tot = 0, t, s;
+    for (t = 0; t < N; t++) {
+      var d = 0;
+      for (s = 0; s < N; s++) d += Math.abs(Aa[t][s] - Ab[t][s]);
+      tot += 1 - d / 2;
+    }
+    return tot / N;
+  }
+
+  // One-sided Jacobi SVD; keep the r largest singular directions. Deterministic.
+  function truncate(M, r) {
+    var i, j, k;
+    if (r >= N) return M.map(function (row) { return row.slice(); });
+    if (r <= 0) return M.map(function () { var z = []; for (i = 0; i < N; i++) z.push(0); return z; });
+    var A = M.map(function (row) { return row.slice(); });
+    var V = [];
+    for (i = 0; i < N; i++) { V.push([]); for (j = 0; j < N; j++) V[i].push(i === j ? 1 : 0); }
+    for (var sweep = 0; sweep < 60; sweep++) {
+      var off = 0;
+      for (var p = 0; p < N - 1; p++) {
+        for (var q = p + 1; q < N; q++) {
+          var app = 0, aqq = 0, apq = 0;
+          for (k = 0; k < N; k++) { app += A[k][p] * A[k][p]; aqq += A[k][q] * A[k][q]; apq += A[k][p] * A[k][q]; }
+          if (Math.abs(apq) < 1e-13) continue;
+          off += apq * apq;
+          var tau = (aqq - app) / (2 * apq);
+          var tt = (tau >= 0 ? 1 : -1) / (Math.abs(tau) + Math.sqrt(1 + tau * tau));
+          var c = 1 / Math.sqrt(1 + tt * tt), sn = c * tt;
+          for (k = 0; k < N; k++) {
+            var x = A[k][p], y = A[k][q];
+            A[k][p] = c * x - sn * y; A[k][q] = sn * x + c * y;
+            var vx = V[k][p], vy = V[k][q];
+            V[k][p] = c * vx - sn * vy; V[k][q] = sn * vx + c * vy;
+          }
+        }
+      }
+      if (off < 1e-20) break;
+    }
+    var norms = [];
+    for (j = 0; j < N; j++) { var n2 = 0; for (k = 0; k < N; k++) n2 += A[k][j] * A[k][j]; norms.push({ j: j, n: Math.sqrt(n2) }); }
+    norms.sort(function (a, b) { return b.n - a.n; });
+    var keep = norms.slice(0, r).map(function (o) { return o.j; });
+    var out = [];
+    for (i = 0; i < N; i++) { out.push([]); for (j = 0; j < N; j++) out[i].push(0); }
+    for (var ki = 0; ki < keep.length; ki++) {
+      var col = keep[ki];
+      for (i = 0; i < N; i++) for (j = 0; j < N; j++) out[i][j] += A[i][col] * V[j][col];
+    }
+    return out;
+  }
+
+  var cache = {};
+  function solve(jobs, rank) {
+    var key = jobs.join(",") + "|" + rank;
+    if (cache[key]) return cache[key];
+    var combined = avg(jobs.map(target));
+    var Aach = causalSoftmax(truncate(combined, rank));
+    cache[key] = { ideal: causalSoftmax(combined), achieved: Aach };
+    return cache[key];
+  }
+
+  function run(cfg) {
+    var h = HEADS[cfg.hIdx];
+    var n = CTX[cfg.ctxIdx];
+    var dHead = cfg.pin ? 128 : D / h;
+    var qkvDim = h * dHead;
+    var rDemo = Math.min(dHead, N);
+
+    var perHead = {}, order = [];
+    cfg.jobs.forEach(function (j, i) {
+      var head = i % h;
+      if (!perHead[head]) { perHead[head] = []; order.push(head); }
+      perHead[head].push(j);
+    });
+
+    var rows = [], grids = [], total = 0;
+    order.forEach(function (hi) {
+      var mine = perHead[hi];
+      var sol = solve(mine, rDemo);
+      mine.forEach(function (j) {
+        var f = fidelity(sol.achieved, causalSoftmax(target(j)));
+        total += f;
+        var reason;
+        if (mine.length > 1) {
+          reason = "head " + hi + " was given " + mine.length + " jobs, so its one score matrix is their average — it splits its attention between them";
+        } else if (rDemo >= N) {
+          reason = "head " + hi + " has this job to itself and rank " + rDemo + " over " + N + " tokens, which is enough for any pattern";
+        } else {
+          reason = "head " + hi + " has this job to itself, but head_dim is " + dHead +
+            ", so its score matrix has rank at most " + rDemo + " over " + N + " tokens";
+        }
+        rows.push({ job: j, label: JOBS[j].label, fidelity: f, reason: reason });
+      });
+      grids.push({ head: +hi, jobs: mine.slice(), rank: rDemo, ideal: sol.ideal, achieved: sol.achieved });
+    });
+
+    return {
+      h: h, n: n, dHead: dHead, qkvDim: qkvDim,
+      params: 4 * D * qkvDim,
+      projMacs: 4 * D * qkvDim,
+      scoreMacs: 2 * n * qkvDim,
+      rankCeil: Math.min(dHead, n),
+      rDemo: rDemo,
+      idle: Math.max(0, h - order.length),
+      rows: rows, grids: grids,
+      mean: cfg.jobs.length ? total / cfg.jobs.length : 1
+    };
+  }
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  function el(name) { return root.querySelector('[data-in="' + name + '"]'); }
+  function config() {
+    return {
+      hIdx: +el("heads").value,
+      ctxIdx: +el("ctx").value,
+      pin: el("pin").checked,
+      jobs: JOB_ORDER.filter(function (j) { return el(j).checked; })
+    };
+  }
+  function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;"); }
+  function grid(A, label) {
+    var html = "", t, s;
+    for (t = 0; t < N; t++) {
+      for (s = 0; s < N; s++) {
+        if (s > t) { html += '<i class="dc-cell" data-kind="void"></i>'; continue; }
+        var v = A[t][s];
+        html += '<i class="dc-cell" style="opacity:' + (0.06 + 0.94 * Math.min(1, v * 1.15)).toFixed(3) + '"></i>';
+      }
+    }
+    return '<div class="dc-mgrid" role="img" aria-label="' + esc(label) + '">' +
+      html + "</div>";
+  }
+
+  function render() {
+    var cfg = config();
+    var r = run(cfg);
+
+    out.hv.textContent = r.h;
+    out.dhv.textContent = r.dHead;
+    out.nv.textContent = r.n.toLocaleString();
+    out.params.textContent = r.params.toLocaleString();
+    out.proj.textContent = r.projMacs.toLocaleString();
+    out.score.textContent = r.scoreMacs.toLocaleString();
+    out.rank.textContent = r.rankCeil + " of " + r.n.toLocaleString();
+
+    var sweep = HEADS.map(function (_, i) {
+      return run({ hIdx: i, ctxIdx: cfg.ctxIdx, pin: cfg.pin, jobs: cfg.jobs }).mean;
+    });
+    var worst = Math.min.apply(null, sweep);
+    out.bars.innerHTML = sweep.map(function (v, i) {
+      return '<div class="dc-bar"' +
+        (i === cfg.hIdx ? ' data-now="1"' : "") +
+        (v === worst && v < 0.999 ? ' data-kind="max"' : "") +
+        ' style="height:' + (v * 100).toFixed(1) + '%"' +
+        ' title="' + HEADS[i] + (HEADS[i] === 1 ? " head: " : " heads: ") +
+        v.toFixed(3) + '"></div>';
+    }).join("");
+    out.bars.setAttribute(
+      "aria-label",
+      "Mean job agreement by head count: " +
+        HEADS.map(function (h, i) {
+          return h + (h === 1 ? " head " : " heads ") + sweep[i].toFixed(2);
+        }).join(", ")
+    );
+    out.ticks.innerHTML = HEADS.map(function (h, i) {
+      return "<span" + (i === cfg.hIdx ? ' data-now="1"' : "") + ">" + h + "</span>";
+    }).join("");
+
+    out.log.innerHTML = r.rows.map(function (row) {
+      var kind = row.fidelity > 0.98 ? "ok" : row.fidelity > 0.8 ? "warn" : "bad";
+      return '<div class="dc-mrow" data-kind="' + kind + '">' +
+        '<span class="dc-mscore">' + row.fidelity.toFixed(2) + "</span>" +
+        '<span class="dc-mtext"><b>' + esc(row.label) + "</b> — " + esc(row.reason) + "</span></div>";
+    }).join("") + (
+      r.idle
+        ? '<div class="dc-mrow" data-kind="idle"><span class="dc-mscore">—</span>' +
+          '<span class="dc-mtext">' + r.idle + " head" + (r.idle > 1 ? "s" : "") +
+          " with nothing to do. Their weights are trained and their arithmetic is paid for either way.</span></div>"
+        : ""
+    ) + (
+      r.rows.length ? "" : '<div class="dc-mrow" data-kind="idle"><span class="dc-mscore">—</span><span class="dc-mtext">No jobs selected.</span></div>'
+    );
+
+    out.grids.innerHTML = r.grids.map(function (g) {
+      var jobNames = g.jobs.map(function (j) { return JOBS[j].label; }).join(" + ");
+      return '<div class="dc-mpair"><h4>head ' + g.head + " &middot; rank " + g.rank +
+        " &middot; " + esc(jobNames) + "</h4>" +
+        '<div class="dc-mtwo">' +
+        '<div class="dc-mone">' +
+        grid(g.ideal, "Attention pattern asked of head " + g.head + ": " + jobNames) +
+        "<span>asked for</span></div>" +
+        '<div class="dc-mone">' +
+        grid(g.achieved, "Best rank-" + g.rank + " approximation of that pattern " +
+          "that head " + g.head + " can actually produce") +
+        "<span>achievable</span></div>" +
+        "</div></div>";
+    }).join("");
+
+    var says;
+    if (!cfg.jobs.length) {
+      says = "Give the layer something to do.";
+    } else if (r.rows.length && cfg.jobs.length > r.h) {
+      says = "There are more jobs than heads. Look at the grids: a head holding two jobs produces one score matrix, and the softmax of an average of two spikes is two half-spikes. This is the sentence in section 3.2.2 — with a single attention head, averaging inhibits this.";
+    } else if (r.dHead < N) {
+      says = "Every job has its own head now, and the scores are still falling. head_dim is " + r.dHead +
+        " over " + N + " tokens, so each head's score matrix is rank " + r.rDemo + ". Notice which jobs survive it and which do not.";
+    } else {
+      says = "Every job has a head to itself and enough rank to do it exactly. The cost readouts have not moved since one head.";
+    }
+    out.effect.textContent = says;
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+<section>
+  <h2>Why the cost does not move</h2>
+
+  <p>
+    Multi-head attention is defined in section 3.2.2 of Vaswani et al. as
+    <code>MultiHead(Q,K,V) = Concat(head_1, …, head_h) W_O</code>, where
+    <code>head_i = Attention(Q W_Q_i, K W_K_i, V W_V_i)</code>. The projections
+    are per-head matrices: <code>W_Q_i</code> and <code>W_K_i</code> are
+    <code>d_model × d_k</code>, <code>W_V_i</code> is
+    <code>d_model × d_v</code>, and <code>W_O</code> is
+    <code>h·d_v × d_model</code>. Then the choice that decides everything:
+    <q>In this work we employ h = 8 parallel attention layers, or heads. For each
+    of these we use d_k = d_v = d_model/h = 64.</q>
+  </p>
+
+  <p>
+    Put <code>d_k = d_model/h</code> into the shapes and the head count cancels.
+    Stack the <var>h</var> query projections side by side and you have one
+    <code>d_model × (h · d_k)</code> matrix, which is
+    <code>d_model × d_model</code>. Same for keys and values. <code>W_O</code> is
+    <code>d_model × d_model</code> the other way round. Four square matrices:
+    <code>4 · d_model²</code> weights, and with <code>d_model = 512</code> that
+    is 1,048,576 — the number the readout shows at every position of the slider.
+    In a real implementation there is literally one fused matrix: vLLM builds a
+    <code>QKVParallelLinear</code> of width
+    <code>total_num_heads · head_dim</code> and reshapes it into heads
+    afterwards. The heads are a <em>view</em> of a tensor, not a set of layers.
+  </p>
+
+  <p>
+    The score arithmetic cancels the same way. One head compares a query against
+    <var>n</var> keys in <code>d_k</code> dimensions, so it costs
+    <code>n · d_k</code> multiply-accumulates per query, and the value average
+    costs another <code>n · d_v</code>. Across <var>h</var> heads that is
+    <code>2 · n · h · d_k = 2 · n · d_model</code>, with no <var>h</var> left in
+    it. At 8,192 tokens the readout says 8,388,608 per token, and it says the
+    same at 1 head and at 512.
+  </p>
+
+  <p>
+    This is worth holding next to the shape of the bill. At a context of 128 the
+    score work is 131,072 multiply-accumulates per token against 1,048,576 for
+    the projections — the projections dominate by 8 to 1. At 8,192 the score work
+    is 8,388,608 and the ratio has inverted. That crossover, not the head count,
+    is what makes long context expensive, and it is the subject of
+    [[llm-attention|scaled dot-product attention]] and of
+    [[llm-flash-attention|FlashAttention]], which is about the memory traffic of
+    the same matmuls rather than their count.
+  </p>
+
+  <p>
+    One consequence people find surprising: because <code>W_O</code> is applied
+    to the concatenation, and a matrix applied to a concatenation is the sum of
+    the blocks applied to the pieces, the whole layer is
+    <code>Σ_i head_i · W_O_i</code> — a plain sum over heads of independent
+    per-head outputs. The concatenation is bookkeeping. That is why you can
+    delete a head by zeroing its slice of <code>W_O</code> without touching
+    anything else. Head pruning is therefore a masking operation, not surgery:
+    Michel, Levy and Neubig switch each head off with a variable in front of its
+    term in that sum, and report in <q>Are Sixteen Heads Really Better than
+    One?</q> that <q>a large percentage of attention heads can be removed at test
+    time without significantly impacting performance</q> and that <q>some layers
+    can even be reduced to a single head</q>. It is also why
+    [[llm-tensor-parallelism|tensor parallelism]] splits attention by head and
+    finishes with one all-reduce: each GPU computes part of that sum.
+  </p>
+</section>
+<section>
+  <h2>What a head cannot express</h2>
+
+  <p>
+    Turn every job off except <b>attend to the previous token</b> and walk the
+    slider up. The score is 1.00 all the way to 32 heads. At 64 it is
+    <b>0.774</b>, at 128 it is <b>0.487</b>, and at 512 heads it is
+    <b>0.302</b>. Now switch to <b>attend to the first token</b> alone and do it
+    again: 1.00 everywhere, including at 512 heads, where each head is one
+    dimension wide.
+  </p>
+
+  <p>
+    The same head, the same width, and one job is destroyed while the other is
+    untouched. The reason is a rank ceiling, and it is exact rather than
+    approximate.
+  </p>
+
+  <p>
+    A head's pre-softmax score matrix is <code>S = (X W_Q)(X W_K)ᵀ</code> for a
+    sequence <code>X</code> of <var>n</var> tokens. The left factor is
+    <code>n × d_head</code> and the right is <code>d_head × n</code>, so
+    <code>S</code> is an <var>n</var>×<var>n</var> matrix that is the product of
+    two thin ones. Its rank cannot exceed <code>d_head</code>. That is the whole
+    constraint, and it is the one Bhojanapalli et al. named the <b>low-rank
+    bottleneck</b>: their paper's diagnosis is that <q>the scaling between the
+    number of heads and the size of each head in the current architecture gives
+    rise to a low-rank bottleneck in attention heads</q>, and their proposed fix
+    is to set the head size to the input sequence length and stop tying it to
+    <code>d_model</code> at all.
+  </p>
+
+  <p>
+    Take the extreme case, because it is provable in one line. If
+    <code>d_head = 1</code> then <code>S[t][s] = a_t · b_s</code> for two
+    vectors. Row <var>t</var> of the attention is
+    <code>softmax(a_t · b)</code> over the visible positions — the same fixed
+    ranking of keys <code>b</code> for every query, just sharper or flatter
+    depending on the size of <code>a_t</code>, and reversed if <code>a_t</code>
+    is negative. A one-dimensional head has one opinion about which positions
+    matter and can only turn its volume up and down. <q>Attend to the first
+    token</q> is one opinion, held by every query, so it survives perfectly.
+    <q>Attend to the previous token</q> requires the argmax to move with the
+    query, and no rank-one matrix can do that at all. The 0.302 the panel reports
+    is not a rounding error; it is a head reduced to attending broadly because
+    the pattern it was asked for is not in its reach.
+  </p>
+
+  <p>
+    The third job is the interesting middle. Leave it as the <i>only</i> job
+    ticked — untick <b>attend to the first token</b> when you tick it, or you
+    will be reading the average of two jobs rather than this one.
+    <b>Attend to tokens with the same
+    identity</b> over these twelve tokens is a sum of six rank-one blocks, one
+    per distinct token identity, so it is a rank-6 pattern. It scores 1.00 down
+    to <code>head_dim</code> of 8, then <b>0.858</b> at rank 4 and <b>0.444</b>
+    at rank 1. A head is not simply good or bad at its width. It is exactly as
+    good as the rank of what you asked it for.
+  </p>
+
+  <p>
+    Two honest limits on this demonstration. The approximation shown is the
+    truncated singular value decomposition of the target scores, which minimises
+    error <em>before</em> the softmax rather than after it, so a cleverer choice
+    of weights could score somewhat higher than the panel shows. And a real head
+    is further constrained: its <code>S</code> must lie in the span of the actual
+    token representations, which the panel ignores. The rank ceiling itself is
+    not an approximation. Nothing a head can do escapes it.
+  </p>
+
+  <p>
+    Which brings the other end of the slider into focus. Tick all four jobs back
+    on and take the slider to its far left. With four jobs and one
+    head, the mean score is <b>0.471</b> even though that head is 512 dimensions
+    wide and could express any of the four patterns perfectly on its own. It has
+    one score matrix and four things to say with it, so it says their average,
+    and the softmax of an average of spikes is a spread. This is the sentence in
+    the paper that everybody quotes and few people test: <q>Multi-head attention
+    allows the model to jointly attend to information from different
+    representation subspaces at different positions. With a single attention
+    head, averaging inhibits this.</q>
+  </p>
+
+  <p>
+    So the curve has two different causes at its two ends. On the left, too few
+    score matrices for the number of jobs. On the right, each score matrix too
+    low-rank for the job it holds. Between them, at four heads with four jobs, a
+    plateau of exactly 1.00 that runs to 32 heads and buys nothing further — the
+    idle-head count in the log rises to 28 there, which is the state Michel et
+    al. measured in trained models and then pruned away.
+  </p>
+</section>
+<section>
+  <h2>Where the invariance breaks</h2>
+
+  <p>
+    The parameter count is constant <em>because</em> of the choice
+    <code>d_head = d_model/h</code>, and that choice is a convention, not a law.
+    Tick <b>Pin head_dim at 128</b> and the hero readout starts moving: 262,144
+    weights at one head, 2,097,152 at eight, 134,217,728 at 512. With the head
+    size fixed, adding a head really does add
+    <code>4 · d_model · 128</code> weights, because the stacked projections are
+    now <code>d_model × (h · 128)</code> and no longer square.
+  </p>
+
+  <p>
+    This is not hypothetical. vLLM's Llama attention reads
+    <code>self.head_dim = head_dim or self.hidden_size // self.total_num_heads</code>
+    — an explicit <code>head_dim</code> in the config wins, and the fallback is
+    only a default. Qwen3-4B's <code>config.json</code> sets
+    <code>hidden_size</code> 2560, <code>num_attention_heads</code> 32 and
+    <code>head_dim</code> 128, so its query projection is 2560 × 4096 and its
+    output projection is 4096 × 2560. Thirty-two times one hundred and
+    twenty-eight is not 2560, and it was not meant to be. Qwen3-8B sets the same
+    <code>head_dim</code> of 128 with <code>hidden_size</code> 4096, where the
+    two happen to agree. If you are reasoning about a model's attention cost from
+    <code>hidden_size / num_attention_heads</code>, check whether the config
+    overrode it before you trust the arithmetic.
+  </p>
+
+  <p>
+    The second place the head count stops being free is deployment. Heads are the
+    unit that [[llm-tensor-parallelism|tensor parallelism]] splits on, and vLLM's
+    Llama implementation states it as an assertion:
+    <code>assert self.total_num_heads % tp_size == 0</code>. A 64-head model runs
+    on 1, 2, 4, 8, 16, 32 or 64 GPUs and on nothing else — which is why
+    <q>tensor parallelism with a non-divisible amount of attention heads</q> is a
+    feature request people file after buying three GPUs. Key/value heads are
+    counted separately and get their own rule in the same constructor: when there
+    are fewer of them than there are GPUs they are replicated rather than split,
+    which is the arithmetic that
+    [[llm-grouped-query-attention|grouped-query attention]] introduces and this
+    lesson deliberately leaves alone.
+  </p>
+
+  <p>
+    The third is the kernels. <code>head_dim</code> is a tile dimension in every
+    fast attention implementation, which is why 64 and 128 are everywhere and why
+    <q>unsupported head_dim</q> is one of the commonest issue titles on GitHub.
+    You are not free to pick 96 and expect the fused path.
+  </p>
+
+  <p>
+    None of this makes the head count a capacity dial. It makes it a shape
+    constraint with three separate sets of teeth: the rank ceiling in the maths,
+    the divisibility rule in the parallel layout, and the tile size in the
+    kernel.
+  </p>
+</section>
+<section>
+  <h2>Checking it in a real system</h2>
+
+  <p>
+    <b>1. Read the three numbers together, never one of them.</b>
+    <code>hidden_size</code>, <code>num_attention_heads</code> and
+    <code>head_dim</code>. If the config has no <code>head_dim</code>, it is
+    <code>hidden_size / num_attention_heads</code> and the product is square. If
+    it has one, multiply it out and see whether it agrees. That single check
+    tells you whether the attention block is <code>4 · d_model²</code> weights or
+    something larger.
+  </p>
+
+  <p>
+    <b>2. Count the parameters, do not estimate them.</b> For a decoder layer,
+    sum the shapes of <code>q_proj</code>, <code>k_proj</code>,
+    <code>v_proj</code> and <code>o_proj</code>. In PyTorch that is four lines
+    over <code>model.named_parameters()</code>. Change
+    <code>num_attention_heads</code> in a config you control, rebuild the model,
+    and count again. If the total moved, your model sets <code>head_dim</code>
+    explicitly. If it did not, you have just watched the invariance this lesson
+    is about.
+  </p>
+
+  <p>
+    <b>3. When a kernel refuses, read which dimension it named.</b>
+    <q>Unsupported head_dim: 160</q> is not about your head count and not about
+    your model size; it is about <code>hidden_size / num_attention_heads</code>
+    landing somewhere the fused kernel has no tile for. The fix is a different
+    head count that produces a supported head size, or a fallback path — and the
+    fallback is usually the slow one, which is worth knowing before you conclude
+    the model is inherently slow.
+  </p>
+
+  <p>
+    <b>4. Before buying GPUs, factorise the head count.</b>
+    <code>num_attention_heads</code> and <code>num_key_value_heads</code>
+    together decide which tensor-parallel widths exist. Three GPUs will not serve
+    a 64-head model no matter how much memory they have. Check this at
+    procurement, not at deployment.
+  </p>
+
+  <p>
+    <b>5. If you are tempted to raise the head count for quality, price the
+    alternative first.</b> Nothing about the layer gets bigger, so whatever
+    improvement you are hoping for has to come from the layer being able to hold
+    more distinct patterns — and it costs you rank on each of them. If your
+    sequences are long, <code>head_dim</code> is already far below the sequence
+    length and you are on the falling side of the curve. Raising
+    <code>d_model</code>, or decoupling <code>head_dim</code> from it the way
+    Bhojanapalli et al. proposed and Qwen3-4B implements, are the changes that
+    actually add capacity. Note that the second one does add parameters, which is
+    the whole point of doing it deliberately rather than by accident.
+  </p>
+
+  <div class="dc-quiz" id="dc-mha-quiz">
+    <p class="dc-quiz-q">
+      A model has <code>hidden_size</code> 4096 and no <code>head_dim</code> in
+      its config. You change <code>num_attention_heads</code> from 32 to 64 and
+      retrain. What happens to the attention block's parameter count and to its
+      multiply-accumulates per token?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-q="a">Both double.</button>
+      <button type="button" data-q="b">Parameters stay the same; the arithmetic doubles.</button>
+      <button type="button" data-q="c">Both stay exactly the same; <code>head_dim</code> halves from 128 to 64.</button>
+      <button type="button" data-q="d">Parameters halve; the arithmetic stays the same.</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="fb" aria-live="polite"></p>
+  </div>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-mha-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var fb = root.querySelector('[data-out="fb"]');
+  var TEXT = {
+    a: "No. Doubling the head count halves the head size, and the two cancel — that is the point of d_k = d_model/h.",
+    b: "No. The score work is 2 x n x h x d_head per token, and h x d_head is still 4096. Nothing doubled.",
+    c: "Correct. Four square 4096 x 4096 projections either way, and 2 x n x 4096 multiply-accumulates for the scores and values either way. What changed is that each head's score matrix now has rank at most 64 instead of 128.",
+    d: "No, nothing halves. The projections are square in both cases because the head size absorbed the change."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("[data-q]"), function (b) {
+    b.addEventListener("click", function () {
+      var k = b.getAttribute("data-q");
+      Array.prototype.forEach.call(root.querySelectorAll("[data-q]"), function (o) { o.removeAttribute("data-state"); });
+      b.setAttribute("data-state", k === "c" ? "right" : "wrong");
+      fb.textContent = TEXT[k];
+    });
+  });
+})();
+</script>
+</section>

@@ -1,0 +1,132 @@
+{
+  "slug": "databricks-zorder-data-skipping",
+  "title": "Z-ordering and Delta Data Skipping",
+  "aliases": [
+    "ZORDER BY",
+    "Z-ordering",
+    "data skipping",
+    "dataSkippingNumIndexedCols",
+    "OPTIMIZE ZORDER",
+    "delta file pruning",
+    "min max statistics"
+  ],
+  "technology": "Databricks",
+  "subsystem": [
+    "delta lake",
+    "data layout",
+    "file pruning"
+  ],
+  "difficulty": 4,
+  "readMinutes": 13,
+  "status": "published",
+  "tier": "pro",
+  "summary": "Delta prunes files by comparing a predicate against per-file min/max values in the transaction log; Z-ordering rank-buckets each key, interleaves the bucket bits and range-partitions on the result, which narrows every key's per-file range at the cost of narrowing none of them as much as a single-column sort would.",
+  "misconception": "That ZORDER BY (a, b, c, d) makes all four columns fast, and that a successful OPTIMIZE means skipping is now happening. The interleave splits a fixed bit budget across the keys, so each key you add widens every other key's per-file range; and a column past the first 32 in the schema has no min/max statistics at all, so Z-ordering it runs to completion and prunes nothing.",
+  "symptoms": [
+    "why are there thousands of small files in my delta table",
+    "OPTIMIZE ZORDER did not make my query faster",
+    "why is my delta table not collecting statistics min max values",
+    "how many columns should I ZORDER BY",
+    "ZORDER vs liquid clustering",
+    "dataSkippingNumIndexedCols 32",
+    "delta.dataSkippingStatsColumns not working",
+    "ANALYZE TABLE COMPUTE DELTA STATISTICS",
+    "query is on a delta table with many small files, run optimize to improve performance",
+    "files pruned is zero in the query profile",
+    "does OPTIMIZE need to run again after adding data",
+    "should I partition or Z-order this table"
+  ],
+  "edges": [
+    {
+      "slug": "databricks-transaction-log",
+      "kind": "prerequisite",
+      "note": "The min/max statistics that make skipping possible live in the add actions of the log."
+    },
+    {
+      "slug": "databricks-liquid-clustering",
+      "kind": "next",
+      "note": "The incremental, Hilbert-curve successor to ZORDER, and the one that keeps row-level concurrency available."
+    },
+    {
+      "slug": "databricks-delta-concurrency",
+      "kind": "contrasts-with",
+      "note": "ZORDER is the single maintenance operation that conflicts with concurrent MERGEs even under row-level concurrency."
+    },
+    {
+      "slug": "databricks-dynamic-file-pruning",
+      "kind": "next",
+      "note": "Skipping needs a literal; joins need the runtime range of the build side pushed into the file filter."
+    },
+    {
+      "slug": "spark-statistics",
+      "kind": "contrasts-with",
+      "note": "Spark's table and column statistics drive plan choice; Delta's per-file statistics drive file pruning. Different objects, same word."
+    },
+    {
+      "slug": "spark-aqe",
+      "kind": "mentions",
+      "note": "Dynamic file pruning is the same runtime-statistics idea applied to file lists instead of shuffle partitions."
+    },
+    {
+      "slug": "spark-partitioning",
+      "kind": "mentions",
+      "note": "A low-cardinality column is a partition column, not a clustering key."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://stackoverflow.com/questions/68763303/why-my-delta-lake-table-is-not-collecting-statistics-min-max-values",
+      "source": "stackoverflow",
+      "signal": "3 votes, 3,556 views, 1 answer",
+      "weight": 3556,
+      "note": "Asker wants to ZORDER on a column and finds no statistics for it; they have correctly identified the column's ordinal position and still cannot explain the behaviour from the docs.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/60320625/optimize-command-not-helping-on-delta-lake-table-being-written-by-structured-str",
+      "source": "stackoverflow",
+      "signal": "1 vote, 842 views, 1 answer, not accepted",
+      "weight": 842,
+      "note": "A thousand two-row files from a streaming job; OPTIMIZE runs, the small-file warning persists, and the asker has no way to tell whether the command did anything.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/79052012/implications-of-hilbert-curve-for-liquid-clustering",
+      "source": "stackoverflow",
+      "signal": "3 votes, 855 views, 1 answer",
+      "weight": 855,
+      "note": "Explicitly asks what happens when you cluster by four columns and how it differs from an index — the dimensionality question this lesson answers with measurements.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/64825753/convert-spark-dataframe-to-delta-table-on-azure-databricks-warning",
+      "source": "stackoverflow",
+      "signal": "4 votes, 38,447 views, 2 answers",
+      "weight": 38447,
+      "note": "The 'many small files, run optimize' warning is the single most-viewed Delta layout question on the site; almost nobody arriving at it learns what OPTIMIZE does or does not change.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://github.com/delta-io/delta/issues/1874",
+      "source": "github",
+      "signal": "31 comments, 63 reactions",
+      "weight": 1874,
+      "note": "The liquid clustering feature request on the Delta repository; the discussion is largely people explaining to each other why Z-ordering underdelivers for them.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://docs.databricks.com/aws/en/delta/data-skipping",
+      "source": "docs",
+      "signal": "official reference for ZORDER and statistics columns",
+      "note": "States that effectiveness drops with each extra column and that unindexed columns should not be Z-ordered, but never shows the bit-splitting that causes either.",
+      "capturedAt": "2026-08-12"
+    }
+  ],
+  "discoveredAt": "2026-08-12",
+  "publishedAt": "2026-08-13",
+  "review": {
+    "passedAt": "2026-08-13",
+    "reviewer": "self-verified (author)",
+    "accuracyNotes": "Self-verified by the author; no independent quality gate ran on this lesson. Verified against primary sources: (1) delta-io/delta master MultiDimClustering.scala — ZOrderClustering builds interleave_bits(range_partition_id(col, numRanges)…) and repartitionByRange on it, HilbertClustering is used for more than one key, and single-key 'hilbert' degrades to Z-order; the simulation implements exactly this pipeline. (2) DeltaSQLConf.scala — spark.databricks.io.skipping.mdc.rangeId.max defaults to 1000 (the panel uses 64 and says so), mdc.addNoise defaults to true, optimize.maxFileSize and optimize.minFileSize default to 1 GiB. (3) DataSkippingReader.scala — DATA_SKIPPING_NUM_INDEXED_COLS_DEFAULT_VALUE = 32; DeltaConfig.scala for the dataSkippingNumIndexedCols and dataSkippingStatsColumns properties. (4) Delta PROTOCOL.md, 'Per-file Statistics' — numRecords, minValues, maxValues, nullCount carried on the add action, and the tightBounds semantics. (5) docs.databricks.com data-skipping page for the 32-column default on Unity Catalog external tables, the statement that effectiveness drops with each extra ZORDER column, the recommendation to use high-cardinality columns, the string-truncation note, ANALYZE TABLE COMPUTE DELTA STATISTICS on DBR 14.3 LTS+, and the fact that changing the properties does not recompute existing statistics. (6) docs.databricks.com clustering page for the four-key cap, the under-10-TB warning that four keys filter worse than two, the incrementality of clustering OPTIMIZE, and the row-level-concurrency benefit. (7) docs.databricks.com OPTIMIZE page for bin-packing idempotence. Deliberate simplifications: the panel uses 2,048 rows, 64 range buckets and measures file size in rows rather than bytes, so absolute file counts are illustrative and are not a benchmark; range_partition_id is implemented as exact quantile bucketing rather than Spark's sampled RangePartitioner boundaries, which changes bucket edges slightly but not the mechanism; the addNoise randomisation that Delta applies by default is described in neither the panel nor the readouts. Unity Catalog managed tables under predictive optimization are exempt from the 32-column limit, which the lesson states. (8) docs.databricks.com dynamic-file-pruning page for the deltaTableSizeThreshold (10 GB) and deltaTableFilesThreshold (10 files) defaults quoted in the closing section. AUTHOR FOLLOW-UP (2026-08-13): every simulation control was swept through its full range under jsdom with no exceptions thrown, and each specific number the prose asks the reader to reproduce was asserted programmatically against the panel's own output: two keys read 10 of 32 files on a point lookup, one key reads 1, four keys read 16; a filter on the column at schema position 34 reads 32 of 32 until dataSkippingNumIndexedCols is raised; and a one-dimensional ORDER BY reads 2 of 32 files on its own key and 32 of 32 on any other."
+  }
+}

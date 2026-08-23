@@ -1,0 +1,789 @@
+<section>
+  <p class="dc-lede">
+    A 32-billion-parameter model does not fit on one card with enough room left
+    to serve anybody, so you split it across eight. The mental model that comes
+    with that decision is division: eight GPUs, one eighth of everything each,
+    eight times the room. Two of the three things you care about do divide like
+    that. The one you are actually short of stops dividing partway through, and
+    on most current models it stops at exactly eight.
+  </p>
+
+  <p>
+    The vocabulary first. <b>Tensor parallelism</b> — Megatron-LM calls it
+    intra-layer model parallelism — cuts every weight matrix in a layer into N
+    pieces and gives one piece to each GPU, so all N run the same layer at the
+    same time on different slices. Attention is cut <b>by head</b>: with 64
+    query heads and N = 8, each GPU owns 8 of them. The feed-forward network is
+    cut by column and then by row. Because each GPU ends up with a partial sum
+    of the layer's output, the pieces have to be added back together, and that
+    addition is an <b>all-reduce</b>: a collective in which every GPU ends up
+    holding the sum of all N contributions. There are exactly two per decoder
+    layer. And <b>GQA</b>, grouped-query attention, is the now-standard design
+    in which many query heads share one key-value head — Qwen3-32B has 64 query
+    heads and 8 key-value heads — which is what
+    [[llm-grouped-query-attention|the GQA lesson]] is about and what makes the
+    [[llm-kv-cache|KV cache]] small enough to serve from.
+  </p>
+
+  <p>
+    Below is Qwen3-32B on H100 80GB cards, sharded N ways. It is set at
+    <code>--tensor-parallel-size 8</code>, the obvious choice for a
+    single eight-GPU node. Read the hero number — how many 32k-token
+    conversations fit at once — then take the tensor-parallel size to 16.
+  </p>
+
+  <div class="dc-sim" id="dc-tp">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">--tensor-parallel-size<b data-out="tp">8</b></span>
+          <input type="range" min="0" max="7" value="5" step="1" data-in="tp" aria-label="tensor parallel size">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">num_key_value_heads<b data-out="kv">8</b></span>
+          <input type="range" min="0" max="6" value="3" step="1" data-in="kv" aria-label="number of key value heads in the model">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">context per sequence<b data-out="ctx">32,768</b></span>
+          <input type="range" min="0" max="7" value="5" step="1" data-in="ctx" aria-label="context length per sequence in tokens">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">sequences decoding<b data-out="seqs">32</b></span>
+          <input type="range" min="0" max="8" value="5" step="1" data-in="seqs" aria-label="sequences decoding concurrently">
+        </label>
+      </div>
+
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">Interconnect between the GPUs</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-tp-link" value="nvlink" checked> <span>NVLink, 900 GB/s (H100 SXM)</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-tp-link" value="nvl600"> <span>NVLink, 600 GB/s (H100 NVL)</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-tp-link" value="pcie5"> <span>PCIe Gen5, 128 GB/s</span></label>
+      </fieldset>
+
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">fixed cost per all-reduce<b data-out="lat">5 µs</b></span>
+        <input type="range" min="0" max="20" value="5" step="1" data-in="lat" aria-label="fixed launch and synchronisation cost of one all-reduce, in microseconds">
+      </label>
+    </div>
+
+    <p class="dc-help">
+      <code>num_key_value_heads</code> is the one architectural what-if here:
+      Qwen3-32B ships with 8, and 64 would make it a full multi-head model.
+      Everything else is that model as published. The fixed cost per all-reduce
+      is the part of a collective that does not depend on message size —
+      launch, synchronisation, the slowest rank — and it is worth sweeping
+      because it is the term that decides whether small-batch decoding cares.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="seats">—</b><span>sequences that fit at once</span></div>
+      <div class="dc-readout"><b data-out="gain">—</b><span>vs. the next size down</span></div>
+      <div class="dc-readout"><b data-out="kvpg">—</b><span>KV heads per GPU</span></div>
+      <div class="dc-readout"><b data-out="kvtok">—</b><span>cache bytes / token / GPU</span></div>
+      <div class="dc-readout"><b data-out="wts">—</b><span>weights per GPU</span></div>
+      <div class="dc-readout"><b data-out="tput">—</b><span>output tokens / second</span></div>
+      <div class="dc-readout"><b data-out="step">—</b><span>decode step · all-reduce</span></div>
+      <div class="dc-readout"><b data-out="pfchunk">—</b><span>8k prefill · all-reduce</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Sequences that fit, at every tensor-parallel size</figcaption>
+      <div class="dc-bars" data-out="bars" role="img" aria-label="Concurrent sequences by tensor parallel size"></div>
+      <div class="dc-axis" data-out="baraxis"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> this doubling of the GPU
+        count bought more than 1.2x the capacity.
+        <span class="dc-swatch dc-swatch--hot"></span> it did not — the KV cache
+        has stopped sharding and you are paying for GPUs that add nothing but
+        weights room. Sizes vLLM refuses outright are left blank; the log says
+        which assertion fires.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>One 8,192-token prefill chunk, per tensor-parallel size</figcaption>
+      <div class="dc-gantt" data-out="gantt" role="img" aria-label="Prefill chunk time split between compute and all-reduce"></div>
+      <div class="dc-axis" data-out="gaxis"></div>
+      <p class="dc-caption">
+        Every lane is the same work on a different number of GPUs, drawn on one
+        wall-clock axis. <span class="dc-swatch dc-swatch--calm"></span> is
+        arithmetic, which halves each time you double N.
+        <span class="dc-swatch dc-swatch--hot"></span> is the 128 all-reduces
+        that arithmetic requires, which does not.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      Qwen3-32B from its published <code>config.json</code>: 64 layers, hidden
+      size 5,120, 64 query heads, 8 key-value heads, head dimension 128,
+      feed-forward 25,600, and an untied 151,936-token vocabulary, giving 32.76
+      billion parameters. Hardware from NVIDIA's own H100 table: 80 GB, 3.35
+      TB/s, 989 dense BF16 TFLOP/s, NVLink 900 GB/s, PCIe Gen5 128 GB/s. Weights
+      are BF16; the pool is <code>--gpu-memory-utilization 0.92</code> of the
+      card minus the weights, with no allowance for activation workspace, so the
+      capacities are an upper bound. All-reduce is costed as a ring: 2(N-1)/N
+      times the tensor, at 75% of the link's peak, plus the fixed cost you set.
+      The ratios are the lesson; the absolute milliseconds are a sketch.
+    </p>
+  </div>
+
+  <p>
+    At <code>--tensor-parallel-size 8</code> the model holds <b>60</b>
+    conversations of 32k tokens at once. Each GPU carries 8.19 GB of weights and
+    <b>1</b> key-value head, so 32,768 bytes of cache per token.
+  </p>
+
+  <p>
+    Double the GPU count to 16. Capacity goes to <b>64</b>. Four more
+    conversations — <b>1.07x</b> — for twice the hardware. Look at why: KV heads
+    per GPU still reads <b>1</b>, and cache bytes per token per GPU still reads
+    <b>32,768</b>. Nothing about the cache changed. The only thing the extra
+    eight cards bought was weights room, 8.19 GB per GPU down to 4.18 GB, and
+    weights were never what you were short of. Go to 32 and it is
+    <b>1.03x</b>.
+  </p>
+
+  <p>
+    Now find the cause. Take <code>num_key_value_heads</code> to <b>64</b>, so
+    every query head has its own key-value head and there is no grouping at all.
+    The same 8-to-16 step now goes from <b>7</b> sequences to <b>16</b> — 2.29x
+    — and 16 to 32 gives 2.06x. Sharding by head works perfectly right up to the
+    point where there are no more heads to give out, and grouped-query attention
+    is a design whose entire purpose is to leave you with as few as possible.
+    vLLM does not error when it runs out. It replicates: every GPU past the
+    eighth is handed a copy of the same key-value head.
+  </p>
+
+  <p>
+    The second half of the bill is in the lower panel. Select <b>PCIe Gen5,
+    128 GB/s</b> and put the tensor-parallel size back to 8. The prefill chunk
+    goes from 225.7 ms on NVLink to <b>393.6 ms</b>, and the magenta share of
+    the lane goes from 12.6% to <b>49.9%</b>. Half the machine's time is now
+    spent adding numbers up. At 32 GPUs on PCIe it is <b>81.1%</b>, and the
+    chunk takes 268.0 ms — slower than eight NVLink GPUs managed.
+  </p>
+<style>
+  .dc-code {
+    font: 400 0.78rem/1.6 var(--mono);
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.7rem 0.9rem;
+    margin: 1.2rem 0;
+    overflow-x: auto;
+    white-space: pre;
+  }
+  .dc-code code { font: inherit; background: none; padding: 0; }
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+
+  .dc-axis {
+    display: flex;
+    font: 500 0.62rem/1.3 var(--mono);
+    letter-spacing: 0.05em;
+    color: var(--muted);
+    margin-top: 0.35rem;
+  }
+  .dc-axis span { flex: 1 1 0; text-align: center; }
+  .dc-axis[data-mode="spread"] { justify-content: space-between; }
+  .dc-axis[data-mode="spread"] span { flex: none; text-align: left; }
+
+  .dc-tp-gantt-row {
+    display: grid;
+    grid-template-columns: 4.5rem 1fr 5.5rem;
+    gap: 0.6rem;
+    align-items: center;
+    margin-bottom: 0.3rem;
+  }
+  .dc-tp-gantt-row .dc-lane { height: 14px; }
+  .dc-tp-name, .dc-tp-val {
+    font: 500 0.66rem/1.3 var(--mono);
+    color: var(--muted);
+  }
+  .dc-tp-val { text-align: right; }
+
+  .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="blocked"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-here] { background: var(--calm-wash); }
+  .dc-log b { font-weight: 600; }
+
+  @media (max-width: 640px) {
+    .dc-tp-gantt-row { grid-template-columns: 3.2rem 1fr 4.2rem; }
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-tp");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  // Qwen3-32B, from its published config.json.
+  var Mo = { L: 64, hidden: 5120, hd: 128, q: 64, ffn: 25600, vocab: 151936 };
+  var BW = 3.35e12, FL = 989e12, BW_EFF = 0.80, MM_EFF = 0.75;
+  var HBM = 80e9, UTIL = 0.92;          // NVIDIA's stated 80GB; vLLM's default 0.92
+  var LINK_EFF = 0.75;                  // achieved fraction of the link's peak
+  var CHUNK = 8192;                     // max_num_batched_tokens for the prefill lane
+
+  var TPS = [1, 2, 3, 4, 6, 8, 16, 32];
+  var KVH = [1, 2, 4, 8, 16, 32, 64];
+  var CTX = [1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072];
+  var SEQ = [1, 2, 4, 8, 16, 32, 64, 128, 256];
+  var LINKS = { nvlink: 900e9, nvl600: 600e9, pcie5: 128e9 };
+  var LINKNAME = { nvlink: "NVLink 900 GB/s", nvl600: "NVLink 600 GB/s", pcie5: "PCIe Gen5 128 GB/s" };
+
+  function num(n) { return Math.round(n).toLocaleString("en-US"); }
+  function pl(n, one, many) { return num(n) + " " + (n === 1 ? one : many); }
+  function ms(s) { return s >= 1 ? s.toFixed(2) + " s" : (s * 1000).toFixed(1) + " ms"; }
+
+  // Why vLLM would refuse this shape, in the words of the assertion that fires.
+  function refuse(n, k) {
+    if (Mo.q % n !== 0) {
+      return "assert self.total_num_heads % tp_size == 0 — " + Mo.q +
+        " query heads do not divide by " + n;
+    }
+    if (k >= n) {
+      if (k % n !== 0) {
+        return "assert self.total_num_kv_heads % tp_size == 0 — " + k +
+          " KV heads do not divide by " + n;
+      }
+    } else if (n % k !== 0) {
+      return "assert tp_size % self.total_num_kv_heads == 0 — " + n +
+        " is not a multiple of " + k + " KV heads";
+    }
+    if (Mo.ffn % n !== 0) {
+      return "intermediate_size " + Mo.ffn + " does not divide by " + n;
+    }
+    return null;
+  }
+
+  // What one GPU ends up holding.
+  function shard(n, k) {
+    var qpg = Mo.q / n;
+    var kvpg = Math.max(1, Math.floor(k / n));   // vLLM: max(1, kv_heads // tp)
+    var attn = Mo.hidden * qpg * Mo.hd + 2 * Mo.hidden * kvpg * Mo.hd + qpg * Mo.hd * Mo.hidden;
+    var mlp = 3 * Mo.hidden * (Mo.ffn / n);
+    var params = Mo.L * (attn + mlp) + 2 * Mo.vocab * Mo.hidden / n;
+    var weights = params * 2;                    // BF16
+    var kvTok = 2 * Mo.L * kvpg * Mo.hd * 2;     // cache bytes per token, per GPU
+    var pool = HBM * UTIL - weights;
+    return { qpg: qpg, kvpg: kvpg, params: params, weights: weights, kvTok: kvTok,
+      pool: pool, poolTokens: pool > 0 ? Math.floor(pool / kvTok) : 0 };
+  }
+
+  // Ring all-reduce: every rank ships 2(N-1)/N of the tensor, twice per layer.
+  function collective(n, tokens, link, latUs) {
+    if (n < 2) return 0;
+    var S = tokens * Mo.hidden * 2;
+    return 2 * Mo.L * (S * 2 * (n - 1) / n / (link * LINK_EFF) + latUs * 1e-6);
+  }
+
+  function decode(n, sh, seqs, ctx, link, latUs) {
+    var flops = 2 * sh.params * seqs + 4 * Mo.L * sh.qpg * Mo.hd * seqs * ctx;
+    var bytes = sh.weights + seqs * ctx * sh.kvTok + seqs * sh.kvTok;
+    var compute = Math.max(bytes / (BW * BW_EFF), flops / (FL * MM_EFF));
+    var comm = collective(n, seqs, link, latUs);
+    return { compute: compute, comm: comm, total: compute + comm };
+  }
+
+  function prefill(n, sh, tokens, ctx, link, latUs) {
+    var flops = 2 * sh.params * tokens +
+      4 * Mo.L * sh.qpg * Mo.hd * (tokens * ctx + tokens * tokens / 2);
+    var bytes = sh.weights + (ctx + tokens) * sh.kvTok + tokens * sh.kvTok;
+    var compute = Math.max(bytes / (BW * BW_EFF), flops / (FL * MM_EFF));
+    var comm = collective(n, tokens, link, latUs);
+    return { compute: compute, comm: comm, total: compute + comm };
+  }
+
+  function analyse(cfg) {
+    var link = LINKS[cfg.link], rows = [], prev = null, i;
+    for (i = 0; i < TPS.length; i++) {
+      var n = TPS[i], bad = refuse(n, cfg.kv);
+      if (bad) { rows.push({ n: n, bad: bad }); continue; }
+      var sh = shard(n, cfg.kv);
+      var seats = Math.floor(sh.poolTokens / cfg.ctx);
+      var live = Math.min(cfg.seqs, seats);
+      var de = decode(n, sh, Math.max(1, live), cfg.ctx, link, cfg.lat);
+      var pf = prefill(n, sh, CHUNK, cfg.ctx, link, cfg.lat);
+      var row = { n: n, bad: null, sh: sh, seats: seats, live: live, de: de, pf: pf,
+        tput: live > 0 ? live / de.total : 0,
+        gain: prev && prev.seats > 0 ? seats / prev.seats : null };
+      rows.push(row);
+      prev = row;
+    }
+    return rows;
+  }
+
+  // --- wiring ------------------------------------------------------------
+  var el = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    el[n.getAttribute("data-out")] = n;
+  });
+  function inp(name) { return root.querySelector('[data-in="' + name + '"]'); }
+  var radios = root.querySelectorAll('input[name="dc-tp-link"]');
+
+  function read() {
+    var link = "nvlink";
+    Array.prototype.forEach.call(radios, function (b) { if (b.checked) link = b.value; });
+    return {
+      tp: TPS[+inp("tp").value],
+      kv: KVH[+inp("kv").value],
+      ctx: CTX[+inp("ctx").value],
+      seqs: SEQ[+inp("seqs").value],
+      lat: +inp("lat").value,
+      link: link
+    };
+  }
+
+  function render() {
+    var cfg = read();
+    var rows = analyse(cfg);
+    var here = null, i;
+    for (i = 0; i < rows.length; i++) if (rows[i].n === cfg.tp) here = rows[i];
+
+    el.tp.textContent = cfg.tp;
+    el.kv.textContent = cfg.kv + (cfg.kv === 8 ? " (shipped)" : cfg.kv === 64 ? " (no grouping)" : "");
+    el.ctx.textContent = num(cfg.ctx);
+    el.seqs.textContent = cfg.seqs;
+    el.lat.textContent = cfg.lat + " µs";
+
+    if (!here || here.bad) {
+      el.seats.textContent = "refused";
+      el.seats.parentNode.dataset.state = "warn";
+      el.gain.textContent = "—";
+      el.kvpg.textContent = "—";
+      el.kvtok.textContent = "—";
+      el.wts.textContent = "—";
+      el.tput.textContent = "—";
+      el.step.textContent = "—";
+      el.pfchunk.textContent = "—";
+      el.gain.parentNode.dataset.state = "";
+      el.step.parentNode.dataset.state = "";
+      el.pfchunk.parentNode.dataset.state = "";
+    } else {
+      el.seats.parentNode.dataset.state = "";
+      el.seats.textContent = num(here.seats);
+      el.gain.textContent = here.gain === null ? "—" : here.gain.toFixed(2) + "x";
+      el.gain.parentNode.dataset.state = here.gain !== null && here.gain < 1.2 ? "warn" : "";
+      el.kvpg.textContent = here.sh.kvpg;
+      el.kvtok.textContent = num(here.sh.kvTok);
+      el.wts.textContent = (here.sh.weights / 1e9).toFixed(2) + " GB";
+      el.tput.textContent = num(here.tput);
+      var dShare = here.de.comm / here.de.total, pShare = here.pf.comm / here.pf.total;
+      el.step.textContent = ms(here.de.total) + " · " + (dShare * 100).toFixed(1) + "%";
+      el.step.parentNode.dataset.state = dShare > 0.3 ? "warn" : "";
+      el.pfchunk.textContent = ms(here.pf.total) + " · " + (pShare * 100).toFixed(1) + "%";
+      el.pfchunk.parentNode.dataset.state = pShare > 0.3 ? "warn" : "";
+    }
+
+    // Capacity bars.
+    var maxSeats = 1;
+    for (i = 0; i < rows.length; i++) if (!rows[i].bad && rows[i].seats > maxSeats) maxSeats = rows[i].seats;
+    var bars = [], axis = [];
+    for (i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      axis.push("<span>" + r.n + "</span>");
+      if (r.bad) { bars.push('<div class="dc-bar" style="height:0%"></div>'); continue; }
+      var h = Math.max(1, Math.round(r.seats / maxSeats * 100));
+      var weak = r.gain !== null && r.gain < 1.2;
+      bars.push('<div class="dc-bar"' + (weak ? ' data-kind="max"' : "") +
+        ' style="height:' + h + '%"></div>');
+    }
+    el.bars.innerHTML = bars.join("");
+    el.baraxis.innerHTML = axis.join("");
+    el.bars.setAttribute("aria-label", "Sequences that fit at " +
+      num(cfg.ctx) + " tokens each: " + rows.map(function (r) {
+        return "TP " + r.n + ": " + (r.bad ? "refused by vLLM"
+          : pl(r.seats, "sequence", "sequences"));
+      }).join("; ") + ".");
+
+    // Prefill gantt, all lanes on one axis.
+    var maxT = 0;
+    for (i = 0; i < rows.length; i++) if (!rows[i].bad && rows[i].pf.total > maxT) maxT = rows[i].pf.total;
+    var lanes = [];
+    for (i = 0; i < rows.length; i++) {
+      var r2 = rows[i];
+      if (r2.bad) continue;
+      var cw = r2.pf.compute / maxT * 100, mw = r2.pf.comm / maxT * 100;
+      lanes.push('<div class="dc-tp-gantt-row"><div class="dc-tp-name">TP ' + r2.n +
+        '</div><div class="dc-lane">' +
+        '<div class="dc-slice" style="left:0;width:' + cw.toFixed(2) + '%"></div>' +
+        '<div class="dc-slice" data-kind="max" style="left:' + cw.toFixed(2) +
+        '%;width:' + mw.toFixed(2) + '%"></div></div><div class="dc-tp-val">' +
+        ms(r2.pf.total) + '</div></div>');
+    }
+    el.gantt.innerHTML = lanes.join("");
+    el.gaxis.innerHTML = '<span>0</span><span>' + ms(maxT / 2) + '</span><span>' + ms(maxT) + '</span>';
+    el.gaxis.setAttribute("data-mode", "spread");
+    el.gantt.setAttribute("aria-label", rows.filter(function (r) { return !r.bad; })
+      .map(function (r) {
+        return "TP " + r.n + ": " + ms(r.pf.total) + ", " +
+          (r.pf.comm / r.pf.total * 100).toFixed(0) + " percent all-reduce";
+      }).join("; ") + ".");
+
+    // Decision log.
+    var out = [];
+    for (i = 0; i < rows.length; i++) {
+      var r3 = rows[i], kind, tag, body;
+      if (r3.bad) {
+        kind = "blocked"; tag = "refused";
+        body = "<b>TP " + r3.n + "</b> will not start: <code>" + r3.bad + "</code>";
+      } else {
+        var weak2 = r3.gain !== null && r3.gain < 1.2;
+        kind = weak2 ? "warn" : "ok";
+        tag = weak2 ? "flat" : "shards";
+        var repl = r3.sh.kvpg * r3.n > cfg.kv;
+        body = "<b>TP " + r3.n + "</b>: " + Mo.q + " query heads / " + r3.n + " = " +
+          r3.sh.qpg + " per GPU. " + cfg.kv + " KV heads // " + r3.n + " = " +
+          Math.floor(cfg.kv / r3.n) + ", so " +
+          (repl ? "vLLM replicates to <b>" + r3.sh.kvpg + "</b> per GPU"
+                : "<b>" + r3.sh.kvpg + "</b> per GPU") +
+          " — " + num(r3.sh.kvTok) + " cache bytes per token. Weights " +
+          (r3.sh.weights / 1e9).toFixed(2) + " GB, pool " +
+          pl(r3.sh.poolTokens, "token", "tokens") + ", <b>" + num(r3.seats) + "</b> " +
+          (r3.seats === 1 ? "sequence" : "sequences") + " at " + num(cfg.ctx) +
+          (r3.gain === null ? "" : ", " + r3.gain.toFixed(2) + "x the size below") + ".";
+      }
+      out.push('<div class="dc-log-row" data-kind="' + kind + '"' +
+        (r3.n === cfg.tp ? ' data-here="1"' : "") + '><div class="dc-log-tag">' +
+        tag + '</div><div>' + body + "</div></div>");
+    }
+    el.log.innerHTML = out.join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>What a tensor-parallel layer actually does</h2>
+
+  <p>
+    Megatron-LM's contribution was noticing that a transformer layer can be split
+    so that only two collectives per layer are needed, and that this can be done
+    "with the insertion of a few communication operations in native PyTorch".
+    The trick is the pairing of two sharding directions.
+  </p>
+
+  <p>
+    A <b>column-parallel</b> linear splits the weight matrix by output column:
+    <code>A = [A_1, ..., A_p]</code>, so GPU <i>i</i> computes
+    <code>Y_i = X·A_i</code> from the full input and holds a slice of the output.
+    A <b>row-parallel</b> linear splits by input row and takes an input that is
+    already sliced, so GPU <i>i</i> computes a partial sum over its slice and the
+    partial sums must be added. Put a column-parallel layer immediately before a
+    row-parallel one and the slice produced by the first is exactly the slice the
+    second wants — no communication between them.
+  </p>
+
+  <p>
+    That is what every decoder layer is built from. In vLLM's Qwen3
+    implementation the QKV projection is a <code>QKVParallelLinear</code>
+    (column-parallel, sharded by head) and the output projection
+    <code>o_proj</code> is a <code>RowParallelLinear</code>; in the
+    feed-forward network <code>gate_up_proj</code> is a
+    <code>MergedColumnParallelLinear</code> and <code>down_proj</code> is a
+    <code>RowParallelLinear</code>. Both take <code>reduce_results=True</code>,
+    the default. Two row-parallel layers, two all-reduces, per layer, in the
+    forward pass. On a 64-layer model that is <b>128 all-reduces in the decoder
+    stack on every forward pass</b> — the vocabulary embedding adds one more —
+    whether the pass is prefilling 8,192 tokens or decoding one token for one
+    request.
+  </p>
+
+  <p>
+    That last clause is the whole cost structure. The tensor being reduced has
+    shape <code>[tokens, hidden]</code>, so its size scales with the number of
+    tokens in the pass. In a ring all-reduce each rank ships 2(N-1)/N of the
+    tensor, which rises from 1.0 at N = 2 towards 2.0 and never falls. The
+    <i>count</i> of collectives, meanwhile, depends only on the layer count.
+    Decoding with a batch of one moves almost no bytes and still pays 128 fixed
+    costs; prefilling a chunk pays almost no fixed cost and moves a great deal
+    of data. Move the <b>fixed cost per all-reduce</b> slider with
+    <b>sequences decoding</b> at 1 and you can watch the first regime; leave it
+    at zero and change the interconnect to watch the second.
+  </p>
+</section>
+
+<section>
+  <h2>Where the sharding stops</h2>
+
+  <p>
+    Query heads shard perfectly because there are 64 of them and you will never
+    have 64 GPUs in one tensor-parallel group. Key-value heads do not, and
+    vLLM's rule for them is four lines with a comment that gives the whole game
+    away:
+  </p>
+
+  <pre class="dc-code"><code># If tensor parallelism is used, we divide the number of KV heads by
+# the tensor parallel size. We will replicate the KV heads in the
+# case where the number of KV heads is smaller than the tensor
+# parallel size so each GPU has at least one KV head.
+return max(1, total_num_kv_heads // parallel_config.tensor_parallel_size)</code></pre>
+
+  <p>
+    <code>max(1, ...)</code>. Past <code>tensor_parallel_size ==
+    num_key_value_heads</code> the expression is pinned at 1 and every further
+    GPU you add receives a full copy of the same key-value head. The cache is
+    not smaller; it is duplicated. On Qwen3-32B that boundary is at 8, which is
+    also the most common node size, which is why almost nobody meets this until
+    they try to go past one node.
+  </p>
+
+  <p>
+    The second thing to be clear about is that capacity is <b>per GPU and not
+    summed</b>. Every GPU in a tensor-parallel group holds a head-shard of
+    <i>every</i> resident sequence — that is what makes it tensor parallelism
+    rather than data parallelism. So the number of sequences the group can serve
+    is the number one GPU's pool can hold, not N times it. The pool grows for
+    two separate reasons as N rises: the weights shrink, freeing bytes, and the
+    cache per token shrinks, so each byte holds more. Only the second of those
+    is worth much, and it is the one that stops.
+  </p>
+
+  <p>
+    Third, the set of legal values for N is small and it is model-dependent.
+    vLLM asserts three things at model construction: query heads must divide by
+    N; key-value heads must divide by N, or if there are fewer than N, N must be
+    a multiple of them; and the feed-forward width must divide by N. Drag the
+    tensor-parallel slider onto 3 or 6 and the readouts say <b>refused</b>, with
+    the assertion that fires. This is not a hypothetical: there is a vLLM pull
+    request written by someone who wanted a 70B model on three A100s precisely
+    because it did not fit on two, and it required implementing uneven weight
+    sharding to do it.
+  </p>
+
+  <p>
+    A note on what this means for architecture choices you do not control.
+    Multi-head latent attention, the DeepSeek design, sidesteps the floor by
+    compressing the cache into a single latent vector rather than into heads —
+    vLLM's <code>get_num_kv_heads</code> short-circuits to <code>return 1</code>
+    for it, because "when using MLA during decode it becomes MQA". Multi-query
+    attention, one key-value head, has the floor from the start: set
+    <code>num_key_value_heads</code> to 1 and <code>max(1, 1 // N)</code> is 1
+    at every N, so the cache per token never shards at all. The seats still
+    climb — 8, 38, 53, 60, 64, 66 across TP 1, 2, 4, 8, 16 and 32 — but every
+    one of those tokens came from weights getting smaller, not cache. The bars
+    turn magenta at TP 8, where the step is 1.13x.
+  </p>
+</section>
+
+<section>
+  <h2>The boundary: when adding GPUs is the wrong purchase</h2>
+
+  <p>
+    The simulation makes it easy to find the point where more GPUs stop being
+    the answer, and it is worth naming what the alternatives buy instead.
+  </p>
+
+  <p>
+    <b>Quantizing the cache</b> attacks the number tensor parallelism has
+    stopped attacking. At the floor you hold 32,768 bytes per token per GPU
+    because you have one key-value head in BF16, the 16-bit brain-float format
+    the weights use; an FP8 (8-bit float) cache halves that on every
+    GPU at once, which is a 2x on capacity where the sixteenth GPU was a
+    1.07x. That is the trade in
+    [[llm-quantization|what quantization actually changes]], and it is the right
+    lever on the right side of the floor.
+  </p>
+
+  <p>
+    <b>Data parallelism</b> — running two independent tensor-parallel groups of
+    8 rather than one group of 16 — does multiply capacity by 2, because the two
+    groups hold different sequences. It costs you the ability to serve any
+    single request faster, and it needs the weights twice. When the sixteenth
+    GPU buys 7% as a tensor-parallel rank and 100% as a second replica, that
+    arithmetic is not close.
+  </p>
+
+  <p>
+    <b>Nothing at all</b> is often correct. Put the controls back to the ones
+    the lesson opened with — <b>NVLink 900 GB/s</b>,
+    <code>num_key_value_heads</code> <b>8</b>, context <b>32,768</b> — then set
+    <b>sequences decoding</b> to 256 and read output tokens per second across
+    the sizes: the step from TP 4 to TP 8 is worth 2.28x, and the step from 8 to
+    16 is worth 1.06x. If the fleet is at TP 8 and saturated, the next machine
+    should be another machine. The interconnect matters less than you would
+    guess here: the same sweep on PCIe Gen5 gives 2.22x and 1.06x, because at a
+    batch of 256 the step is bandwidth-bound on weights and cache, not on the
+    link.
+  </p>
+
+  <p>
+    There is one case that runs the other way, and it is the reason nobody should
+    read this lesson as "do not use tensor parallelism". Set <b>sequences
+    decoding</b> to 1 — a single interactive request, latency being the only
+    thing that matters — with the interconnect still on <b>NVLink 900 GB/s</b>
+    and <code>num_key_value_heads</code> still <b>8</b>. Decode is
+    bandwidth-bound, so splitting the weights over
+    N cards splits the bytes each card must read, and the step time falls from
+    4.10 ms at TP 8 to 2.60 ms at TP 16 to 1.86 ms at TP 32. Communication
+    climbs from 15.7% of the step to 34.7%, and it still wins. Tensor
+    parallelism is a latency technique that happens to also free memory, and the
+    memory is the part that runs out first. Why splitting bytes helps here at
+    all is [[llm-arithmetic-intensity|a roofline question]].
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    Four numbers, in the order you should look at them.
+  </p>
+
+  <p>
+    <b>One: your key-value head count.</b> It is in the model's
+    <code>config.json</code> as <code>num_key_value_heads</code>, and it is the
+    largest tensor-parallel size from which you will get a full memory return.
+    Qwen3-32B and Qwen3-8B both ship 8, which is why the floor and the standard
+    node size are the same number. Read yours rather than assuming it. If your
+    <code>--tensor-parallel-size</code> already equals it, more ranks will not
+    give you more context or more concurrency.
+  </p>
+
+  <p>
+    <b>Two: what vLLM says the pool is.</b> The engine prints its own answer at
+    startup, and it is the ground truth that beats any calculation:
+  </p>
+
+  <pre class="dc-code"><code>INFO ... GPU KV cache size: 1,996,143 tokens, Maximum concurrency for 32,768 tokens per request: 60.92x</code></pre>
+
+  <p class="dc-caption">
+    One line, not two: vLLM emits both fields from a single
+    <code>logger.info_once</code>. The token count is the real pool after
+    weights and workspace. The second field divides it by
+    <code>max_model_len</code>, so it answers "at full context", not "at the
+    length my requests actually use". The values shown are this lesson's model
+    at <code>--tensor-parallel-size 8</code>, not a capture from a real server.
+  </p>
+
+  <p>
+    Run it at your current tensor-parallel size, then at twice that, and compare
+    the two lines. If the token count barely moves, you have found the floor
+    empirically in about four minutes, and no further reasoning is required.
+  </p>
+
+  <p>
+    <b>Three: your topology.</b> <code>nvidia-smi topo -m</code> prints a matrix
+    of how each GPU pair is connected. <code>NV#</code> means that many NVLink
+    connections; <code>PIX</code>, <code>PXB</code>, <code>PHB</code> and
+    <code>SYS</code> are all PCIe paths of decreasing quality, and
+    <code>SYS</code> means the traffic crosses the CPU sockets. A
+    tensor-parallel group whose matrix contains <code>SYS</code> is the
+    128 GB/s case in the simulation or worse. Check this before you tune
+    anything, because it decides whether the magenta half of the lane is 12% or
+    50%.
+  </p>
+
+  <p>
+    <b>Four: the collective's share of the step.</b> Set
+    <code>NCCL_DEBUG=INFO</code> once at startup — NCCL is NVIDIA's Collective
+    Communications Library, the code that actually runs the all-reduce — to
+    confirm which transport was selected — the log names the path per rank pair, and a group you believed
+    was on NVLink silently falling back to shared memory or the network is a
+    common and expensive surprise. For the ongoing measurement, compare median
+    inter-token latency at your tensor-parallel size against the same model at
+    half that size on the same hardware: if halving the group makes per-token
+    latency worse by much less than 2x, communication is eating the difference.
+  </p>
+
+  <p>
+    Two configuration notes worth carrying. Tensor parallelism multiplies your
+    exposure to a single slow rank, because 128 all-reduces per forward pass are
+    128 synchronisation points; one throttling GPU sets the pace for all of
+    them. And the collective implementation is not fixed — vLLM has shipped
+    changes to its default all-reduce path that broke tensor parallelism for
+    particular models, so a version bump that changes throughput without
+    changing your config is worth checking against the release notes before it
+    is worth profiling.
+  </p>
+
+  <p>
+    Finally, the interaction that catches people who have already read the rest
+    of this corpus: a larger pool is not by itself more throughput. It raises
+    the ceiling that [[llm-continuous-batching|the scheduler's admission policy]]
+    runs into, and if <code>--max-num-seqs</code> was already the binding
+    constraint rather than memory, doubling the pool changes nothing you can
+    measure. Check which of the two is binding before buying either.
+  </p>
+
+  <div class="dc-quiz" id="dc-tp-quiz">
+    <p class="dc-quiz-q">
+      You serve a 70B model with 8 key-value heads on one node at
+      <code>--tensor-parallel-size 8</code>, and the KV cache is full. A second
+      identical node arrives. Which deployment serves the most concurrent
+      sequences?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="tp16">One engine at <code>--tensor-parallel-size 16</code> across both nodes</button>
+      <button type="button" data-choice="dp2" data-correct="1">Two engines at <code>--tensor-parallel-size 8</code>, one per node, behind a router</button>
+      <button type="button" data-choice="tp16fp8">One engine at <code>--tensor-parallel-size 16</code> with an FP8 KV cache</button>
+      <button type="button" data-choice="same">All three are equivalent — the same 16 GPUs hold the same bytes</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: the architecture that put the floor there,
+    [[llm-grouped-query-attention|grouped-query attention]]; the memory it is a
+    floor on, [[llm-kv-cache|the KV cache]]; the other way to buy pool space,
+    [[llm-quantization|quantization]]; and the allocator that hands the pool out
+    block by block, [[llm-paged-attention|PagedAttention]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-tp-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    tp16: "This is the option the mental model recommends and the worst of the three. With 8 key-value heads, ranks 9 through 16 each receive a replica of the same head, so cache bytes per token per GPU do not fall; capacity rises only by the weights you freed. You also add cross-node all-reduces to a critical path that runs 128 of them per forward pass.",
+    dp2: "Right. Two independent groups hold different sequences, so the pool genuinely doubles — the one arrangement here that does. It costs a second copy of the weights and gives no single request lower latency, which is the correct trade when the constraint is concurrency rather than per-request speed.",
+    tp16fp8: "Better than plain TP 16, because the FP8 cache halves the bytes per token that tensor parallelism stopped halving. But the FP8 cache is available to the two-node data-parallel arrangement as well, where it multiplies a pool that already doubled. Quantization and replication compose; replication and replicated KV heads do not.",
+    same: "The 16 GPUs hold the same weights either way, but not the same cache. In one tensor-parallel group of 16 every GPU holds a shard of every sequence and the key-value heads are replicated past 8; in two groups of 8 each group holds its own sequences. Same silicon, twice the concurrency."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

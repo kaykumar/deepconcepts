@@ -1,0 +1,154 @@
+{
+  "slug": "llm-prefix-caching",
+  "title": "Prefix Caching Reuses a Prefix, Not Your System Prompt",
+  "aliases": [
+    "automatic prefix caching",
+    "--enable-prefix-caching",
+    "enable_prefix_caching",
+    "prefix cache hit rate",
+    "block hash chain",
+    "cache_salt",
+    "vllm:prefix_cache_hits",
+    "APC"
+  ],
+  "technology": "LLM internals",
+  "subsystem": [
+    "inference",
+    "serving",
+    "memory"
+  ],
+  "difficulty": 4,
+  "readMinutes": 14,
+  "status": "published",
+  "tier": "pro",
+  "summary": "A serving engine cuts every request into fixed-size blocks of tokens — 16 by default in vLLM — and gives block k a hash computed over block k's tokens and block k-1's hash, so a cache key names the entire prefix up to that point; a lookup walks from block 0 and stops at the first hash it does not hold, which means reuse is a contiguous run of whole blocks from token 0 and nothing else.",
+  "misconception": "That the cache keys on the text you think of as shared, so a fixed system prompt is 'the cached part' and every request carrying it skips that work. The key is a chain: block k's hash covers blocks 0 through k, so one differing token at position p makes every block after p miss even where the tokens are byte-identical. Move an 11-token timestamp from the end of the template to the front and the hit rate goes from 92.8% to 0.0% with no other change. Two further consequences. Matching is floored to whole blocks, so a 24-token shared prefix reuses 16 tokens at the default block size and 0 tokens at --block-size 64 — a short shared prefix can be worth literally nothing. And the logged hit rate is token-weighted over the last 1,000 requests, not a fraction of requests served, so a measured 66.1% can come with a time-to-first-token that has not moved at all (6.2 ms cached against 6.3 ms cold).",
+  "symptoms": [
+    "prefix cache hit rate low",
+    "cached prompt not being reused",
+    "system prompt not cached",
+    "TTFT high despite same prompt",
+    "prefix cache hit rate 0",
+    "vllm prefix caching not working",
+    "same prompt still slow prefill",
+    "hit rate high in benchmark low in production"
+  ],
+  "edges": [
+    {
+      "slug": "llm-kv-cache",
+      "kind": "prerequisite",
+      "note": "The thing being reused is the KV cache; you need to know what is in it and why it exists before reuse across requests means anything."
+    },
+    {
+      "slug": "llm-paged-attention",
+      "kind": "prerequisite",
+      "note": "Reuse across requests is only possible because a sequence's cache is a list of fixed-size blocks that need not be contiguous."
+    },
+    {
+      "slug": "llm-chunked-prefill",
+      "kind": "next",
+      "note": "What prefix caching leaves you is a shorter prefill; chunked prefill decides how that prefill shares a forward pass with running decodes."
+    },
+    {
+      "slug": "llm-continuous-batching",
+      "kind": "mentions",
+      "note": "Cached blocks and running sequences draw on the same pool, so admission pressure and cache retention trade against each other."
+    },
+    {
+      "slug": "llm-arithmetic-intensity",
+      "kind": "mentions",
+      "note": "Prefix caching removes compute-bound prefill work and none of the bandwidth-bound decode work, which is why it moves TTFT and not tokens per second."
+    },
+    {
+      "slug": "rag-chunking-boundaries",
+      "kind": "mentions",
+      "note": "Retrieval decides what goes into the prompt; where the retrieved text is placed in the template decides whether any of the prompt is reusable. Not a contrast — the two compose, and putting retrieval first is what destroys the shared prefix."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/31920",
+      "source": "github",
+      "signal": "12 comments, closed, opened 2026-01-07",
+      "weight": 12,
+      "note": "The misconception stated as a bug report: a chat app resends the full history each turn, expects the hit rate to climb and TTFT to fall, and reports it staying at zero.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/36493",
+      "source": "github",
+      "signal": "6 reactions, 3 comments",
+      "weight": 6,
+      "note": "Filed because '20% of the characters in front of them were consistent' produced a hit rate under 0.1% — shared characters reasoned about as if they were a shared block-aligned token prefix.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/2614",
+      "source": "github",
+      "signal": "58 reactions, 17 comments",
+      "weight": 58,
+      "note": "The RFC that introduced automatic prefix caching to vLLM; the design discussion is where the block-hash chain is argued out.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/pull/1669",
+      "source": "github",
+      "signal": "61 reactions, 15 comments",
+      "weight": 61,
+      "note": "The most-reacted prefix caching thread in the repository, which is a measure of how much demand there is for the feature relative to how little its matching rule is understood.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/33632",
+      "source": "github",
+      "signal": "2 comments, opened 2026-02-03",
+      "weight": 2,
+      "note": "Benchmark hit rate 99.8% against production 91% on the same service — the synthetic dataset shares an exact token prefix and the real traffic does not.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/28726",
+      "source": "github",
+      "signal": "12 reactions, 14 comments",
+      "weight": 12,
+      "note": "Memory growth blamed on the model until prefix caching was disabled — the cache is a resident cost, not a free win.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/8223",
+      "source": "github",
+      "signal": "2 reactions, 2 comments",
+      "weight": 2,
+      "note": "Worse TTFT with chunked prefill and prefix caching both enabled, which is the interaction most tuning guides assume is additive.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://docs.vllm.ai/en/latest/design/prefix_caching.html",
+      "source": "docs",
+      "signal": "primary source: vLLM automatic prefix caching design document",
+      "note": "States the hash tuple (parent hash, block tokens, extra keys), that 'we only cache full blocks', and the LRU free-queue eviction order.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/blob/main/vllm/v1/core/kv_cache_utils.py",
+      "source": "github",
+      "signal": "primary source: hash_block_tokens and get_request_block_hasher in vLLM main",
+      "note": "The implementation: hash_function((parent_block_hash, curr_block_token_ids_tuple, extra_keys)), an early stop when no new full block exists, and cache_salt applied only when start_token_idx == 0.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/blob/main/vllm/v1/core/single_type_kv_cache_manager.py",
+      "source": "github",
+      "signal": "primary source: FullAttentionManager.find_longest_cache_hit in vLLM main",
+      "note": "The lookup rule in one comment: 'longest run of cached full blocks from the start. A missing block implies every later block misses too (chained hashes).'",
+      "capturedAt": "2026-08-20"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-20",
+  "review": {
+    "passedAt": "2026-08-20",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "Simulation extracted into Node and re-run at the exact control settings each paragraph names; every quoted figure reproduced. Verified: 92.8%/6.9 ms/78.4 ms/28,840 at defaults; 0.0%/78.4 ms/400,680 with the preamble first (285 blocks, 284 content-identical); 60.8%/32.2 ms mid (156 of 157 recomputed blocks identical); block-size sweep 33.1/22.0/0.0/0.0/0.0 at a 24-token shared prefix and 70.8/66.1/56.7/37.8/0.0 at 120; shared-prefix sweep 66.1%/1.0x, 83.5/1.1, 90.7/2.0, 96.9/7.2, 98.6/25.7; pool sweep 11.2%/84,185 evictions/321.6 ms, 48.8%, 98.0%/709; salt 89.2% at 8 conversations and 0.0% at 120. Full control-space sweep of 38,400 configurations: no throw, no NaN/Infinity/negative, no hit rate above 1, no pool over-occupancy. PRIMARY SOURCES OPENED (vLLM main, fetched 2026-08-20): vllm/config/cache.py — 'DEFAULT_BLOCK_SIZE: ClassVar[int] = 16', 'enable_prefix_caching: bool = True', 'gpu_memory_utilization: float = Field(default=0.92, gt=0, le=1)', 'prefix_match_unit: int | None = Field(default=None, gt=0)'; vllm/platforms/interface.py update_block_size_for_backend plus vllm/v1/attention/backends/flash_attn.py get_preferred_block_size, which returns the default unchanged on CUDA, so 16 is what a non-XPU full-attention model actually gets; vllm/v1/core/kv_cache_utils.py — the hash_block_tokens return 'BlockHash(hash_function((parent_block_hash, curr_block_token_ids_tuple, extra_keys)))', 'cache_salt_keys = [request.cache_salt] if (start_token_idx == 0 and request.cache_salt) else []', the comments 'We only hash full blocks' and 'Early stop when there no new full blocks created', 'block_tokens = request.all_token_ids[start_token_idx:end_token_idx]', resolve_kv_cache_block_sizes, and the FreeKVCacheBlockQueue docstring 'The least recent used block is at the front (LRU)'; vllm/v1/core/single_type_kv_cache_manager.py — the Phase 1 comment quoted in the lesson is verbatim, and Phase 2 is guarded by 'fine_grained = alignment_tokens < block_size'; vllm/v1/core/kv_cache_manager.py — 'max_cache_hit_length = request.num_tokens - 1' with the comment that recomputation can cover an entire block because allocate_slots requires block-size alignment; vllm/v1/metrics/stats.py — CachingMetrics(max_recent_requests: int = 1000) and hit_rate = aggregated_query_hit / aggregated_query_total; vllm/v1/metrics/loggers.py — the log_parts order reproduced in the lesson and the counter documentation strings for vllm:prefix_cache_queries and vllm:prefix_cache_hits; huggingface.co/Qwen/Qwen3-8B config.json (36 layers, hidden 4096, 32 query heads, 8 KV heads, head_dim 128, ffn 12288, vocab 151936, untied — 8.19B params, 147,456 cache bytes per token); nvidia.com H100 page (80GB, 3.35TB/s, BFLOAT16 1,979 TFLOPS marked '* With sparsity', hence 989 dense). CORRECTED: (1) the lesson claimed prefix_match_unit was 'the one way to reach [fine-grained mode] deliberately' on a uniform full-attention model — resolve_kv_cache_block_sizes returns 'if len(groups) <= 1: bs = cache_config.block_size * dcp; return bs, bs' BEFORE prefix_match_unit is read, so the knob has no effect there at all; rewritten. (2) Three control-state carry-overs where a real figure was quoted at a setting the prose had not left the reader on: the 98.0% single-conversation reading was quoted after the reader had been told to select 'immediately after the system prompt' (where it is 16.1%); the pool-thrash figures were quoted after the block-floor section had moved the preamble to 0 and the shared prefix to 120 (where they are 14.0% / 68,983 / 259.0 ms); and the cache_salt figure was quoted with the pool still at 8,192 (where it is 0.0%). Each instruction now names the full control state, and the mid-position single-conversation case was added as a measured contrast. (3) Accessibility: the block-strip aria-label and the aria-live decision log emitted 'Of 1 blocks', '1 were reused', '1 were recomputed' and '1 full blocks' — reachable in 504 / 729 / 1,755 / 4,800 of 38,400 sampled configurations, including the 24-token-shared-prefix settings the prose explicitly sends the reader to; a plural helper was added and the zero-block case now reads the intended fallback instead of 'Of 0 blocks'. (4) Expanded BOS and LoRA on first use. (5) Linked quantization on first mention in the diagnosis list. (6) The rag-chunking-boundaries edge was declared contrasts-with with no reverse edge and is not a contrast; demoted to mentions with a note. (7) The record's misconception cited an illustrative '72%' for the flattering-hit-rate case; replaced with the measured 66.1% at 6.2 ms against 6.3 ms cold. DELIBERATELY SIMPLIFIED: cache_salt is mixed into every block key in the simulation rather than only block 0 — the chain makes the two identical in observable behaviour, and the prose describes vLLM's actual rule. The LRU does not model vLLM's reversal of block order when freeing a request, so within-request eviction order differs; the aggregate thrash behaviour does not. Requests are served one at a time, so no block is ever pinned by a concurrent request — stated in the caption, and it makes the simulation evict less than a real engine, not more. The prefill cost model counts embedding and lm_head parameters in every chunk's FLOPs and uses fixed 80%/75% efficiency factors; it is a ratio model and the caption says so. Block size 16 is stated flatly; it is CacheConfig.DEFAULT_BLOCK_SIZE and survives backend selection on CUDA, but an attention backend may raise it (FlashAttention does on XPU)."
+  }
+}

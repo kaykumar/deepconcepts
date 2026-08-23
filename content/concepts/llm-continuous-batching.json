@@ -1,0 +1,188 @@
+{
+  "slug": "llm-continuous-batching",
+  "title": "Continuous Batching Is Not a Bigger Batch",
+  "aliases": [
+    "continuous batching",
+    "iteration-level scheduling",
+    "in-flight batching",
+    "dynamic batching",
+    "request-level scheduling",
+    "static batching"
+  ],
+  "technology": "LLM internals",
+  "subsystem": [
+    "inference",
+    "serving",
+    "scheduling"
+  ],
+  "difficulty": 4,
+  "readMinutes": 16,
+  "status": "published",
+  "tier": "pro",
+  "summary": "Static batching dispatches a fixed set of requests and cannot change it until every one of them has finished, so slots belonging to short requests sit idle waiting for the longest; continuous batching re-forms the batch before every forward pass, returning finished requests immediately and admitting waiting ones into the freed slots, which turns the throughput question into an admission-control question bounded by KV cache rather than by a batch-size knob.",
+  "misconception": "That continuous batching is a batching optimisation which makes the batch bigger, so it always raises throughput and the lever is the batch-size setting. It is a scheduling-granularity change, not a batching change: the unit of scheduling moves from the request to the single forward pass. All of its gain comes from removing slots that idle while the longest sequence in a batch finishes, so it is worth several times the throughput when output lengths vary and worth almost nothing when they do not. And the batch it forms is capped by how much KV cache is free, never by max_num_seqs. Two engines resolve that cap differently and the difference is invisible in the config: Orca reserves each request's declared max_tokens up front, so it never preempts but wastes most of the memory it reserves, while vLLM allocates on demand and must preempt when it runs short, discarding finished prefill and recomputing it. Turning max_num_seqs up on the second one buys preemption thrashing, not throughput.",
+  "edges": [
+    {
+      "slug": "llm-kv-cache",
+      "kind": "prerequisite",
+      "note": "The batch size a scheduler can reach is floor(KV pool / bytes per sequence); without that arithmetic the admission decisions here look arbitrary."
+    },
+    {
+      "slug": "llm-paged-attention",
+      "kind": "next",
+      "note": "Reserving a request's declared maximum up front is what strangles the batch here; paging is the allocator that stops it."
+    },
+    {
+      "slug": "llm-attention",
+      "kind": "prerequisite",
+      "note": "A sequence's KV cache is the keys and values attention reads instead of re-reading the context; the size of that cache per token is what sets how many sequences the scheduler can admit."
+    },
+    {
+      "slug": "llm-chunked-prefill",
+      "kind": "next",
+      "note": "Iteration-level scheduling still has to decide what a prefill does to the decode steps sharing its forward pass."
+    },
+    {
+      "slug": "llm-prefix-caching",
+      "kind": "mentions",
+      "note": "Changes what a preempted request costs to restart, because the discarded prefill may still be in the cache."
+    },
+    {
+      "slug": "llm-arithmetic-intensity",
+      "kind": "mentions",
+      "note": "Why a larger batch helps at all: it amortises one weight read over more sequences."
+    },
+    {
+      "slug": "kafka-consumer-rebalancing",
+      "kind": "contrasts-with",
+      "note": "Another system where the scheduling unit is the whole assignment, and where shrinking that unit is the fix for stop-the-world stalls."
+    },
+    {
+      "slug": "llm-speculative-decoding",
+      "kind": "contrasts-with",
+      "note": "Both are bids for the same idle tensor cores in a decode pass. Batching spends them on whole extra sequences, speculation on extra draft positions worth alpha of a token each, so on a saturated batch speculation has nothing left to borrow."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://news.ycombinator.com/item?id=37131477",
+      "source": "hackernews",
+      "signal": "110 points, 20 comments",
+      "weight": 110,
+      "note": "The discussion that made continuous batching widely known, in which the comments argue over whether the gain comes from a bigger batch or from not waiting — which is precisely the misconception.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=47028545",
+      "source": "hackernews",
+      "signal": "39 points, 6 comments",
+      "weight": 39,
+      "note": "Still being explained from scratch on the front page in February 2026, three and a half years after the Orca paper.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/2492",
+      "source": "github",
+      "signal": "46 reactions, 8 comments",
+      "weight": 46,
+      "note": "The most-reacted vLLM question about max_num_batched_tokens and max_num_seqs: people tuning batch knobs without knowing that the KV pool, not the knob, sets the batch.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/9342",
+      "source": "github",
+      "signal": "7 reactions, 13 comments",
+      "weight": 7,
+      "note": "A crash reached only once preemption fires, showing that operators meet preemption as a surprise rather than as the documented consequence of admitting more than the cache holds.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/5051",
+      "source": "github",
+      "signal": "5 reactions, 4 comments",
+      "weight": 5,
+      "note": "A request for a preempted-requests metric — the number this lesson argues should be the first thing you alert on did not exist until someone asked.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/684",
+      "source": "github",
+      "signal": "4 reactions, 1 comment",
+      "weight": 4,
+      "note": "\"Does llm.generate() support continuous batching?\" — the confusion between offline batch submission and iteration-level scheduling, asked of the engine that invented the second.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/1316",
+      "source": "github",
+      "signal": "1 reaction, 2 comments",
+      "weight": 1,
+      "note": "Someone unable to see why the batch stops growing before max_num_seqs, which is the memory-pressure half of this lesson.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/79480061/how-to-increase-the-generation-throughput-of-qwen-0-5b-of-vllm",
+      "source": "stackoverflow",
+      "signal": "1 vote, 201 views, 0 answers",
+      "weight": 201,
+      "note": "Throughput far below expectation on a tiny model with no answer offered — the shape of the problem when the scheduler, not the GPU, is the limit.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://www.usenix.org/conference/osdi22/presentation/yu",
+      "source": "other",
+      "signal": "primary source: Yu et al., Orca (OSDI '22)",
+      "note": "Introduces iteration-level scheduling and selective batching, states the request-level failure directly, gives Algorithm 1 with its n_slots reservation test, and reports 36.9x throughput over FasterTransformer at equal latency.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://arxiv.org/abs/2309.06180",
+      "source": "other",
+      "signal": "primary source: PagedAttention / vLLM (SOSP '23)",
+      "note": "The on-demand allocation design whose consequence is preemption, in contrast to Orca's up-front reservation.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://docs.vllm.ai/en/latest/configuration/optimization.html",
+      "source": "docs",
+      "signal": "official vLLM optimization guide",
+      "note": "Names preemption 'because there is not enough KV cache space' as an operational symptom and lists the knobs, without the scheduling argument that predicts when it happens.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/blob/main/vllm/v1/core/sched/scheduler.py",
+      "source": "github",
+      "signal": "primary source: vLLM V1 scheduler, schedule()",
+      "note": "The two-phase step is in the code: running requests are given tokens first and preempt with self.running.pop(), and the waiting queue is only consulted under `if not preempted_reqs`, so a step that preempts admits nobody.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/blob/main/vllm/engine/arg_utils.py",
+      "source": "github",
+      "signal": "primary source: get_batch_defaults()",
+      "note": "The OpenAI-compatible server defaults max_num_seqs to 1024 on an H100 or H200 and 256 elsewhere, a slot cap far above the number of sequences the KV cache of either card can actually hold.",
+      "capturedAt": "2026-08-20"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "symptoms": [
+    "vllm throughput lower than expected",
+    "why does increasing max_num_seqs not help throughput",
+    "requests queue even though GPU is not full",
+    "some requests wait for the whole batch to finish",
+    "Preemptions is not zero in the vllm log",
+    "avg generation throughput drops under load",
+    "time to first token spikes when a long request is running",
+    "batch size stops growing before max_num_seqs",
+    "why is my p99 latency so much worse than p50",
+    "continuous batching vs dynamic batching difference",
+    "requests recomputed after being preempted",
+    "GPU utilization high but tokens per second low"
+  ],
+  "publishedAt": "2026-08-20",
+  "review": {
+    "passedAt": "2026-08-20",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "Every number in the prose was re-derived by extracting the simulation's simulate() into Node and running it at the exact control settings each paragraph names. Confirmed at defaults (pass-level, on-demand, --max-num-seqs 256, 16 GiB pool, 16x spread, 4x declared): 2,911 tok/s, largest batch 83, 38 preemptions, 49,535 prompt tokens recomputed, 350,309 total prompt tokens, 65,538 output tokens. Confirmed the --max-num-seqs walk (1/8/32/64/128/256/512 -> 158/1,020/2,403/3,036/2,911/2,911/2,911, with 256 and 512 bit-identical), the pool walk (2/8/16/32/64 GiB -> 987/2,300/2,911/3,465/3,529, 64 GiB reaching all 256 resident with zero preemptions), the reserve/declared-max_tokens walk (1x/2x/4x/8x -> 2,962/2,828/2,521/2,084 tok/s and 89%/73%/53%/35% live), that on-demand is flat at 2,911 across every declared value, the 2 GiB + 512-slot case (987 tok/s, 68 preemptions, 99,981 recomputed = 29% of prefill), and the workload's 50-vs-781 output pair (731 dead passes). CORRECTED: the boundary section told the reader to set spread to 1x 'and leave everything else alone', but its on-demand pair (3,301 vs 3,356) is only produced at --max-num-seqs 64; at the 256 the reader would have been on, on-demand gives 3,095 vs 3,082 and per-pass is marginally slower. The paragraph now names --max-num-seqs 64 and 16 GiB explicitly, and the following paragraph now names the reserve allocator its 2,854/1,579 pair requires. CORRECTED: the startup capacity example was shown as two INFO lines; vLLM emits it as one logger.info_once call, and a sentence was added distinguishing the 'tokens per request' figure (max_model_len) from the per-pass token budget that shares the same 8,192 default on an H100. CORRECTED: 'max_num_running_reqs appears only here' softened, since it also appears in an assertion at scheduler.py:1183. Also expanded FLOP, p50/p99 and BF16 on first use, and linked [[llm-attention]] on first mention to match the declared prerequisite edge (whose note previously described selective batching, which the lesson does not cover; note rewritten). PRIMARY SOURCES OPENED: vllm/v1/core/sched/scheduler.py at main - the NOTE(woosuk) 'There's no \"decoding phase\" nor \"prefill phase\" in the scheduler' comment (line 486), the `while True:` allocate_slots loop with `preempted_req = self.running.pop()` (line 686, the non-PRIORITY branch, so the lesson's 'under the default first-come-first-served policy' is right), `_preempt_request` setting `request.num_computed_tokens = 0` (line 1367) and `self.waiting.prepend_request(request)` (line 1387), the phase-two guard `if not preempted_reqs and self._pause_state == PauseState.UNPAUSED:` (line 756) and `if num_running >= self.max_num_running_reqs:` (line 765), and `self.max_num_running_reqs = self.scheduler_config.max_num_seqs` (line 118). vllm/engine/arg_utils.py get_batch_defaults(): max_num_seqs 1024 when device_memory >= 70 GiB and 'a100' not in device_name, 256 otherwise; OPENAI_API_SERVER max_num_batched_tokens 8192 on that branch. vllm/config/cache.py: `gpu_memory_utilization: float = Field(default=0.92, ...)` - the 0.92 in the prose is current, not the older 0.9. vllm/v1/core/kv_cache_utils.py update_kv_cache_capacity(): 'GPU KV cache size: %s tokens, Maximum concurrency for %s tokens per request: %.2fx' with max_model_len as the second argument. vllm/v1/metrics/loggers.py: the steady-state log field order, `if self.num_preemptions > 0` guarding the Preemptions field (so its presence is the alert, as claimed), and the counter `vllm:num_preemptions` documented 'Cumulative number of preemption from the engine.' Orca (Yu et al., OSDI '22, usenix.org/system/files/osdi22-yu.pdf): verified verbatim 'to match a median normalized latency of 190 ms for the 175B model ... FasterTransformer provides a throughput of 0.185 req/s whereas ORCA provides a throughput of 6.81 req/s, which is a 36.9x speedup', and Algorithm 1's reservation test (`new_n_rsrv <- n_rsrv + req.max_tokens; if new_n_rsrv > n_slots then break`, released on finish) plus the iteration-level FCFS property. vLLM/PagedAttention (arXiv 2309.06180): 'only 20.4%-38.2% of the KV cache memory is used to store the actual token states in the existing systems', and 'it ensures that the earliest arrived requests are served first and the latest requests are preempted first'. Qwen3-8B config.json on Hugging Face: 36 layers, hidden 4096, head_dim 128, 32 query heads, 8 KV heads, intermediate 12288, vocab 151936, tie_word_embeddings false, bfloat16 - all match the simulation's constants, giving 2*36*8*128*2 = 147,456 bytes per token of cache and 8.19B parameters. NVIDIA H100 product page: SXM memory bandwidth 3.35 TB/s and BFLOAT16 Tensor Core 1,979 TFLOPS *with sparsity*, so the simulation's 989e12 dense figure is correct. NVIDIA TensorRT-LLM docs (gpt-attention): 'TensorRT-LLM supports in-flight batching of requests (also known as continuous batching or iteration-level batching)'. DELIBERATELY SIMPLIFIED: the cost model is a two-term roofline (bytes moved at 80% of peak bandwidth versus FLOPs at 75% of peak tensor-core rate, whichever is larger) with no kernel-launch, sampling or scheduler overhead, and the caption says so - absolute seconds are a sketch, the ratios are the lesson. The simulation's preemption victim is always the newest running sequence, matching vLLM's FCFS branch only; the PRIORITY policy path is not modelled. Swapping to CPU is not modelled: preempted sequences always recompute, which is vLLM V1's only recovery mode but not Orca's or V0's. Prefix caching is mentioned as a partial refund for recompute but is not implemented in the model. The workload's output-token total drifts by two tokens (65,538 against 65,536) from rounding, which the help text discloses."
+  }
+}

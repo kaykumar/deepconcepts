@@ -1,0 +1,906 @@
+<section>
+  <p class="dc-lede">
+    The transaction id counter wrapping around is not the failure. It wraps
+    every 4 billion transactions and nothing happens. The failure is a row
+    version whose insertion id is more than 2 billion transactions old, because
+    Postgres compares transaction ids modulo 2³¹ and such a row would suddenly
+    look like it came from the future. <code>VACUUM</code> prevents that by
+    marking old rows <b>frozen</b>, and the counter is a deadline: every table
+    in every database must be frozen at least once every 2 billion
+    transactions, whether anyone writes to it or not.
+  </p>
+
+  <p>
+    A <b>transaction id</b> — <b>XID</b> — is the 32-bit number Postgres
+    assigns a transaction the first time it writes. Every row version records
+    the XID that created it in a header field called <code>xmin</code>. To
+    decide whether a row version is visible, a transaction compares its own
+    snapshot against that <code>xmin</code>, and the comparison is modular: for
+    any XID, roughly 2 billion others count as older and 2 billion as newer.
+    That is what makes the counter circular and safe to reuse — and what puts a
+    hard expiry date on every unfrozen row.
+  </p>
+
+  <p>
+    Freezing is the escape. A frozen row version is treated as if its
+    <code>xmin</code> were <code>FrozenTransactionId</code>, a reserved value
+    that does not follow the normal comparison rules and is always older than
+    every ordinary XID. From PostgreSQL 9.4 onward, freezing sets a flag bit
+    and leaves the original <code>xmin</code> in place for forensics. Once
+    frozen, a row is permanently in the past, and the table's
+    <code>pg_class.relfrozenxid</code> — the oldest XID that might still be
+    unfrozen anywhere in that table — can move forward.
+  </p>
+
+  <p>
+    So the number to watch is not the counter. It is
+    <code>age(relfrozenxid)</code>: how many transactions have been assigned
+    since the oldest unfrozen row in a table was written. Postgres forces an
+    <b>anti-wraparound vacuum</b> on any table whose age exceeds
+    <code>autovacuum_freeze_max_age</code>, 200 million by default, and it does
+    that even on a table with no dead rows and even when autovacuum is turned
+    off for that table. If that pass never finishes, or finishes without being
+    able to advance <code>relfrozenxid</code>, the age keeps climbing, and 3
+    million transactions short of the wraparound point the cluster stops
+    assigning new XIDs entirely.
+  </p>
+
+  <p>
+    The panel runs 120 days of a cluster with three tables: a 400&nbsp;GB
+    append-mostly archive, a 20&nbsp;GB table under constant update, and a
+    50&nbsp;MB settings table nobody ever writes. It models the freezing
+    deadline and the arithmetic that decides whether a pass can beat it. The
+    slider that carries the lesson is
+    <code>autovacuum_vacuum_cost_delay</code>: it does not change what has to
+    be frozen, only how fast the pass is allowed to go. Push it to 20&nbsp;ms
+    with the archive at 2&nbsp;TB and watch a maintenance setting turn into a
+    write outage.
+  </p>
+
+  <div class="dc-sim" id="dc-wrap">
+    <div class="dc-controls">
+      <div class="dc-wrap-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">write rate, XIDs per second<b data-out="rate">2,000</b></span>
+          <input type="range" min="100" max="20000" value="2000" step="100" data-in="rate">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">archive table size<b data-out="size">400 GB</b></span>
+          <input type="range" min="10" max="2000" value="400" step="10" data-in="size">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">horizon held open by a replication slot<b data-out="hold">never</b></span>
+          <input type="range" min="0" max="100" value="0" step="5" data-in="hold">
+        </label>
+      </div>
+      <div class="dc-wrap-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">autovacuum_vacuum_cost_delay<b data-out="delay">2 ms</b></span>
+          <input type="range" min="0" max="20" value="2" step="1" data-in="delay">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">vacuum_cost_limit<b data-out="limit">200</b></span>
+          <input type="range" min="100" max="4000" value="200" step="100" data-in="limit">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">autovacuum_freeze_max_age<b data-out="fmax">200 M</b></span>
+          <input type="range" min="50" max="2000" value="200" step="50" data-in="fmax">
+        </label>
+      </div>
+      <div class="dc-toggles">
+        <label class="dc-toggle"><input type="checkbox" data-in="failsafe" checked> <span>vacuum_failsafe_age active (1.6 billion)</span></label>
+        <label class="dc-toggle"><input type="checkbox" data-in="noauto"> <span>autovacuum_enabled = false on orders</span></label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      120 simulated days, one step per hour. A page that has to be read from
+      disk and written back costs <code>vacuum_cost_page_miss</code> 2 +
+      <code>vacuum_cost_page_dirty</code> 20 = 22 cost units, and vacuum sleeps
+      for the cost delay every time it spends <code>vacuum_cost_limit</code>
+      units — that is the whole throughput model.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="peak">—</b><span>peak age(relfrozenxid)</span></div>
+      <div class="dc-readout"><b data-out="outage">—</b><span>writes refused</span></div>
+      <div class="dc-readout"><b data-out="thr">—</b><span>freezing throughput</span></div>
+      <div class="dc-readout"><b data-out="longest">—</b><span>longest pass</span></div>
+      <div class="dc-readout"><b data-out="passes">—</b><span>anti-wraparound passes</span></div>
+      <div class="dc-readout"><b data-out="wraps">—</b><span>counter wrapped</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Age of the oldest unfrozen XID in the cluster, day by day</figcaption>
+      <div class="dc-bars" data-out="bars" role="img" aria-label="age over time"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> below <code>autovacuum_freeze_max_age</code> ·
+        <span class="dc-swatch dc-swatch--warm"></span> above it, a forced pass is due or running ·
+        <span class="dc-swatch dc-swatch--hot"></span> past the warning line, 40 million from wraparound
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Freezing passes, one lane per table, across the 120 days</figcaption>
+      <div class="dc-gantt" data-out="gantt" role="img" aria-label="freezing passes"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> pass advanced relfrozenxid ·
+        <span class="dc-swatch dc-swatch--warm"></span> failsafe engaged: cost delay dropped to 0, index vacuuming skipped ·
+        <span class="dc-swatch dc-swatch--hot"></span> pass finished and relfrozenxid did not move
+      </p>
+      <div class="dc-wrap-legend" data-out="legend"></div>
+    </figure>
+
+    <div class="dc-wrap-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      A model of the freezing deadline, not a benchmark. Ordinary dead-tuple
+      vacuums are not simulated: every pass shown here is one that could
+      advance <code>relfrozenxid</code>. Pages are a flat 8&nbsp;kB, all pages
+      needing freezing are charged as read-and-dirtied, and the disk is capped
+      at 25,000 pages per second (195&nbsp;MB/s) so that removing the cost
+      delay does not make vacuum infinitely fast. The thresholds, the trigger
+      arithmetic, the modulo-2³¹ rule, the 40-million-transaction warning and
+      the 3-million-transaction refusal are PostgreSQL 18's real ones.
+    </p>
+  </div>
+
+  <p>
+    At the defaults nothing dramatic happens: the archive's first pass reads
+    all 52&nbsp;million of its pages in 3.2&nbsp;hours, every later pass reads
+    only the 1.4&nbsp;GB written since and finishes in about a minute, the age
+    sawtooths between
+    50 and 200 million, and the counter itself wraps completely several times
+    during the run without anyone noticing. That is the point — wrapping is
+    normal. Now drag <b>archive table size</b> to 2,000&nbsp;GB and
+    <code>autovacuum_vacuum_cost_delay</code> to 20&nbsp;ms. The pass that used
+    to take minutes now needs days, the age never comes back down, and the
+    decision log names the exact hour the cluster stops accepting writes.
+  </p>
+
+<style>
+  .dc-wrap-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-wrap-log {
+    margin-top: 1.25rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-wrap-row {
+    display: grid;
+    grid-template-columns: 7.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-wrap-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-wrap-row[data-kind="setup"] .dc-wrap-tag { color: var(--muted); }
+  .dc-wrap-row[data-kind="pass"] .dc-wrap-tag { color: var(--calm); }
+  .dc-wrap-row[data-kind="forced"] .dc-wrap-tag { color: var(--warm); }
+  .dc-wrap-row[data-kind="stuck"] .dc-wrap-tag { color: var(--hot); }
+  .dc-wrap-row[data-kind="failsafe"] .dc-wrap-tag { color: var(--warm); }
+  .dc-wrap-row[data-kind="stop"] .dc-wrap-tag { color: var(--hot); }
+  .dc-wrap-row[data-kind="resume"] .dc-wrap-tag { color: var(--calm); }
+  .dc-wrap-log b { font-weight: 600; }
+  .dc-wrap-legend {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 0.4rem 1.2rem;
+    font: 400 0.72rem/1.5 var(--mono);
+    color: var(--muted);
+    margin-top: 0.6rem;
+  }
+  .dc-wrap-lane { display: flex; align-items: center; gap: 0.6rem; margin-bottom: 2px; }
+  .dc-wrap-name {
+    flex: none;
+    width: 7.5rem;
+    font: 400 0.7rem/1.2 var(--mono);
+    color: var(--muted);
+    text-align: right;
+  }
+  .dc-wrap-lane .dc-lane { flex: 1; height: 16px; }
+  .dc-code {
+    border: 1px solid var(--rule);
+    background: var(--surface);
+    border-radius: 2px;
+    padding: 0.85rem 0.95rem;
+    overflow-x: auto;
+    font-size: 0.78rem;
+    line-height: 1.6;
+  }
+  .dc-code code { background: none; border: 0; padding: 0; font-size: 1em; white-space: pre; }
+</style>
+
+<script>
+(function () {
+/*ENGINE-START*/
+  var PAGE = 8192;
+  var PAGES_PER_GB = 131072;          // 1 GB / 8 kB
+  var WRAP = 2147483648;              // 2^31: the far side of the modulo comparison
+  var WARN_AT = WRAP - 40000000;      // first WARNING from the server
+  var STOP_AT = WRAP - 3000000;       // XID assignment is refused here
+  var FREEZE_MIN = 50000000;          // vacuum_freeze_min_age default
+  var FREEZE_TABLE = 150000000;       // vacuum_freeze_table_age default
+  var FAILSAFE = 1600000000;          // vacuum_failsafe_age default
+  var COST_PAGE = 22;                 // page_miss 2 + page_dirty 20
+  var DISK_CAP = 25000;               // pages/s ceiling once the cost delay is 0
+  var DAYS = 120;
+  var START_XID = 1000000;
+
+  function num(v) {
+    return Math.round(v).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  }
+  function big(v) {
+    if (v >= 1e9) return (v / 1e9).toFixed(2) + " B";
+    if (v >= 1e6) return (v / 1e6).toFixed(0) + " M";
+    return num(v);
+  }
+  function hours(h) {
+    if (h < 0.02) return "under a minute";
+    if (h < 1) return Math.round(h * 60) + " min";
+    if (h < 48) return h.toFixed(1) + " h";
+    return (h / 24).toFixed(1) + " days";
+  }
+  function gb(pages) {
+    var g = pages / PAGES_PER_GB;
+    if (g >= 1) return g.toFixed(1) + " GB";
+    if (g >= 0.001) return Math.round(g * 1024) + " MB";
+    return num(pages * PAGE / 1024) + " kB";
+  }
+
+  function simulate(cfg) {
+    // "ordinary" means the table gets vacuumed for dead rows anyway, so
+    // vacuum_freeze_table_age can upgrade one of those runs to an aggressive
+    // scan. A table with no churn never gets an ordinary vacuum to upgrade.
+    var tables = [
+      { name: "archive", pages: Math.round(cfg.sizeGB * PAGES_PER_GB), churn: 0.005, ordinary: false },
+      { name: "orders", pages: Math.round(20 * PAGES_PER_GB), churn: 0.6, ordinary: !cfg.noauto },
+      { name: "app_settings", pages: Math.round(0.05 * PAGES_PER_GB), churn: 0, ordinary: false }
+    ];
+    tables.forEach(function (t) {
+      t.relfrozen = START_XID;
+      t.frozen = 0;          // fraction of pages known all-frozen
+      t.vac = null;
+      t.runs = [];
+      t.forced = 0;
+      t.stuck = 0;
+      t.passes = 0;
+    });
+
+    var xid = START_XID;
+    var perHour = cfg.rate * 3600;
+    var log = [], daily = [], wraps = 0, consumed = 0;
+    var stopped = false, warned = false, stopHour = -1, outageHours = 0, resumeHour = -1;
+    var peak = 0, longest = 0, failsafeSeen = false;
+    var holdFrom = 5 * 24, holdTo = holdFrom + cfg.hold * 24, holdXid = 0;
+
+    // Pages/s the cost-based delay allows. With no delay, only the disk limits it.
+    function ratePages(delayMs) {
+      if (delayMs <= 0) return DISK_CAP;
+      return Math.min(DISK_CAP, (cfg.limit / delayMs) * 1000 / COST_PAGE);
+    }
+    var baseRate = ratePages(cfg.delay);
+
+    function say(kind, t, text) {
+      if (log.length > 80) return;
+      log.push({ kind: kind, text: "day " + (t / 24).toFixed(1) + " &middot; " + text });
+    }
+
+    say("setup", 0, cfg.delay <= 0
+      ? "the cost delay is <b>0 ms</b>, so vacuum never sleeps and only the disk limits it: <b>" +
+        num(baseRate) + " pages/s</b> (" + (baseRate * PAGE / 1048576).toFixed(1) + " MB/s in this model)."
+      : "cost limit <b>" + num(cfg.limit) + "</b> units spent per <b>" + cfg.delay +
+        " ms</b> of sleep = " + num(cfg.limit / cfg.delay * 1000) +
+        " units/s; at 22 units for a page that must be read and dirtied that is <b>" + num(baseRate) +
+        " pages/s</b> (" + (baseRate * PAGE / 1048576).toFixed(1) + " MB/s).");
+    say("setup", 0, "at <b>" + num(cfg.rate) + " XIDs/s</b> the cluster consumes " + big(perHour * 24) +
+      " transaction ids a day, so a table's age crosses autovacuum_freeze_max_age (" + big(cfg.fmax) +
+      ") every <b>" + ((cfg.fmax - FREEZE_MIN) / (perHour * 24)).toFixed(2) +
+      " days</b> once it is being frozen down to vacuum_freeze_min_age (" + big(FREEZE_MIN) + ").");
+
+    for (var t = 1; t <= DAYS * 24; t++) {
+      // XID assignment stops the instant the oldest age reaches the limit, so
+      // an hour can be part served and part refused.
+      var oldestNow = 0;
+      for (var q = 0; q < tables.length; q++) {
+        var a0 = xid - tables[q].relfrozen;
+        if (a0 > oldestNow) oldestNow = a0;
+      }
+      var allowed = Math.max(0, Math.min(perHour, STOP_AT - oldestNow));
+      var before = xid;
+      xid += allowed;
+      consumed += allowed;
+      if (Math.floor(xid / 4294967296) > Math.floor(before / 4294967296)) wraps++;
+      outageHours += 1 - allowed / perHour;
+
+      var pinned = cfg.hold > 0 && t >= holdFrom && t < holdTo;
+      if (pinned && !holdXid) {
+        holdXid = xid;
+        say("stuck", t, "a replication slot is created and its xmin stops at XID <b>" + num(holdXid) +
+          "</b>. Nothing newer than that can be frozen by anyone, in any table, until the slot is dropped.");
+      }
+      if (!pinned && holdXid && t >= holdTo) {
+        say("resume", t, "the replication slot is dropped. The next pass can finally set relfrozenxid to a current value.");
+        holdXid = 0;
+      }
+      var horizon = holdXid || xid;
+
+      var oldest = 0;
+      for (var i = 0; i < tables.length; i++) {
+        var tab = tables[i];
+        tab.frozen = Math.max(0, tab.frozen - tab.churn / 24);
+        var age = xid - tab.relfrozen;
+        if (age > oldest) oldest = age;
+
+        if (tab.vac) {
+          var rate = baseRate;
+          if (cfg.failsafe && age >= FAILSAFE) {
+            rate = DISK_CAP;
+            if (!tab.vac.failsafe) {
+              tab.vac.failsafe = true;
+              tab.saidFailsafe = (tab.saidFailsafe || 0) + 1;
+              failsafeSeen = true;
+              if (tab.saidFailsafe === 1) say("failsafe", t, "<b>" + tab.name + ": failsafe engaged</b> at age " + big(age) +
+                " (vacuum_failsafe_age " + big(FAILSAFE) + "). The cost delay is dropped to 0 and index vacuuming is skipped, so the pass runs at " +
+                num(DISK_CAP) + " pages/s instead of " + num(baseRate) + ". Freezing the heap is now the only priority.");
+            }
+          }
+          var need = tab.vac.left;
+          var did = rate * 3600;
+          tab.vac.left -= did;
+          if (tab.vac.left > 0) tab.vac.worked += 1;
+          if (tab.vac.left <= 0) {
+            // The pass finishes part way through this hour; charge only the
+            // fraction of it that was actually needed.
+            tab.vac.worked += need / did;
+            var target = Math.min(tab.vac.startXid - FREEZE_MIN, horizon);
+            var moved = target - tab.relfrozen;
+            tab.relfrozen = Math.max(tab.relfrozen, target);
+            tab.frozen = 1;
+            var dur = tab.vac.worked;
+            if (dur > longest) longest = dur;
+            if (tab.runs.length < 500) {
+              tab.runs.push({ from: tab.vac.start, to: tab.vac.start + dur, kind: moved <= 0 ? "max" : (tab.vac.failsafe ? "spill" : "") });
+            }
+            tab.passes++;
+            if (moved <= 0) {
+              tab.stuck++;
+              if (tab.stuck <= 2) {
+                say("stuck", t, "<b>" + tab.name + ": pass finished after " + hours(dur) +
+                  " and relfrozenxid did not move.</b> Freezing may not pass the oldest xmin any session or slot still needs, which is stuck at " +
+                  num(horizon) + ". The pass read every page for nothing, and autovacuum will start another one immediately. Age is now <b>" +
+                  big(xid - tab.relfrozen) + "</b>.");
+              }
+            } else if (tab.passes <= 3) {
+              say("pass", t, tab.name + ": pass finished in <b>" + hours(dur) + "</b>, relfrozenxid advanced by " +
+                big(moved) + ", age drops to <b>" + big(xid - tab.relfrozen) +
+                "</b> — one vacuum_freeze_min_age behind the counter, exactly as documented.");
+            }
+            tab.vac = null;
+          }
+        } else {
+          var forced = age >= cfg.fmax;
+          var eligible = forced || (tab.ordinary && age >= FREEZE_TABLE);
+          if (eligible) {
+            var toScan = Math.max(1, Math.round(tab.pages * (1 - tab.frozen)));
+            tab.vac = { left: toScan, start: t, startXid: xid, failsafe: false, scan: toScan, worked: 0 };
+            if (forced) tab.forced++;
+            if (tab.passes < 2 || (forced && tab.forced === 1)) {
+              say(forced ? "forced" : "pass", t, "<b>" + tab.name + "</b>: age(relfrozenxid) reached " + big(age) +
+                (forced
+                  ? " = autovacuum_freeze_max_age, so an <b>anti-wraparound autovacuum</b> is launched" +
+                    (tab.ordinary ? "" : " — this table gets no ordinary vacuums at all, and it is vacuumed anyway")
+                  : " = vacuum_freeze_table_age, so the next ordinary autovacuum on this table runs in <b>aggressive</b> mode") +
+                ". It must scan <b>" + num(toScan) + " pages</b> (" + gb(toScan) +
+                ") that are not marked all-frozen; the rest of the table is skipped via the visibility map. At " +
+                num(baseRate) + " pages/s that is <b>" + hours(toScan / baseRate / 3600) + "</b>.");
+            }
+          }
+        }
+      }
+
+      if (oldest > peak) peak = oldest;
+      if (!warned && oldest >= WARN_AT) {
+        warned = true;
+        say("stop", t, "<b>WARNING: database \"app\" must be vacuumed within " + num(WRAP - oldest) +
+          " transactions.</b> The server starts emitting this 40 million transactions from the wraparound point. Writes still work; this is the last quiet warning.");
+      }
+      if (!stopped && oldest >= STOP_AT - 1) {
+        stopped = true;
+        stopHour = t;
+        say("stop", t, "<b>ERROR: database is not accepting commands that assign new transaction IDs to avoid wraparound data loss.</b> " +
+          "With 3 million XIDs left the cluster refuses to assign new ones. Read-only transactions still run, VACUUM still runs, and — because nothing new can take an XID — the counter stops moving, which freezes the deadline in place. That refusal is the safety mechanism working, not the data loss.");
+      }
+      if (stopped && oldest < STOP_AT - 1) {
+        stopped = false;
+        resumeHour = t;
+        say("resume", t, "relfrozenxid has advanced far enough that the oldest age is back under the limit. Writes are accepted again after <b>" +
+          hours(t - stopHour) + "</b> of refusing them.");
+      }
+      if (t % 24 === 0) daily.push({ age: oldest, stopped: stopped });
+    }
+
+    var totalForced = tables.reduce(function (a, b) { return a + b.forced; }, 0);
+    var totalStuck = tables.reduce(function (a, b) { return a + b.stuck; }, 0);
+    say(totalStuck ? "stuck" : "setup", DAYS * 24, "over " + DAYS + " days the cluster consumed <b>" + big(consumed) +
+      "</b> transaction ids and the 32-bit counter wrapped <b>" + wraps + "</b> time(s) with no effect whatsoever. " +
+      totalForced + " anti-wraparound pass(es) ran" + (totalStuck ? ", of which <b>" + totalStuck + "</b> finished without advancing relfrozenxid" : "") +
+      ". app_settings, which is never written to and has no dead rows to clean, received " + tables[2].forced + " of them.");
+
+    return {
+      tables: tables, daily: daily, log: log, peak: peak, wraps: wraps, consumed: consumed,
+      outageHours: outageHours, stopHour: stopHour, longest: longest, baseRate: baseRate, finalXid: xid,
+      forced: totalForced, stuck: totalStuck, failsafeSeen: failsafeSeen, stopped: stopped
+    };
+  }
+/*ENGINE-END*/
+
+  var root = document.getElementById("dc-wrap");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  function render() {
+    var cfg = {
+      rate: +input("rate").value,
+      sizeGB: +input("size").value,
+      hold: +input("hold").value,
+      delay: +input("delay").value,
+      limit: +input("limit").value,
+      fmax: +input("fmax").value * 1000000,
+      failsafe: input("failsafe").checked,
+      noauto: input("noauto").checked
+    };
+
+    out.rate.textContent = num(cfg.rate);
+    out.size.textContent = cfg.sizeGB >= 1000 ? (cfg.sizeGB / 1000).toFixed(1) + " TB" : cfg.sizeGB + " GB";
+    out.hold.textContent = cfg.hold === 0 ? "never" : cfg.hold + " days";
+    out.delay.textContent = cfg.delay + " ms";
+    out.limit.textContent = num(cfg.limit);
+    out.fmax.textContent = big(cfg.fmax);
+
+    var m = simulate(cfg);
+
+    out.peak.textContent = big(m.peak);
+    out.peak.parentNode.dataset.state = m.peak >= WARN_AT ? "warn" : "";
+    out.outage.textContent = m.outageHours ? hours(m.outageHours) : "never";
+    out.outage.parentNode.dataset.state = m.outageHours ? "warn" : "";
+    out.thr.textContent = (m.baseRate * PAGE / 1048576).toFixed(1) + " MB/s";
+    out.longest.textContent = m.longest ? hours(m.longest) : "—";
+    out.passes.textContent = num(m.forced);
+    out.wraps.textContent = m.wraps + "x";
+
+    var maxAge = Math.max(m.peak, cfg.fmax) * 1.05;
+    out.bars.innerHTML = m.daily.map(function (d) {
+      var kind = d.age >= WARN_AT ? "max" : d.age >= cfg.fmax ? "spill" : "";
+      return '<div class="dc-bar" data-kind="' + kind + '" style="height:' +
+        Math.max(1, (d.age / maxAge) * 100) + '%"></div>';
+    }).join("");
+    out.bars.setAttribute("aria-label",
+      "Oldest age peaks at " + big(m.peak) + " over " + DAYS + " days; the refusal threshold is " +
+      big(STOP_AT) + ". Writes were refused for " + (m.outageHours ? hours(m.outageHours) : "no time at all") + ".");
+
+    out.gantt.innerHTML = m.tables.map(function (tab) {
+      var slices = tab.runs.map(function (r) {
+        var left = (r.from / (DAYS * 24)) * 100;
+        var w = Math.max(0.4, ((r.to - r.from) / (DAYS * 24)) * 100);
+        return '<i class="dc-slice" data-kind="' + r.kind + '" style="left:' + left + "%;width:" + w + '%"></i>';
+      }).join("");
+      return '<div class="dc-wrap-lane"><span class="dc-wrap-name">' + tab.name +
+        '</span><div class="dc-lane">' + slices + "</div></div>";
+    }).join("");
+    out.gantt.setAttribute("aria-label",
+      m.tables.map(function (t) { return t.name + ": " + t.passes + " passes, " + t.stuck + " of them wasted"; }).join("; "));
+
+    out.legend.innerHTML = m.tables.map(function (tab) {
+      return "<span>" + tab.name + " &middot; " + gb(tab.pages) + " &middot; " + tab.passes +
+        " pass(es) &middot; final age " + big(m.finalXid - tab.relfrozen) + "</span>";
+    }).join("");
+
+    out.log.innerHTML = m.log.map(function (l) {
+      return '<div class="dc-wrap-row" data-kind="' + l.kind + '"><span class="dc-wrap-tag">' +
+        l.kind + '</span><span>' + l.text + "</span></div>";
+    }).join("");
+  }
+
+  var queued = false;
+  function schedule() {
+    if (queued) return;
+    queued = true;
+    window.requestAnimationFrame(function () { queued = false; render(); });
+  }
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", schedule);
+    n.addEventListener("change", schedule);
+  });
+
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Why a table nobody writes to gets vacuumed</h2>
+
+  <p>
+    Three settings decide when freezing happens, and they are not
+    interchangeable. Reading them in the order they fire is the only way they
+    make sense.
+  </p>
+
+  <ul>
+    <li><code>vacuum_freeze_min_age</code>, default 50 million — how old a row
+      version's XID must be before a vacuum bothers to freeze it. This is the
+      floor an ordinary pass leaves behind: freeze anything older than this, and
+      <code>relfrozenxid</code> ends up about 50 million behind the counter.</li>
+    <li><code>vacuum_freeze_table_age</code>, default 150 million — when a
+      vacuum that was going to run anyway is upgraded to an <b>aggressive</b>
+      scan. An ordinary vacuum only visits pages that might hold dead rows;
+      an aggressive one also visits every page that is all-visible but not
+      all-frozen, which is the only way <code>relfrozenxid</code> can move.</li>
+    <li><code>autovacuum_freeze_max_age</code>, default 200 million — when
+      Postgres stops waiting for a reason and forces a pass on the table
+      regardless. The documentation is explicit that this happens "even if
+      autovacuum is disabled".</li>
+  </ul>
+
+  <p>
+    That last line is the one that surprises people, and the panel makes it
+    concrete twice over. The <code>app_settings</code> table is 50&nbsp;MB,
+    has no updates and therefore no dead rows, and no ordinary vacuum ever has
+    a reason to run on it — yet it collects a forced pass every 0.87 days,
+    because the deadline belongs to the row versions, not to the workload. A
+    table written once in 2019 and never touched since is exactly the table
+    whose rows are oldest. Then tick <b>autovacuum_enabled = false on
+    orders</b>: the hot table loses the ordinary vacuums that were being
+    upgraded to aggressive scans, so it now waits for the forced pass instead,
+    and the <b>anti-wraparound passes</b> readout jumps from 272 to 408.
+    Disabling autovacuum did not stop the freezing. It only removed the
+    cheaper path to it — and, in a real cluster, left the dead rows behind as
+    well.
+  </p>
+
+  <p>
+    The distinction between the second and third setting explains the shape you
+    see in the archive lane. The archive is append-mostly, so ordinary
+    vacuums rarely have a reason to run, and its passes are all forced ones at
+    <code>autovacuum_freeze_max_age</code>. The <code>orders</code> table is
+    vacuumed constantly for dead rows, so its first vacuum after age 150
+    million is silently upgraded to aggressive and it never reaches the forced
+    threshold at all. Same deadline, two completely different paths to meeting
+    it — and only one of them shows up in your logs as
+    <code>(to prevent wraparound)</code>.
+  </p>
+
+  <p>
+    Freezing is not a full rewrite of the table. A page whose rows are all
+    frozen gets its all-frozen bit set in the visibility map, and the next
+    aggressive pass skips it entirely. That is why the archive's first pass is
+    expensive and every later one is cheap: it only scans the pages written
+    since last time. The same map is what makes
+    [[postgres-index-only-scans|index-only scans]] possible, which is why one
+    structure serves both.
+  </p>
+</section>
+
+<section>
+  <h2>The race, and the thing that decides it</h2>
+
+  <p>
+    An anti-wraparound pass has to read every not-all-frozen page of the table.
+    The counter does not stop while it reads. So the question is arithmetic:
+    can the pass finish before the age climbs another 1.9 billion?
+  </p>
+
+  <p>
+    Vacuum's speed is not set by your disk. It is set by
+    <code>vacuum_cost_limit</code> and the cost delay: vacuum accumulates cost
+    units — 1 for a page already in shared buffers, 2 for one it must read, 20
+    for one it dirties — and every time it has spent <code>vacuum_cost_limit</code>
+    units it sleeps for <code>autovacuum_vacuum_cost_delay</code>. At the
+    defaults, 200 units per 2&nbsp;ms with 22 units for each page it reads and
+    freezes, that is about 4,500 pages a second, or 35&nbsp;MB/s. A 2&nbsp;TB
+    table with nothing yet frozen is 262 million pages: 16 hours. Set the delay
+    to 20&nbsp;ms and the same pass takes 6.7 days.
+  </p>
+
+  <p>
+    Set the simulation to a 2&nbsp;TB archive, 20&nbsp;ms of cost delay and
+    10,000 XIDs per second. The age never returns to its floor. Each pass is
+    still running when the next deadline arrives, the sawtooth turns into a
+    ramp, and around 1.6 billion the log reports something new: the
+    <b>failsafe</b>. When <code>age(relfrozenxid)</code> reaches
+    <code>vacuum_failsafe_age</code>, default 1.6 billion, vacuum abandons its
+    manners. The cost delay is set to zero and index vacuuming is skipped
+    entirely, so the pass runs at whatever the disk can do. In the model that
+    a jump from 3.6&nbsp;MB/s to 195&nbsp;MB/s, and it is enough: the peak age
+    tops out at 1.69 billion and writes are never refused. Untick
+    <b>vacuum_failsafe_age active</b> and the same run ends with the cluster
+    refusing writes for 4.5 days — which is what these clusters looked like
+    before PostgreSQL 14 added the mechanism.
+  </p>
+
+  <p>
+    Two conclusions from the same panel. First, the setting that causes
+    wraparound outages is almost never
+    <code>autovacuum_freeze_max_age</code> — raising it just moves the
+    sawtooth up. It is the cost delay, the number of autovacuum workers, and
+    the size of the largest table: throughput problems, addressed in
+    [[postgres-autovacuum-tuning|autovacuum tuning]]. Second, killing an
+    anti-wraparound vacuum because it is "hammering the disk" restarts the pass
+    from the beginning of the table. Two or three rounds of that is how a
+    healthy cluster gets into a state nobody understands.
+  </p>
+</section>
+
+<section>
+  <h2>The pass that cannot help you</h2>
+
+  <p>
+    Now the case where speed is irrelevant. Drag <b>horizon held open by a
+    replication slot</b> to 40 days, with everything else at its default. The
+    passes still run, still finish quickly, and <code>relfrozenxid</code> does
+    not move. The age climbs in a straight line to the refusal threshold and
+    the cluster stops accepting writes on a 400&nbsp;GB database that has
+    plenty of I/O to spare.
+  </p>
+
+  <p>
+    Freezing is subject to exactly the same visibility rule as removing dead
+    rows, described in [[postgres-mvcc-vacuum|MVCC and vacuum]]. A vacuum may
+    not declare a row version permanently visible if any transaction might
+    still need to see the state before it. So <code>relfrozenxid</code> cannot
+    be advanced past the oldest xmin the cluster is obliged to retain, and that
+    horizon is held by any of:
+  </p>
+
+  <ul>
+    <li>a transaction that has written and not committed, at any isolation
+      level, or an open <code>REPEATABLE READ</code> or
+      <code>SERIALIZABLE</code> snapshot — see
+      [[postgres-transaction-isolation-levels|isolation levels]] for why an
+      idle <code>READ COMMITTED</code> reader is harmless and the other two are
+      not;</li>
+    <li>a [[postgres-replication-slots|replication slot]]'s
+      <code>xmin</code> or <code>catalog_xmin</code>, which applies across the
+      whole cluster and survives restarts;</li>
+    <li>a standby running with <code>hot_standby_feedback = on</code>;</li>
+    <li>a prepared transaction in <code>pg_prepared_xacts</code> that no
+      coordinator ever resolved.</li>
+  </ul>
+
+  <p>
+    This is why bloat and wraparound are the same incident at two different
+    stages. The dead rows pile up first because vacuum cannot remove them; the
+    freezing deadline arrives later for exactly the same reason. If you are
+    already looking at a table whose dead tuples will not go away, you are on
+    the clock, and the amount of time you have is
+    <code>(2^31 − age) ÷ your XID rate</code>. At 2,000 XIDs a second that is
+    11 days from the first forced pass to the outage.
+  </p>
+</section>
+
+<section>
+  <h2>What actually happens at the deadline</h2>
+
+  <p>
+    Forty million transactions out, the server starts warning on every
+    connection:
+  </p>
+
+  <pre class="dc-code"><code>WARNING:  database "app" must be vacuumed within 39985967 transactions
+HINT:  To avoid XID assignment failures, execute a database-wide VACUUM in that database.</code></pre>
+
+  <p>
+    Three million out, it stops assigning XIDs. On PostgreSQL 17 and later the
+    message is:
+  </p>
+
+  <pre class="dc-code"><code>ERROR:  database is not accepting commands that assign new transaction IDs
+        to avoid wraparound data loss in database "app"
+HINT:  Execute a database-wide VACUUM in that database.</code></pre>
+
+  <p>
+    On 16 and earlier the same condition reads
+    <code>database is not accepting commands to avoid wraparound data loss</code>,
+    with a hint telling you to stop the postmaster and vacuum in single-user
+    mode. <b>Do not follow that hint.</b> The current documentation states
+    plainly that stopping the postmaster "is no longer necessary, and should be
+    avoided whenever possible", and that single-user mode is riskier because it
+    disables the very safeguards that just protected you. The only reason to
+    use it is to <code>DROP</code> or <code>TRUNCATE</code> tables you do not
+    want to spend time vacuuming — which is precisely what the three-million
+    margin was reserved for.
+  </p>
+
+  <p>
+    What the refusal actually does is narrower than "the database is down".
+    Transactions already running continue. New read-only transactions start
+    normally. <code>VACUUM</code> runs. What fails is anything that needs an
+    XID: every <code>INSERT</code>, <code>UPDATE</code>, <code>DELETE</code>
+    and <code>TRUNCATE</code>. And because nothing can take a new XID, the
+    counter stops advancing — the deadline stops moving while you fix it. The
+    simulation models this, which is why the age line goes flat at the
+    threshold instead of continuing off the top.
+  </p>
+
+  <p>
+    The recovery, in the order the documentation gives it:
+  </p>
+
+  <ol>
+    <li>Resolve old prepared transactions —
+      <code>SELECT gid, age(transaction) FROM pg_prepared_xacts ORDER BY 2 DESC;</code></li>
+    <li>End long-running transactions —
+      <code>pg_stat_activity</code> where <code>age(backend_xid)</code> or
+      <code>age(backend_xmin)</code> is large, then
+      <code>pg_terminate_backend(pid)</code>.</li>
+    <li>Drop stale replication slots. If the replica still exists and reconnects
+      later, it may need rebuilding; that is the trade you are making.</li>
+    <li>Run a plain database-wide <code>VACUUM</code>, or target the tables with
+      the oldest <code>relfrozenxid</code> first.</li>
+  </ol>
+
+  <p>
+    Two things not to reach for. <code>VACUUM FULL</code> needs an XID of its
+    own, so in this state it fails outright — and as a superuser it succeeds by
+    consuming one, making the problem marginally worse while holding an
+    <code>ACCESS EXCLUSIVE</code> lock; see
+    [[postgres-vacuum-full-alternatives|the alternatives to VACUUM FULL]] for
+    what it costs in ordinary times. <code>VACUUM FREEZE</code> is also the
+    wrong tool here: it freezes everything rather than the minimum needed to
+    lift the refusal, so it takes longer to give you back your cluster.
+  </p>
+
+  <p>
+    Multixact ids have a parallel deadline that is easy to miss. When more than
+    one transaction locks the same row, the lock information is stored as a
+    <b>multixact id</b>, also a 32-bit counter, tracked per table in
+    <code>pg_class.relminmxid</code> and forced at
+    <code>autovacuum_multixact_freeze_max_age</code>, 400 million by default.
+    The warning and refusal thresholds are the same 40 million and 3 million.
+    One difference matters in an incident: running out of XIDs blocks every
+    write, while running out of multixacts blocks only writes that need a row
+    lock shared by several transactions. Heavy <code>SELECT … FOR SHARE</code>
+    or foreign-key-checking workloads reach that ceiling first, and
+    <code>mxid_age(relminmxid)</code> is the column that shows it.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    One query tells you how much runway the whole cluster has. Run it on every
+    database, and put an alert on its output:
+  </p>
+
+  <pre class="dc-code"><code>SELECT c.oid::regclass AS table_name,
+       greatest(age(c.relfrozenxid), age(t.relfrozenxid)) AS xid_age,
+       mxid_age(c.relminmxid) AS mxid_age,
+       pg_size_pretty(pg_total_relation_size(c.oid)) AS size,
+       round(100 * greatest(age(c.relfrozenxid), age(t.relfrozenxid))
+             / 2147483648.0, 1) AS pct_to_wraparound
+FROM pg_class c
+LEFT JOIN pg_class t ON c.reltoastrelid = t.oid
+WHERE c.relkind IN ('r', 'm')
+ORDER BY xid_age DESC
+LIMIT 20;
+
+SELECT datname, age(datfrozenxid) FROM pg_database ORDER BY 2 DESC;</code></pre>
+
+  <p>
+    The <code>LEFT JOIN</code> onto <code>reltoastrelid</code> is not
+    decoration. A table's out-of-line TOAST storage has its own
+    <code>relfrozenxid</code> and can be the oldest thing in the cluster while
+    the table itself looks fine; a query that ignores it will tell you
+    everything is healthy right up to the outage. Alert when
+    <code>xid_age</code> exceeds roughly 500 million — comfortably above the
+    200 million sawtooth, far below the 2.1 billion cliff — and treat anything
+    over 1 billion as an incident rather than a ticket.
+  </p>
+
+  <p>
+    When a forced pass is running, watch it rather than guessing:
+  </p>
+
+  <pre class="dc-code"><code>SELECT p.pid, p.phase, a.query,
+       p.heap_blks_total, p.heap_blks_scanned,
+       round(100.0 * p.heap_blks_scanned / nullif(p.heap_blks_total, 0), 1) AS pct,
+       now() - a.xact_start AS running_for
+FROM pg_stat_progress_vacuum p
+JOIN pg_stat_activity a USING (pid);</code></pre>
+
+  <p>
+    Two numbers decide what to do. <code>pct</code> against
+    <code>running_for</code> gives you the finish time; compare it with
+    <code>(2147483648 − xid_age) ÷ XIDs per second</code>, your remaining
+    runway. If the pass will not finish in time, raise
+    <code>vacuum_cost_limit</code> or drop
+    <code>autovacuum_vacuum_cost_delay</code> to 0 for that table — both can be
+    changed on a running server with <code>ALTER TABLE … SET (…)</code> and a
+    reload, though the currently running worker keeps its old settings until it
+    restarts. Do not kill the worker unless you intend to restart it with
+    better settings immediately, because the next pass starts from the top of
+    the table.
+  </p>
+
+  <p>
+    And check who is holding the horizon before you conclude the pass is slow,
+    because a stuck horizon looks identical from the outside:
+  </p>
+
+  <pre class="dc-code"><code>SELECT pid, state, age(backend_xid) AS xid_age, age(backend_xmin) AS xmin_age,
+       now() - xact_start AS open_for, left(query, 60)
+FROM pg_stat_activity
+WHERE backend_xid IS NOT NULL OR backend_xmin IS NOT NULL
+ORDER BY greatest(age(backend_xid), age(backend_xmin)) DESC NULLS LAST;
+
+SELECT slot_name, active, age(xmin) AS xmin_age, age(catalog_xmin) AS catalog_age
+FROM pg_replication_slots ORDER BY 3 DESC NULLS LAST;</code></pre>
+
+  <p>
+    Finally, turn the passes into evidence. Set
+    <code>log_autovacuum_min_duration</code> to something like
+    <code>1s</code>. Every completed pass then logs how far
+    <code>relfrozenxid</code> advanced and how many pages it newly froze. A
+    pass that reports no advancement is the pinned-horizon case, and it is the
+    single most valuable line in the log — it tells you that adding I/O will
+    not help and that you are looking for a session, a slot or a prepared
+    transaction instead.
+  </p>
+
+  <div class="dc-quiz" id="dc-wrap-quiz">
+    <p class="dc-quiz-q">
+      A 6&nbsp;TB reporting cluster does 300 write transactions per second —
+      about 26 million XIDs a day. Someone asks whether wraparound is a risk
+      "given we're nowhere near 4 billion transactions a year". What is the
+      honest answer?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="safe">Safe: at 9.5 billion XIDs a year the counter wraps about twice, which is harmless</button>
+      <button type="button" data-choice="risk" data-correct="1">The rate is irrelevant — the risk is whether the biggest table can be frozen inside 2 billion XIDs, which at this rate is 82 days</button>
+      <button type="button" data-choice="tune">Safe as long as autovacuum_freeze_max_age is raised to give the passes more room</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    The mechanism this one depends on is the visibility rule that decides what
+    vacuum may touch at all — [[postgres-mvcc-vacuum|MVCC, dead tuples and what
+    VACUUM does not do]] — and the throughput arithmetic that decides whether a
+    pass finishes in time is [[postgres-autovacuum-tuning|autovacuum tuning]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-wrap-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    safe: "Wrapping is harmless — that part is right. But 9.5 billion XIDs a year means every table crosses the 2-billion freezing deadline roughly every 82 days, and a 6 TB table has to be fully scanned within that window at least once.",
+    risk: "Right. The deadline is per table and measured in transactions, not in wall-clock time or in wraps of the counter. 2 billion XIDs at 26 million a day is 82 days; the only question is whether an aggressive pass over the largest table, at the throughput the cost limit allows, fits inside it — and whether anything is pinning the horizon so that the pass cannot advance relfrozenxid at all.",
+    tune: "Raising autovacuum_freeze_max_age delays the forced pass, which gives you less runway before the cliff, not more. It reduces how often large static tables are scanned, which is a real benefit, but it makes an already-slow pass more dangerous rather than less."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

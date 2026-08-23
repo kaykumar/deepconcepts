@@ -1,0 +1,176 @@
+{
+  "slug": "tcp-window-scaling",
+  "title": "The window scale is fixed in the SYN, and SO_RCVBUF is what fixes it low",
+  "aliases": [
+    "window scale option",
+    "wscale",
+    "tcp_window_scaling",
+    "net.core.rmem_max",
+    "tcp_moderate_rcvbuf",
+    "rcv_ssthresh",
+    "window_clamp",
+    "tcp_select_initial_window",
+    "tcp_rcvbuf_grow",
+    "SOCK_RCVBUF_LOCK",
+    "receive window autotuning",
+    "advertised window",
+    "rwnd",
+    "RFC 7323",
+    "RFC 1323",
+    "shift.cnt",
+    "TCP_MAX_WSCALE",
+    "64 KB window limit"
+  ],
+  "technology": "Networking",
+  "subsystem": [
+    "transport",
+    "tcp",
+    "socket options"
+  ],
+  "difficulty": 4,
+  "readMinutes": 17,
+  "status": "review",
+  "tier": "pro",
+  "summary": "The TCP header's window field is 16 bits, so the window scale option carries a left-shift count that multiplies it; Linux computes that shift once, in tcp_select_initial_window, from the larger of net.ipv4.tcp_rmem[2] and net.core.rmem_max clamped by window_clamp, and it cannot change for the life of the connection — which is why an application that calls setsockopt(SO_RCVBUF) before connecting both pins window_clamp to that buffer and sets SOCK_RCVBUF_LOCK, permanently capping the window and switching receive-buffer autotuning off.",
+  "misconception": "That window scaling is on by default, so the 65,535-byte ceiling is gone and the receive window is whatever the buffer allows. Three things are wrong. The shift count is chosen once, in tcp_select_initial_window during the SYN exchange, as clamp(ilog2(space) - 15, 0, 14) where space is max(tcp_rmem[2], rmem_max) clamped by window_clamp — nothing after the handshake can raise it, so raising tcp_rmem on a running server does not affect a single existing connection. Calling setsockopt(SO_RCVBUF) before connect is worse than doing nothing: tcp_connect_init pins window_clamp to that buffer, which lowers the shift, and __sock_set_rcvbuf sets SOCK_RCVBUF_LOCK, which makes tcp_rcvbuf_grow return immediately so autotuning never runs again on that socket. And the advertised window is not the buffer: tcp_win_from_space halves it at the default scaling_ratio of 128/256, and __tcp_select_window clamps it to rcv_ssthresh, which starts at the initial window and grows by 2*advmss per segment — the receive window has its own slow start, running underneath the congestion window's.",
+  "edges": [
+    {
+      "slug": "tcp-bandwidth-delay-product",
+      "kind": "prerequisite",
+      "note": "The arithmetic that says how large a window the path needs; this is the mechanism that decides how large a window the kernel will actually let you advertise."
+    },
+    {
+      "slug": "tcp-slow-start",
+      "kind": "contrasts-with",
+      "note": "The sender is limited by min(cwnd, rwnd). Slow start is the growth of the first; rcv_ssthresh and receive-buffer autotuning are the growth of the second, and either can be the binding constraint."
+    },
+    {
+      "slug": "tcp-congestion-control",
+      "kind": "contrasts-with",
+      "note": "Flow control protects the receiver's buffer and is advertised; congestion control protects the network and is inferred. They are different limits computed by different machines, and only one of them appears on the wire."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://news.ycombinator.com/item?id=4582253",
+      "source": "hackernews",
+      "signal": "162 points, 31 comments (HN Algolia, retrieved 2026-08-21)",
+      "weight": 162,
+      "note": "'Linux TCP/IP Tuning' — the genre. Thirty-one comments of buffer sysctls traded as folklore, with nobody distinguishing the value that sets the shift count from the value that limits the buffer.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=7233784",
+      "source": "hackernews",
+      "signal": "97 points, 14 comments (HN Algolia, retrieved 2026-08-21)",
+      "weight": 97,
+      "note": "'Lessons learned tuning TCP and Nginx in EC2' — buffer tuning applied to a running fleet, which is exactly the case where the shift count of every existing connection is already fixed.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=4652964",
+      "source": "hackernews",
+      "signal": "81 points, 4 comments (HN Algolia, retrieved 2026-08-21)",
+      "weight": 81,
+      "note": "'Linux TCP/IP Tuning for Scalability' — the same advice a month later, which is how sysctl folklore propagates.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/apache/rocketmq/issues/3825",
+      "source": "github",
+      "signal": "5 comments, closed (GitHub API, retrieved 2026-08-21)",
+      "note": "'The TCP SO_SNDBUF/SO_RCVBUF is fixed and too small, decrease throughput greatly' — the misconception stated as a bug report against a shipped broker: a fixed SO_RCVBUF is assumed to be too small rather than recognised as the thing that turned autotuning off.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/netty/netty/issues/9839",
+      "source": "github",
+      "signal": "14 comments, closed (GitHub API, retrieved 2026-08-21)",
+      "note": "'ChannelOption SO_SNDBUF and SO_RCVBUF don't take effect when initialize ServerBootStrap' — fourteen comments about when in the socket's life the option is applied, which is precisely what decides whether it changes the shift count.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/nginx/nginx/issues/1297",
+      "source": "github",
+      "signal": "12 comments, closed (GitHub API, retrieved 2026-08-21)",
+      "note": "'Stream/HTTP upstreams: cannot configure SO_RCVBUF / SO_SNDBUF on outbound sockets' — a feature request for the knob that usually makes things worse, in one of the most widely deployed proxies.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/erebe/wstunnel/issues/80",
+      "source": "github",
+      "signal": "12 comments, closed (GitHub API, retrieved 2026-08-21)",
+      "note": "'Network performance decrease with latency: no tcp window scaling' — the other half of the failure, where the option is absent and throughput collapses in proportion to the round-trip time.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/m-lab/ndt-server/issues/427",
+      "source": "github",
+      "signal": "11 comments, open (GitHub API, retrieved 2026-08-21)",
+      "note": "'Upload speed significantly lower than download speed when running NDT server on AWS ECS' — an asymmetry traced through tcp_rmem, in a measurement platform whose entire job is measuring throughput.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/jetty/jetty.project/issues/2545",
+      "source": "github",
+      "signal": "9 comments, closed (GitHub API, retrieved 2026-08-21)",
+      "note": "'Slow HTTP2 per-stream download performance' — a receive-window problem one layer up, where the same shape recurs because HTTP/2 flow control has its own window that does not autotune at all.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/cockroachdb/cockroach/issues/111238",
+      "source": "github",
+      "signal": "6 comments, closed (GitHub API, retrieved 2026-08-21)",
+      "note": "'kv: partition raft transport over high RTT links across multiple TCP connections' — a database working around a per-connection window ceiling by opening more connections, which is what you do when you cannot raise the ceiling.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/oracle/bpftune/issues/93",
+      "source": "github",
+      "signal": "8 comments, closed (GitHub API, retrieved 2026-08-21)",
+      "note": "'bpftune doesn't seem to notice it's hit an external limit when attempting to increase TCP buffers' — an autotuner for the autotuner, hitting the same ceiling and not being able to see it.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://www.rfc-editor.org/rfc/rfc7323.txt",
+      "source": "docs",
+      "signal": "primary source for the option itself",
+      "note": "Section 2.2: shift.cnt above 14 MUST be treated as 14; 'A Window Scale option in a segment without a SYN bit MUST be ignored'; both sides must send it in their SYNs for scaling to be enabled in either direction. Section 2.3: every outgoing non-SYN segment's window field MUST be right-shifted by Rcv.Wind.Shift.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/ipv4/tcp_output.c",
+      "source": "docs",
+      "signal": "primary source for how Linux picks the shift",
+      "note": "tcp_select_initial_window: window_clamp defaults to U16_MAX << TCP_MAX_WSCALE; space = max(space, tcp_rmem[2]), then max with sysctl_rmem_max, then min with window_clamp; rcv_wscale = clamp_t(int, ilog2(space) - 15, 0, TCP_MAX_WSCALE). tcp_connect_init pins window_clamp to tcp_full_space(sk) when sk_userlocks has SOCK_RCVBUF_LOCK, and sets rcv_ssthresh to rcv_wnd.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/ipv4/tcp_input.c",
+      "source": "docs",
+      "signal": "primary source for autotuning and the receive window's own slow start",
+      "note": "tcp_rcvbuf_grow returns immediately if !sysctl_tcp_moderate_rcvbuf or sk_userlocks & SOCK_RCVBUF_LOCK, otherwise raises sk_rcvbuf toward tcp_rmem[2] and makes window_clamp follow. tcp_grow_window raises rcv_ssthresh by 2*advmss per qualifying segment, bounded by min(window_clamp, tcp_space(sk)).",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/core/sock.c",
+      "source": "docs",
+      "signal": "primary source for what SO_RCVBUF actually does",
+      "note": "__sock_set_rcvbuf sets sk->sk_userlocks |= SOCK_RCVBUF_LOCK and sk_rcvbuf = max(val * 2, SOCK_MIN_RCVBUF), doubling the requested value 'to account for struct sk_buff etc. overhead'. sysctl_rmem_max is 4 << 20 in current mainline.",
+      "capturedAt": "2026-08-21"
+    }
+  ],
+  "symptoms": [
+    "throughput low despite fast link",
+    "transfer slow only over long distance",
+    "iperf gets 10x what my application gets",
+    "setting SO_RCVBUF made it slower",
+    "throughput capped at exactly 64 KB per RTT",
+    "raised tcp_rmem and nothing changed",
+    "download fast in one region slow in another",
+    "why is my window stuck at 65535",
+    "single TCP connection cannot fill the link",
+    "wscale 0 in tcpdump"
+  ],
+  "discoveredAt": "2026-08-13"
+}

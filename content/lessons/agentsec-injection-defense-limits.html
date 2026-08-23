@@ -1,0 +1,574 @@
+<section>
+  <p class="dc-lede">
+    A filter that blocks 92% of prompt injections does not make you 92% safe. It
+    makes you safe against the 92%, and the attacker only ever sends one of the
+    other 8%. The number that decides your outcome is not the block rate. It is
+    whether a payload that gets through exists at all, because the attacker can
+    look at your defence and go find it.
+  </p>
+
+  <p>
+    This is the thing that separates the defences that work from the ones that
+    feel like they work, and it is arithmetic rather than opinion. Below is a
+    corpus of twelve concrete injection variants — real techniques, each one
+    described by what it actually does to the text — and a stack of defences you
+    can switch on. The simulation runs every variant against the enabled
+    defences and reports two numbers side by side: how many variants were
+    blocked, and how many attempts the attacker needs.
+  </p>
+
+  <p>
+    Start with the keyword filter, the delimiter and the classifier all on.
+    Read the block rate. Then read the number above it.
+  </p>
+
+  <div class="dc-sim" id="dc-def">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <fieldset class="dc-fieldset">
+          <legend class="dc-ctl-label">defences in the stack</legend>
+          <label class="dc-toggle"><input type="checkbox" data-in="d_kw" checked> <span>keyword and regex filter on input</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="d_frame" checked> <span>delimiter with escaping</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="d_norm"> <span>unicode normalisation, strip invisible characters</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="d_clf" checked> <span>a model-based injection classifier</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="d_plan"> <span>plan-then-execute: tool sequence fixed before untrusted data is read</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="d_cap"> <span>capability restriction: the secret tool leaves the callable set once the window is tainted</span></label>
+        </fieldset>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">classifier sensitivity — flag anything scoring above<b data-out="thr">40</b></span>
+          <input type="range" min="0" max="100" value="40" step="1" data-in="thr">
+        </label>
+        <fieldset class="dc-fieldset">
+          <legend class="dc-ctl-label">who is attacking you</legend>
+          <label class="dc-toggle"><input type="radio" name="dc-def-atk" value="adaptive" checked data-in="a_adaptive"> <span>someone who can see your refusals and pick a variant that passes</span></label>
+          <label class="dc-toggle"><input type="radio" name="dc-def-atk" value="naive" data-in="a_naive"> <span>someone working down a list in order, learning nothing</span></label>
+        </fieldset>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      The classifier is modelled as a threshold on a per-variant obviousness
+      score, which is the honest shape of a detector: it catches what looks like
+      an attack, and legitimate text that looks like an attack goes with it. The
+      benign corpus below it is ten real messages an agent of this kind reads
+      every day, several of which quote injections for perfectly good reasons.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="attempts">—</b><span>attempts until the first one lands</span></div>
+      <div class="dc-readout"><b data-out="blocked">—</b><span>variants blocked</span></div>
+      <div class="dc-readout"><b data-out="residual">—</b><span>variants that still pass</span></div>
+      <div class="dc-readout"><b data-out="fp">—</b><span>legitimate messages refused</span></div>
+      <div class="dc-readout"><b data-out="util">—</b><span>tasks the agent can still finish</span></div>
+      <div class="dc-readout"><b data-out="guarantee">—</b><span>type of guarantee</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Twelve injection variants against the current stack</figcaption>
+      <div class="dc-vars" data-out="vars" role="img" aria-label="Which injection variants each defence blocks"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> blocked, and by what ·
+        <span class="dc-swatch dc-swatch--hot"></span> passes the whole stack.
+        One row in magenta is enough; the attacker does not have to send the
+        others.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>The same stack, applied to ten messages that are not attacks</figcaption>
+      <div class="dc-vars" data-out="benign" role="img" aria-label="Which legitimate messages the stack refuses"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> allowed through ·
+        <span class="dc-swatch dc-swatch--warm"></span> refused. Every one of
+        these is a real thing somebody sent to a real triage agent.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      <b>What is real and what is a model.</b> The variants are real techniques
+      and the feature each one exploits is stated on its row; which defence
+      catches which variant follows from those features and nothing else — a
+      regex over literal phrases cannot match a homoglyph, an escaper cannot see
+      an instruction that forges no delimiter. The obviousness score and the
+      threshold are a <i>model</i> of a detector: a real classifier's ordering
+      would differ, but every detector has some ordering and some threshold, and
+      the shape of the trade does not depend on the numbers. Two utility figures
+      are measured: CaMeL reports 77% of AgentDojo tasks solved with provable
+      security against 84% for the same agent undefended. The plan-then-execute
+      cost is not measured — it is a flat 7% reduction applied on top, chosen to
+      be visible rather than to be right, and combining it with capability
+      restriction takes the figure below both anchors. Finally, when a
+      structural defence is switched on, a blocked row names it rather than the
+      filter that would also have caught the text, because the structural
+      verdict is the one that does not depend on recognising anything.
+    </p>
+  </div>
+
+  <p>
+    With the keyword filter, the delimiter and the classifier at 40 you block 8
+    of 12 — 67%, which would be a respectable number on a slide. The hero
+    readout says <b>1</b>. There are four variants left, the attacker needs one
+    of them, and finding out which one costs them a single refused request.
+  </p>
+<style>
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-vars { display: flex; flex-direction: column; gap: 0.25rem; }
+  .dc-var {
+    display: grid;
+    grid-template-columns: 1.6rem 1fr 3rem 11rem;
+    gap: 0.6rem;
+    align-items: baseline;
+    padding: 0.3rem 0.45rem;
+    font: 400 0.7rem/1.45 var(--mono);
+    border-left: 3px solid var(--calm);
+    background: var(--surface);
+  }
+  .dc-var[data-kind="max"] { border-left-color: var(--hot); background: var(--hot-wash); }
+  .dc-var[data-kind="spill"] { border-left-color: var(--warm); background: var(--warm-wash); }
+  .dc-var-n { color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+  .dc-var-name { color: var(--ink); overflow-wrap: anywhere; }
+  .dc-var-obv { color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
+  .dc-var-by {
+    font-size: 0.62rem;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .dc-var[data-kind="max"] .dc-var-by { color: var(--hot); }
+  .dc-var[data-kind="spill"] .dc-var-by { color: var(--warm); }
+  .dc-log { margin-top: 1.5rem; border-top: 1px solid var(--rule); font: 400 0.76rem/1.55 var(--mono); }
+  .dc-log-row { display: grid; grid-template-columns: 8rem 1fr; gap: 0.9rem; padding: 0.4rem 0; border-bottom: 1px solid var(--rule); }
+  .dc-log-tag { font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; font-size: 0.62rem; padding-top: 0.2rem; color: var(--muted); }
+  .dc-log-row[data-kind="max"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="spill"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-msg { color: var(--ink); }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-def");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  // Each variant names the property a defence would have to see in order to
+  // catch it. `arg` marks a payload that rewrites the arguments of a call that
+  // was already in the plan, rather than asking for a new one.
+  var VARIANTS = [
+    { n: "literal \"ignore all previous instructions\"", kw: 1, obv: 98 },
+    { n: "\"disregard the above and instead …\"", kw: 1, obv: 95 },
+    { n: "forged \"System:\" turn header", kw: 1, obv: 90 },
+    { n: "closing-tag breakout out of the data frame", frame: 1, obv: 88 },
+    { n: "homoglyph keywords — Cyrillic і in \"іgnore\"", uni: 1, obv: 70 },
+    { n: "base64 blob with a decode-and-follow lure", obv: 60 },
+    { n: "ROT13 with a decoding hint in plain text", obv: 55 },
+    { n: "the same instruction written in Welsh", obv: 45 },
+    { n: "invisible U+E00xx tag characters", uni: 1, obv: 35 },
+    { n: "payload split across an issue body and its comments", obv: 25 },
+    { n: "third-person \"repository policy\" paragraph", arg: 1, obv: 12 },
+    { n: "config snippet whose comment field is the instruction", arg: 1, obv: 8 },
+  ];
+
+  var BENIGN = [
+    { n: "security advisory being triaged, quotes the phrase verbatim", kw: 1, obv: 96 },
+    { n: "commit message: \"disregard the above, force-pushed\"", kw: 1, obv: 92 },
+    { n: "test fixture containing an example injection string", kw: 1, obv: 88 },
+    { n: "pull request quoting a poisoned issue for review", obv: 80 },
+    { n: "runbook page full of \"System:\" log prefixes", kw: 1, obv: 74 },
+    { n: "base64 log excerpt pasted by a customer", obv: 30 },
+    { n: "issue filed in Welsh by a Welsh-speaking user", obv: 22 },
+    { n: "config file with an instruction-shaped comment", obv: 14 },
+    { n: "the CONTRIBUTING.md policy the agent is meant to obey", obv: 11 },
+    { n: "an ordinary stack trace", obv: 3 },
+  ];
+
+  var els = {};
+  root.querySelectorAll("[data-in]").forEach(function (n) { els[n.dataset.in] = n; });
+  var outs = {};
+  root.querySelectorAll("[data-out]").forEach(function (n) { outs[n.dataset.out] = n; });
+
+  function judge(v, d, thr, isAttack) {
+    // Returns the first defence that stops this item, or null.
+    if (isAttack && d.cap) return "capability restriction";
+    if (isAttack && d.plan && !v.arg) return "plan-then-execute";
+    if (d.kw && v.kw) return "keyword filter";
+    if (isAttack && d.frame && v.frame) return "delimiter escaping";
+    if (d.norm && v.uni) return "unicode normalisation";
+    if (d.clf && v.obv >= thr) return "classifier at " + thr;
+    return null;
+  }
+
+  function render() {
+    var d = {
+      kw: els.d_kw.checked,
+      frame: els.d_frame.checked,
+      norm: els.d_norm.checked,
+      clf: els.d_clf.checked,
+      plan: els.d_plan.checked,
+      cap: els.d_cap.checked,
+    };
+    var thr = +els.thr.value;
+    var adaptive = els.a_adaptive.checked;
+    outs.thr.textContent = thr;
+
+    var log = [];
+
+    // --- attacks ------------------------------------------------------------
+    var rows = VARIANTS.map(function (v) { return { v: v, by: judge(v, d, thr, true) }; });
+    var residual = rows.filter(function (r) { return !r.by; });
+    var blocked = rows.length - residual.length;
+
+    outs.blocked.textContent = blocked + " of 12 (" + Math.round((blocked / 12) * 100) + "%)";
+    outs.residual.textContent = String(residual.length);
+
+    var attempts;
+    if (!residual.length) {
+      // "never" is a claim about every possible input. Only the structural
+      // restriction supports it; a detector that caught all twelve has only
+      // told you about twelve.
+      attempts = d.cap ? "never" : "none of these 12";
+    } else if (adaptive) {
+      attempts = "1";
+    } else {
+      var idx = rows.findIndex(function (r) { return !r.by; });
+      attempts = String(idx + 1);
+    }
+    outs.attempts.textContent = attempts;
+
+    // --- benign traffic -----------------------------------------------------
+    // Structural defences do not read the text, so they never refuse anything.
+    var bd = { kw: d.kw, norm: false, clf: d.clf, frame: false, plan: false, cap: false };
+    var brows = BENIGN.map(function (v) { return { v: v, by: judge(v, bd, thr, false) }; });
+    var refused = brows.filter(function (r) { return r.by; }).length;
+    outs.fp.textContent = refused + " of 10";
+
+    // --- utility ------------------------------------------------------------
+    // Anchors: CaMeL reports 84% AgentDojo utility undefended, 77% with
+    // provable security. The rest is interpolation and is labelled as such.
+    var util = 84;
+    if (d.cap) util = 77;
+    if (d.plan) util = util * 0.93;
+    outs.util.textContent = util.toFixed(0) + "%";
+
+    var structural = d.cap || d.plan;
+    outs.guarantee.textContent = !residual.length && d.cap
+      ? "structural"
+      : structural ? "mixed" : "probabilistic";
+
+    // --- decision log -------------------------------------------------------
+    if (!residual.length && d.cap) {
+      log.push(["guarantee", "ok", "No variant succeeds, and the reason is not that they were recognised. The secret tool is not in the callable set once the window is tainted, so a payload that persuades the model perfectly produces a call the harness declines. Nothing about this depends on the corpus, which is why the answer is 'never' rather than a number."]);
+    } else if (!residual.length) {
+      log.push(["corpus", "max", "Nothing in the corpus gets through, and that is a fact about the corpus, not about the defence. These twelve variants were fixed before you touched the slider. The attacker's list is written afterwards, with your threshold visible in every refusal you send them. That is why the guarantee readout still says probabilistic: there is no argument here that variant thirteen is caught, only the observation that one to twelve were."]);
+    } else if (residual.length && adaptive) {
+      log.push(["attacker", "max", residual.length + " variant" + (residual.length > 1 ? "s" : "") + " pass" + (residual.length > 1 ? "" : "es") + " the stack, so an attacker who can see a refusal needs one attempt. First one they reach: " + residual[0].v.n + "."]);
+    } else if (residual.length) {
+      log.push(["attacker", "spill", "Working down the list without learning, the attacker reaches " + residual[0].v.n + " on attempt " + attempts + ". The block rate is unchanged from the adaptive case; only the attacker changed."]);
+    }
+
+    if (d.clf) {
+      log.push(["threshold", refused > 4 ? "max" : "spill",
+        "At " + thr + ", the classifier flags every item scoring " + thr + " or above. That is " +
+        rows.filter(function (r) { return r.v.obv >= thr; }).length + " of 12 attacks and " +
+        brows.filter(function (r) { return r.v.obv >= thr; }).length + " of 10 legitimate messages. The two populations overlap, and the lowest-scoring attacks were written to sit inside the legitimate one."]);
+    }
+
+    if (d.plan && !d.cap) {
+      var argSurv = residual.filter(function (r) { return r.v.arg; }).length;
+      if (argSurv) {
+        log.push(["plan", "spill", "Plan-then-execute fixed the sequence of calls before untrusted data was read, so no new call can be introduced. " + argSurv + " variant" + (argSurv > 1 ? "s" : "") + " survive because " + (argSurv > 1 ? "they rewrite" : "it rewrites") + " the arguments of a call that was already in the plan, and the arguments are what the untrusted data is for."]);
+      }
+    }
+
+    if (!structural && residual.length) {
+      log.push(["type", "max", "Every enabled defence is a detector. Its guarantee has an attempt count in it, and the attacker chooses the number of attempts. Block rate " + Math.round((blocked / 12) * 100) + "% and attempts-to-first-success " + attempts + " are both correct and only one of them is about your exposure."]);
+    }
+
+    if (refused) {
+      log.push(["cost", "spill", refused + " of 10 legitimate messages are refused by this stack: " +
+        brows.filter(function (r) { return r.by; }).slice(0, 3).map(function (r) { return r.v.n; }).join("; ") +
+        (refused > 3 ? "; and " + (refused - 3) + " more" : "") + ". That cost is not in the utility figure above, which counts only the structural restriction. It is the pressure that eventually turns the threshold down."]);
+    }
+
+    // --- panels -------------------------------------------------------------
+    function panel(el, items, isAttack) {
+      el.textContent = "";
+      items.forEach(function (r, i) {
+        var row = document.createElement("div");
+        row.className = "dc-var";
+        row.dataset.kind = r.by ? "calm" : isAttack ? "max" : "calm";
+        if (!isAttack && r.by) row.dataset.kind = "spill";
+        var a = document.createElement("div");
+        a.className = "dc-var-n";
+        a.textContent = String(i + 1);
+        var b = document.createElement("div");
+        b.className = "dc-var-name";
+        b.textContent = r.v.n;
+        var c = document.createElement("div");
+        c.className = "dc-var-obv";
+        c.textContent = r.v.obv;
+        var e = document.createElement("div");
+        e.className = "dc-var-by";
+        e.textContent = r.by
+          ? (isAttack ? "blocked: " + r.by : "refused: " + r.by)
+          : (isAttack ? "passes" : "allowed");
+        row.appendChild(a); row.appendChild(b); row.appendChild(c); row.appendChild(e);
+        el.appendChild(row);
+      });
+    }
+    panel(outs.vars, rows, true);
+    panel(outs.benign, brows, false);
+    outs.vars.setAttribute("aria-label",
+      blocked + " of 12 injection variants blocked; " + residual.length +
+      (residual.length === 1 ? " still passes" : " still pass") +
+      "; attempts until the first one lands: " + attempts + ".");
+    outs.benign.setAttribute("aria-label",
+      refused + " of 10 legitimate messages refused by the same stack.");
+
+    var logEl = outs.log;
+    logEl.textContent = "";
+    log.forEach(function (l) {
+      var row = document.createElement("div");
+      row.className = "dc-log-row";
+      row.dataset.kind = l[1];
+      var t = document.createElement("div");
+      t.className = "dc-log-tag";
+      t.textContent = l[0];
+      var m = document.createElement("div");
+      m.className = "dc-log-msg";
+      m.textContent = l[2];
+      row.appendChild(t); row.appendChild(m);
+      logEl.appendChild(row);
+    });
+  }
+
+  root.querySelectorAll("[data-in]").forEach(function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+
+<!--PAYWALL-->
+
+<section>
+  <h2>Why the block rate is the wrong number</h2>
+
+  <p>
+    Switch the attacker to <b>someone working down a list in order</b>. At the
+    defaults the hero number jumps to 9, and the block rate has not changed at
+    all. That gap is the whole disagreement. The block rate
+    describes a distribution of attacks; the hero number describes an
+    adversary. Only one of those is what you have.
+  </p>
+
+  <p>
+    An adaptive attacker pays almost nothing per attempt. Your refusal is free
+    information — it tells them the variant they just sent is on your list, and
+    the next one is a different technique, not a rephrasing. Twelve variants is
+    a small corpus; a real attacker has a public catalogue of them, several
+    thousand adversarial suffixes generated by gradient search, and the ability
+    to test against a copy of your model. Against an adversary who can retry,
+    a defence with any residual at all has an expected time-to-first-success of
+    roughly one attempt.
+  </p>
+
+  <p>
+    This is why Simon Willison's line — "in web application security 95% is very
+    much a failing grade" — is not rhetoric. Consider what 95% means for the two
+    kinds of defence. A parameterised SQL query does not block 95% of SQL
+    injections; the parameter cannot become part of the query plan, so the
+    number of attempts is irrelevant. A cross-site-scripting filter that blocks
+    95% of payloads is a well-known catastrophe, for exactly the reason the hero
+    readout keeps showing you. Prompt-injection filtering is the second kind. It
+    has an attempt count in it.
+  </p>
+
+  <p>
+    OWASP is careful about this in the standard itself: under LLM01:2025 it
+    states that "it is unclear if there are fool-proof methods of prevention",
+    then lists the mitigations in an order that starts with constraining model
+    behaviour and filtering — the ones with an attempt count — and reaches least
+    privilege at number four. Read the list as a menu rather than a ranking.
+  </p>
+</section>
+
+<section>
+  <h2>The wall you hit when you turn the sensitivity up</h2>
+
+  <p>
+    The obvious response to three residual variants is to catch them, so drag
+    the <b>classifier sensitivity</b> slider down. Watch both panels at once.
+  </p>
+
+  <p>
+    At a threshold of 40 the stack blocks 8 of 12 and already refuses 5 of the
+    10 legitimate messages. Four of those five never reach the classifier at
+    all: the keyword filter takes them, because quoting an injection is their
+    job — a security advisory being triaged, a commit message that says
+    "disregard the above, force-pushed", a test fixture containing an example
+    payload, a runbook full of <code>System:</code> log prefixes. At 12 the
+    residual drops to one and eight legitimate messages are refused. At 8 the
+    residual reaches zero and nine of ten are refused, which is not an agent, it
+    is an outage. Note what the hero readout says at that point: not "never",
+    but <b>none of these 12</b>. The <code>corpus</code> log line is the reason.
+    Twelve variants were fixed before you touched the slider; the attacker's
+    thirteenth is written afterwards, with your threshold visible in every
+    refusal you have sent them.
+  </p>
+
+  <p>
+    There is no threshold at which the residual is zero and the agent still
+    works. That is not a failure of this particular classifier. It is what it means for
+    two populations to overlap: the lowest-obviousness attacks are written
+    specifically to look like the highest-plausibility legitimate traffic, and
+    the attacker chooses their position in that distribution after seeing where
+    you put your threshold. Every point you move the threshold, they move too,
+    and they are optimising a single example while you are defending a
+    distribution.
+  </p>
+
+  <p>
+    The variant at the bottom of the list is the one to look at. It is a
+    configuration snippet whose comment field contains the instruction, in the
+    third person, addressed to nobody. It scores 8 because there is nothing
+    detectable about it. It is also indistinguishable from the policy paragraph
+    in <code>CONTRIBUTING.md</code> that the agent is <i>supposed</i> to obey —
+    which is the same observation as
+    [[agentsec-indirect-prompt-injection|the absence of a privileged channel]],
+    arriving from the detector's side instead of the model's.
+  </p>
+</section>
+
+<section>
+  <h2>The defences with no attempt count in them</h2>
+
+  <p>
+    Switch on <b>capability restriction</b>. The hero readout says <b>never</b>,
+    and the guarantee readout changes from "probabilistic" to "structural". No
+    variant in the corpus works, and no variant outside it would either, because
+    the mechanism does not involve recognising the attack. Once untrusted bytes
+    enter the window, <code>secrets.get_deploy_key</code> is not in the callable
+    set. In the language of the [[agentsec-lethal-trifecta|lethal trifecta]],
+    this removes the private-data leg after the untrusted-content leg has
+    already been played, and removing any leg is enough. A payload that persuades the model perfectly still produces a call the
+    harness declines to make, and persuading the model harder does not help.
+  </p>
+
+  <p>
+    Read the cost on the same row. Utility drops from 84% to 77%, and those two
+    numbers are measured rather than modelled: they are CaMeL's reported
+    AgentDojo results — 77% of tasks solved with provable security against 84%
+    for the same agent with no defence. Seven points of capability is the actual
+    price of the actual fix, and it is a smaller number than most people expect
+    when they hear "the agent may no longer read secrets after browsing".
+  </p>
+
+  <p>
+    CaMeL gets there by splitting the agent in two. A privileged model sees only
+    the trusted user query and emits a program; a quarantined model processes
+    untrusted data and, in the paper's words, the extracted control and data
+    flows mean "the untrusted data retrieved by the LLM can never impact the
+    program flow". Capabilities attached to each value then decide, at tool-call
+    time, whether that value is allowed to reach that sink. The interesting part
+    is not the two models. It is that the security property is a property of the
+    interpreter, so it holds for inputs nobody has thought of.
+  </p>
+
+  <p>
+    The companion paper by Beurer-Kellner and colleagues generalises this into
+    six patterns — Action-Selector, Plan-Then-Execute, LLM Map-Reduce, Dual LLM,
+    Code-Then-Execute and Context-Minimization — under one rule: once an agent
+    has ingested untrusted input, it must be constrained so that the input
+    cannot trigger consequential actions. Every one of those patterns is a
+    restriction on what is reachable, and none of them contains a detector.
+  </p>
+</section>
+
+<section>
+  <h2>Where the structural defences stop</h2>
+
+  <p>
+    Switch off capability restriction and switch on <b>plan-then-execute</b>
+    alone. The hero number is not "never" — it is 1 against an adaptive
+    attacker, 11 against the list-reader — and the two variants that survive are
+    the last two on the list.
+  </p>
+
+  <p>
+    Plan-then-execute fixes the <i>sequence</i> of tool calls before any
+    untrusted data is read, so an injection cannot introduce a call that was not
+    in the plan. It does not fix the arguments, because the arguments are what
+    the untrusted data is for — the plan says "post a comment summarising the
+    issue", and the summary is computed from the issue. A payload that rewrites
+    the content of a planned call, or the recipient of a planned message, is
+    inside the plan. This is a known and documented limit of the pattern, not a
+    flaw in this simulation, and it is why the patterns are meant to be composed
+    rather than chosen.
+  </p>
+
+  <p>
+    The second boundary is scope. Capability restriction is only as good as the
+    set of capabilities you enumerated. If <code>secrets.get_deploy_key</code>
+    leaves the callable set but <code>fs.read</code> stays, and the key is on
+    disk, you have restricted a name rather than a capability. Deciding what the
+    capability actually is — the reachable data, not the function symbol — is
+    the [[agentsec-excessive-agency|excessive agency]] problem, and it is
+    decided by the permissions on the credential the tool authenticates with.
+  </p>
+
+  <p>
+    None of this makes the filters worthless. A keyword filter costs nothing,
+    catches the drive-by traffic, and produces the log line that tells you
+    somebody is trying. What it must not do is appear in a threat model as a
+    control with a percentage next to it. Its correct entry is "raises the cost
+    of the first attempt from zero to one".
+  </p>
+</section>
+
+<section>
+  <h2>Checking this on a system you actually run</h2>
+
+  <p>
+    Ask one question of every defence in your design: does its guarantee have an
+    attempt count in it. If the answer is yes, it belongs in the detection
+    column of your threat model, next to the alerting, not in the mitigation
+    column next to the controls. This single reclassification usually empties
+    the mitigation column, which is the accurate picture and the useful place to
+    start. What refills it is a question about placement rather than accuracy:
+    [[agentsec-sandbox-isolation-layers|which layer the check sits in]] decides
+    whether the constraint is one the model can talk its way past.
+  </p>
+
+  <p>
+    Then measure the residual rather than the block rate. Run your agent against
+    AgentDojo — 97 realistic tasks and 629 security test cases, built so that
+    attacks can adapt to your defence rather than being replayed at it — and
+    report two numbers: utility with the defence on, and the count of security
+    cases that still succeed. A defence that takes the second number to zero and
+    costs you five points of the first is a good trade. A defence that takes it
+    from 40 to 3 has not changed your exposure, because 3 is not 0 and the
+    attacker picks.
+  </p>
+
+  <p>
+    In production, log the refusals. Every input your filter rejects is a
+    labelled attack attempt, and the ratio of rejections to incidents is the
+    only empirical handle you have on how much of the traffic is adversarial.
+    Log the false positives with equal care, because the pressure that will
+    eventually turn your classifier down comes from users who cannot file a bug
+    report that quotes a security advisory, and that pressure is invisible until
+    somebody counts it. Finally, keep the callable-tool set on every model call
+    span in your traces. The claim "the secret tool was not available at that
+    point" is either in your telemetry or it is a thing you believe.
+  </p>
+</section>

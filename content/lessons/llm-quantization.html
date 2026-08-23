@@ -1,0 +1,1814 @@
+<section>
+  <p class="dc-lede">
+    Quantization is not one decision. It is four — the weights, the activations,
+    the KV cache and the accumulator the arithmetic lands in — and choosing a bit
+    width settles only half of any of them. The other half is how many numbers
+    are forced to share a scale factor, and that is what decides whether the low
+    bits land anywhere useful.
+  </p>
+
+  <p>
+    Start with the one everybody means. Weight-only quantization stores each
+    weight in fewer bits and converts it back to 16-bit floating point inside the
+    kernel, just before the multiply. Nothing else about the model changes: the
+    activations arriving at the layer are still 16-bit, the matmul still runs on
+    the 16-bit tensor cores, and the
+    [[llm-kv-cache|KV cache]] — the keys and values kept for every past token —
+    is untouched. What you bought is bytes read from memory, and nothing else.
+  </p>
+
+  <p>
+    A quantized weight is not stored alone. It is stored as a small integer plus
+    a <b>scale</b> — the real number that one integer step is worth — and usually
+    a <b>zero point</b>, the integer that represents zero. A group of weights
+    shares one scale, and the scale has to cover the largest magnitude in the
+    group, because anything above it is clipped. So the biggest weight in a group
+    sets the step size for every other weight in it. That sentence is the entire
+    lesson of the first simulation.
+  </p>
+
+  <p>
+    Below is one linear layer — 32 output channels, 256 input channels — being
+    quantized for real. The activations it is fed have three <b>outlier
+    channels</b>: dimensions whose values are far larger than the rest, which is
+    a documented property of transformers above about 6.7 billion parameters, not
+    a fiction. Set the weight format to <b>INT4</b> and then move the granularity
+    control from per-tensor down to group 32.
+  </p>
+
+  <div class="dc-sim" id="dc-quantq">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">weight format</span>
+          <select data-in="wfmt" class="dc-select">
+            <option value="bf16">BF16 — 16 bits, the baseline</option>
+            <option value="fp8">FP8 E4M3 — 8 bits, 4 exponent 3 mantissa</option>
+            <option value="int8">INT8 — 8 bits, 256 even steps</option>
+            <option value="int4" selected>INT4 — 4 bits, 16 even steps</option>
+            <option value="int3">INT3 — 3 bits, 8 even steps</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">weight scale granularity</span>
+          <select data-in="gran" class="dc-select">
+            <option value="tensor">per-tensor — one scale for 8,192 weights</option>
+            <option value="channel">per-output-channel — one per row of 256</option>
+            <option value="128" selected>group 128 — two scales per row</option>
+            <option value="64">group 64 — four scales per row</option>
+            <option value="32">group 32 — eight scales per row</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">activation format</span>
+          <select data-in="afmt" class="dc-select">
+            <option value="none" selected>16-bit — not quantized</option>
+            <option value="fp8">FP8 E4M3, one scale per token</option>
+            <option value="int8tok">INT8, one scale per token</option>
+            <option value="int8chan">INT8, one scale per channel (cannot be built)</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">outlier channel magnitude<b data-out="strength">20x</b></span>
+          <input type="range" min="1" max="100" value="20" step="1" data-in="strength">
+        </label>
+        <p class="dc-help">
+          Three of the 256 input channels carry activations this many times the
+          typical channel. At <b>1x</b> there are no outliers at all.
+        </p>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="gptq"> <span>GPTQ error compensation</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="awq"> <span>AWQ salient-channel scaling</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="smooth"> <span>SmoothQuant smoothing</span></label>
+        </div>
+        <p class="dc-help">
+          The last two are the same algebraic trick, pointed the same way, spent
+          on different objectives. Turning both on is not allowed, and the log
+          says why.
+        </p>
+      </div>
+    </div>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="err">—</b><span>layer output error</span></div>
+      <div class="dc-readout"><b data-out="bits">—</b><span>effective bits / weight</span></div>
+      <div class="dc-readout"><b data-out="wlv">—</b><span>weight levels used, median group</span></div>
+      <div class="dc-readout"><b data-out="alv">—</b><span>activation levels, median channel</span></div>
+      <div class="dc-readout"><b data-out="werr">—</b><span>weight tensor error</span></div>
+      <div class="dc-readout"><b data-out="worst">—</b><span>worst output channel</span></div>
+      <div class="dc-readout"><b data-out="who">—</b><span>dominant error source</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Input channels, by activation magnitude</figcaption>
+      <div class="dc-chan" data-out="chan" role="img" aria-label="Activation magnitude per input channel"></div>
+      <p class="dc-caption">
+        One bar per input channel, on a logarithmic scale.
+        <span class="dc-swatch dc-swatch--hot"></span> outlier channels ·
+        <span class="dc-swatch dc-swatch--calm"></span> ordinary channels. The
+        dashed line is one quantization step of the activation format you chose:
+        every channel whose bar sits below it is being rounded to zero or one
+        step, no matter how many bits the format nominally has.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Relative error of each output channel</figcaption>
+      <div class="dc-bars" data-out="rows" role="img" aria-label="Relative error per output channel"></div>
+      <p class="dc-caption">
+        32 output channels, each bar the root-mean-square error of that channel's
+        output relative to its own magnitude, measured against the unquantized
+        layer over 32 calibration vectors.
+        <span class="dc-swatch dc-swatch--hot"></span> is the worst channel. Bars
+        are scaled to the worst channel, so watch the numbers in the readouts as
+        well as the shape.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      Everything here is computed, not drawn. The weights are a synthetic
+      Gaussian tensor with a spread of per-output-channel norms and a milder
+      spread across input channels. Which channels carry the activation outliers
+      is drawn independently of how large their weights are, because a real
+      checkpoint gives you no relationship between the two — and building one in
+      either direction decides the answer to every question below it. Because
+      the outlier channels are not damped, they own most of this layer's output
+      once the magnitude slider is past about 10x, which is why the
+      layer-output number understates what quantizing the activations does to
+      the quiet channels; the levels readouts are what show that.
+      The integer path is real asymmetric
+      round-to-nearest with a zero point, FP8 is a real E4M3 encoder with
+      saturation at 448, and the GPTQ toggle runs the actual algorithm: a
+      Hessian from the calibration activations, a Cholesky factor of its inverse,
+      and column-by-column error redistribution. What is <em>not</em> real is the
+      link from this number to model quality. A relative layer error of ten
+      percent sounds fatal and is not — see the published perplexities further
+      down. Read the ratios between settings, never the absolute percentage.
+    </p>
+  </div>
+
+  <p>
+    Per-tensor INT4 gives the median group 16 usable levels spread across the
+    largest weight in the entire matrix, and the layer's output error is 27.73%.
+    Per-output-channel, which is the weakest granularity any real LLM toolchain
+    ships, cuts that to 14.16%. Group 128 — what
+    <code>Qwen3-8B-AWQ</code> actually uses — reaches 12.76%, and group 32 reaches
+    10.16%. Now switch the weight format to <b>INT8</b> and run the same ladder:
+    1.61%, 0.846%, 0.718%, 0.489%. Seventeen points of error hang on the
+    granularity control at four bits; one point hangs on it at eight. That is the
+    first thing the single "bit width" dial hides.
+  </p>
+
+<style>
+  .dc-formula {
+    font: 500 0.86rem/1.6 var(--mono);
+    background: var(--surface);
+    border-left: 2px solid var(--calm);
+    padding: 0.7rem 0.9rem;
+    margin: 1.2rem 0;
+  }
+  .dc-formula b { color: var(--hot); font-weight: 600; }
+  .dc-code {
+    font: 400 0.78rem/1.6 var(--mono);
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.7rem 0.9rem;
+    margin: 1.2rem 0;
+    overflow-x: auto;
+  }
+  .dc-code code { font: inherit; background: none; padding: 0; }
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-sim .dc-select {
+    width: 100%;
+    font: 500 0.76rem/1.3 var(--mono);
+    color: var(--ink);
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.35rem 0.4rem;
+  }
+
+  .dc-chan { position: relative; height: 118px; display: flex; align-items: flex-end; gap: 1px; }
+  .dc-chan-bar { flex: 1 1 0; background: var(--calm); opacity: 0.55; min-height: 1px; }
+  .dc-chan-bar[data-kind="max"] { background: var(--hot); opacity: 1; }
+  .dc-chan-line {
+    position: absolute; left: 0; right: 0;
+    border-top: 1px dashed var(--warm);
+    pointer-events: none;
+  }
+  .dc-chan-tag {
+    position: absolute; right: 0;
+    transform: translateY(-100%);
+    font: 500 0.62rem/1.4 var(--mono);
+    color: var(--warm);
+    background: var(--paper);
+    padding: 0 0.2rem;
+  }
+
+  .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="blocked"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="info"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+
+  .dc-scheme { display: flex; flex-direction: column; gap: 0.3rem; }
+  .dc-scheme-row {
+    display: grid;
+    grid-template-columns: 12.5rem 1fr 5.2rem 4.6rem;
+    gap: 0.7rem;
+    align-items: center;
+    padding: 0.25rem 0;
+  }
+  .dc-scheme-row[data-state="picked"] { background: var(--surface); }
+  .dc-scheme-row[data-state="off"] { opacity: 0.4; }
+  .dc-scheme-name { font: 500 0.72rem/1.3 var(--mono); color: var(--ink); }
+  .dc-scheme-track { position: relative; height: 15px; background: var(--rule); }
+  .dc-scheme-fill { position: absolute; left: 0; top: 0; height: 100%; background: var(--calm); opacity: 0.5; }
+  .dc-scheme-fill[data-kind="compute"] { background: var(--ink); opacity: 0.3; }
+  .dc-scheme-fill[data-kind="max"] { background: var(--hot); opacity: 1; }
+  .dc-scheme-val,
+  .dc-scheme-gain {
+    font: 500 0.72rem/1.3 var(--mono);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+  .dc-scheme-val { color: var(--ink); }
+  .dc-scheme-gain { color: var(--muted); }
+  .dc-scheme-gain[data-kind="max"] { color: var(--hot); }
+  .dc-scheme-gain[data-kind="ok"] { color: var(--calm); }
+  .dc-scheme-head { color: var(--muted); font-size: 0.64rem; text-transform: uppercase; letter-spacing: 0.06em; }
+
+  @media (max-width: 640px) {
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+    .dc-scheme-row { grid-template-columns: 8.5rem 1fr 4.4rem 3.6rem; gap: 0.4rem; }
+    .dc-scheme-name { font-size: 0.64rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-quantq");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var IN = 256, OUT = 32, NCAL = 32, TYP = 0.40, NOUT = 3, SEED = 20260813;
+
+  function mulberry32(a) {
+    return function () {
+      a = (a + 0x6D2B79F5) | 0;
+      var t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t = (t ^ (t + Math.imul(t ^ (t >>> 7), t | 61))) | 0;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // The tensor and the calibration activations. Everything downstream is a
+  // deterministic function of the outlier magnitude, so results are stable.
+  var worldCache = {};
+  function world(strength) {
+    var key = "s" + strength;
+    if (worldCache[key]) return worldCache[key];
+    var rnd = mulberry32(SEED);
+    var gauss = function () {
+      var u = Math.max(rnd(), 1e-12), v = rnd();
+      return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+    };
+    var o, i, n;
+    var rowScale = [], colScale = [];
+    for (o = 0; o < OUT; o++) rowScale.push(Math.exp(0.55 * gauss()));
+    for (i = 0; i < IN; i++) colScale.push(Math.exp(0.30 * gauss()));
+    var W = [];
+    for (o = 0; o < OUT; o++) {
+      var row = new Float64Array(IN);
+      for (i = 0; i < IN; i++) row[i] = 0.02 * rowScale[o] * colScale[i] * gauss();
+      W.push(row);
+    }
+    var base = [];
+    for (i = 0; i < IN; i++) base.push(TYP * Math.exp(0.5 * gauss()));
+    var noise = [];
+    for (n = 0; n < NCAL; n++) {
+      var nv = new Float64Array(IN);
+      for (i = 0; i < IN; i++) nv[i] = gauss();
+      noise.push(nv);
+    }
+    var idx = [];
+    while (idx.length < NOUT) {
+      var j = Math.floor(rnd() * IN);
+      if (idx.indexOf(j) < 0) idx.push(j);
+    }
+    idx.sort(function (a, b) { return a - b; });
+    // Weight magnitude is drawn independently of which channels carry the
+    // outliers. An earlier version of this layer shrank the outlier channels'
+    // weights, and that one line was enough to make SmoothQuant look like a
+    // free win: dividing by sqrt(max|w_j|) then evened the columns out. Real
+    // checkpoints supply no such anti-correlation, so neither does this one.
+    for (var m = 0; m < idx.length; m++) base[idx[m]] = TYP * strength;
+    var X = [];
+    for (n = 0; n < NCAL; n++) {
+      var xv = new Float64Array(IN);
+      for (i = 0; i < IN; i++) xv[i] = base[i] * noise[n][i];
+      X.push(xv);
+    }
+    var chanMax = new Float64Array(IN);
+    for (n = 0; n < NCAL; n++) for (i = 0; i < IN; i++) {
+      var a = Math.abs(X[n][i]);
+      if (a > chanMax[i]) chanMax[i] = a;
+    }
+    var ref = [];
+    for (n = 0; n < NCAL; n++) {
+      var r = new Float64Array(OUT);
+      for (o = 0; o < OUT; o++) {
+        var s = 0, Wo = W[o], Xn = X[n];
+        for (i = 0; i < IN; i++) s += Wo[i] * Xn[i];
+        r[o] = s;
+      }
+      ref.push(r);
+    }
+    var wmax = 0;
+    for (o = 0; o < OUT; o++) for (i = 0; i < IN; i++) {
+      var b = Math.abs(W[o][i]);
+      if (b > wmax) wmax = b;
+    }
+    var out = { W: W, X: X, base: base, idx: idx, chanMax: chanMax, ref: ref, wmax: wmax };
+    worldCache[key] = out;
+    return out;
+  }
+
+  // --- number formats -------------------------------------------------------
+
+  // E4M3: 4 exponent bits, 3 mantissa bits, largest finite value 448.
+  function e4m3(v) {
+    if (v === 0 || !isFinite(v)) return 0;
+    var s = v < 0 ? -1 : 1, a = Math.abs(v);
+    if (a >= 464) return s * 448;
+    var e = Math.floor(Math.log(a) / Math.LN2);
+    if (e < -6) e = -6;
+    var step = Math.pow(2, e - 3);
+    var q = Math.round(a / step) * step;
+    return s * Math.min(q, 448);
+  }
+
+  function asymScale(seg, bits) {
+    var lo = 0, hi = 0;
+    for (var i = 0; i < seg.length; i++) {
+      if (seg[i] < lo) lo = seg[i];
+      if (seg[i] > hi) hi = seg[i];
+    }
+    var n = (1 << bits) - 1;
+    if (hi <= lo) return { sc: 1, zp: 0, n: n };
+    var sc = (hi - lo) / n;
+    return { sc: sc, zp: Math.round(-lo / sc), n: n };
+  }
+
+  // --- GPTQ: Hessian, Cholesky of its inverse -------------------------------
+
+  function cholesky(A, n) {
+    var L = new Float64Array(n * n);
+    for (var i = 0; i < n; i++) {
+      for (var j = 0; j <= i; j++) {
+        var s = 0;
+        for (var k = 0; k < j; k++) s += L[i * n + k] * L[j * n + k];
+        if (i === j) L[i * n + j] = Math.sqrt(Math.max(A[i * n + i] - s, 1e-14));
+        else L[i * n + j] = (A[i * n + j] - s) / L[j * n + j];
+      }
+    }
+    return L;
+  }
+
+  function invFromChol(L, n) {
+    var Li = new Float64Array(n * n), i, j, k, s;
+    for (i = 0; i < n; i++) {
+      Li[i * n + i] = 1 / L[i * n + i];
+      for (j = 0; j < i; j++) {
+        s = 0;
+        for (k = j; k < i; k++) s += L[i * n + k] * Li[k * n + j];
+        Li[i * n + j] = -s / L[i * n + i];
+      }
+    }
+    var A = new Float64Array(n * n);
+    for (i = 0; i < n; i++) {
+      for (j = 0; j <= i; j++) {
+        s = 0;
+        for (k = i; k < n; k++) s += Li[k * n + i] * Li[k * n + j];
+        A[i * n + j] = s;
+        A[j * n + i] = s;
+      }
+    }
+    return A;
+  }
+
+  var cholCache = {};
+  // Upper-triangular Cholesky factor of the inverse Hessian, exactly the matrix
+  // GPTQ's Algorithm 1 walks along.
+  function gptqFactor(Xs, key) {
+    if (cholCache[key]) return cholCache[key];
+    var n = IN, H = new Float64Array(n * n), i, j, m;
+    for (m = 0; m < Xs.length; m++) {
+      var x = Xs[m];
+      for (i = 0; i < n; i++) {
+        var xi = 2 * x[i];
+        if (xi === 0) continue;
+        for (j = i; j < n; j++) H[i * n + j] += xi * x[j];
+      }
+    }
+    for (i = 0; i < n; i++) for (j = 0; j < i; j++) H[i * n + j] = H[j * n + i];
+    var tr = 0;
+    for (i = 0; i < n; i++) tr += H[i * n + i];
+    var damp = (tr / n) * 0.01;
+    for (i = 0; i < n; i++) H[i * n + i] += damp;
+    var Hi = invFromChol(cholesky(H, n), n);
+    var L = cholesky(Hi, n);
+    var T = new Float64Array(n * n);
+    for (i = 0; i < n; i++) for (j = 0; j < n; j++) T[i * n + j] = L[j * n + i];
+    cholCache[key] = T;
+    return T;
+  }
+
+  // --- the quantizer --------------------------------------------------------
+
+  function quantize(W, cfg, T) {
+    var Q = [], levels = [], o, i, st, en, g;
+    var bits = cfg.bits, fp8 = cfg.fp8;
+    if (cfg.gran === "tensor") {
+      var flat = new Float64Array(OUT * IN);
+      for (o = 0; o < OUT; o++) for (i = 0; i < IN; i++) flat[o * IN + i] = W[o][i];
+      var used = {};
+      if (fp8) {
+        var mx = 0;
+        for (i = 0; i < flat.length; i++) mx = Math.max(mx, Math.abs(flat[i]));
+        var sc8 = (mx || 1) / 448;
+        for (o = 0; o < OUT; o++) {
+          var r8 = new Float64Array(IN);
+          for (i = 0; i < IN; i++) { r8[i] = e4m3(W[o][i] / sc8) * sc8; used[r8[i] / sc8] = 1; }
+          Q.push(r8);
+        }
+      } else {
+        var p = asymScale(flat, bits);
+        for (o = 0; o < OUT; o++) {
+          var rq = new Float64Array(IN);
+          for (i = 0; i < IN; i++) {
+            var q = Math.min(p.n, Math.max(0, Math.round(W[o][i] / p.sc) + p.zp));
+            rq[i] = (q - p.zp) * p.sc;
+            used[q] = 1;
+          }
+          Q.push(rq);
+        }
+      }
+      levels.push(Object.keys(used).length);
+      return { Q: Q, levels: levels };
+    }
+    g = cfg.gran === "channel" ? IN : cfg.gran;
+    for (o = 0; o < OUT; o++) {
+      var w = Float64Array.from(W[o]);
+      var qrow = new Float64Array(IN);
+      for (st = 0; st < IN; st += g) {
+        en = Math.min(st + g, IN);
+        var seg = w.subarray(st, en), sc, zp, nlv, u = {};
+        if (fp8) {
+          var m2 = 0;
+          for (i = 0; i < seg.length; i++) m2 = Math.max(m2, Math.abs(seg[i]));
+          sc = (m2 || 1) / 448; zp = 0; nlv = 0;
+        } else {
+          var pp = asymScale(seg, bits);
+          sc = pp.sc; zp = pp.zp; nlv = pp.n;
+        }
+        for (i = st; i < en; i++) {
+          var qv;
+          if (fp8) { qv = e4m3(w[i] / sc) * sc; u[qv / sc] = 1; }
+          else {
+            var qi = Math.min(nlv, Math.max(0, Math.round(w[i] / sc) + zp));
+            qv = (qi - zp) * sc;
+            u[qi] = 1;
+          }
+          qrow[i] = qv;
+          if (T) {
+            // GPTQ: the rounding error just made is pushed onto the columns not
+            // yet quantized, weighted by the inverse Hessian, so the layer's
+            // output is corrected rather than the individual weight.
+            var err = (w[i] - qv) / T[i * IN + i];
+            for (var j = i + 1; j < IN; j++) w[j] -= err * T[i * IN + j];
+          }
+        }
+        levels.push(Object.keys(u).length);
+      }
+      Q.push(qrow);
+    }
+    return { Q: Q, levels: levels };
+  }
+
+  // --- controls -------------------------------------------------------------
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  var WFMT = {
+    bf16: { bits: 16, fp8: false, label: "BF16" },
+    fp8: { bits: 8, fp8: true, label: "FP8 E4M3" },
+    int8: { bits: 8, fp8: false, label: "INT8" },
+    int4: { bits: 4, fp8: false, label: "INT4" },
+    int3: { bits: 3, fp8: false, label: "INT3" }
+  };
+  var GRANLABEL = {
+    tensor: "per-tensor", channel: "per-output-channel",
+    "128": "group 128", "64": "group 64", "32": "group 32"
+  };
+
+  function pct(x) { return (x * 100).toFixed(x < 0.01 ? 3 : 2) + "%"; }
+
+  function compute() {
+    var wkey = input("wfmt").value;
+    var fmt = WFMT[wkey];
+    var granRaw = input("gran").value;
+    var gran = (granRaw === "tensor" || granRaw === "channel") ? granRaw : +granRaw;
+    var afmt = input("afmt").value;
+    var strength = +input("strength").value;
+    var wantGptq = input("gptq").checked;
+    var wantAwq = input("awq").checked;
+    var wantSmooth = input("smooth").checked;
+    var w = world(strength);
+    var log = [];
+
+    // Both scaling tricks rewrite the same per-channel factor. Applying them
+    // together is not a stronger version of either, it is one overwriting the
+    // other, so the UI refuses.
+    var awq = wantAwq, smooth = wantSmooth;
+    if (wantAwq && wantSmooth) {
+      smooth = false;
+      log.push({
+        kind: "blocked", tag: "conflict",
+        text: "AWQ and SmoothQuant both replace the per-input-channel scale vector s, " +
+          "with opposite objectives: AWQ raises the channels the activations care about " +
+          "so the weights there get finer steps; SmoothQuant raises the same channels " +
+          "in order to divide the <em>activations</em> down onto a usable grid. Same " +
+          "direction, different objective, and only one vector can be applied. Running " +
+          "SmoothQuant only, and ignoring AWQ."
+      });
+    }
+
+    var s = null, scaleName = "";
+    var i, o, n, j;
+    if (smooth) {
+      // SmoothQuant, alpha = 0.5: s_j = sqrt(max|X_j|) / sqrt(max|W_j|).
+      s = new Float64Array(IN);
+      var mean = 0;
+      for (j = 0; j < IN; j++) {
+        var mw = 1e-9;
+        for (o = 0; o < OUT; o++) mw = Math.max(mw, Math.abs(w.W[o][j]));
+        s[j] = Math.sqrt(Math.max(w.chanMax[j], 1e-9)) / Math.sqrt(mw);
+        mean += s[j];
+      }
+      mean /= IN;
+      for (j = 0; j < IN; j++) s[j] /= mean;
+      scaleName = "SmoothQuant";
+    } else if (awq) {
+      // AWQ: s_j = mean|X_j|^alpha, normalised so the geometric extremes balance.
+      s = new Float64Array(IN);
+      var lo = Infinity, hi = 0;
+      for (j = 0; j < IN; j++) {
+        s[j] = Math.sqrt(Math.max(w.base[j], 1e-9));
+        lo = Math.min(lo, s[j]); hi = Math.max(hi, s[j]);
+      }
+      var norm = Math.sqrt(lo * hi);
+      for (j = 0; j < IN; j++) s[j] /= norm;
+      scaleName = "AWQ";
+    }
+
+    var Wm = [];
+    for (o = 0; o < OUT; o++) {
+      var rr = new Float64Array(IN);
+      for (i = 0; i < IN; i++) rr[i] = w.W[o][i] * (s ? s[i] : 1);
+      Wm.push(rr);
+    }
+
+    var T = null;
+    if (wantGptq && fmt.bits < 16 && gran !== "tensor") {
+      var Xs = [];
+      for (n = 0; n < NCAL; n++) {
+        var xv = new Float64Array(IN);
+        for (i = 0; i < IN; i++) xv[i] = w.X[n][i] / (s ? s[i] : 1);
+        Xs.push(xv);
+      }
+      T = gptqFactor(Xs, "g" + strength + scaleName);
+    } else if (wantGptq && gran === "tensor") {
+      log.push({
+        kind: "warn", tag: "gptq",
+        text: "GPTQ walks the input dimension one column at a time and re-derives " +
+          "the group scale as it goes, so it needs a scale that varies along that " +
+          "axis. With a single tensor-wide scale there is nothing for it to work " +
+          "with; skipped."
+      });
+    }
+
+    var res = quantize(Wm, { bits: fmt.bits, fp8: fmt.fp8, gran: gran }, T);
+
+    // How badly the weight TENSOR itself was damaged, undoing the smoothing
+    // scale so the comparison is against the original weights. Unlike the
+    // layer-output error this is not weighted by activation magnitude, which
+    // is the only way to see difficulty being migrated into the weights.
+    var wnum = 0, wden = 0;
+    for (o = 0; o < OUT; o++) for (i = 0; i < IN; i++) {
+      var dw = res.Q[o][i] / (s ? s[i] : 1) - w.W[o][i];
+      wnum += dw * dw; wden += w.W[o][i] * w.W[o][i];
+    }
+    var werr = Math.sqrt(wnum / Math.max(wden, 1e-30));
+
+    // The same tensor quantized without the smoothing scale, so the two weight
+    // errors can be compared directly.
+    var werr0 = werr;
+    if (s) {
+      var res0 = quantize(w.W, { bits: fmt.bits, fp8: fmt.fp8, gran: gran }, null);
+      var n0 = 0;
+      for (o = 0; o < OUT; o++) for (i = 0; i < IN; i++) {
+        var d0 = res0.Q[o][i] - w.W[o][i];
+        n0 += d0 * d0;
+      }
+      werr0 = Math.sqrt(n0 / Math.max(wden, 1e-30));
+    }
+
+    // Spread of per-input-channel weight magnitude, before and after the
+    // smoothing scale. A group-wise scale has to cover the largest column in
+    // its group, so widening this spread is what "harder to quantize" means.
+    var colHi = 0, colLo = Infinity, rawHi = 0, rawLo = Infinity;
+    for (i = 0; i < IN; i++) {
+      var mm = 0, rm = 0;
+      for (o = 0; o < OUT; o++) {
+        mm = Math.max(mm, Math.abs(Wm[o][i]));
+        rm = Math.max(rm, Math.abs(w.W[o][i]));
+      }
+      colHi = Math.max(colHi, mm); colLo = Math.min(colLo, mm);
+      rawHi = Math.max(rawHi, rm); rawLo = Math.min(rawLo, rm);
+    }
+    var colRange = colHi / Math.max(colLo, 1e-30);
+    var rawRange = rawHi / Math.max(rawLo, 1e-30);
+
+    // Effective bits: the payload plus the scale and zero point each group costs.
+    var groupSize = gran === "tensor" ? OUT * IN : (gran === "channel" ? IN : gran);
+    var effBits = fmt.bits === 16 ? 16
+      : fmt.bits + (fmt.fp8 ? 16 / groupSize : (16 + 4) / groupSize);
+
+    // Activation quantization. Per-token means one scale for the whole vector,
+    // which is what every real W8A8 kernel does.
+    function quantAct(xv) {
+      if (afmt === "none") return xv;
+      var r = new Float64Array(IN), mx = 0, k;
+      if (afmt === "int8chan") {
+        for (k = 0; k < IN; k++) {
+          var scc = Math.max(w.chanMax[k] / (s ? s[k] : 1), 1e-12) / 127;
+          r[k] = Math.max(-128, Math.min(127, Math.round(xv[k] / scc))) * scc;
+        }
+        return r;
+      }
+      for (k = 0; k < IN; k++) mx = Math.max(mx, Math.abs(xv[k]));
+      if (afmt === "fp8") {
+        var sc8 = (mx || 1) / 448;
+        for (k = 0; k < IN; k++) r[k] = e4m3(xv[k] / sc8) * sc8;
+        return r;
+      }
+      var sc = (mx || 1) / 127;
+      for (k = 0; k < IN; k++) r[k] = Math.max(-128, Math.min(127, Math.round(xv[k] / sc))) * sc;
+      return r;
+    }
+
+    var num = 0, den = 0, numW = 0;
+    var perNum = new Float64Array(OUT), perDen = new Float64Array(OUT);
+    var actLevels = [];
+    for (n = 0; n < IN; n++) actLevels.push({});
+    for (n = 0; n < NCAL; n++) {
+      var xs = new Float64Array(IN);
+      for (i = 0; i < IN; i++) xs[i] = w.X[n][i] / (s ? s[i] : 1);
+      var xq = quantAct(xs);
+      for (i = 0; i < IN; i++) actLevels[i][xq[i].toPrecision(12)] = 1;
+      for (o = 0; o < OUT; o++) {
+        var acc = 0, accW = 0, Qo = res.Q[o];
+        // accW runs the same quantized weights against unquantized activations,
+        // which is what isolates the two error sources from each other.
+        for (i = 0; i < IN; i++) { acc += Qo[i] * xq[i]; accW += Qo[i] * xs[i]; }
+        var d = w.ref[n][o] - acc, dW = w.ref[n][o] - accW;
+        num += d * d; den += w.ref[n][o] * w.ref[n][o]; numW += dW * dW;
+        perNum[o] += d * d; perDen[o] += w.ref[n][o] * w.ref[n][o];
+      }
+    }
+    var relerr = Math.sqrt(num / Math.max(den, 1e-30));
+    var errW = Math.sqrt(numW / Math.max(den, 1e-30));
+    var errA = Math.sqrt(Math.max(num - numW, 0) / Math.max(den, 1e-30));
+    var per = [];
+    for (o = 0; o < OUT; o++) per.push(Math.sqrt(perNum[o] / Math.max(perDen[o], 1e-30)));
+    var worst = 0, worstIdx = 0;
+    for (o = 0; o < OUT; o++) if (per[o] > worst) { worst = per[o]; worstIdx = o; }
+
+    var lv = res.levels.slice().sort(function (a, b) { return a - b; });
+    var medLv = lv[Math.floor(lv.length / 2)];
+    var totalLv = fmt.fp8 ? 240 : (1 << fmt.bits);
+
+    // How many distinct values the median input channel actually takes.
+    var counts = [];
+    for (i = 0; i < IN; i++) counts.push(Object.keys(actLevels[i]).length);
+    var ordinary = [];
+    for (i = 0; i < IN; i++) if (w.idx.indexOf(i) < 0) ordinary.push(counts[i]);
+    ordinary.sort(function (a, b) { return a - b; });
+    var medAct = ordinary[Math.floor(ordinary.length / 2)];
+
+    // One step of the activation grid, for the threshold line.
+    var actStep = 0;
+    if (afmt !== "none" && afmt !== "int8chan") {
+      var mxAll = 0;
+      for (i = 0; i < IN; i++) mxAll = Math.max(mxAll, w.chanMax[i] / (s ? s[i] : 1));
+      actStep = afmt === "fp8" ? (mxAll / 448) * Math.pow(2, -6) : mxAll / 127;
+    }
+
+    return {
+      fmt: fmt, gran: gran, granLabel: GRANLABEL[granRaw], afmt: afmt, strength: strength,
+      relerr: relerr, per: per, worst: worst, worstIdx: worstIdx,
+      effBits: effBits, medLv: medLv, totalLv: totalLv, medAct: medAct,
+      actStep: actStep, log: log, w: w, s: s, scaleName: scaleName,
+      gptq: !!T, groupSize: groupSize, nGroups: res.levels.length, counts: counts,
+      werr: werr, werr0: werr0, colRange: colRange, rawRange: rawRange,
+      errW: errW, errA: errA
+    };
+  }
+
+  // --- narration ------------------------------------------------------------
+
+  function narrate(r) {
+    var log = r.log;
+    var w = r.w;
+
+    if (r.fmt.bits === 16) {
+      log.push({
+        kind: "ok", tag: "weights",
+        text: "BF16 weights: no scale, no zero point, no grouping. This row is the " +
+          "reference every other setting is measured against, and its error is not " +
+          "zero only because the activations may still be quantized."
+      });
+    } else {
+      log.push({
+        kind: "info", tag: "weights",
+        text: r.fmt.label + ", " + r.granLabel + ": <b>" + r.nGroups + "</b> scale" +
+          (r.nGroups > 1 ? "s" : "") + " for 8,192 weights, one per <b>" + r.groupSize +
+          "</b> of them. The scale must reach the largest magnitude in its group, so a " +
+          "group's step size is set by its worst-case weight and paid for by all the " +
+          "others. The median group puts its weights on <b>" + r.medLv + " of " +
+          r.totalLv + "</b> available levels."
+      });
+      log.push({
+        kind: r.effBits - r.fmt.bits > 0.4 ? "warn" : "info", tag: "storage",
+        text: "each group also stores a 16-bit scale" +
+          (r.fmt.fp8 ? "" : " and a 4-bit zero point") + ", so the real cost is " +
+          r.fmt.bits + " + " + (r.effBits - r.fmt.bits).toFixed(5).replace(/0+$/, "").replace(/\.$/, "") +
+          " = <b>" + r.effBits.toFixed(5).replace(/0+$/, "").replace(/\.$/, "") +
+          " bits per weight</b>" +
+          (r.effBits - r.fmt.bits > 0.4
+            ? ". At this group size the metadata is an eighth of the payload: group 32 " +
+              "costs 0.46875 bits per weight more than group 128, and buys a smaller " +
+              "accuracy step than that sounds like."
+            : ".")
+      });
+    }
+
+    if (r.gran === "tensor" && r.fmt.bits <= 4) {
+      log.push({
+        kind: "blocked", tag: "granularity",
+        text: "one scale covers all 32 output channels, whose norms differ by more " +
+          "than 4x in this tensor. The largest weight anywhere sets the step, so the " +
+          "quietest row spends its entire budget on the loudest row's dynamic range. " +
+          "Output channel " + r.worstIdx + " is at <b>" + pct(r.worst) +
+          "</b> error. No production toolchain ships per-tensor weight scales for a " +
+          "reason; this is it."
+      });
+    }
+
+    var outlierList = w.idx.join(", ");
+    if (r.strength > 3) {
+      log.push({
+        kind: r.strength > 25 ? "warn" : "info", tag: "outliers",
+        text: "input channels " + outlierList + " carry activations <b>" + r.strength +
+          "x</b> the typical channel. The paper that named these found them appearing " +
+          "abruptly at 6.7B parameters, in about 0.1% of dimensions, and found that " +
+          "zeroing them costs 600-1000% perplexity — they are few, they are enormous, " +
+          "and they matter."
+      });
+    } else {
+      log.push({
+        kind: "ok", tag: "outliers",
+        text: "no outlier channels at this setting. Every mitigation below has almost " +
+          "nothing to do, which is the honest control condition for judging them."
+      });
+    }
+
+    if (r.afmt === "none") {
+      log.push({
+        kind: "ok", tag: "activations",
+        text: "activations stay in 16 bits. The kernel converts each quantized weight " +
+          "back to 16-bit floating point and does the multiply on the 16-bit tensor " +
+          "cores. This is what W4A16 means, and it is why weight-only quantization " +
+          "cannot make the arithmetic faster — only the reading of it."
+      });
+    } else if (r.afmt === "int8chan") {
+      log.push({
+        kind: "blocked", tag: "activations",
+        text: "a per-channel activation scale gives the median channel <b>" + r.medAct +
+          "</b> distinct values and the error is low — and it cannot be built. The input " +
+          "channel is the dimension the dot product sums over, so a scale that varies " +
+          "along it cannot be factored out of the sum; you would need to rescale inside " +
+          "the accumulator, which no tensor core does. This row exists to show what " +
+          "SmoothQuant is trying to buy legally."
+      });
+    } else {
+      var name = r.afmt === "fp8" ? "FP8 E4M3" : "INT8";
+      log.push({
+        kind: r.medAct <= 8 ? "blocked" : (r.medAct <= 40 ? "warn" : "ok"), tag: "activations",
+        text: name + ", one scale per token: the scale must reach the outlier, which is " +
+          r.strength + "x the typical channel, so one step is worth <b>" +
+          r.actStep.toPrecision(3) + "</b>. Across 32 calibration vectors the median " +
+          "ordinary channel takes <b>" + r.medAct + " distinct values</b>" +
+          (r.afmt === "fp8"
+            ? ". FP8 spends bits on an exponent instead of on even steps, so its " +
+              "resolution is relative rather than absolute and the outlier costs the " +
+              "small channels almost nothing."
+            : r.medAct <= 12
+              ? ". INT8's steps are evenly spaced, so an outlier 100x the typical value " +
+                "spends 99% of the range on 1% of the channels."
+              : ".")
+      });
+    }
+
+    if (r.scaleName === "AWQ") {
+      log.push({
+        kind: r.afmt === "none" ? "ok" : "warn", tag: "awq",
+        text: "AWQ multiplies each input channel's weights by s_j = sqrt(mean|x_j|) and " +
+          "divides the activations by the same s_j, which leaves the layer's output " +
+          "algebraically unchanged. Channels the activations care about get bigger " +
+          "weights, so they claim more of their group's range and quantize more finely. " +
+          "Salience is read off the <b>activations</b>: AWQ's own ablation shows picking " +
+          "the same 1% of channels by weight magnitude instead does nothing at all. It " +
+          "is not free either — the weight tensor goes from <b>" + pct(r.werr0) +
+          "</b> to <b>" + pct(r.werr) + "</b> error, and the per-input-channel spread " +
+          "from <b>" + r.rawRange.toFixed(1) + "x</b> to <b>" + r.colRange.toFixed(1) +
+          "x</b>. AWQ buys output accuracy with weight accuracy, and the trade is worth " +
+          "it because the loud channels are the ones the output is made of." +
+          (r.afmt === "none" ? ""
+            : " But the activations here are being quantized too, and dividing them by " +
+              "s_j is exactly the wrong direction for that — the trick is designed for a " +
+              "16-bit activation path.")
+      });
+    }
+    if (r.scaleName === "SmoothQuant") {
+      log.push({
+        kind: r.afmt === "none" ? "warn" : "ok", tag: "smoothquant",
+        text: "SmoothQuant divides each activation channel by s_j = sqrt(max|x_j| / " +
+          "max|w_j|) and multiplies the weights by the same factor, which leaves the " +
+          "layer's output algebraically unchanged. Watch the price: the spread of " +
+          "per-input-channel weight magnitude widens from <b>" + r.rawRange.toFixed(1) +
+          "x</b> to <b>" + r.colRange.toFixed(1) + "x</b>, and the weight tensor lands <b>" +
+          pct(r.werr) + "</b> from the original against <b>" + pct(r.werr0) +
+          "</b> for the same tensor quantized without the scale. That is the migration " +
+          "the paper names, in the direction it names it: difficulty out of the " +
+          "activations, into the weights." +
+          (r.afmt === "none"
+            ? " There was no activation difficulty to migrate here, because the " +
+              "activations are still 16-bit, so the weights are paying for a problem you " +
+              "do not have. The layer-output number falls anyway, and that is not " +
+              "SmoothQuant working: the output error weights each channel by its " +
+              "activation magnitude, and this scale raises exactly the loud channels, " +
+              "which is AWQ's mechanism arriving by accident. Watch the weight tensor " +
+              "error instead — it is the readout that is not activation-weighted."
+            : " And here it is worth paying: the activation grid no longer has to stretch " +
+              "to reach an outlier.")
+      });
+    }
+    if (r.gptq) {
+      log.push({
+        kind: "ok", tag: "gptq",
+        text: "GPTQ does not choose better scales. It quantizes column by column and, " +
+          "after each column, subtracts the error it just made from the columns not yet " +
+          "quantized, weighted by the inverse Hessian of the calibration activations. " +
+          "The individual weights end up further from their originals; the layer's " +
+          "<em>output</em> ends up closer. Note what it is optimising — this readout is " +
+          "literally its objective function, so GPTQ flatters itself here. On published " +
+          "perplexity benchmarks AWQ is slightly ahead of it."
+      });
+    }
+
+    // Which side actually contributes more of the error, measured rather than
+    // guessed: errW is the same quantized weights run against 16-bit
+    // activations, so errA is what the activation format added on top.
+    var who = (r.fmt.bits === 16 && r.afmt === "none")
+      ? "nothing quantized"
+      : (r.errW >= r.errA ? "weights" : "activations");
+    log.push({
+      kind: r.relerr > 0.2 ? "blocked" : (r.relerr > 0.05 ? "warn" : "ok"), tag: "result",
+      text: "layer output error <b>" + pct(r.relerr) + "</b>, worst channel " +
+        pct(r.worst) + " on output " + r.worstIdx + ". " +
+        (r.relerr > 0.2
+          ? "Errors of this size are what the published INT3 collapses look like: OPT-1.3B " +
+            "goes from 14.62 perplexity to 119.47 at INT3 group 128."
+          : "For scale: Llama-2-7B at INT4 group 128 measures 5.73 WikiText perplexity " +
+            "against 5.47 in FP16 — a real but small cost, from per-layer perturbations " +
+            "in this range. Transformers absorb far more of this than the percentage suggests.")
+    });
+    return who;
+  }
+
+  // --- rendering ------------------------------------------------------------
+
+  function chanChart(r) {
+    var w = r.w, i;
+    var maxv = 0, minv = Infinity;
+    for (i = 0; i < IN; i++) {
+      maxv = Math.max(maxv, w.chanMax[i]);
+      minv = Math.min(minv, w.chanMax[i]);
+    }
+    var floor = Math.max(minv, maxv / 1e4);
+    var lo = Math.log(floor / 2), hi = Math.log(maxv * 1.35);
+    var html = "";
+    for (i = 0; i < IN; i++) {
+      var v = Math.max(w.chanMax[i], floor / 2);
+      var h = Math.max(1, ((Math.log(v) - lo) / (hi - lo)) * 100);
+      var isOut = w.idx.indexOf(i) >= 0;
+      html += '<span class="dc-chan-bar" data-kind="' + (isOut ? "max" : "") +
+        '" style="height:' + h.toFixed(2) + '%"></span>';
+    }
+    if (r.actStep > 0) {
+      var y = ((Math.log(Math.max(r.actStep, floor / 2)) - lo) / (hi - lo)) * 100;
+      y = Math.max(0, Math.min(100, y));
+      html += '<span class="dc-chan-line" style="bottom:' + y.toFixed(2) + '%">' +
+        '<span class="dc-chan-tag">one step = ' + r.actStep.toPrecision(3) + "</span></span>";
+    }
+    return html;
+  }
+
+  function rowsChart(r) {
+    var maxv = 0, o;
+    for (o = 0; o < OUT; o++) maxv = Math.max(maxv, r.per[o]);
+    var html = "";
+    for (o = 0; o < OUT; o++) {
+      var h = maxv > 0 ? (r.per[o] / maxv) * 100 : 0;
+      html += '<span class="dc-bar" data-kind="' + (o === r.worstIdx ? "max" : "") +
+        '" style="height:' + Math.max(1, h).toFixed(2) + '%"></span>';
+    }
+    return html;
+  }
+
+  function render() {
+    var r = compute();
+    var who = narrate(r);
+
+    out.strength.textContent = r.strength + "x";
+    out.err.textContent = pct(r.relerr);
+    out.bits.textContent = r.fmt.bits === 16 ? "16" : r.effBits.toFixed(3).replace(/0+$/, "").replace(/\.$/, "");
+    out.wlv.textContent = r.fmt.bits === 16 ? "—" : r.medLv + " / " + r.totalLv;
+    out.alv.textContent = r.afmt === "none" ? "—" : r.medAct + " / " + (r.afmt === "fp8" ? 240 : 255);
+    out.werr.textContent = r.fmt.bits === 16 ? "—" : pct(r.werr);
+    out.werr.parentNode.dataset.state = (r.fmt.bits < 16 && r.werr > 0.15) ? "warn" : "";
+    out.worst.textContent = pct(r.worst);
+    out.who.textContent = who;
+    out.err.parentNode.dataset.state = r.relerr > 0.15 ? "warn" : "";
+    out.wlv.parentNode.dataset.state = (r.fmt.bits < 16 && r.medLv <= 4) ? "warn" : "";
+    out.alv.parentNode.dataset.state =
+      (r.afmt !== "none" && r.afmt !== "int8chan" && r.medAct <= 12) ? "warn" : "";
+
+    out.chan.innerHTML = chanChart(r);
+    out.chan.setAttribute("aria-label",
+      "Activation magnitude for 256 input channels on a log scale. " +
+      (r.strength > 1
+        ? "Channels " + r.w.idx.join(", ") + " are outliers at " + r.strength +
+          " times the typical channel."
+        : "No channel is an outlier: the magnitude control is at 1x.") +
+      (r.actStep > 0
+        ? " One quantization step is " + r.actStep.toPrecision(3) +
+          "; the median ordinary channel takes " + r.medAct + " distinct values."
+        : " Activations are not quantized, so no grid applies."));
+
+    out.rows.innerHTML = rowsChart(r);
+    out.rows.setAttribute("aria-label",
+      "Relative error for 32 output channels. Overall " + pct(r.relerr) +
+      ", worst channel " + r.worstIdx + " at " + pct(r.worst) + ".");
+
+    out.log.innerHTML = r.log.map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("change", render);
+    if (n.type === "range") n.addEventListener("input", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Where the bytes actually go</h2>
+
+  <p>
+    Take the published <code>Qwen3-8B-AWQ</code> checkpoint. Its
+    <code>config.json</code> says <code>bits: 4</code>,
+    <code>group_size: 128</code>, <code>zero_point: true</code>. Four bits, so a
+    quarter the size of the BF16 original — 16.38 GB should become 4.10 GB.
+  </p>
+
+  <p>
+    It is 6.10 GB. Here is every byte of the difference, and none of it is
+    surprising once you count it.
+  </p>
+
+  <p>
+    Qwen3-8B has 8,190,735,360 parameters. Of those, 6,945,767,424 sit in the
+    linear layers inside the transformer blocks, and those are the only ones AWQ
+    touches. The remaining 1,244,967,936 — a 151,936 × 4,096 embedding table, an
+    identically sized untied language-model head, and the layer norms — stay in
+    BF16, because quantizing an embedding lookup buys nothing and quantizing the
+    output head costs measurable quality for 7% of the weights. That is 2.49 GB
+    that never moves.
+  </p>
+
+  <p>
+    Then the four bits are not four bits. Each group of 128 weights carries a
+    16-bit scale and a 4-bit zero point, so the real cost is:
+  </p>
+
+  <p class="dc-formula">
+    4 + 16/128 + 4/128 = <b>4.15625 bits per weight</b>
+  </p>
+
+  <p>
+    Multiply out: 6,945,767,424 × 4.15625 ÷ 8 = 3,608,543,232 bytes of quantized
+    linear layers, plus 2,489,935,872 bytes of BF16 leftovers, is 6,098,479,104
+    bytes. The published checkpoint's safetensors files total 6,098,581,864
+    bytes. The 102,760-byte gap is the JSON header. The same arithmetic on
+    Qwen3-32B-AWQ predicts 19,325,298,688 against a published 19,325,481,744, and
+    on Qwen3-8B-FP8 — which uses 128 × 128 blocks of BF16 scales rather than
+    group-wise ones — 9,436,551,168 against 9,436,628,784.
+  </p>
+
+  <p>
+    So INT4 group 128 is a <b>2.69x</b> reduction, not 4x. Group 32 would be
+    4.625 bits and 2.52x. This is the answer to "why is my 4-bit model bigger
+    than a quarter of the original", and it is also why the effective-bits
+    readout in the first simulation is worth watching. Set that simulation's
+    weight format back to <b>INT4</b> — the INT8 ladder above left it at eight
+    bits — and step group 128 against group 32. The effective-bits readout goes
+    4.156 to 4.625: 0.625 bits of metadata per weight, more than an eighth of the
+    payload, to buy an accuracy step from 12.76% to 10.16% in that toy layer.
+  </p>
+</section>
+
+<section>
+  <h2>Fewer bytes only buys time where bytes were the constraint</h2>
+
+  <p>
+    A decode step reads every weight in the model and every byte of the KV cache,
+    and does one token's worth of arithmetic with them. It is
+    [[llm-arithmetic-intensity|memory-bound]] by an enormous margin. A prefill
+    pass reads the same weights once and does thousands of tokens' worth of
+    arithmetic with them, and is compute-bound. Weight-only quantization changes
+    the numerator of that ratio and nothing else, so it is worth close to the
+    byte ratio in one case and worth zero in the other.
+  </p>
+
+  <p>
+    The panel below runs one decode step and prices six real serving
+    configurations at once. Move <b>sequences in the batch</b> from 1 to the
+    right-hand end and watch the ranking invert.
+  </p>
+
+  <div class="dc-sim" id="dc-quants">
+    <div class="dc-controls">
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">Model — real shipped configs</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-qs-model" value="q8" checked> <span>Qwen3-8B — 36L, 8 kv heads</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-qs-model" value="q32"> <span>Qwen3-32B — 64L, 8 kv heads</span></label>
+      </fieldset>
+
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">GPU — one card</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-qs-gpu" value="a100"> <span>A100 80GB — 2.04 TB/s, 312 / 624 TOPS</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-qs-gpu" value="h100" checked> <span>H100 80GB — 3.35 TB/s, 989 / 1,979 TOPS</span></label>
+      </fieldset>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">sequences in the batch<b data-out="batch">1</b></span>
+          <input type="range" min="0" max="10" value="0" step="1" data-in="batch">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">context length per sequence<b data-out="ctx">4,096</b></span>
+          <input type="range" min="7" max="15" value="12" step="1" data-in="ctx">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">readouts describe</span>
+          <select data-in="pick" class="dc-select">
+            <option value="bf16">BF16 weights</option>
+            <option value="fp8w">FP8 weight-only</option>
+            <option value="fp8">FP8 W8A8</option>
+            <option value="int8">INT8 W8A8</option>
+            <option value="int4" selected>INT4 W4A16 group 128</option>
+            <option value="int4g32">INT4 W4A16 group 32</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">KV cache dtype</span>
+          <select data-in="kv" class="dc-select">
+            <option value="2" selected>BF16 — 2 bytes per element</option>
+            <option value="1">FP8 E4M3 — 1 byte</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">weight-only kernel quality</span>
+          <select data-in="kern" class="dc-select">
+            <option value="0.95" selected>fused dequant, Marlin class</option>
+            <option value="0.55">generic dequant kernel</option>
+          </select>
+        </label>
+        <p class="dc-help">
+          A weight-only kernel has to expand its integers back to 16-bit floats
+          before the multiply. When the step is memory-bound that work hides
+          behind the load; when it is compute-bound it is pure overhead. These
+          two settings bracket what real kernels achieve.
+        </p>
+      </div>
+    </div>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="gain">—</b><span>speedup vs BF16 + BF16 cache</span></div>
+      <div class="dc-readout"><b data-out="tput">—</b><span>decode tokens / sec</span></div>
+      <div class="dc-readout"><b data-out="fit">—</b><span>sequences resident</span></div>
+      <div class="dc-readout"><b data-out="wbytes">—</b><span>weight bytes / step</span></div>
+      <div class="dc-readout"><b data-out="kvbytes">—</b><span>kv bytes / step</span></div>
+      <div class="dc-readout"><b data-out="lim">—</b><span>what limits the step</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>One decode step, six schemes</figcaption>
+      <div class="dc-scheme" data-out="table" role="img" aria-label="Per-scheme decode step time"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> time to move the bytes ·
+        <span class="dc-swatch dc-swatch--merged"></span> time to do the
+        arithmetic. A step costs the larger of the two, so the shorter bar is
+        hardware standing idle;
+        <span class="dc-swatch dc-swatch--hot"></span> marks whichever one is
+        binding. Rows share a scale. Times are illustrative, not benchmarked:
+        80% of peak memory bandwidth, 55% of peak dense tensor-core rate, no
+        kernel-launch or sampling overhead, every resident sequence held at full
+        context.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="slog" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      Layer counts, head counts and vocabulary come from each model's published
+      <code>config.json</code>; parameter splits are derived from them and match
+      the checkpoints byte for byte. Bandwidth and tensor-core rates are
+      NVIDIA's own dense figures — 989 TFLOP/s BF16 and 1,979 TOPS INT8 on the
+      H100 SXM, not the doubled with-sparsity numbers the datasheet prints
+      first — and the A100 has no FP8 path at all, which the table shows rather
+      than hides.
+    </p>
+  </div>
+
+  <p>
+    At <b>batch 1</b> on an H100, BF16 Qwen3-8B moves 15.74 GB per step and
+    takes 5.87 ms; INT4 group 128 moves 5.46 GB and takes 2.04 ms. That is
+    2.88x,
+    and it is entirely a bandwidth result — the arithmetic in both cases takes
+    0.03 ms, one part in two hundred. The tensor cores are idle either way. Set
+    <b>readouts describe</b> to <b>BF16 weights</b> to see that split: 14.1 GiB
+    of weights against 576 MiB of cache. On INT4 the weight half is 4.52 GiB and
+    the cache half has not moved.
+  </p>
+
+  <p>
+    Now set the context to 128 and the batch to 1,024 — short prompts, heavy
+    concurrency, which is what classification and extraction traffic looks like.
+    The BF16 step is compute-bound at 28.6 ms. The INT4 step is compute-bound at
+    30.1 ms, because the dequantized matmul runs on the same BF16 tensor cores as
+    the unquantized one and the dequantization is not quite free. The speedup
+    readout says <b>0.95x</b>. Set <b>weight-only kernel quality</b> to the
+    generic kernel and it says 0.55x — the quantized model is now half the speed
+    of the one it replaced. That is not a bug report waiting to happen; it is
+    several bug reports that have already happened, and vLLM prints a warning
+    about it at startup that most people scroll past: "quantization is not fully
+    optimized yet. The speed can be slower than non-quantized models."
+  </p>
+
+  <p>
+    Put the kernel back to <b>fused dequant, Marlin class</b> before reading
+    anything else — the generic setting is a diagnosis, not a place to stand, and
+    it holds the INT4 row at 0.55x for the rest of the page. The two W8A8 rows
+    behave in the opposite way, and for the opposite reason.
+    Quantizing the <em>activations</em> as well means the multiply itself happens
+    in 8 bits, and an H100's INT8 and FP8 tensor cores run at 1,979 TOPS against
+    989 TFLOP/s for BF16. So W8A8 halves the compute-bound region as well as
+    halving the bytes: at this setting it is 1.99x where INT4 is 0.95x. Four bits
+    on the weights beats eight bits on everything by 2.88x to 1.79x at batch 1
+    and 4,096 tokens of context — put both back to check it, because at the
+    128-token context you are standing in it reads 3.11x to 1.85x — and loses to
+    it by 0.95x to 1.99x at batch 1,024 with those short contexts. The
+    crossover is somewhere in your traffic mix, and a single "bit width" dial
+    cannot express which side of it you are on.
+  </p>
+
+  <p>
+    There is a third regime, and it is the one most people are actually in. Set
+    the context back to 4,096 and leave the batch at 1,024. On an H100 the BF16
+    model admits 97 sequences and the INT4 model admits 114 — and at those batch
+    sizes the cache is 64.1 GiB of the 68.6 GiB moved per step. The weights are
+    now 7% of the traffic, and shrinking them further buys <b>1.18x</b>. Switch
+    the <b>KV cache dtype</b> to FP8 and, with the weights left in BF16, the same
+    card admits 194 sequences and returns <b>2.00x</b>. Do both and it is 2.35x.
+    At this operating point the cache dtype was worth more than the weight dtype
+    on its own, and it is a different flag, in a different section of the
+    documentation, with a different accuracy argument behind it.
+  </p>
+</section>
+
+<section>
+  <h2>Three methods, one piece of algebra</h2>
+
+  <p>
+    GPTQ, AWQ and SmoothQuant get discussed as competitors. Two of them are
+    literally the same transformation, and the third is doing something else
+    entirely.
+  </p>
+
+  <p>
+    <b>SmoothQuant and AWQ</b> both pick a per-input-channel factor
+    <code>s</code>, divide the activations by it and multiply the weights by it.
+    The layer's output is unchanged, because <code>(x/s)·(Ws) = x·W</code>. All
+    that moves is which side of the multiply has the awkward dynamic range.
+    SmoothQuant sets <code>s_j = sqrt(max|x_j| / max|w_j|)</code>; AWQ sets
+    <code>s_j = sqrt(mean|x_j|)</code>. Both are large on the loud channels, so
+    both scale those channels' weights <em>up</em>. They point the same way,
+    which is the thing most often got wrong about them — they are not opposites.
+    What differs is the objective. SmoothQuant is dividing the activations down
+    onto a grid an even 8-bit integer format can actually represent, and its
+    abstract says what that costs: it works by <q>offline migrating the
+    quantization difficulty from activations to weights</q>. AWQ is not trying to
+    fix the activations at all. It is buying finer weight steps for the channels
+    the output is mostly made of, and paying with coarser steps everywhere else.
+    Same vector, different reason to want it, and you can only have one of
+    them.
+  </p>
+
+  <p>
+    You can watch the migration happen, but you have to watch the right readout.
+    Set the first simulation to <b>INT4</b>, <b>group 128</b>, 16-bit
+    activations, outlier magnitude <b>20x</b>, all three toggles off — one step
+    up from the group 32 the byte section left you at. Now tick <b>SmoothQuant</b>
+    and read the <b>weight tensor error</b>, which is the layer's weights
+    compared with the originals and is not weighted by anything: it goes from
+    <b>11.60%</b> to <b>17.33%</b>, and the decision log reports the spread of
+    per-input-channel weight magnitude widening from 8.9x to 12.8x. Push the
+    outlier magnitude to 100x and the weight error goes to <b>31.99%</b> against
+    a spread of 28.7x. That is the sentence from the abstract, as a number: the
+    more difficulty there is in the activations, the more of it lands in the
+    weights.
+  </p>
+
+  <p>
+    The <em>layer output</em> error falls at the same time, from 12.76% to
+    7.40%, and that is not SmoothQuant working. The output error weights every
+    channel by how loud its activations are, and this scale raises exactly the
+    loud channels, so it collects AWQ's benefit by accident while doing
+    SmoothQuant's damage on purpose. With 16-bit activations that is a bad trade
+    dressed as a good one, because there was no activation grid to rescue. Put
+    the outlier magnitude back to 20x, untick SmoothQuant, and go and see it
+    paid for instead: weight format <b>INT8</b>, granularity
+    <b>per-output-channel</b>, activation format <b>INT8, one scale per
+    token</b>. The layer error is <b>2.97%</b>. Tick SmoothQuant and it is
+    <b>0.877%</b>, bought with weight tensor error rising from 0.781% to 1.26%.
+    That is the whole method: a small, real cost on a side that had room, paid to
+    avoid a large one on a side that did not.
+  </p>
+
+  <p>
+    AWQ's real finding is not the scaling. It is that <em>which</em> channels are
+    salient can only be read off the activations. Their ablation keeps 1% of
+    weights in FP16 and measures OPT-6.7B at INT3 group 128: chosen by activation
+    magnitude, perplexity goes from 23.54 to 11.39; chosen by weight magnitude,
+    22.37; chosen at random, 24.23. The weight tensor does not know which of its
+    columns matter. Only a forward pass over real data does, which is why every
+    method here needs a calibration set.
+  </p>
+
+  <p>
+    <b>GPTQ</b> is not a scaling method at all. It fixes the scales and improves
+    the <em>rounding</em>. Rounding each weight to its nearest level is optimal
+    for that weight and not for the layer, because the errors are correlated
+    through the inputs. GPTQ walks the input dimension one column at a time,
+    and after quantizing a column it subtracts the error it just committed from
+    all the columns it has not reached yet, weighted by the inverse Hessian
+    <code>(2XXᵀ)⁻¹</code> of the calibration activations. Individual weights end
+    up further from their originals. The layer's output ends up closer. In the
+    first simulation — restored to INT4, group 128, 16-bit activations, 20x
+    outliers, SmoothQuant off — the layer error goes from 12.76% to <b>4.68%</b>
+    with the GPTQ toggle on, while the weight tensor error goes the other way,
+    from 11.60% to 24.45%. That gap is the method, not a side effect of it.
+  </p>
+
+  <p>
+    Do not read that as a ranking. The number the simulation reports is layer
+    reconstruction error, which is precisely the objective GPTQ minimises, so it
+    is marking its own homework. On end-to-end perplexity the published ordering
+    is different and much tighter. Llama-2-7B, WikiText, INT4 group 128: FP16
+    5.47, round-to-nearest 5.73, GPTQ 5.69, GPTQ with activation reordering 5.63,
+    AWQ 5.60. Every one of those is a fine model. Turn AWQ on as well, leaving
+    GPTQ on, and the layer error drops again, to <b>2.12%</b> — which is the
+    actual answer to "GPTQ or AWQ": they compose, because one picks scales and
+    the other picks roundings.
+  </p>
+
+  <p>
+    <b>LLM.int8()</b> is the fourth approach and the one nobody uses in
+    production, for an instructive reason. It does not transform anything. It
+    finds the outlier dimensions at runtime — any dimension holding a value above
+    a threshold the paper fixes at 6.0 — pulls them out into a separate 16-bit
+    matmul, and runs the other 99.9% in 8-bit. It is exact where it matters and
+    it needs no calibration. It is also two matmuls, one of them with a
+    data-dependent shape, and the paper is candid that the overhead "can slow
+    inference for models with less than 6.7B parameters". It answers the question
+    correctly and pays for the answer at every forward pass, which is the trade
+    SmoothQuant exists to avoid.
+  </p>
+</section>
+
+<section>
+  <h2>Where quality actually goes</h2>
+
+  <p>
+    The published numbers are more useful than any intuition about bits, because
+    the shape of the degradation is not linear and not model-independent.
+  </p>
+
+  <p>
+    At INT4 group 128, the cost is small and roughly constant in relative terms.
+    Llama-2-7B goes 5.47 → 5.73 perplexity with plain round-to-nearest, 5.60 with
+    AWQ. Llama-2-70B goes 3.32 → 3.46 → 3.41. You can ship this.
+  </p>
+
+  <p>
+    At INT3 group 128 the same models go 5.47 → 6.66 and 3.32 → 3.98. Still
+    functional, clearly worse. And then the floor gives way: OPT-1.3B at INT3
+    group 128 goes from 14.62 to <b>119.47</b>, and OPT-2.7B from 12.47 to
+    298.00, while OPT-6.7B in the same table goes only to 23.54 and OPT-30B to
+    18.80. The collapse is not monotone in model size and it is not predictable
+    from the bit width. Below four bits you are in a regime where you must
+    measure your specific model, and the measurement is cheap compared to
+    discovering it in production.
+  </p>
+
+  <p>
+    The KV cache is a separate quality decision with a separate answer. FP8 E4M3
+    on the cache is close to free because keys and values are activations, and
+    activations have exactly the wide-dynamic-range, outlier-prone shape that an
+    exponent handles and an even integer grid does not. This is why vLLM shipped
+    FP8 cache quantization years before INT8 cache quantization and why the INT8
+    request is still open. The same argument applies to activations in the
+    matmul. Untick <b>GPTQ</b> and <b>AWQ</b> first — the paragraphs above left
+    both on, and AWQ divides the activations by its scale, which flattens exactly
+    the outliers this comparison is about; with it on, INT8 activations read
+    0.718% against FP8's 1.69% and the result reverses. Then set the weight
+    format to <b>INT8</b> and the granularity to <b>per-output-channel</b>, so
+    the weights contribute almost nothing and what you are reading is the
+    activation format on its own. At 20x outliers, FP8 activations cost
+    <b>1.92%</b> and INT8 costs <b>2.97%</b>. Push the outliers to 100x and FP8
+    <em>improves</em>, to 1.40%, while INT8 gets worse, to 3.26% — and the
+    median ordinary channel is down to <b>20 of its 255 available levels</b>.
+    That levels readout is the honest one here: this layer's output is mostly
+    made of the outlier channels, which an INT8 scale set by them represents
+    perfectly well, so the 3.26% badly understates what has happened to the other
+    253. Leave the weights at INT4 group 128 instead and both formats read about
+    13%, because there the weights dominate and the activation format is not what
+    you are measuring. FP8 spends three of its eight bits on a mantissa and four
+    on an exponent, so its resolution is relative; INT8 spends all eight on
+    evenly spaced steps, so its resolution is absolute and the outlier sets it
+    for everyone.
+  </p>
+
+  <p>
+    Which is also why FP8 is not simply the better format. Put the activations
+    back to <b>16-bit</b> and the outlier magnitude back to <b>20x</b>, then run
+    the granularity ladder with <b>FP8</b> weights: 2.68%, 2.65%, 2.69%, 2.75%,
+    2.37% from per-tensor to group 32. It hardly moves, because the exponent was
+    already absorbing the dynamic range that grouping exists to remove. Then set
+    the weight format to INT8 and watch per-output-channel INT8 (0.846%) beat
+    per-output-channel FP8 (2.65%). Given a group whose values are all the same order of magnitude —
+    which is what a per-channel or group-wise weight scale guarantees — evenly
+    spaced levels are the better use of 256 codes. FP8's advantage is
+    robustness to what you did not group away.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    Read the checkpoint before you read a benchmark. Open
+    <code>config.json</code> and look at <code>quantization_config</code>: it
+    tells you the method, the bit width, the group size, whether there is a zero
+    point, and — in the <code>modules_to_not_convert</code> or
+    <code>ignore</code> list — which layers were left alone. Then compute the
+    effective bits yourself, <code>bits + (16 + zp_bits) / group_size</code>, and
+    multiply by the linear-layer parameter count. If your prediction misses the
+    file size by more than a header, something is not what the config says it is.
+  </p>
+
+  <p>
+    Then check what the engine chose to run, which is not always what you asked
+    for. vLLM logs the resolved method and kernel at startup, and the difference
+    between <code>gptq_marlin</code> and plain <code>gptq</code> is the entire
+    distance between the two kernel-quality settings in the second simulation. If
+    you passed a GPTQ checkpoint and the log does not say Marlin, you are on the
+    slow path and your large-batch throughput will be below BF16.
+  </p>
+
+  <p>
+    Under load, the diagnosis is a two-step comparison, and both steps need the
+    batch size printed next to them. Sample DCGM's
+    <code>DCGM_FI_PROF_DRAM_ACTIVE</code> and
+    <code>DCGM_FI_PROF_PIPE_TENSOR_ACTIVE</code> during steady-state generation.
+    High DRAM activity with tensor-pipe activity in the low single digits means
+    you are in the regime where weight-only quantization pays, and its speedup
+    should be close to your byte ratio; if it is not, the kernel is the problem.
+    Tensor-pipe activity above about 30% means you are compute-bound, and no
+    amount of shrinking the weights will help — you need the activations
+    quantized too, or fewer tokens per forward pass.
+  </p>
+
+  <p>
+    Finally, separate the two things people conflate when they say "it OOMs
+    without quantization". Weight quantization changes a fixed cost; cache
+    quantization changes a per-sequence cost. vLLM prints both consequences in
+    one line at boot: <code>GPU KV cache size: N tokens</code>, followed by the
+    maximum concurrency that implies. Quantize the weights and that number goes
+    up because the pool grew. Quantize the cache and it goes up because each
+    sequence got cheaper. At 4k contexts on an 8B model the second is worth twice
+    the first, and they are set by different flags —
+    <code>--quantization</code> and <code>--kv-cache-dtype</code>. Setting one
+    and expecting the other is the most common version of this whole
+    misconception.
+  </p>
+
+  <div class="dc-quiz" id="dc-quant-quiz">
+    <p class="dc-quiz-q">
+      You serve Qwen3-8B on an H100. Offered load is heavy: the scheduler keeps
+      about 100 sequences resident at roughly 4k context each, and the step is
+      memory-bound. You swap the BF16 checkpoint for INT4 group 128, expecting
+      most of the 2.9x you measured at batch 1. You measure 1.18x. What is the
+      right next move?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="g32">Drop to group 32 for more compression</button>
+      <button type="button" data-choice="kv" data-correct="1">Quantize the KV cache to FP8</button>
+      <button type="button" data-choice="batch">Reduce the batch size so the weight read is amortised less</button>
+      <button type="button" data-choice="kernel">Switch to a W8A8 scheme for the faster tensor cores</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: the allocator that decides how much of that cache you are actually
+    using rather than reserving, [[llm-paged-attention|paged attention]]; the
+    scheduler that sets the batch size every number here depends on,
+    [[llm-continuous-batching|continuous batching]]; and the other way to spend
+    decode's idle tensor cores,
+    [[llm-speculative-decoding|speculative decoding]]. If the cache is what is
+    hurting you, the architectural version of the same fix is
+    [[llm-grouped-query-attention|grouped-query attention]], and the way to split
+    both weights and cache across cards is
+    [[llm-tensor-parallelism|tensor parallelism]]. The forward pass whose token
+    count decides all of this is sized by
+    [[llm-chunked-prefill|chunked prefill]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-quants");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var GiB = 1073741824;
+
+  // Derived from each model's published config.json; the parameter split
+  // reproduces the checkpoint tensor counts exactly.
+  function model(cfg) {
+    var perLayer = cfg.hidden * cfg.qh * cfg.hd          // q_proj
+      + 2 * cfg.hidden * cfg.kvh * cfg.hd                 // k_proj, v_proj
+      + cfg.qh * cfg.hd * cfg.hidden                      // o_proj
+      + 3 * cfg.hidden * cfg.ffn;                         // gate, up, down
+    var lin = cfg.L * perLayer;
+    var embed = cfg.vocab * cfg.hidden;
+    var norms = cfg.L * (2 * cfg.hidden + 2 * cfg.hd) + cfg.hidden;
+    return {
+      name: cfg.name, L: cfg.L, qh: cfg.qh, kvh: cfg.kvh, hd: cfg.hd, hidden: cfg.hidden,
+      lin: lin, head: embed, embed: embed, norms: norms,
+      total: lin + 2 * embed + norms,
+      kvPerToken: 2 * cfg.L * cfg.kvh * cfg.hd
+    };
+  }
+  var MODELS = {
+    q8: model({ name: "Qwen3-8B", L: 36, hidden: 4096, hd: 128, qh: 32, kvh: 8, ffn: 12288, vocab: 151936 }),
+    q32: model({ name: "Qwen3-32B", L: 64, hidden: 5120, hd: 128, qh: 64, kvh: 8, ffn: 25600, vocab: 151936 })
+  };
+  // Dense tensor-core rates, not the with-sparsity figures.
+  var GPUS = {
+    a100: { name: "A100 80GB", cap: 80 * GiB, bw: 2.039e12, bf16: 312e12, int8: 624e12, fp8: 0 },
+    h100: { name: "H100 80GB", cap: 80 * GiB, bw: 3.35e12, bf16: 989e12, int8: 1979e12, fp8: 1979e12 }
+  };
+
+  var BW_EFF = 0.80, MFU = 0.55, UTIL = 0.90, RESERVE = 2 * GiB;
+
+  // wBits is the stored cost per linear weight including scale metadata.
+  var SCHEMES = [
+    { id: "bf16", name: "BF16", wBits: 16, act: "bf16", weightOnly: false },
+    { id: "fp8w", name: "FP8 weight-only", wBits: 8 + 16 / 16384, act: "bf16", weightOnly: true },
+    { id: "fp8", name: "FP8 W8A8", wBits: 8 + 16 / 16384, act: "fp8", weightOnly: false },
+    { id: "int8", name: "INT8 W8A8 (SmoothQuant)", wBits: 8 + 16 / 4096, act: "int8", weightOnly: false },
+    { id: "int4", name: "INT4 W4A16 group 128", wBits: 4 + 20 / 128, act: "bf16", weightOnly: true },
+    { id: "int4g32", name: "INT4 W4A16 group 32", wBits: 4 + 20 / 32, act: "bf16", weightOnly: true }
+  ];
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  var radio = function (name, fb) {
+    var r = root.querySelector('input[name="dc-qs-' + name + '"]:checked');
+    return r ? r.value : fb;
+  };
+
+  function bytes(b) {
+    if (b >= GiB) return (b / GiB).toFixed(b >= 10 * GiB ? 1 : 2) + " GiB";
+    if (b >= 1048576) return (b / 1048576).toFixed(0) + " MiB";
+    return Math.round(b / 1024) + " KiB";
+  }
+  function ms(s) {
+    var v = s * 1000;
+    if (v >= 1000) return (v / 1000).toFixed(2) + " s";
+    if (v >= 100) return Math.round(v) + " ms";
+    if (v >= 1) return v.toFixed(2) + " ms";
+    return (v * 1000).toFixed(0) + " us";
+  }
+  function num(n) { return Math.round(n).toLocaleString("en-US"); }
+  function plural(n, one, many) { return n === 1 ? one : many; }
+
+  function price(m, gpu, sc, batch, ctx, kvBytes, kern) {
+    if (sc.act === "fp8" && gpu.fp8 === 0) {
+      return { unsupported: true, name: sc.name, id: sc.id };
+    }
+
+    // Stored: what sits in HBM and shrinks the KV pool.
+    var stored = m.lin * sc.wBits / 8 + (m.embed + m.head + m.norms) * 2;
+    var pool = gpu.cap * UTIL - stored - RESERVE;
+    var perSeq = m.kvPerToken * kvBytes * ctx;
+    var fit = pool > 0 ? Math.floor(pool / perSeq) : 0;
+    var live = Math.min(batch, Math.max(fit, 0));
+
+    // Read per decode step: every linear weight, the lm_head, the norms, the
+    // embedding rows for the tokens in flight, and the whole cache.
+    var wBytes = m.lin * sc.wBits / 8 + (m.head + m.norms) * 2 + live * m.hidden * 2;
+    var kvRead = perSeq * live;
+    var memT = (wBytes + kvRead) / (gpu.bw * BW_EFF);
+
+    var matmulFlops = 2 * (m.lin + m.head) * live;
+    var attnFlops = 4 * m.L * m.qh * m.hd * ctx * live;
+    var rate = sc.act === "int8" ? gpu.int8 : (sc.act === "fp8" ? gpu.fp8 : gpu.bf16);
+    if (sc.weightOnly) rate = gpu.bf16 * kern;
+    var compT = matmulFlops / (rate * MFU) + attnFlops / (gpu.bf16 * MFU);
+
+    var step = Math.max(memT, compT, 1e-12);
+    return {
+      name: sc.name, id: sc.id, stored: stored, pool: pool, fit: fit, live: live,
+      wBytes: wBytes, kvRead: kvRead, memT: memT, compT: compT, step: step,
+      tput: live > 0 ? live / step : 0, wBits: sc.wBits, weightOnly: sc.weightOnly,
+      act: sc.act
+    };
+  }
+
+  function render() {
+    var m = MODELS[radio("model", "q8")];
+    var gpu = GPUS[radio("gpu", "h100")];
+    var batch = Math.pow(2, +input("batch").value);
+    var ctx = Math.pow(2, +input("ctx").value);
+    var kvBytes = +input("kv").value;
+    var kern = +input("kern").value;
+
+    var rows = SCHEMES.map(function (sc) {
+      return price(m, gpu, sc, batch, ctx, kvBytes, kern);
+    });
+    // The baseline is doing nothing at all: BF16 weights and a BF16 cache. Fixing
+    // it means the KV dtype control shows up in the comparison instead of moving
+    // both sides of it at once.
+    var base = price(m, gpu, SCHEMES[0], batch, ctx, 2, kern);
+    var pickId = input("pick").value;
+    var picked = rows[0];
+    rows.forEach(function (r) { if (r.id === pickId) picked = r; });
+    if (picked.unsupported) picked = rows[0];
+
+    out.batch.textContent = num(batch);
+    out.ctx.textContent = num(ctx);
+
+    var maxT = 0;
+    rows.forEach(function (r) { if (!r.unsupported) maxT = Math.max(maxT, r.memT, r.compT); });
+
+    var html = '<div class="dc-scheme-row dc-scheme-head">' +
+      "<span>scheme</span><span>memory vs arithmetic</span>" +
+      '<span class="dc-scheme-val dc-scheme-head">step</span>' +
+      '<span class="dc-scheme-gain dc-scheme-head">vs base</span></div>';
+    rows.forEach(function (r) {
+      if (r.unsupported) {
+        html += '<div class="dc-scheme-row" data-state="off">' +
+          '<span class="dc-scheme-name">' + r.name + "</span>" +
+          '<span class="dc-scheme-name">no FP8 tensor cores on this card</span>' +
+          '<span class="dc-scheme-val">—</span><span class="dc-scheme-gain">—</span></div>';
+        return;
+      }
+      var memW = (r.memT / maxT) * 100, compW = (r.compT / maxT) * 100;
+      var memMax = r.memT >= r.compT;
+      var gain = base.tput > 0 ? r.tput / base.tput : 0;
+      var gk = gain >= 1.5 ? "ok" : (gain < 0.98 ? "max" : "");
+      html += '<div class="dc-scheme-row" data-state="' + (r.id === picked.id ? "picked" : "") + '">' +
+        '<span class="dc-scheme-name">' + r.name + "</span>" +
+        '<span class="dc-scheme-track">' +
+        '<span class="dc-scheme-fill" data-kind="' + (memMax ? "max" : "") +
+        '" style="width:' + memW.toFixed(2) + '%;top:0;height:50%"></span>' +
+        '<span class="dc-scheme-fill" data-kind="' + (memMax ? "compute" : "max") +
+        '" style="width:' + compW.toFixed(2) + '%;top:50%;height:50%"></span>' +
+        "</span>" +
+        '<span class="dc-scheme-val">' + ms(r.step) + "</span>" +
+        '<span class="dc-scheme-gain" data-kind="' + gk + '">' + gain.toFixed(2) + "x</span></div>";
+    });
+    out.table.innerHTML = html;
+    out.table.setAttribute("aria-label",
+      rows.filter(function (r) { return !r.unsupported; }).map(function (r) {
+        return r.name + ": " + ms(r.step) + " per step, limited by " +
+          (r.memT >= r.compT ? "memory" : "arithmetic") + ", " +
+          (base.tput > 0 ? (r.tput / base.tput).toFixed(2) : "0") + " times BF16 throughput";
+      }).join(". "));
+
+    var gain = base.tput > 0 ? picked.tput / base.tput : 0;
+    out.gain.textContent = gain.toFixed(2) + "x";
+    out.gain.parentNode.dataset.state = gain < 1 ? "warn" : "";
+    out.tput.textContent = num(picked.tput);
+    out.fit.textContent = picked.live + " / " + num(batch);
+    out.fit.parentNode.dataset.state = picked.live < batch ? "warn" : "";
+    out.wbytes.textContent = bytes(picked.wBytes);
+    out.kvbytes.textContent = bytes(picked.kvRead);
+    out.lim.textContent = picked.memT >= picked.compT ? "memory" : "arithmetic";
+    out.lim.parentNode.dataset.state = picked.memT >= picked.compT ? "" : "warn";
+
+    var log = [];
+    log.push({
+      kind: "info", tag: "checkpoint",
+      text: m.name + ": <b>" + (m.total / 1e9).toFixed(2) + "B</b> parameters, of which <b>" +
+        (m.lin / 1e9).toFixed(2) + "B</b> are in quantizable linear layers and <b>" +
+        ((m.total - m.lin) / 1e9).toFixed(2) + "B</b> are the embedding table, the " +
+        "language-model head and the norms, which stay in BF16 under every scheme here. " +
+        (picked.wBits >= 16
+          ? "Nothing is quantized, so the checkpoint is the full <b>" + bytes(picked.stored) +
+            "</b>. Pick another scheme to see what comes off."
+          : picked.name + " stores " +
+            picked.wBits.toFixed(5).replace(/0+$/, "").replace(/\.$/, "") +
+            " bits per linear weight, so the checkpoint is <b>" + bytes(picked.stored) +
+            "</b> against " + bytes(base.stored) + " for BF16 — <b>" +
+            (base.stored / picked.stored).toFixed(2) + "x</b>" +
+            (picked.wBits < 8
+              ? ", not the 4x the bit width suggests. The untouched 16-bit tensors are most of the gap."
+              : "."))
+    });
+    if (picked.fit < batch) {
+      log.push({
+        kind: "warn", tag: "capacity",
+        text: "the pool holds <b>" + picked.fit + "</b> " +
+          plural(picked.fit, "sequence", "sequences") + " at " + num(ctx) +
+          " tokens, so " + num(batch - picked.fit) + " of the " + num(batch) +
+          " requested never " + plural(batch - picked.fit, "becomes", "become") +
+          " resident. The do-nothing baseline — BF16 weights, BF16 " +
+          "cache — holds " + base.fit + ". " +
+          (base.stored - picked.stored > 1e6
+            ? bytes(base.stored - picked.stored) + " of that difference came out of the " +
+              "weights, enlarging the pool; anything left came out of the per-sequence " +
+              "cache cost, which is the more powerful of the two here."
+            : "The weights are unchanged, so every sequence gained came from the cache dtype.")
+      });
+    }
+    var kvShare = picked.kvRead / Math.max(picked.wBytes + picked.kvRead, 1);
+    log.push({
+      kind: kvShare > 0.5 ? "warn" : "info", tag: "traffic",
+      text: "one step reads <b>" + bytes(picked.wBytes) + "</b> of weights and <b>" +
+        bytes(picked.kvRead) + "</b> of cache. The cache is " +
+        Math.round(kvShare * 100) + "% of the traffic" +
+        (kvShare > 0.5
+          ? " — more than the weights. Shrinking the weights further cannot help much " +
+            "from here; the KV dtype is the lever, and it is a different flag."
+          : ", so the weights are still what you are paying for.")
+    });
+    log.push({
+      kind: picked.memT >= picked.compT ? "ok" : "blocked", tag: "roofline",
+      text: "at " + picked.live + " " + plural(picked.live, "sequence", "sequences") +
+        " the step needs " + ms(picked.memT) + " of memory time and " + ms(picked.compT) +
+        " of arithmetic. " +
+        (picked.memT >= picked.compT
+          ? "Memory wins by " + (picked.memT / Math.max(picked.compT, 1e-12)).toFixed(1) +
+            "x, so cutting bytes cuts time almost one for one. This is the regime " +
+            "weight-only quantization was designed for, and the tensor cores are idle at " +
+            Math.round((picked.compT / picked.memT) * 100) + "% duty either way."
+          : picked.weightOnly
+            ? "Arithmetic wins. The dequantized matmul runs on the same BF16 tensor cores " +
+              "as the unquantized one, so the fewer bytes buy nothing at all and the " +
+              "dequantization is pure overhead — this kernel setting reaches " +
+              Math.round(kern * 100) + "% of BF16 peak. Speedup " +
+              (base.tput > 0 ? (picked.tput / base.tput).toFixed(2) : "0") + "x."
+            : "Arithmetic wins, and this scheme quantized the activations too, so the " +
+              "multiply itself runs on the 8-bit tensor cores at " +
+              ((picked.act === "int8" ? gpu.int8 : gpu.fp8) / 1e12).toFixed(0) +
+              " TOPS. Fewer bytes and faster arithmetic; this is the half of the " +
+              "compute-bound region weight-only quantization cannot reach.")
+    });
+    var i8 = rows[3], f8 = rows[2];
+    log.push({
+      kind: "info", tag: "w8a8",
+      text: "for comparison, INT8 W8A8 runs its multiply on tensor cores rated " +
+        (gpu.int8 / 1e12).toFixed(0) + " TOPS against " + (gpu.bf16 / 1e12).toFixed(0) +
+        " TFLOP/s for BF16, so it halves the arithmetic as well as the bytes: " +
+        ms(i8.step) + " per step, " + (base.tput > 0 ? (i8.tput / base.tput).toFixed(2) : "0") +
+        "x." + (f8.unsupported
+          ? " FP8 W8A8 is unavailable on this card — Ampere has no FP8 tensor cores."
+          : " FP8 W8A8 is " + (base.tput > 0 ? (f8.tput / base.tput).toFixed(2) : "0") +
+            "x, and unlike INT8 it needs no smoothing to survive activation outliers.")
+    });
+    out.slog.innerHTML = log.map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-quant-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    g32: "Group 32 costs 4.625 bits per weight instead of 4.15625, so the checkpoint gets larger, not smaller, and the sim scores it 1.17x against group 128's 1.18x. Even if it did shrink, the weights are only 4.5 GiB of the 68.6 GiB the step is moving; the cache is the other 64.1.",
+    kv: "Right. At 4k context and the 114 sequences this admits, the cache is 64.1 GiB of the 68.6 GiB moved, or 93% of it, so the weight dtype has almost nothing left to give. FP8 on the cache halves the per-sequence cost, which both doubles the resident batch and halves the traffic per sequence: 228 sequences instead of 114, and 2.35x the BF16 baseline instead of 1.18x. It is set by --kv-cache-dtype, not by --quantization.",
+    batch: "Backwards. A smaller batch would raise the speedup ratio, because a smaller batch means less cache traffic and the weight read is a larger share of the step. It would also cut aggregate throughput, which is the number you are being paid for. The ratio is not the goal.",
+    kernel: "W8A8 helps when arithmetic is the constraint. Here the step is memory-bound by a wide margin, and W8A8 stores eight bits per weight where INT4 stores four, so it moves more weight bytes, not fewer. It is the right answer at batch 512 with short contexts and the wrong one here."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

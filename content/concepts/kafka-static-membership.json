@@ -1,0 +1,113 @@
+{
+  "slug": "kafka-static-membership",
+  "title": "Static Membership Trades a Short Group Pause for a Long Local Outage",
+  "aliases": [
+    "group.instance.id",
+    "static membership",
+    "KIP-345",
+    "FENCED_INSTANCE_ID",
+    "UNRELEASED_INSTANCE_ID",
+    "LeaveGroup",
+    "group.max.session.timeout.ms",
+    "removeMembersFromConsumerGroup",
+    "CloseOptions",
+    "GroupMembershipOperation",
+    "LEAVE_GROUP_STATIC_MEMBER_EPOCH",
+    "static member",
+    "internal.leave.group.on.close",
+    "temporarily left the consumer group"
+  ],
+  "technology": "Kafka",
+  "subsystem": [
+    "consumer",
+    "group coordination"
+  ],
+  "difficulty": 4,
+  "readMinutes": 15,
+  "status": "published",
+  "tier": "pro",
+  "summary": "Setting group.instance.id makes a consumer static, which means it does not send LeaveGroup when it closes: the coordinator holds its slot and its exact assignment until session.timeout.ms expires, so a restart inside that window causes no rebalance at all — and every other way of losing that consumer now takes the full session timeout to detect.",
+  "misconception": "That group.instance.id removes rebalances, so a deploy stops costing anything. What it removes is precisely one rebalance pair — the LeaveGroup on close and the JoinGroup on return — and it removes it by making the coordinator wait instead. The partitions of a restarting static consumer are not reassigned to anybody; they are simply not consumed until it comes back, so a rolling restart of six consumers with a 40-second restart moves more partition-seconds of consumption than the twelve eager rebalances it replaced. Worse, the parameter you must raise to cover a slow deploy — session.timeout.ms — is the same parameter that governs how long a crashed consumer's partitions sit unowned, and a scale-down, where the consumer is never coming back, now costs a full session timeout instead of a few seconds because no LeaveGroup was ever sent. Static membership is a latency-versus-detection trade, not a free win, and under group.protocol=consumer you cannot even set session.timeout.ms — the client throws ConfigException and the broker's group.consumer.session.timeout.ms caps at 60 seconds.",
+  "symptoms": [
+    "partitions reassigned on every restart",
+    "group.instance.id set but rebalances still happen",
+    "consumer lag spikes on the partitions of the pod I restarted",
+    "org.apache.kafka.common.errors.FencedInstanceIdException",
+    "FENCED_INSTANCE_ID after redeploying",
+    "The group instance id ... is already in use",
+    "scaled down my consumer group and lag sat still for a minute",
+    "session.timeout.ms cannot be set when group.protocol=CONSUMER",
+    "static member ... temporarily left the consumer group",
+    "how long should session.timeout.ms be for static membership",
+    "consumer crashed and nothing picked up its partitions for five minutes",
+    "kubernetes statefulset kafka consumer group.instance.id",
+    "UNRELEASED_INSTANCE_ID on heartbeat"
+  ],
+  "edges": [
+    {
+      "slug": "kafka-consumer-rebalancing",
+      "kind": "prerequisite",
+      "note": "This is a way of not having one of the rebalances described there. You need the eager barrier in mind to judge whether skipping it is worth what it costs."
+    },
+    {
+      "slug": "kafka-kip-848-rebalance-protocol",
+      "kind": "next",
+      "note": "The other answer to the same problem, and the one that changes the arithmetic here: if a rebalance no longer stops the group, the deploy saving from static membership shrinks while its crash penalty does not."
+    },
+    {
+      "slug": "kafka-consumer-lag",
+      "kind": "mentions",
+      "note": "The cost of a static restart is per-partition lag on exactly the restarting consumer's partitions, which is what makes it invisible on a group-level lag average."
+    },
+    {
+      "slug": "kafka-group-coordinator",
+      "kind": "mentions",
+      "note": "The instance-id-to-member-id map lives on the coordinator, so a coordinator failover is one of the events static membership does not protect you from."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://github.com/apache/kafka/blob/4.3/clients/src/main/java/org/apache/kafka/clients/consumer/internals/AbstractCoordinator.java",
+      "source": "github",
+      "signal": "primary source: shouldSendLeaveGroupRequest returns membershipOperation == LEAVE_GROUP || (isDynamicMember() && membershipOperation == DEFAULT)",
+      "note": "The one line that makes static membership work — and the reason a scale-down of a static group takes a full session timeout.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/apache/kafka/blob/4.3/clients/src/main/java/org/apache/kafka/clients/consumer/ConsumerConfig.java",
+      "source": "github",
+      "signal": "primary source: CONSUMER_PROTOCOL_UNSUPPORTED_CONFIGS contains SESSION_TIMEOUT_MS_CONFIG, and checkUnsupportedConfigsPostProcess throws ConfigException",
+      "note": "Under group.protocol=consumer, setting session.timeout.ms is a hard startup failure; the timeout becomes a broker config capped at 60 seconds.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/apache/kafka/blob/4.3/group-coordinator/src/main/java/org/apache/kafka/coordinator/group/GroupMetadataManager.java",
+      "source": "github",
+      "signal": "primary source: consumerGroupStaticMemberGroupLeave writes LEAVE_GROUP_STATIC_MEMBER_EPOCH (-2) and logs \"Static member ... temporarily left the consumer group\"",
+      "note": "How static membership survives into the KIP-848 protocol: a temporary departure that keeps the assignment and does not bump the group epoch.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://www.confluent.io/blog/kafka-rebalance-protocol-static-membership",
+      "source": "blog",
+      "signal": "2 points on Hacker News",
+      "weight": 2,
+      "note": "Found via HN Algolia as an indicator of how the feature is presented publicly — as rebalance removal, with the detection-latency cost given far less prominence. Used only to characterise the misconception, not to establish any fact here.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/apache/kafka/blob/4.3/clients/src/main/java/org/apache/kafka/clients/consumer/CloseOptions.java",
+      "source": "github",
+      "signal": "primary source: GroupMembershipOperation { LEAVE_GROUP, REMAIN_IN_GROUP, DEFAULT }, where DEFAULT means \"for static members: the consumer will remain in the group\"",
+      "note": "The supported escape hatch for scaling a static group down without waiting out the session timeout.",
+      "capturedAt": "2026-08-20"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-21",
+  "review": {
+    "passedAt": "2026-08-21",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "Verified against apache/kafka branch 4.3, file by file. AbstractCoordinator.java:1190-1200 — the shouldSendLeaveGroupRequest block quoted in the lesson is verbatim, and isDynamicMember() is 'rebalanceConfig.groupInstanceId.isEmpty()'. ConsumerConfig.java:407-413 CONSUMER_PROTOCOL_UNSUPPORTED_CONFIGS contains PARTITION_ASSIGNMENT_STRATEGY, HEARTBEAT_INTERVAL_MS and SESSION_TIMEOUT_MS (also two share configs the lesson does not claim); the ConfigException at 785-786 is quoted verbatim. session.timeout.ms default 45000 (line 438), heartbeat.interval.ms 3000 (443), group.instance.id validated by ConfigDef.NonEmptyString (433). GroupCoordinatorConfig: group.max.session.timeout.ms 1800000, group.consumer.session.timeout.ms 45000, min 45000, max 60000. ConsumerGroupHeartbeatRequest.json MemberEpoch 'about' text quoted verbatim, including '-2 to indicate that the static member will rejoin'. GroupMetadataManager.java:4196-4199 logs 'Static member {} with instance id {} temporarily left the consumer group.' and 4254-4273 consumerGroupStaticMemberGroupLeave writes only a current-assignment record with resetAssignedPartitionsEpochsToZero() — so 'keeps the assignment, does not touch the group epoch, resets partition epochs to zero' is right. CloseOptions.java: the enum and the groupMembershipOperation() factory exist as used; KIP-1092 attribution confirmed against commit 'KAFKA-16758: Extend Consumer#close with an option to leave the group or not (#17614)'. Default partition.assignment.strategy is List.of(RangeAssignor.class, CooperativeStickyAssignor.class), so the model's contiguous range blocks and eager barrier are the default behaviour. CORRECTED — SOURCE DISAGREES WITH THE LESSON, three times. (1) The 'confirm the group is static' recipe was wrong. It showed the kafka-consumer-groups.sh --members table WITHOUT a GROUP-INSTANCE-ID column and told the reader to check whether 'the column is empty'. ConsumerGroupCommand.java:416/430-435 sets includeGroupInstanceId only if some member reports a non-empty instance id and prints a narrower table with no such column otherwise — the column is absent, never blank, and its presence is the whole test. Sample output and prose rewritten. (2) The lesson said a dynamic member's consumer id 'is a bare UUID'. ClassicGroup.generateMemberId (782-785) returns groupInstanceId + '-' + UUID for static members and clientId + '-' + UUID for dynamic ones. Neither is a bare UUID, and when client.id equals group.instance.id — the usual case, both being the pod name — the two are indistinguishable, so the stated give-away identified nothing. Replaced with the real rule and the source line. (3) The lesson said the KIP-848 session timeout is 'cluster-wide ... affecting every group on the cluster, not a per-application config'. GroupConfig.java defines a per-group consumer.session.timeout.ms, and validateValues (382-389) bounds it by the broker's group.consumer.min/max.session.timeout.ms. The value is per group; only the 60-second ceiling is cluster-wide. Rewritten to say exactly that. DOCUMENT-ORDER REPLAY (scripts/replay.mjs, cumulative control state): 31 assertions, all passing after two carry-over defects were CORRECTED. 'Set restart time per consumer to 90 seconds ... Rebalances jump from 0 to 12' addressed a reader left on the SIGKILL event in dynamic mode by the previous paragraph, where the readout says 2; both controls are now named. 'a worst single partition of 304.5 s' requires the crash event selected — at the reader's position (rolling restart) that readout says 90.0 s; the instruction to switch is now in the sentence. ADDED, because the instrument disagreed with the framing: raising session.timeout.ms to 300 to 'fix' the deploy takes the rolling restart from 1447.7 to 2161.2 partition-seconds — the hero number gets 50% worse while the prose called it the documented fix and pointed the reader at the other two figures. The rebalances at a 45-second timeout were the only thing handing those partitions to anybody. A paragraph now states this with the arithmetic (6 x 4 x 90s = 2160). PLURAL AGREEMENT — CORRECTED. The gantt's aria-label and three decision-log lines built counts as n + ' partitions' / n + ' rebalances'. A 20,790-configuration sweep found '1 partitions' in 7,366 of them and '1 rebalances' in 6,930 — including at 3 consumers on 4 partitions, two slider moves from the defaults. A plural() helper now covers all five sites; re-swept clean, and no NaN or undefined readouts anywhere in that space. INSTRUMENT vs THESIS: swept 46,200 static/dynamic pairs across consumers, partitions, restart time and session timeout. There is NO setting at which static membership beats dynamic on all three cost figures — the trade the lesson claims is unavoidable is in fact unavoidable in the instrument. Every event and mode combination emits at least one decision-log row. One benign artefact, left as is and covered by the lesson's own heartbeat-phase caveat: when consumers outnumber partitions the departing consumer owns nothing, and heartbeat phase alignment can make the static scale-down cheaper than the dynamic one by up to 4.2 s. GRAPH — CORRECTED. kafka-consumer-rebalancing is declared a prerequisite and the word appears 50 times in the prose with no link at all; kafka-group-coordinator is a declared edge and 'coordinator' appears 22 times unlinked. Both are now linked on first mention in the lede, along with kafka-consumer-groups. That last one previously appeared as [[kafka-consumer-groups|Kafka Streams task with a RocksDB store]] — a hover card about consumer groups behind link text about a Streams state store; unlinked and moved. Also tightened: the CloseOptions DEFAULT quotation now matches the javadoc's actual wording, and the scale-down log row said LEAVE_GROUP would 'cut 20.0s off this' directly under a partition-seconds figure it does not cut — it now says the rebalance would have started at t=0 instead. Quiz checked against the instrument: the marked-correct answer holds under its own premise (4 of 24 partitions is a sixth), and its feedback's '1252.4 against 232.4' is reproducible at the settings it names. Palette: rebalance and expire log tags are --hot, hold is --warm, quiet is --calm; the gantt draws unconsumed partitions with data-kind='max' (--hot) against --calm. Correct. Free preview fetched anonymously from :3000 — the complete dc-kstatic simulation is there and no gated prose is (the two source-snippet hits in the anonymous HTML are the record's own evidence list in the sidebar, not the paid section). DELIBERATELY SIMPLIFIED, and said so in the panel's help text: one topic; RangeAssignor's contiguous blocks; heartbeat phases spread evenly instead of arbitrarily, which is why the dynamic figure is stable here and noisy in reality; 50 ms to return from poll() and 20 ms for assignment plus SyncGroup are illustrative constants. The cost measured is partition-seconds with no consumer, which deliberately excludes state restoration — the lesson says so and says that is the case where static membership is the right call. Verified against Kafka 4.3 on 2026-08-21; the source-line claims should be re-checked if quoted after 2027-08-21. Lesson file sha256 7788dda3a69784406c845b212b0b5666884f2e215f71c76ebcedb7ddb3c52d81 at the time these notes were written."
+  }
+}

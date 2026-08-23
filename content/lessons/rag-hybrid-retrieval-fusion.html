@@ -1,0 +1,961 @@
+<section>
+  <p class="dc-lede">
+    Reciprocal rank fusion does not average your BM25 score and your cosine
+    score. It throws both of them away and keeps only the positions. That is the
+    entire idea, it is the reason hybrid search works at all, and it is also the
+    reason hybrid search sometimes returns a worse answer than either retriever
+    did alone.
+  </p>
+
+  <p>
+    The two retrievers fail in opposite directions, which is why anyone bothers
+    combining them. A dense retriever maps text into a learned space where
+    "money back" lands near "refund" — and where <code>ERR_CONN_2043</code> lands
+    near <code>ERR_AUTH_1180</code>, because a subword tokenizer shreds both into
+    fragments the encoder never saw in training and they end up pointing in
+    almost the same direction. BM25 has no notion of meaning at all, but it knows
+    that <code>ERR_CONN_2043</code> occurs in exactly one document out of
+    fourteen, which is the single most useful fact available about that query.
+  </p>
+
+  <p>
+    Below is a fourteen-chunk support corpus with both retrievers running on it.
+    BM25 is Lucene's, formula for formula. The dense side is real vector
+    arithmetic over a synthetic term space. Start with the query
+    <b>ERR_CONN_2043 retry</b> and read the two lists before you touch anything.
+  </p>
+
+  <div class="dc-sim" id="dc-hyb">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">the query</span>
+          <select data-in="query" class="dc-select">
+            <option value="errcode" selected>ERR_CONN_2043 retry — a rare identifier</option>
+            <option value="paraphrase">how do I get my money back — a paraphrase</option>
+            <option value="mixed">connection timeout after upgrade — both signals agree</option>
+            <option value="budget">ERR_CONN_2043 connection retry budget — identifier plus context</option>
+          </select>
+        </label>
+        <fieldset class="dc-fieldset">
+          <legend class="dc-ctl-label">how the two lists are combined</legend>
+          <label class="dc-toggle"><input type="radio" name="dc-hyb-mode" value="rrf" checked> <span>reciprocal rank fusion</span></label>
+          <label class="dc-toggle"><input type="radio" name="dc-hyb-mode" value="sum"> <span>weighted sum of scores</span></label>
+          <label class="dc-toggle"><input type="radio" name="dc-hyb-mode" value="den"> <span>dense only</span></label>
+          <label class="dc-toggle"><input type="radio" name="dc-hyb-mode" value="lex"> <span>BM25 only</span></label>
+        </fieldset>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">rrf rank constant k<b data-out="k">60</b></span>
+          <input type="range" min="0" max="100" value="60" step="1" data-in="k">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">weight on the lexical list<b data-out="wlex">1.0</b></span>
+          <input type="range" min="0" max="40" value="10" step="1" data-in="wlex">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">candidates taken from each list<b data-out="depth">10</b></span>
+          <input type="range" min="1" max="14" value="10" step="1" data-in="depth">
+        </label>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="rerank"> <span>re-score the candidates jointly</span></label>
+        </div>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      <b>candidates taken from each list</b> is what Elasticsearch calls
+      <code>rank_window_size</code> — how deep each retriever is read before
+      fusion happens. It also caps what the re-scorer is allowed to see, which is
+      the more expensive of its two effects.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="finalrank">—</b><span>final rank of the answer</span></div>
+      <div class="dc-readout"><b data-out="lexrank">—</b><span>rank in BM25</span></div>
+      <div class="dc-readout"><b data-out="denrank">—</b><span>rank in dense</span></div>
+      <div class="dc-readout"><b data-out="top1">—</b><span>what comes back first</span></div>
+      <div class="dc-readout"><b data-out="margin">—</b><span>margin over rank 2</span></div>
+      <div class="dc-readout"><b data-out="verdict">—</b><span>answer in the top 3?</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Two retrievers, one fused list</figcaption>
+      <div class="dc-cols" data-out="cols" role="img" aria-label="Ranked lists from each retriever and the fused result"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> the chunk that answers
+        the question ·
+        <span class="dc-swatch dc-swatch--hot"></span> whatever outranks it ·
+        <span class="dc-swatch dc-swatch--merged"></span> everything else. Rows
+        below the rule in the first two columns are outside the candidate depth
+        and never reach fusion at all.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      <b>The corpus is synthetic; the retrieval is not.</b> BM25 is Lucene's
+      <code>BM25Similarity</code> with its shipped defaults —
+      <code>k1 = 1.2</code>, <code>b = 0.75</code>,
+      <code>idf = ln(1 + (N &minus; n + 0.5) / (n + 0.5))</code> and
+      <code>tf = f / (f + k1(1 &minus; b + b&middot;dl/avgdl))</code> — computed
+      over the real token streams of the fourteen chunks, with Lucene's English
+      stop-word list applied to the lexical side only. The dense side assigns
+      each vocabulary term a vector by hand over nine named axes, which is the
+      synthetic part; identifiers get a shared "opaque" direction with a small
+      deterministic per-token offset, standing in for subwords the encoder never
+      learned. Everything after that is real: chunk vectors are mean-pooled and
+      L2-normalised, dense scores are cosines, RRF is
+      <code>&sum; w / (k + rank)</code>, and the joint re-scorer is ColBERT's
+      MaxSim — <code>&sum;<sub>q</sub> max<sub>d</sub> cos(q, d)</code> — over
+      the same term vectors. Nothing is scripted; the numbers come out of the
+      arithmetic.
+    </p>
+  </div>
+
+  <p>
+    Read the dense column for <b>ERR_CONN_2043 retry</b>. Rank 1 is
+    <code>faq#retry</code> — "Should I retry a failed request?" — which is a
+    question, not an answer, and contains no error code. Rank 2 is
+    <code>runbook#auth</code>, the runbook for <code>ERR_AUTH_1180</code>: a
+    different error, a different subsystem, a different fix. The chunk that
+    literally contains <code>ERR_CONN_2043</code> is third. The embedding is not
+    broken; it simply has no dimension in which those four error codes differ.
+    Their pairwise cosines in this space are 0.96 to 0.98 — an encoder that has
+    never seen a token cannot distinguish it from another token it has never
+    seen.
+  </p>
+
+  <p>
+    Now read the BM25 column. One term, <code>err_conn_2043</code>, appears in 1
+    document of 14, so its IDF is <code>ln(1 + 13.5/1.5) = 2.303</code> against
+    1.455 for <code>retry</code>, which appears in three. That single term
+    contributes 0.957 of the chunk's 1.561 total and puts the right answer
+    first, decisively, using no semantics whatsoever.
+  </p>
+
+  <p>
+    And the fused list, at the default <code>k = 60</code>, puts
+    <code>faq#retry</code> first — score 0.03252 against the correct chunk's
+    0.03227. Hybrid retrieval, with both retrievers behaving exactly as designed,
+    is worse here than the lexical retriever was on its own. The rest of this
+    lesson is about why, and about what the checkbox at the bottom right of the
+    panel does to it.
+  </p>
+<style>
+  .dc-formula {
+    font: 500 0.86rem/1.7 var(--mono);
+    background: var(--surface);
+    border-left: 2px solid var(--calm);
+    padding: 0.7rem 0.9rem;
+    margin: 1.2rem 0;
+  }
+  .dc-formula b { color: var(--hot); font-weight: 600; }
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-sim .dc-select {
+    width: 100%;
+    font: 500 0.72rem/1.3 var(--mono);
+    color: var(--ink);
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.35rem 0.4rem;
+  }
+
+  .dc-cols {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1.4rem;
+  }
+  .dc-col-head {
+    font: 600 0.64rem/1.3 var(--mono);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink);
+    border-bottom: 1px solid var(--ink);
+    padding-bottom: 0.35rem;
+    margin-bottom: 0.5rem;
+  }
+  .dc-col-head span { display: block; color: var(--muted); font-weight: 500; letter-spacing: 0.04em; text-transform: none; }
+  .dc-col-row {
+    display: grid;
+    grid-template-columns: 1.2rem 1fr auto;
+    gap: 0.45rem;
+    align-items: baseline;
+    padding: 0.22rem 0.3rem;
+    font: 500 0.68rem/1.35 var(--mono);
+    border-left: 2px solid transparent;
+  }
+  .dc-col-row[data-kind="gold"] { border-left-color: var(--calm); background: var(--calm-wash); }
+  .dc-col-row[data-kind="max"] { border-left-color: var(--hot); background: var(--hot-wash); }
+  .dc-col-n { color: var(--muted); text-align: right; }
+  .dc-col-id { color: var(--ink); overflow-wrap: anywhere; }
+  .dc-col-s { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .dc-col-cut {
+    border-top: 1px dashed var(--muted);
+    margin: 0.3rem 0;
+    font: 500 0.58rem/1.6 var(--mono);
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .dc-col-none { font: 400 0.68rem/1.5 var(--mono); color: var(--muted); padding: 0.3rem; }
+
+  .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 7rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="blocked"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="info"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+
+  @media (max-width: 720px) {
+    .dc-cols { grid-template-columns: minmax(0, 1fr); }
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-hyb");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  // Nine named axes. Assigning a vector to each vocabulary term by hand is the
+  // synthetic part; pooling, cosine, BM25 and fusion below are the real thing.
+  var AX = ["connect", "timeout", "retry", "refund", "payment", "upgrade", "config", "shipping", "opaque"];
+  var D = AX.length;
+  function zero() { var a = new Array(D); for (var i = 0; i < D; i++) a[i] = 0; return a; }
+  function v(o) { var a = zero(); for (var k in o) a[AX.indexOf(k)] = o[k]; return a; }
+
+  var LEX = {
+    gateway: v({connect:.62,config:.22}), connection: v({connect:.88,timeout:.14}),
+    upstream: v({connect:.66}), refused: v({connect:.52,timeout:.34}),
+    pool: v({connect:.55,config:.36}), tls: v({connect:.58,config:.30}),
+    handshake: v({connect:.64,timeout:.26}), certificate: v({connect:.44,config:.40}),
+    chain: v({config:.34,connect:.24}), timeout: v({timeout:.90,connect:.26}),
+    timeouts: v({timeout:.88,connect:.24}), times: v({timeout:.52}), out: v({timeout:.30}),
+    seconds: v({timeout:.58,config:.20}), stale: v({timeout:.46,connect:.34}),
+    restart: v({config:.50,connect:.24}), workers: v({config:.44,connect:.20}),
+    retry: v({retry:.92,connect:.18}), retry_budget: v({retry:.86,config:.46}),
+    budget: v({retry:.54,config:.40}), attempts: v({retry:.70,config:.22}),
+    backoff: v({retry:.74,timeout:.30}), failed: v({retry:.36,timeout:.30}),
+    "default": v({config:.60}), configure: v({config:.72}), setting: v({config:.66}),
+    increase: v({config:.44,retry:.22}), verify: v({config:.40}), check: v({config:.42}),
+    size: v({config:.40}), release: v({upgrade:.62,config:.28}),
+    upgrade: v({upgrade:.90,config:.26}), changes: v({upgrade:.52,config:.34}),
+    token: v({config:.40,connect:.30}), expired: v({timeout:.52,config:.26}),
+    refresh: v({retry:.44,config:.34}), request: v({connect:.42,retry:.20}),
+    refund: v({refund:.92,payment:.30}), refunds: v({refund:.90,payment:.32}),
+    money: v({payment:.78,refund:.52}), back: v({refund:.34,payment:.18}),
+    payment: v({payment:.88,refund:.28}), issued: v({payment:.46,refund:.30}),
+    original: v({payment:.40}), returned: v({refund:.66,shipping:.24}),
+    returns: v({refund:.62,shipping:.26}), "return": v({refund:.62,shipping:.24}),
+    delivery: v({shipping:.72,refund:.20}), thirty: v({timeout:.18,config:.18}),
+    five: v({config:.16}), business: v({config:.20}), days: v({timeout:.30,config:.22}),
+    received: v({shipping:.44,refund:.24}), items: v({shipping:.36}),
+    widget: v({shipping:.30,config:.14}), pro: v({shipping:.26}),
+    ships: v({shipping:.82}), shipping: v({shipping:.88}), free: v({shipping:.44}),
+    orders: v({shipping:.60,payment:.28}), fifty: v({payment:.24}), dollars: v({payment:.62}),
+    quota: v({config:.46,connect:.20}), account: v({config:.38}), exhausted: v({config:.34,timeout:.26}),
+    wait: v({timeout:.52,retry:.28}), window: v({timeout:.44,config:.24}), reset: v({config:.44,retry:.26}),
+    concurrency: v({connect:.52,config:.42}), peak: v({config:.30}), small: v({config:.26}),
+    causes: v({config:.24}), caused: v({config:.24}), queueing: v({timeout:.48,connect:.30}),
+    policy: v({config:.34}), covered: v({}), guide: v({config:.24}), library: v({upgrade:.34,config:.28}),
+    client: v({connect:.36,config:.22}), server: v({connect:.40,config:.24}),
+    lists: v({}), every: v({}), breaking: v({upgrade:.44}), change: v({upgrade:.46,config:.26}),
+    before: v({}), get: v({payment:.22}), page: v({}), see: v({}), should: v({}),
+    after: v({timeout:.22}), within: v({timeout:.30}), full: v({refund:.24}), usually: v({}),
+    method: v({payment:.44,config:.18}), again: v({retry:.55}), issue: v({connect:.30,retry:.24}),
+    how: v({}), "do": v({}), i: v({}), my: v({}), the: v({}), a: v({}), an: v({}),
+    "is": v({}), to: v({}), of: v({}), and: v({}), when: v({}), by: v({}), "for": v({}),
+    may: v({}), be: v({}), are: v({}), "with": v({}), three: v({config:.16}), from: v({}),
+    ten: v({config:.16}), that: v({}), too: v({}), on: v({}), over: v({}), "in": v({}),
+    has: v({}), it: v({}), your: v({})
+  };
+
+  // Lucene EnglishAnalyzer.ENGLISH_STOP_WORDS_SET, applied to the lexical side.
+  var STOP = {};
+  ("a an and are as at be but by for if in into is it no not of on or such that " +
+   "the their then there these they this to was will with").split(" ")
+    .forEach(function (w) { STOP[w] = 1; });
+
+  var DOCS = [
+    ["runbook#conn",   "The gateway returns ERR_CONN_2043 when the upstream connection is refused. Increase the retry budget and check the pool size."],
+    ["runbook#auth",   "The gateway returns ERR_AUTH_1180 when the token has expired. Refresh the token and issue the request again."],
+    ["runbook#tls",    "The gateway returns ERR_CONN_2049 when the TLS handshake times out. Verify the certificate chain."],
+    ["runbook#quota",  "The gateway returns ERR_RATE_9021 when the account quota is exhausted. Wait for the window to reset."],
+    ["guide#timeout",  "Connection timeouts after an upgrade are usually caused by a stale connection pool. Restart the workers."],
+    ["guide#retry",    "Configure the retry budget with the retry_budget setting. The default is three attempts."],
+    ["guide#pool",     "Size the connection pool for peak concurrency. A pool that is too small causes queueing and timeouts."],
+    ["guide#upgrade",  "Upgrade the client library before the server. The upgrade guide lists every breaking change."],
+    ["faq#retry",      "Should I retry a failed request? Retry policy and backoff are covered in the retry guide."],
+    ["faq#refund",     "How do I get my money back? See the refunds page."],
+    ["policy#refund",  "Refunds are issued to the original payment method within five business days of the return being received."],
+    ["policy#returns", "Items may be returned within thirty days of delivery for a full refund."],
+    ["product#widget", "The Widget Pro ships free on orders over fifty dollars."],
+    ["changelog#210",  "Release 2.10 changes the default connection timeout from thirty to ten seconds."]
+  ];
+
+  var QUERIES = {
+    errcode:    { text: "ERR_CONN_2043 retry", gold: "runbook#conn",
+                  note: "one rare identifier and one common word" },
+    budget:     { text: "ERR_CONN_2043 connection retry budget", gold: "runbook#conn",
+                  note: "the identifier plus enough context for the encoder to work with" },
+    paraphrase: { text: "how do I get my money back", gold: "policy#refund",
+                  note: "no term in the query appears in the answer" },
+    mixed:      { text: "connection timeout after upgrade", gold: "guide#timeout",
+                  note: "ordinary vocabulary that both retrievers handle" }
+  };
+
+  function tok(s) { return s.toLowerCase().match(/[a-z0-9_]+/g) || []; }
+  function lexTok(s) { return tok(s).filter(function (t) { return !STOP[t]; }); }
+
+  function dot(a, b) { var s = 0; for (var i = 0; i < D; i++) s += a[i] * b[i]; return s; }
+  function nrm(a) { var n = Math.sqrt(dot(a, a)); if (n === 0) return a;
+    var o = new Array(D); for (var i = 0; i < D; i++) o[i] = a[i] / n; return o; }
+  function cos(a, b) { var n = Math.sqrt(dot(a, a)) * Math.sqrt(dot(b, b)); return n === 0 ? 0 : dot(a, b) / n; }
+  function mean(vs) { var o = zero(), i, j;
+    for (j = 0; j < vs.length; j++) for (i = 0; i < D; i++) o[i] += vs[j][i];
+    for (i = 0; i < D; i++) o[i] /= vs.length; return o; }
+
+  // An identifier the encoder never saw: a shared "opaque" direction with a
+  // small deterministic offset, so codes are near-duplicates of one another.
+  var VC = {};
+  function idVec(t) {
+    var a = v({ opaque: 0.95, connect: 0.10 }), h = 2166136261, i;
+    for (i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 16777619); }
+    for (i = 0; i < D - 1; i++) { h = Math.imul(h ^ (h >>> 15), 2246822519);
+      a[i] += (((h >>> 8) & 1023) / 1023 - 0.5) * 0.18; }
+    return a;
+  }
+  function vecOf(t) {
+    if (LEX.hasOwnProperty(t)) return LEX[t];
+    if (VC.hasOwnProperty(t)) return VC[t];
+    VC[t] = /[_0-9]/.test(t) ? idVec(t) : zero();
+    return VC[t];
+  }
+
+  var INDEX = DOCS.map(function (d) {
+    var ts = tok(d[1]), lt = lexTok(d[1]);
+    return { id: d[0], text: d[1], lt: lt, dl: lt.length,
+             vec: nrm(mean(ts.map(vecOf))), tv: ts.map(function (t) { return nrm(vecOf(t)); }) };
+  });
+  var N = INDEX.length;
+  var AVGDL = INDEX.reduce(function (s, d) { return s + d.dl; }, 0) / N;
+  var DF = {};
+  INDEX.forEach(function (d) {
+    var seen = {};
+    d.lt.forEach(function (t) { if (!seen[t]) { seen[t] = 1; DF[t] = (DF[t] || 0) + 1; } });
+  });
+
+  var K1 = 1.2, B = 0.75;
+  function bm25(qt, d) {
+    var s = 0, parts = [];
+    qt.forEach(function (t) {
+      var n = DF[t] || 0; if (!n) return;
+      var f = d.lt.filter(function (x) { return x === t; }).length; if (!f) return;
+      var idf = Math.log(1 + (N - n + 0.5) / (n + 0.5));
+      var tf = f / (f + K1 * (1 - B + B * d.dl / AVGDL));
+      s += idf * tf; parts.push({ t: t, n: n, idf: idf, c: idf * tf });
+    });
+    return { s: s, parts: parts };
+  }
+  function maxsim(qtv, d) {
+    var s = 0, used = 0;
+    qtv.forEach(function (q) {
+      if (Math.sqrt(dot(q, q)) === 0) return;
+      used++;
+      var m = 0;
+      d.tv.forEach(function (t) { var c = cos(q, t); if (c > m) m = c; });
+      s += m;
+    });
+    return used ? s / used : 0;
+  }
+  function ranked(list) {
+    return list.slice().sort(function (a, b) { return b.s - a.s; })
+      .map(function (x, i) { return { id: x.id, s: x.s, d: x.d, r: i + 1 }; });
+  }
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  function mode() {
+    var r = root.querySelector('input[name="dc-hyb-mode"]:checked');
+    return r ? r.value : "rrf";
+  }
+  function f(x, n) { return x.toFixed(n); }
+
+  function compute() {
+    var qk = input("query").value;
+    var k = +input("k").value;
+    var wLex = +input("wlex").value / 10;
+    var depth = +input("depth").value;
+    var rerank = input("rerank").checked;
+    var m = mode();
+
+    var Q = QUERIES[qk];
+    var qt = lexTok(Q.text), qts = tok(Q.text);
+    var qv = nrm(mean(qts.map(vecOf)));
+    var qtv = qts.map(function (t) { return nrm(vecOf(t)); });
+
+    var lexAll = ranked(INDEX.map(function (d) { return { id: d.id, s: bm25(qt, d).s, d: d }; }))
+      .filter(function (x) { return x.s > 0; })
+      .map(function (x, i) { return { id: x.id, s: x.s, d: x.d, r: i + 1 }; });
+    var denAll = ranked(INDEX.map(function (d) { return { id: d.id, s: cos(qv, d.vec), d: d }; }));
+
+    var lexTop = lexAll.slice(0, depth), denTop = denAll.slice(0, depth);
+    var by = {};
+    function put(x, slot) { (by[x.id] = by[x.id] || { id: x.id, d: x.d })[slot] = x; }
+    lexTop.forEach(function (x) { put(x, "lex"); });
+    denTop.forEach(function (x) { put(x, "den"); });
+
+    var fused = ranked(Object.keys(by).map(function (id) {
+      var e = by[id], s;
+      if (m === "rrf") s = (e.lex ? wLex / (k + e.lex.r) : 0) + (e.den ? 1 / (k + e.den.r) : 0);
+      else if (m === "sum") s = (e.lex ? wLex * e.lex.s : 0) + (e.den ? e.den.s : 0);
+      else if (m === "den") s = e.den ? e.den.s : -1;
+      else s = e.lex ? e.lex.s : -1;
+      return { id: id, s: s, d: e.d };
+    }).filter(function (x) { return x.s >= 0; }));
+
+    var reranked = ranked(fused.slice(0, depth).map(function (e) {
+      return { id: e.id, s: maxsim(qtv, e.d), d: e.d };
+    }));
+
+    var finalList = rerank ? reranked : fused;
+    var pos = function (l, id) { for (var i = 0; i < l.length; i++) if (l[i].id === id) return i + 1; return 0; };
+    var gLex = pos(lexAll, Q.gold), gDen = pos(denAll, Q.gold), gFin = pos(finalList, Q.gold);
+
+    var decimals = m === "rrf" ? 5 : 3;
+    var log = [];
+    log.push({ kind: "info", tag: "query",
+      text: '"' + Q.text + '" &mdash; ' + Q.note + ". The corpus is " + N + " chunks, average length " +
+        f(AVGDL, 1) + " indexed terms after stop-word removal." });
+
+    var bg = bm25(qt, INDEX.filter(function (d) { return d.id === Q.gold; })[0]);
+    if (bg.parts.length) {
+      log.push({ kind: "info", tag: "bm25",
+        text: "against <b>" + Q.gold + "</b>: " + bg.parts.map(function (p) {
+          return "<b>" + p.t + "</b> in " + p.n + "/" + N + " chunks, idf " + f(p.idf, 3) +
+            ", contributes " + f(p.c, 3);
+        }).join("; ") + ". Total " + f(bg.s, 3) + ", rank " + (gLex || "unranked") + "." });
+    } else {
+      log.push({ kind: "blocked", tag: "bm25",
+        text: "<b>" + Q.gold + "</b> scores zero: not one query term survives into it. " +
+          "BM25 matches strings, and the answer uses different words than the question does. " +
+          "It is not in the lexical list at any depth." });
+    }
+
+    var goldDen = denAll[gDen - 1];
+    log.push({ kind: gDen <= 2 ? "info" : "warn", tag: "dense",
+      text: "<b>" + Q.gold + "</b> scores " + f(goldDen.s, 3) + " at rank " + gDen + ". Rank 1 is <b>" +
+        denAll[0].id + "</b> at " + f(denAll[0].s, 3) +
+        (qk === "errcode" || qk === "budget"
+          ? ". The four error codes in this corpus have pairwise cosines of " +
+            f(cos(vecOf("err_conn_2043"), vecOf("err_auth_1180")), 3) + " to " +
+            f(cos(vecOf("err_conn_2043"), vecOf("err_rate_9021")), 3) +
+            " &mdash; the encoder has no dimension in which they differ."
+          : ".") });
+
+    if (m === "rrf") {
+      var e = by[Q.gold];
+      log.push({ kind: "info", tag: "fusion",
+        text: "RRF ignores both score columns. <b>" + Q.gold + "</b> = " +
+          (e && e.lex ? f(wLex, 1) + "/(" + k + "+" + e.lex.r + ")" : "0 (not in the lexical candidates)") +
+          " + " + (e && e.den ? "1/(" + k + "+" + e.den.r + ")" : "0 (not in the dense candidates)") +
+          " = <b>" + (e ? f(fused.filter(function (x) { return x.id === Q.gold; })[0].s, 5) : "0") + "</b>." });
+    } else if (m === "sum") {
+      var top = fused[0];
+      var te = by[top.id];
+      var lexShare = te.lex && top.s > 0 ? Math.round(wLex * te.lex.s / top.s * 100) : 0;
+      log.push({ kind: "warn", tag: "fusion",
+        text: "adding raw scores. Rank 1 <b>" + top.id + "</b> = " +
+          (te.lex ? f(wLex, 1) + " &times; " + f(te.lex.s, 3) + " of BM25" : "0 of BM25") + " + " +
+          (te.den ? f(te.den.s, 3) + " of cosine" : "0 of cosine") + " = " + f(top.s, 3) +
+          ", of which the lexical column supplies <b>" + lexShare + "%</b>. BM25 tops out at " +
+          f(lexAll.length ? lexAll[0].s : 0, 2) + " on this query and cosine cannot exceed 1 on any query, " +
+          "so the weight you set is multiplied by a scale you do not control &mdash; and that scale " +
+          "moves with the query, the corpus and the document frequencies." });
+    }
+
+    var excluded = [];
+    if (m === "rrf" || m === "sum") {
+      if (gLex > depth && gLex > 0) excluded.push("rank " + gLex + " in the lexical list");
+      if (gDen > depth) excluded.push("rank " + gDen + " in the dense list");
+      if ((gLex === 0 || gLex > depth) && gDen > depth) {
+        log.push({ kind: "blocked", tag: "window",
+          text: "the candidate depth is " + depth + " and <b>" + Q.gold + "</b> is " + excluded.join(" and ") +
+            ". <b>It is not an input to fusion.</b> Nothing downstream &mdash; not a weight, not a rank " +
+            "constant, not a reranker &mdash; can recover a document that was never returned." });
+      } else if (excluded.length) {
+        log.push({ kind: "warn", tag: "window",
+          text: "at depth " + depth + ", <b>" + Q.gold + "</b> reaches fusion through one list only (" +
+            excluded.join(" and ") + " is outside the window), so it scores a single reciprocal instead of two." });
+      }
+    }
+
+    if (rerank) {
+      var seen = fused.slice(0, depth).filter(function (x) { return x.id === Q.gold; }).length > 0;
+      log.push({ kind: seen && gFin === 1 ? "ok" : (seen ? "warn" : "blocked"), tag: "rescore",
+        text: seen
+          ? "the joint scorer read the top " + Math.min(depth, fused.length) +
+            " candidates term by term rather than as pooled averages, and moved <b>" + Q.gold +
+            "</b> to rank " + gFin + " at " + f(reranked[gFin - 1].s, 3) + ". It reordered what it was given; " +
+            "it retrieved nothing."
+          : "<b>" + Q.gold + "</b> was not in the top " + Math.min(depth, fused.length) +
+            " candidates, so the joint scorer never saw it. A reranker is a precision instrument and this is a recall failure." });
+    }
+
+    var t1 = finalList[0];
+    log.push({ kind: gFin === 1 ? "ok" : (gFin > 0 && gFin <= 3 ? "warn" : "blocked"), tag: "result",
+      text: gFin === 1
+        ? "<b>" + Q.gold + "</b> is first, ahead of " + (finalList[1] ? finalList[1].id : "nothing") + " by " +
+          (finalList[1] ? f(t1.s - finalList[1].s, decimals) + " (" +
+            f((t1.s - finalList[1].s) / Math.abs(t1.s) * 100, 1) + "%)" : "a clear field") + "."
+        : gFin === 0
+          ? "<b>" + Q.gold + "</b> does not appear in the output at all."
+          : "<b>" + t1.id + "</b> is first at " + f(t1.s, decimals) + "; the answer is at rank " + gFin +
+            ", behind it by " + f(t1.s - finalList[gFin - 1].s, decimals) + " (" +
+            f((t1.s - finalList[gFin - 1].s) / Math.abs(t1.s) * 100, 1) + "%)." });
+
+    return { Q: Q, lexAll: lexAll, denAll: denAll, fused: fused, finalList: finalList,
+             gLex: gLex, gDen: gDen, gFin: gFin, depth: depth, mode: m, rerank: rerank,
+             k: k, wLex: wLex, log: log, decimals: decimals };
+  }
+
+  function col(title, sub, rows, goldId, depth, dec) {
+    var html = '<div><div class="dc-col-head">' + title + "<span>" + sub + "</span></div>";
+    if (!rows.length) html += '<p class="dc-col-none">empty &mdash; no chunk contains any query term</p>';
+    rows.forEach(function (x, i) {
+      if (depth && i === depth) html += '<div class="dc-col-cut">below the candidate window</div>';
+      var kind = x.id === goldId ? "gold" : (i === 0 ? "max" : "");
+      html += '<div class="dc-col-row" data-kind="' + kind + '">' +
+        '<span class="dc-col-n">' + (i + 1) + "</span>" +
+        '<span class="dc-col-id">' + x.id + "</span>" +
+        '<span class="dc-col-s">' + f(x.s, dec) + "</span></div>";
+    });
+    return html + "</div>";
+  }
+
+  function render() {
+    var s = compute();
+
+    out.k.textContent = s.k;
+    out.wlex.textContent = f(s.wLex, 1);
+    out.depth.textContent = s.depth;
+
+    out.finalrank.textContent = s.gFin === 0 ? "gone" : s.gFin;
+    out.lexrank.textContent = s.gLex === 0 ? "unranked" : s.gLex;
+    out.lexrank.parentNode.dataset.state = s.gLex === 0 || s.gLex > 3 ? "warn" : "";
+    out.denrank.textContent = s.gDen;
+    out.denrank.parentNode.dataset.state = s.gDen > 3 ? "warn" : "";
+    out.top1.textContent = s.finalList.length && s.finalList[0].id === s.Q.gold
+      ? "the answer" : (s.finalList.length ? s.finalList[0].id : "nothing");
+    out.top1.parentNode.dataset.state = s.gFin === 1 ? "" : "warn";
+    out.margin.textContent = s.finalList.length > 1
+      ? f(s.finalList[0].s - s.finalList[1].s, s.decimals) : "—";
+    out.verdict.textContent = s.gFin > 0 && s.gFin <= 3 ? "yes" : "no";
+    out.verdict.parentNode.dataset.state = s.gFin > 0 && s.gFin <= 3 ? "" : "warn";
+
+    var fusedTitle = s.mode === "rrf" ? "3 · fused by RRF"
+      : s.mode === "sum" ? "3 · fused by score sum"
+      : s.mode === "den" ? "3 · dense only" : "3 · BM25 only";
+    var fusedSub = s.rerank ? "then re-scored jointly" :
+      (s.mode === "rrf" ? "k = " + s.k + ", lexical weight " + f(s.wLex, 1) : "what the model receives");
+
+    out.cols.innerHTML =
+      col("1 · BM25", "lucene defaults, exact", s.lexAll, s.Q.gold, s.depth, 3) +
+      col("2 · dense", "cosine on mean-pooled vectors", s.denAll, s.Q.gold, s.depth, 3) +
+      col(fusedTitle, fusedSub, s.finalList, s.Q.gold, 0, s.decimals);
+
+    out.cols.setAttribute("aria-label",
+      "The answer, " + s.Q.gold + ", is " + (s.gLex === 0 ? "unranked" : "rank " + s.gLex) +
+      " in the BM25 list, rank " + s.gDen + " in the dense list, and " +
+      (s.gFin === 0 ? "absent from the final list" : "rank " + s.gFin + " in the final list") +
+      ", which is headed by " + (s.finalList.length ? s.finalList[0].id : "nothing") + ".");
+
+    out.log.innerHTML = s.log.map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Why not just add the scores</h2>
+
+  <p>
+    Switch <b>how the two lists are combined</b> to <b>weighted sum of scores</b>
+    and look at what happens across the four queries. On this query it fixes the
+    problem: 2.082 for the right chunk against 1.716, a clean win. Now switch the
+    query to the paraphrase, <b>how do I get my money back</b>. The fused top hit
+    scores 8.227 and it is <code>faq#refund</code> — "How do I get my money back?
+    See the refunds page." — a link, not an answer. The chunk that actually
+    states the refund policy scores 0.938.
+  </p>
+
+  <p>
+    Those numbers are not comparable and the sum does not care. BM25 gave
+    <code>faq#refund</code> 7.255 because a short document matched six query terms;
+    the dense retriever gave it 0.972 because cosine cannot exceed 1. Adding them
+    produces 8.227, of which 88% is BM25's opinion. The weighting you chose is
+    not the weighting you got. BM25's scale depends on the length of the query,
+    the length of the document, the size of the corpus and the document
+    frequency of every term in it — change any of those and the effective weight
+    changes with no config edit. Min-max normalising each list before summing
+    only moves the problem: the maximum of a list is whatever the top hit
+    happened to score, so on a query where nothing matches well you normalise
+    noise up to 1.0.
+  </p>
+
+  <p>
+    Cormack, Clarke and Büttcher's 2009 paper proposed the alternative in one
+    line:
+  </p>
+
+  <p class="dc-formula">
+    RRFscore(d) = &sum;<sub>r &isin; R</sub> 1 / (<b>k</b> + r(d)),
+    with k = 60
+  </p>
+
+  <p>
+    Their stated advantage is the one people skip when they describe RRF as a
+    weighted average: it "combines ranks without regard to the arbitrary scores
+    returned by particular ranking methods." Qdrant's implementation says the
+    same thing in a code comment — "the input scores are irrelevant, only the
+    order matters." A retriever that returns 7.255 and one that returns 0.972 are
+    put on the same footing because neither number is used.
+  </p>
+
+  <p>
+    That immunity is bought with information loss, and the loss is exactly what
+    hurt us on the first query. In the BM25 list, rank 1 scored 1.561 and rank 2
+    scored 1.031 — a 51% gap that says the top hit is not merely first but
+    <em>far</em> first. RRF sees 1 and 2. Meanwhile <code>faq#retry</code> is
+    rank 2 in BM25 and rank 1 in dense; the right chunk is rank 1 in BM25 and
+    rank 3 in dense. Compare the two sums term by term and the outcome is
+    settled before you pick a k:
+  </p>
+
+  <p class="dc-formula">
+    faq#retry &nbsp;= 1/(k+1) + 1/(k+2)<br>
+    runbook#conn = 1/(k+1) + 1/(k+<b>3</b>)
+  </p>
+
+  <p>
+    The first terms are identical and the second differs only in the denominator,
+    so <code>faq#retry</code> wins for <em>every value of k</em>. Drag the
+    <b>rrf rank constant</b> from 0 to 100 and watch the fused order refuse to
+    change. This is worth knowing before you spend an afternoon tuning k: when
+    one document dominates another on ranks, no rank constant will reverse it,
+    because k is a monotone reparameterisation and not a re-ranking.
+  </p>
+</section>
+
+<section>
+  <h2>What k actually controls</h2>
+
+  <p>
+    k sets how quickly the value of a position decays. At k = 0 the top hit is
+    worth 1.0 and the tenth is worth 0.1 — a factor of ten. At k = 60 the top hit
+    is worth 0.0164 and the tenth 0.0143 — a factor of 1.15. The paper is candid
+    about how it landed on the number: k = 60 "was fixed during a pilot
+    investigation and not altered during subsequent validation", and their own
+    table shows MAP moving from 0.2072 at k = 0 to a plateau of about 0.2145
+    across k = 50 to 100, "near-optimal, but... not critical."
+  </p>
+
+  <p>
+    So k is a smoothing constant, not a relevance knob. What it decides is
+    <em>how much weighting can do</em>. Leave the query on the error code and
+    drag <b>weight on the lexical list</b> to 2.0:
+  </p>
+
+  <ul>
+    <li>At <b>k = 60</b> the right chunk takes first place at 0.04866 against
+      0.04865 — correct by eight parts in a million. A single document entering
+      or leaving either list would undo it.</li>
+    <li>At <b>k = 2</b> the same weight gives 0.8667 against 0.8333 — a 4%
+      margin, visible, stable, and meaning the same thing.</li>
+  </ul>
+
+  <p>
+    The margin readout makes this visible without arithmetic. Both settings give
+    the same ordering; only one of them gives an ordering you could deploy. This
+    is why the two production systems you are most likely to use disagree by a
+    factor of thirty on the default. Elasticsearch's RRF retriever ships
+    <code>rank_constant: 60</code>, following the paper. Qdrant's query API ships
+    <code>DEFAULT_RRF_K = 2</code>, with the comment "mitigates the impact of high
+    rankings by outlier systems" — and it counts positions from zero with a
+    shifted formula, so its k = 2 is the paper's k = 1. Neither is wrong. But if
+    you tune weights against one and migrate to the other, every weight you
+    picked now does something different, and nothing in either API will tell you.
+  </p>
+
+  <p>
+    <b>The boundary.</b> Set k to 0. Now only the top of each list has any real
+    value, so a retriever that is confidently wrong about its first result — as
+    the dense side is here — has maximum influence. Set k to 100 and every
+    candidate in both lists is worth nearly the same, which turns fusion into an
+    approximate popularity vote over the union of the two candidate sets. Both
+    ends are degenerate. The plateau between them is wide, which is the honest
+    version of "RRF requires no tuning": it does not need tuning because tuning
+    it does not do very much.
+  </p>
+</section>
+
+<section>
+  <h2>The candidate window is a trapdoor</h2>
+
+  <p>
+    Set the query to the paraphrase and pull <b>candidates taken from each list</b>
+    down to 1. The answer disappears from the fused list entirely — not demoted,
+    absent. It is unranked in BM25 and rank 2 in the dense list, so depth 2 is the
+    shallowest setting that includes it at all; one notch further down and nothing
+    in the pipeline can know it ever existed.
+  </p>
+
+  <p>
+    This is a real default in a real system rather than a hypothetical.
+    Elasticsearch's <code>rank_window_size</code> "defaults to the
+    <code>size</code> parameter", so a search asking for 10 results reads only 10
+    from each child retriever before fusing. The documentation is explicit that
+    <code>rank_window_size</code> is "all the results that we'll get to see from
+    the individual query components". A document sitting at rank 12 in both lists
+    — which is a completely ordinary place for the right answer to sit when the
+    query is hard — is not ranked low by fusion. It is not an input to fusion.
+    Setting it well above your <code>size</code> is close to free, and leaving it
+    at the default is the most common silent recall bug in a hybrid stack.
+  </p>
+
+  <p>
+    The same slider caps the re-scorer, and there it costs more. Turn on
+    <b>re-score the candidates jointly</b>, keep the paraphrase query, and step
+    the depth up from 2: at 2 the answer is still missing, at 3 it appears at
+    rank 2, and it stays there. A reranker cannot recover a document the
+    retriever never returned. It is a precision instrument bolted onto a recall
+    problem, which is why "we added a reranker and it did not help" is usually a
+    report about the retrieval stage.
+  </p>
+</section>
+
+<section>
+  <h2>What the joint scorer sees that neither retriever can</h2>
+
+  <p>
+    Go back to <b>ERR_CONN_2043 retry</b> and tick the re-score box. The right
+    chunk moves from rank 2 to rank 1, and the margin goes from 0.8% to about
+    2.5%. Nothing was retrieved that was not already there; the same candidates
+    were put in a different order by a scorer that compares the query and the
+    chunk <em>term by term</em> instead of comparing two averages.
+  </p>
+
+  <p>
+    That is the whole architectural difference, and it is worth stating precisely
+    because "reranker" gets used for three different things. A bi-encoder — the
+    thing that filled your vector index — must commit each chunk to a single
+    vector before any query exists. That is what makes it fast: the vectors are
+    computed once, offline. It is also what makes it lossy, and
+    [[rag-cosine-similarity-relevance|the mean-pooled vector is where the
+    information goes]]. A cross-encoder does the opposite. It concatenates the
+    query and the chunk and runs them through the network together, so
+    [[llm-attention|every query token can attend to every chunk token]] and the
+    output is a single relevance score for that specific pair. Nothing can be
+    precomputed, so the cost is one forward pass per candidate — which is exactly
+    why it runs on 50 documents and not on 5 million. Nogueira and Cho's 2019
+    "Passage Re-ranking with BERT" was a straightforward implementation of that
+    idea and it improved MS MARCO MRR@10 by 27% relative over the previous state
+    of the art.
+  </p>
+
+  <p>
+    The re-scorer in the panel is the middle option, ColBERT's
+    [[rag-late-interaction-colbert|late interaction]]: it keeps a vector per
+    term, and scores a pair as the sum over query terms of the best-matching
+    chunk term. Khattab and Zaharia's argument for it is
+    architectural — delay the interaction, but keep it fine-grained, so document
+    representations can still be precomputed offline. In the panel it is enough
+    to fix the error-code query, because the query's identifier term is compared
+    against the chunk's identifier term directly, instead of both being averaged
+    into a mean that no longer distinguishes them.
+  </p>
+
+  <p>
+    <b>Where it fails.</b> Set the query back to the paraphrase, with re-scoring
+    on and depth at 10. The answer is rank 2, at 0.996, behind
+    <code>faq#refund</code> at 1.000. Every configuration in this panel leaves it
+    at rank 2. The FAQ entry restates the user's question in the user's own
+    words, so it is the closest match by lexical overlap, by pooled cosine and by
+    term-level alignment simultaneously — all three measure resemblance, and it
+    resembles the query more than the answer does. Only a scorer trained on
+    query-passage relevance judgements, which has learned what an answer looks
+    like as distinct from what a restatement looks like, demotes it. That
+    training signal is what you are buying from a cross-encoder, and it is not
+    something late interaction reproduces.
+  </p>
+
+  <p>
+    Do not read the last three sections as "dense retrieval is bad". Karpukhin et
+    al. established the opposite in 2020: a dual-encoder trained on question-passage
+    pairs beat a strong Lucene BM25 baseline by 9 to 19 points absolute on top-20
+    retrieval accuracy. The complication arrived with generalisation. BEIR
+    evaluated ten retrieval systems across eighteen datasets and concluded that
+    "BM25 is a robust baseline" while dense models "often underperform" out of
+    domain; Sciavolino et al. built a set of simple entity-centric questions and
+    found dense retrievers "drastically underperform sparse methods", generalising
+    "only to common entities unless the question pattern is explicitly observed
+    during training". Your product names, error codes, SKUs and internal
+    acronyms are rare entities by construction. That is not a defect you can
+    fine-tune away cheaply, and it is the reason the lexical list stays in the
+    pipeline.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    Every diagnosis here is the same shape: get the two lists separately, before
+    fusion, and compare positions rather than scores.
+  </p>
+
+  <p>
+    <b>Elasticsearch.</b> Run each child retriever as its own query and record
+    the rank of the known-good document in both. Then check
+    <code>rank_window_size</code> — if it is absent from your request body it is
+    equal to <code>size</code>, and that is your real recall ceiling. Use
+    <code>_explain</code> on the standard retriever to see the BM25 breakdown;
+    the explanation names the parts directly, including "k1, term saturation
+    parameter" and "tf, computed as freq / (freq + k1 * (1 - b + b * dl /
+    avgdl))". If a term you expected to dominate has a low IDF, your analyzer
+    split it — check whether <code>ERR_CONN_2043</code> survives your tokenizer
+    as one term or arrives as <code>err</code>, <code>conn</code>,
+    <code>2043</code>, in which case its rarity is gone and BM25 cannot help you
+    either.
+  </p>
+
+  <p>
+    <b>Qdrant.</b> A <code>prefetch</code> with <code>fusion: rrf</code> returns
+    fused scores; run the prefetches as top-level queries to see the inputs. Note
+    the default <code>k</code> is 2 and the weights are per-prefetch, and that
+    fused scores are not comparable to either input's scores or to the fused
+    scores of a differently-configured collection. Do not alert on them.
+  </p>
+
+  <p>
+    <b>Postgres with pgvector.</b> There is no fusion primitive; you write the
+    RRF join yourself, usually two CTEs with
+    <code>row_number()</code> and a sum of <code>1.0 / (60 + rn)</code>. Two
+    things bite here. The lexical side is exact and the vector side is not —
+    <code>hnsw.ef_search</code> defaults to 40, so an HNSW scan returns at most
+    40 candidates before your <code>LIMIT</code> applies, and
+    <code>ivfflat.probes</code> defaults to 1, which reads a single list out of
+    however many you built. Both silently return fewer or worse rows rather than
+    erroring. And filtering is applied <em>after</em> the index scan, so, in
+    pgvector's own words, "if a condition matches 10% of rows, with HNSW and the
+    default <code>hnsw.ef_search</code> of 40, only 4 rows will match on
+    average". A tenant filter on a hybrid query can quietly reduce your dense
+    candidate list to nothing. That whole failure mode is
+    [[rag-ann-recall-hnsw|the recall of the approximate index]], and it sits
+    underneath everything in this lesson.
+  </p>
+
+  <p>
+    <b>The measurement that decides it.</b> Build a set of fifty real queries
+    with the correct chunk labelled — deliberately including the ones with error
+    codes, part numbers and internal names, because those are the queries that
+    separate the two retrievers — and report
+    [[rag-evaluation-recall-at-k|recall@k]] four ways: dense alone, lexical
+    alone, fused, and fused-then-reranked. You are looking for the queries where
+    fused is worse than the better of its two inputs. Those exist in every
+    corpus, they are the ones this lesson is about, and averaging them into a
+    single nDCG hides them completely. If a large fraction of your queries are
+    exact-identifier lookups, routing those to the lexical retriever and skipping
+    fusion for them is a legitimate answer.
+  </p>
+
+  <p>
+    Two costs to keep in view. A cross-encoder is a full forward pass per
+    candidate, so [[rag-reranking|reranking]] 100 chunks is 100 sequence-length-limited inferences
+    on the critical path before generation starts; the depth slider is a latency
+    budget as much as a quality knob. And every chunk that survives to the prompt
+    is paid for again in [[llm-kv-cache|the KV cache]] during generation, which
+    is the real argument for reranking down to five good chunks rather than
+    passing twenty mediocre ones. Neither of those is a reason to skip the stage
+    — they are the reason the stage is a funnel: retrieve wide, fuse, rerank
+    narrow. Whether a chunk deserves to be in that funnel at all is decided
+    earlier still, by [[rag-chunking-boundaries|where you cut the document]].
+  </p>
+
+  <div class="dc-quiz" id="dc-hyb-quiz">
+    <p class="dc-quiz-q">
+      A document is rank 1 in your BM25 list with a score of 40.2, and the
+      runner-up scores 3.1. In the dense list it is rank 4. A second document is
+      rank 2 in BM25 and rank 1 in dense. You fuse with RRF at k = 60. Which wins,
+      and what would raising k to 200 do?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="first">The first — a 13x score gap dominates any rank effect</button>
+      <button type="button" data-choice="second" data-correct="1">The second, at every k — raising k changes nothing about the order</button>
+      <button type="button" data-choice="k">The second at k = 60, the first at k = 200</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+</section>
+
+
+<script>
+(function () {
+  var root = document.getElementById("dc-hyb-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    first: "RRF never sees 40.2 or 3.1. It sees rank 1 and rank 2, and the 13x gap that would have decided a score-based fusion is discarded before the formula runs. That discarding is deliberate — it is what makes RRF immune to BM25 and cosine living on different scales — but it is not free, and this is the bill.",
+    second: "Right. Document one gets 1/(k+1) + 1/(k+4); document two gets 1/(k+2) + 1/(k+1). Subtract: the difference is 1/(k+4) - 1/(k+2), which is negative for every k >= 0, so document two wins at k = 60, at k = 200 and everywhere in between. k changes the size of the margins, not their sign. To reverse this you need weights, a reranker, or a scorer that knows the 40.2 was extraordinary.",
+    k: "k is a monotone reparameterisation: raising it compresses every position toward the same value, so margins shrink but no pair swaps places. Work the subtraction through — the difference between the two RRF scores is 1/(k+4) - 1/(k+2), which is negative at every k. The order is fixed before you choose one."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

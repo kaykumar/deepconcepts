@@ -1,0 +1,1331 @@
+<section>
+  <p class="dc-lede">
+    eBPF — extended Berkeley Packet Filter, the interface for running your own
+    code inside the Linux kernel — does not run your code because you compiled
+    it. It runs your code because a proof engine in the kernel, called the
+    verifier, walked every path through it at load time and proved that every
+    one of them is safe and finishes. Compiling is not the test. The proof is
+    the test, and the proof fails constantly on programs that are perfectly
+    correct.
+  </p>
+
+  <p>
+    That distinction is the whole lesson. When the verifier refuses your
+    program it is not saying <i>this program is wrong</i>. It is saying <i>I
+    could not finish the proof</i>. Those are different sentences with different
+    fixes, and reading the first one when the kernel said the second is how an
+    afternoon disappears looking for a logic error that is not there.
+  </p>
+
+  <p>
+    Below is a small BPF (Berkeley Packet Filter) program, assembled from the
+    controls, and a model of the load-time pipeline that decides on it. The
+    listing is real: every instruction the walker charges to the budget is an
+    instruction you can see. Start where the panel starts — a
+    <code>kprobe</code> program that looks up one map entry and walks a loop
+    whose trip count comes out of that entry, with two independent
+    <code>if</code> guards in the body, a null check in place, 128 bytes of
+    stack in one frame, and a loader holding <code>CAP_BPF</code> and
+    <code>CAP_PERFMON</code>.
+  </p>
+
+  <style>
+    .dc-bpf-group { border: 1px solid var(--rule); padding: 0.9rem 1rem 1rem; }
+    .dc-bpf-group > legend, .dc-bpf-legend {
+      font: 500 0.62rem/1.2 var(--mono);
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+      color: var(--muted);
+      padding: 0 0.35rem;
+    }
+    .dc-bpf-select {
+      width: 100%;
+      font: 400 0.8rem/1.3 var(--mono);
+      padding: 0.35rem 0.4rem;
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--rule);
+      border-radius: 2px;
+    }
+    .dc-bpf-stack { display: flex; flex-direction: column; gap: 1rem; }
+    .dc-bpf-verdictline {
+      font: 500 0.95rem/1.45 var(--mono);
+      margin: 1.25rem 0 0;
+      padding: 0.7rem 0.9rem;
+      border-left: 3px solid var(--hot);
+      background: var(--hot-wash);
+      word-break: break-word;
+    }
+    .dc-bpf-verdictline[data-ok="1"] {
+      border-left-color: var(--calm);
+      background: var(--calm-wash);
+    }
+    .dc-bpf-asm {
+      font: 400 0.76rem/1.6 var(--mono);
+      max-height: 21rem;
+      overflow: auto;
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      padding: 0.6rem 0.8rem;
+      white-space: pre;
+    }
+    .dc-bpf-pc { color: var(--muted); }
+    .dc-bpf-cm { color: var(--muted); }
+    .dc-bpf-arm { color: var(--muted); }
+    .dc-bpf-row[data-bad="1"] { background: var(--hot-wash); font-weight: 600; }
+    .dc-bpf-row[data-head="1"] .dc-bpf-pc { color: var(--hot); font-weight: 600; }
+    .dc-bpf-log { margin-top: 1.25rem; display: flex; flex-direction: column; gap: 1px; }
+    .dc-bpf-line {
+      display: grid;
+      grid-template-columns: 8.5rem 1fr;
+      gap: 0.9rem;
+      padding: 0.5rem 0.2rem;
+      border-top: 1px solid var(--rule);
+      font-size: 0.85rem;
+    }
+    .dc-bpf-stage {
+      font: 500 0.6rem/1.5 var(--mono);
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    .dc-bpf-line[data-fatal="1"] .dc-bpf-stage { color: var(--hot); }
+    @media (max-width: 620px) {
+      .dc-bpf-line { grid-template-columns: 1fr; gap: 0.15rem; }
+    }
+  </style>
+
+  <div class="dc-sim" id="dc-bpfverify">
+    <div class="dc-controls">
+      <fieldset class="dc-bpf-group">
+        <legend>the loop</legend>
+        <div class="dc-bpf-stack">
+          <label class="dc-ctl">
+            <span class="dc-ctl-label">how the loop is written</span>
+            <select data-in="loop" class="dc-bpf-select" aria-label="how the loop is written">
+              <option value="runtime" selected>for (i = 0; i &lt; n; i++) — n read from the map</option>
+              <option value="const">for (i = 0; i &lt; K; i++) — K a compile-time constant</option>
+              <option value="decr">while (n--) — no counter the verifier can see</option>
+              <option value="bpfloop">bpf_loop(K, body, ctx, 0) — the body is a callback</option>
+            </select>
+          </label>
+          <label class="dc-ctl">
+            <span class="dc-ctl-label">trip count K<b data-out="outBound">64</b></span>
+            <input type="range" min="0" max="11" step="1" value="6" data-in="boundk"
+                   aria-label="trip count K, a power of two from 1 to 2048">
+          </label>
+          <label class="dc-ctl">
+            <span class="dc-ctl-label">what the body does with the counter</span>
+            <select data-in="use" class="dc-bpf-select" aria-label="what the body does with the loop counter">
+              <option value="masked" selected>indexes the buffer after a mask: r4 = r5 &amp; 2047</option>
+              <option value="index">indexes the buffer directly: r3 = r7 + r5</option>
+              <option value="counter">nothing — it only counts</option>
+            </select>
+          </label>
+        </div>
+      </fieldset>
+
+      <fieldset class="dc-bpf-group">
+        <legend>the body</legend>
+        <div class="dc-bpf-stack">
+          <label class="dc-ctl">
+            <span class="dc-ctl-label">independent if guards<b data-out="outBranches">2</b></span>
+            <input type="range" min="0" max="12" step="1" value="2" data-in="branches"
+                   aria-label="number of independent if guards in the loop body">
+          </label>
+          <div class="dc-toggles">
+            <label class="dc-toggle"><input type="checkbox" data-in="converge">
+              <span>each guard parks its result in the map, not in a register</span></label>
+            <label class="dc-toggle"><input type="checkbox" data-in="nullchk" checked>
+              <span>null-check the map lookup before using the pointer</span></label>
+          </div>
+        </div>
+      </fieldset>
+
+      <fieldset class="dc-bpf-group">
+        <legend>the resources</legend>
+        <div class="dc-bpf-stack">
+          <label class="dc-ctl">
+            <span class="dc-ctl-label">stack bytes per frame<b data-out="outStack">128</b></span>
+            <input type="range" min="0" max="768" step="32" value="128" data-in="stack"
+                   aria-label="bytes of stack each frame declares">
+          </label>
+          <label class="dc-ctl">
+            <span class="dc-ctl-label">frames in the call chain<b data-out="outFrames">1</b></span>
+            <input type="range" min="1" max="20" step="1" value="1" data-in="frames"
+                   aria-label="how many frames deep the static call chain goes">
+          </label>
+        </div>
+      </fieldset>
+
+      <fieldset class="dc-bpf-group">
+        <legend>the loader</legend>
+        <div class="dc-bpf-stack">
+          <label class="dc-ctl">
+            <span class="dc-ctl-label">capabilities held</span>
+            <select data-in="priv" class="dc-bpf-select" aria-label="capabilities the loading process holds">
+              <option value="bpfperf" selected>CAP_BPF and CAP_PERFMON</option>
+              <option value="bpf">CAP_BPF only</option>
+              <option value="none">none — an unprivileged loader</option>
+            </select>
+          </label>
+          <label class="dc-ctl">
+            <span class="dc-ctl-label">program type</span>
+            <select data-in="progtype" class="dc-bpf-select" aria-label="the BPF program type">
+              <option value="kprobe" selected>kprobe</option>
+              <option value="xdp">xdp</option>
+              <option value="sockfilter">socket_filter</option>
+              <option value="lsm">lsm (Linux Security Module)</option>
+            </select>
+          </label>
+          <label class="dc-ctl">
+            <span class="dc-ctl-label">helper called in the body</span>
+            <select data-in="helper" class="dc-bpf-select" aria-label="which helper the loop body calls">
+              <option value="ktime" selected>bpf_ktime_get_ns</option>
+              <option value="probe">bpf_probe_read_kernel</option>
+              <option value="printk">bpf_trace_printk</option>
+              <option value="override">bpf_override_return</option>
+              <option value="xdphead">bpf_xdp_adjust_head</option>
+              <option value="none">none</option>
+            </select>
+          </label>
+          <div class="dc-toggles">
+            <label class="dc-toggle"><input type="checkbox" data-in="gpl" checked>
+              <span>the object declares a GPL-compatible licence</span></label>
+          </div>
+        </div>
+      </fieldset>
+    </div>
+
+    <p class="dc-help">
+      CAP_BPF and CAP_PERFMON are Linux capabilities: the first is what a
+      process needs to load most program types at all, the second is what gates
+      a further set of helper functions. A helper is a kernel function a BPF
+      program is allowed to call, identified by name and number. On a stock
+      kernel <code>CONFIG_BPF_UNPRIV_DEFAULT_OFF=y</code> sets
+      <code>/proc/sys/kernel/unprivileged_bpf_disabled</code> to 2, so the
+      unprivileged setting here is a machine an administrator deliberately
+      opened up.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="verdict">—</b><span>load result</span></div>
+      <div class="dc-readout"><b data-out="stage">—</b><span>stage that decided</span></div>
+      <div class="dc-readout"><b data-out="insns">—</b><span>instruction steps of 1,000,000</span></div>
+      <div class="dc-readout"><b data-out="jmpq">—</b><span>peak jump queue of 8,192</span></div>
+      <div class="dc-readout"><b data-out="walks">—</b><span>walks through the body</span></div>
+      <div class="dc-readout"><b data-out="states">—</b><span>states the walk had to keep</span></div>
+      <div class="dc-readout"><b data-out="proglen">—</b><span>program length in insns</span></div>
+      <div class="dc-readout"><b data-out="stackb">—</b><span>stack bytes of 512</span></div>
+    </div>
+
+    <p class="dc-bpf-verdictline" data-out="reason" aria-live="polite">—</p>
+
+    <figure class="dc-panel">
+      <figcaption>The program, as the walker sees it</figcaption>
+      <div class="dc-bpf-asm" data-out="listing" role="img" aria-label="program listing"></div>
+      <p class="dc-caption">
+        Magenta on an instruction marks where the load stopped. A magenta
+        instruction number marks the loop head, which is where the walker
+        compares the state it has arrived with against the states it recorded
+        there before. <code>r10</code> is the read-only frame pointer;
+        <code>r7</code> holds the map value; <code>r5</code> is the loop
+        counter.
+      </p>
+    </figure>
+
+    <div class="dc-bpf-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      <b>What is real and what is a model.</b> Every limit here is the kernel's
+      own, read out of Linux v7.2:
+      <code>BPF_COMPLEXITY_LIMIT_INSNS</code> 1,000,000,
+      <code>BPF_COMPLEXITY_LIMIT_JMP_SEQ</code> 8,192,
+      <code>MAX_BPF_STACK</code> 512, <code>MAX_CALL_FRAMES</code> 16,
+      <code>BPF_MAXINSNS</code> 4,096, <code>BPF_MAX_VAR_OFF</code> 536,870,912.
+      The rejection strings are the kernel's format strings, verbatim. The
+      search is real: the walker keeps a queue of unexplored branches, records a
+      state at each merge point, prunes when it arrives with a state it has
+      already proved, and charges every instruction it steps through against the
+      budget — so the counts fall out of the walk rather than a formula. What is
+      <i>modelled</i> is which scalars the real verifier decides it must know
+      exactly. Here that is one control; in the kernel it is
+      <code>mark_chain_precision()</code> working backwards through the jump
+      history, and it is cleverer than this, so the real boundary sits a little
+      further out than the one you can reach here. The direction never changes.
+    </p>
+  </div>
+
+  <script>
+  (function () {
+    var root = document.getElementById("dc-bpfverify");
+    if (!root || root.dataset.ready) return;
+    root.dataset.ready = "1";
+
+    var LIM_INSNS = 1000000, LIM_JMPS = 8192, LIM_STATES = 64;
+    var MAX_STACK = 512, MAX_FRAMES = 16, MAXINSNS = 4096;
+    var MAX_VAR_OFF = 1 << 29, VALSZ = 4096, MASK = 2047, U32MAX = 4294967295;
+    var WORKCAP = 4000000;
+
+    var HELPERS = {
+      none:     { label: "no helper",             id: 0,   gate: "base",        gpl: false },
+      ktime:    { label: "bpf_ktime_get_ns",      id: 5,   gate: "base",        gpl: false },
+      probe:    { label: "bpf_probe_read_kernel", id: 113, gate: "cap_perfmon", gpl: true  },
+      printk:   { label: "bpf_trace_printk",      id: 6,   gate: "cap_perfmon", gpl: true  },
+      override: { label: "bpf_override_return",   id: 58,  gate: "kprobe_only", gpl: true  },
+      xdphead:  { label: "bpf_xdp_adjust_head",   id: 44,  gate: "xdp_only",    gpl: false }
+    };
+    var PROGTYPES = {
+      kprobe:     { label: "BPF_PROG_TYPE_KPROBE",        cap: true  },
+      xdp:        { label: "BPF_PROG_TYPE_XDP",           cap: true  },
+      sockfilter: { label: "BPF_PROG_TYPE_SOCKET_FILTER", cap: false },
+      lsm:        { label: "BPF_PROG_TYPE_LSM",           cap: true  }
+    };
+
+    function fmt(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ","); }
+    function plural(n, a, b) { return n === 1 ? a : b; }
+    function esc(s) {
+      return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+    function effUse(cfg) { return cfg.loop === "decr" ? "counter" : cfg.use; }
+
+    function gateOf(h, cfg) {
+      var capPerf = cfg.priv === "bpfperf";
+      if (h.gate === "cap_perfmon" && !capPerf) return "cap";
+      if (h.gate === "kprobe_only" && cfg.progtype !== "kprobe") return "type";
+      if (h.gate === "xdp_only" && cfg.progtype !== "xdp") return "type";
+      if (h.gpl && !cfg.gpl) return "gpl";
+      return null;
+    }
+
+    function buildProgram(cfg) {
+      var use = effUse(cfg), L = [], pc = 0, nodes = [];
+      function put(text, cm, id, arm) {
+        L.push({ pc: pc, text: text, cm: cm || "", node: id, arm: !!arm });
+        pc += /^r\d+ = (map\[|body_cb)/.test(text) ? 2 : 1;
+      }
+      function node(id, insns, o) {
+        var start = pc, i;
+        for (i = 0; i < insns.length; i++) put(insns[i][0], insns[i][1], id);
+        var n = { id: id, idx: nodes.length, start: start, len: pc - start };
+        for (var k in (o || {})) n[k] = o[k];
+        nodes.push(n);
+        return n;
+      }
+
+      var B = cfg.branches, H = HELPERS[cfg.helper], cb = cfg.loop === "bpfloop", g;
+
+      var entry = node("entry", [
+        ["r6 = r1", "keep the context pointer"],
+        ["r1 = 0", ""],
+        ["*(u32 *)(r10 -4) = r1", "the lookup key, on the stack"],
+        ["r2 = r10", ""],
+        ["r2 += -4", ""],
+        ["r1 = map[buf]", "a 4096-byte value"],
+        ["call bpf_map_lookup_elem#1", "r0 = map value, or NULL"]
+      ], {});
+      var nc = cfg.nullchk
+        ? node("nullchk", [["if r0 == 0 goto exit", "the null check"]], { cond: 1 })
+        : null;
+      var pre = node("pre", [
+        ["r7 = r0", ""],
+        ["r8 = *(u32 *)(r7 +0)", "n, read out of the value"],
+        ["r1 = r10", ""],
+        ["r1 += -" + cfg.stack, "the scratch buffer"],
+        ["*(u64 *)(r1 +0) = r8", ""]
+      ], { deref: 1 });
+
+      var li = null, lh = null, call = null;
+      if (cb) {
+        call = node("bpfloop", [
+          ["r1 = " + cfg.bound, "the trip count"],
+          ["r2 = body_cb", "the body, as a subprogram"],
+          ["r3 = r10", ""],
+          ["r3 += -8", ""],
+          ["r4 = 0", ""],
+          ["call bpf_loop#181", ""],
+          ["goto exit", ""]
+        ], { reset: 1 });
+      } else {
+        li = cfg.loop === "decr" ? null : node("loopinit", [["r5 = 0", ""]], {});
+        lh = node("loophead",
+          cfg.loop === "const"
+            ? [["if r5 >= " + cfg.bound + " goto exit", "K is a constant"], ["r2 = 0", ""]]
+          : cfg.loop === "runtime"
+            ? [["if r5 >= r8 goto exit", "n came out of the map"], ["r2 = 0", ""]]
+            : [["if r8 == 0 goto exit", ""], ["r8 -= 1", ""], ["r2 = 0", ""]],
+          { cond: 1, prune: 1, head: 1 });
+      }
+
+      var guards = [];
+      for (g = 0; g < B; g++) {
+        var gn = node("g" + g, [
+          ["r4 = r6", g === 0 ? "guard " + g + ", on a value from the context" : "guard " + g],
+          ["r4 >>= " + g, ""],
+          ["r4 &= 1", ""],
+          ["if r4 == 0 goto +1", ""]
+        ], { cond: 1, prune: 1, guard: g });
+        put(cfg.converge ? "*(u32 *)(r7 +" + (8 + 4 * g) + ") = r4" : "r2 |= " + (1 << g),
+            cfg.converge ? "parked in the map value" : "kept in a register", gn.id, 1);
+        guards.push(gn);
+      }
+
+      var ti = [];
+      if (cfg.helper !== "none") ti.push(["call " + H.label + "#" + H.id, ""]);
+      ti.push(["r3 = r7", ""]);
+      if (use === "index") ti.push(["r3 += r5", "the counter becomes an offset"]);
+      else if (use === "masked") ti.push(["r4 = r5", ""], ["r4 &= " + MASK, "bound the offset"], ["r3 += r4", ""]);
+      if (!cfg.converge && B > 0) ti.push(["r3 += r2", "the guard result becomes an offset"]);
+      var dOff = ti.length;
+      ti.push(["r4 = *(u8 *)(r3 +0)", "the guarded load"]);
+      if (cb) ti.push(["r0 = 0", ""], ["exit", ""]);
+      else if (cfg.loop === "decr") ti.push(["goto loophead", ""]);
+      else ti.push(["r5 += 1", ""], ["goto loophead", ""]);
+      var tail = node("tail", ti, { prune: 1, deref2: 1, terminal: cb ? 1 : 0 });
+      tail.derefPc = tail.start + dOff;
+
+      var ex = node("exit", [["r0 = 0", ""], ["exit", ""]], { prune: 1, exit: 1 });
+
+      entry.fall = nc || pre;
+      if (nc) { nc.take = ex; nc.fall = pre; }
+      pre.fall = li || lh || call;
+      if (call) call.fall = guards[0] || tail;
+      if (li) li.fall = lh;
+      if (lh) { lh.take = ex; lh.fall = guards[0] || tail; }
+      for (g = 0; g < B; g++) { guards[g].take = guards[g + 1] || tail; guards[g].fall = guards[g].take; }
+      tail.fall = cb ? null : lh;
+
+      var back = null;
+      if (!cb) for (var i = 0; i < L.length; i++) if (L[i].text === "goto loophead") back = L[i];
+      return { nodes: nodes, listing: L, entry: entry, exit: ex, len: pc,
+               guards: guards, lh: lh, tail: tail, backPc: back ? back.pc : null };
+    }
+
+    function accessRange(cfg, i) {
+      var use = effUse(cfg), hi = 0;
+      if (use === "index") {
+        if (cfg.loop === "const") hi += i;
+        else hi += U32MAX;
+      } else if (use === "masked") {
+        hi += MASK;
+      }
+      if (!cfg.converge && cfg.branches > 0) hi += (1 << cfg.branches) - 1;
+      return { hi: hi, unbounded: hi >= MAX_VAR_OFF, oob: hi + 1 > VALSZ };
+    }
+
+    function verify(cfg) {
+      var log = [];
+      function say(s, t, fatal) { log.push({ stage: s, text: t, fatal: !!fatal }); }
+      var P = buildProgram(cfg);
+      var capBpf = cfg.priv !== "none";
+      var R = { ok: false, reason: "", at: null, insns: 0, jmps: 0, totalStates: 0,
+                bodyWalks: 0, stackDepth: cfg.stack * cfg.frames, proglen: P.len,
+                log: log, listing: P.listing, prog: P, stage: "the loader", work: 0 };
+
+      var pt = PROGTYPES[cfg.progtype];
+      if (pt.cap && !capBpf) {
+        say("the loader", pt.label + " needs CAP_BPF, so bpf_prog_load() returns EPERM before the proof engine runs at all. Without CAP_BPF only BPF_PROG_TYPE_SOCKET_FILTER and BPF_PROG_TYPE_CGROUP_SKB load.", true);
+        R.reason = "EPERM at load: this program type needs CAP_BPF";
+        return R;
+      }
+      var cap = capBpf ? LIM_INSNS : MAXINSNS;
+      say("the loader", "the program is " + P.len + " instructions and insn_cnt is capped at " + fmt(cap) +
+          (capBpf ? " — BPF_COMPLEXITY_LIMIT_INSNS, because this loader holds CAP_BPF."
+                  : " — BPF_MAXINSNS, because this loader holds no CAP_BPF."));
+      if (P.len > cap) {
+        R.reason = "E2BIG: insn_cnt " + P.len + " is above " + fmt(cap);
+        return R;
+      }
+
+      R.stage = "the compiler";
+      if (cfg.stack > MAX_STACK) {
+        say("the compiler", "one frame declares " + cfg.stack + " bytes. clang stops at " + MAX_STACK +
+            ": “Looks like the BPF stack limit is exceeded.” That is the LLVM back end, not the kernel, so there is no object file and no verifier log to read.", true);
+        R.reason = "clang: Looks like the BPF stack limit is exceeded.";
+        return R;
+      }
+
+      R.stage = "helper resolution";
+      var H = HELPERS[cfg.helper];
+      if (cfg.helper !== "none") {
+        var bad = gateOf(H, cfg);
+        if (bad === "cap" || bad === "type") {
+          say("helper resolution", bad === "cap"
+            ? H.label + " sits behind bpf_token_capable(CAP_PERFMON) in bpf_base_func_proto(), so get_func_proto() returns NULL for this loader. The gate is the capability, not the program type: with CAP_PERFMON this helper resolves for every type in this panel."
+            : H.label + " is only returned by " + (H.gate === "kprobe_only"
+                ? "kprobe_prog_func_proto(), and only when CONFIG_BPF_KPROBE_OVERRIDE is set"
+                : "xdp_func_proto()") + ", so get_func_proto() returns NULL for " + pt.label + ".", true);
+          R.reason = "program of this type cannot use helper " + H.label + "#" + H.id;
+          R.at = pcOf(P, "call " + H.label);
+          return R;
+        }
+        if (bad === "gpl") {
+          say("helper resolution", H.label + " carries .gpl_only = true and the object declares no GPL-compatible licence string.", true);
+          R.reason = "cannot call GPL-restricted function from non-GPL compatible program";
+          R.at = pcOf(P, "call " + H.label);
+          return R;
+        }
+        say("helper resolution", H.label + "#" + H.id + " resolves for " + pt.label +
+            (H.gpl ? ", and its .gpl_only = true is satisfied by the GPL licence string."
+                   : ", and it is not GPL-restricted."));
+      }
+      if (cfg.loop === "bpfloop" && !capBpf) {
+        say("helper resolution", "bpf_loop sits behind bpf_token_capable(CAP_BPF) in bpf_base_func_proto(), below the ungated switch.", true);
+        R.reason = "program of this type cannot use helper bpf_loop#181";
+        R.at = pcOf(P, "call bpf_loop");
+        return R;
+      }
+
+      R.stage = "stack accounting";
+      if (cfg.frames > MAX_FRAMES) {
+        say("stack accounting", "MAX_CALL_FRAMES is " + MAX_FRAMES + " from Linux v7.2 and was 8 up to and including v7.1, so this same call chain is refused one frame earlier on an older kernel.", true);
+        R.reason = "the call stack of " + cfg.frames + " frames is too deep !";
+        return R;
+      }
+      if (R.stackDepth > MAX_STACK) {
+        say("stack accounting", "every frame keeps its own " + cfg.stack + " bytes and check_max_stack_depth() adds them along the call chain.", true);
+        R.reason = "combined stack size of " + cfg.frames + " calls is " + R.stackDepth + ". Too large";
+        return R;
+      }
+      say("stack accounting", cfg.frames + " " + plural(cfg.frames, "frame holds", "frames hold") +
+          " " + R.stackDepth + " " + plural(R.stackDepth, "byte", "bytes") +
+          " against MAX_BPF_STACK = " + MAX_STACK + ".");
+
+      R.stage = "the graph walk";
+      if (P.backPc !== null && !capBpf) {
+        say("the graph walk", "push_insn() reaches an instruction still marked DISCOVERED. It rejects only because this loader has no CAP_BPF: with CAP_BPF the same edge returns DONE_EXPLORING and termination becomes the symbolic walk's problem.", true);
+        R.reason = "back-edge from insn " + P.backPc + " to " + P.lh.start;
+        R.at = P.backPc;
+        return R;
+      }
+      say("the graph walk", P.backPc !== null
+        ? "a back-edge from insn " + P.backPc + " to " + P.lh.start +
+          " is allowed through, because this loader holds CAP_BPF."
+        : "no back-edge: bpf_loop() is a call, so the graph is acyclic and this stage has no loop to reject.");
+
+      R.stage = "the symbolic walk";
+      return walk(cfg, P, R, capBpf, say);
+    }
+
+    function pcOf(P, p) {
+      for (var i = 0; i < P.listing.length; i++) {
+        if (P.listing[i].text.indexOf(p) === 0) return P.listing[i].pc;
+      }
+      return null;
+    }
+
+    function walk(cfg, P, R, capBpf, say) {
+      var B = cfg.branches, use = effUse(cfg);
+      var precise5 = use !== "counter", precise2 = !cfg.converge && B > 0;
+      var hasCtr = cfg.loop !== "decr";
+      var sets = [], i;
+      for (i = 0; i < P.nodes.length; i++) sets.push(null);
+      var stk = [], insns = 0, maxJ = 0, totS = 0, walks = 0, work = 0, dropped = 0;
+      var cur = { n: P.entry, i: 0, acc: 0, nn: false, ex: 0, lh: -1 }, end = null;
+
+      while (cur) {
+        if (++work > WORKCAP) { end = { k: "work" }; break; }
+        var n = cur.n;
+        insns += cur.ex;
+
+        if (n.prune) {
+          var exact = cur.i * 8192 + cur.acc;
+          if (n.head && cur.lh === exact) { end = { k: "inf", at: n.start }; break; }
+          var s = sets[n.idx];
+          if (!s) { s = sets[n.idx] = {}; }
+          var pk = (precise5 ? cur.i : 0) * 8192 + (precise2 ? cur.acc : 0);
+          if (s[pk]) { cur = stk.pop() || null; continue; }
+          if (!capBpf && countKeys(s) >= LIM_STATES) dropped++;
+          else { s[pk] = 1; totS++; }
+          if (n.head) cur.lh = exact;
+        }
+
+        insns += n.len;
+        if (insns > LIM_INSNS) { end = { k: "big", at: n.start }; break; }
+        if (n.deref && !cur.nn) { end = { k: "null", at: n.start + 1 }; break; }
+        if (n.deref2) {
+          walks++;
+          var a = accessRange(cfg, cur.i);
+          if (a.unbounded) { end = { k: "unb", at: n.derefPc }; break; }
+          if (a.oob) { end = { k: "oob", at: n.derefPc, off: a.hi }; break; }
+        }
+        if (n.exit || n.terminal) { cur = stk.pop() || null; continue; }
+
+        var push = null, cont = null;
+        if (n.id === "nullchk") {
+          push = { n: n.take, i: cur.i, acc: cur.acc, nn: cur.nn, ex: 0, lh: cur.lh };
+          cont = { n: n.fall, i: cur.i, acc: cur.acc, nn: true, ex: 0, lh: cur.lh };
+        } else if (n.head) {
+          if (cfg.loop === "const") {
+            cont = { n: cur.i >= cfg.bound ? n.take : n.fall, i: cur.i, acc: 0, nn: cur.nn, ex: 0, lh: cur.lh };
+          } else {
+            push = { n: n.take, i: cur.i, acc: 0, nn: cur.nn, ex: 0, lh: cur.lh };
+            cont = { n: n.fall, i: cur.i, acc: 0, nn: cur.nn, ex: 0, lh: cur.lh };
+          }
+        } else if (n.guard !== undefined) {
+          push = { n: n.take, i: cur.i, acc: cur.acc, nn: cur.nn, ex: 0, lh: cur.lh };
+          cont = { n: n.fall, i: cur.i, acc: cfg.converge ? cur.acc : (cur.acc | (1 << n.guard)),
+                   nn: cur.nn, ex: 1, lh: cur.lh };
+        } else if (n.id === "tail") {
+          cont = { n: n.fall, i: hasCtr ? cur.i + 1 : cur.i, acc: cur.acc, nn: cur.nn, ex: 0, lh: cur.lh };
+        } else {
+          cont = { n: n.fall, i: cur.i, acc: n.reset ? 0 : cur.acc, nn: cur.nn, ex: 0, lh: cur.lh };
+        }
+
+        if (push) {
+          stk.push(push);
+          if (stk.length > LIM_JMPS) { end = { k: "jmp", n: stk.length }; break; }
+          if (stk.length > maxJ) maxJ = stk.length;
+        }
+        cur = cont || stk.pop() || null;
+      }
+
+      R.insns = insns; R.jmps = maxJ; R.totalStates = totS;
+      R.bodyWalks = walks; R.work = work; R.dropped = dropped;
+
+      if (!end) {
+        R.ok = true;
+        R.reason = "accepted";
+        R.stage = "—";
+        say("the symbolic walk", "every reachable path reached bpf_exit. processed " + fmt(insns) +
+            " insns (limit " + fmt(LIM_INSNS) + "), peak jump queue " + fmt(maxJ) + " of " +
+            fmt(LIM_JMPS) + ", " + fmt(walks) + " " + plural(walks, "walk", "walks") +
+            " through the body.");
+        return R;
+      }
+      if (end.k === "inf") {
+        R.reason = "infinite loop detected at insn " + end.at; R.at = end.at;
+        say("the symbolic walk", "the state arriving at insn " + end.at + " is identical to the state that arrived there on the previous trip round the back-edge. Nothing the verifier tracks changed, so the walk cannot end. kernel/bpf/states.c calls out this exact shape: while (x--) {}.", true);
+      } else if (end.k === "big") {
+        R.reason = "BPF program is too large. Processed " + insns + " insn"; R.at = end.at;
+        say("the symbolic walk", "the walk was still producing states it had not seen when the budget ran out at " + fmt(LIM_INSNS) + " instruction steps. Nothing unsafe was found: the proof simply did not finish. The jump queue never came close, peaking at " + fmt(maxJ) + " of " + fmt(LIM_JMPS) + ". This is a volume failure.", true);
+      } else if (end.k === "jmp") {
+        R.reason = "The sequence of " + end.n + " jumps is too complex.";
+        R.at = P.lh ? P.lh.start : null;
+        say("the symbolic walk", "push_stack() saves a whole verifier state for every branch it has not explored yet, and the walk descends before it unwinds. The queue passed BPF_COMPLEXITY_LIMIT_JMP_SEQ = " + fmt(LIM_JMPS) + " after only " + fmt(insns) + " instruction steps, well inside the " + fmt(LIM_INSNS) + "-step budget. This is a depth failure.", true);
+      } else if (end.k === "null") {
+        R.reason = "R7 invalid mem access 'map_value_or_null'"; R.at = end.at;
+        say("the symbolic walk", "bpf_map_lookup_elem() returns PTR_TO_MAP_VALUE_OR_NULL. Nothing between the call and insn " + end.at + " rules the null out, so the load is refused on the path where the lookup missed — a path your table may never actually produce.", true);
+      } else if (end.k === "unb") {
+        R.reason = "R3 unbounded memory access, make sure to bounds check any such access";
+        R.at = end.at;
+        say("the symbolic walk", "the offset added to r7 has a tracked maximum of " + fmt(U32MAX) + ", at or above BPF_MAX_VAR_OFF = " + fmt(MAX_VAR_OFF) + ", so check_mem_region_access() stops before it even compares against value_size.", true);
+      } else if (end.k === "oob") {
+        R.reason = "invalid access to map value, value_size=" + VALSZ + " off=" + end.off + " size=1";
+        R.at = end.at;
+        say("the symbolic walk", "the offset is bounded — the walk knows it reaches " + fmt(end.off) + " — and " + fmt(end.off) + " is past the end of a " + fmt(VALSZ) + "-byte value. This is the one rejection in this panel that is a real bug in the program.", true);
+      } else {
+        R.reason = "simulation work cap reached";
+      }
+      return R;
+    }
+
+    function countKeys(o) { var c = 0, k; for (k in o) c++; return c; }
+
+    // ---- wiring -----------------------------------------------------------
+    function ctl(n) { return root.querySelector('[data-in="' + n + '"]'); }
+    function out(n) { return root.querySelector('[data-out="' + n + '"]'); }
+
+    function readCfg() {
+      var k = parseInt(ctl("boundk").value, 10);
+      return {
+        loop: ctl("loop").value,
+        bound: Math.pow(2, k),
+        use: ctl("use").value,
+        branches: parseInt(ctl("branches").value, 10),
+        converge: !!ctl("converge").checked,
+        nullchk: !!ctl("nullchk").checked,
+        stack: parseInt(ctl("stack").value, 10),
+        frames: parseInt(ctl("frames").value, 10),
+        priv: ctl("priv").value,
+        progtype: ctl("progtype").value,
+        helper: ctl("helper").value,
+        gpl: !!ctl("gpl").checked
+      };
+    }
+
+    function renderListing(R, cfg) {
+      var L = R.listing, rows = [], i, l, headPc = R.prog.lh ? R.prog.lh.start : -1;
+      for (i = 0; i < L.length; i++) {
+        l = L[i];
+        var bad = R.at !== null && R.at === l.pc ? ' data-bad="1"' : "";
+        var head = l.pc === headPc ? ' data-head="1"' : "";
+        rows.push('<div class="dc-bpf-row"' + bad + head + '>' +
+          '<span class="dc-bpf-pc">' + (l.pc < 10 ? " " : "") + l.pc + ":</span> " +
+          (l.arm ? '<span class="dc-bpf-arm">  ' + esc(l.text) + "</span>" : esc(l.text)) +
+          (l.cm ? '  <span class="dc-bpf-cm">; ' + esc(l.cm) + "</span>" : "") +
+          "</div>");
+      }
+      var el = out("listing");
+      el.innerHTML = rows.join("");
+      var nIn = L.length;
+      el.setAttribute("aria-label",
+        "Program listing, " + nIn + " " + plural(nIn, "instruction", "instructions") +
+        ", " + R.proglen + " instruction " + plural(R.proglen, "slot", "slots") + ". " +
+        (R.at !== null
+          ? "The load stopped at instruction " + R.at + ": " + R.reason
+          : R.ok ? "The whole program was accepted." : "Rejected before any instruction was walked: " + R.reason));
+    }
+
+    function render() {
+      var cfg = readCfg();
+      out("outBound").textContent = fmt(cfg.bound);
+      out("outBranches").textContent = String(cfg.branches);
+      out("outStack").textContent = String(cfg.stack);
+      out("outFrames").textContent = String(cfg.frames);
+
+      var R = verify(cfg);
+
+      out("verdict").textContent = R.ok ? "accepted" : "rejected";
+      out("stage").textContent = R.stage;
+      out("insns").textContent = fmt(R.insns);
+      out("jmpq").textContent = fmt(R.jmps);
+      out("walks").textContent = fmt(R.bodyWalks);
+      out("states").textContent = fmt(R.totalStates);
+      out("proglen").textContent = String(R.proglen);
+      out("stackb").textContent = String(R.stackDepth);
+
+      var v = out("reason");
+      v.textContent = R.reason;
+      v.setAttribute("data-ok", R.ok ? "1" : "0");
+      v.setAttribute("aria-label", (R.ok ? "Accepted. " : "Rejected. ") + R.reason);
+
+      renderListing(R, cfg);
+
+      var lg = out("log"), parts = [], i;
+      for (i = 0; i < R.log.length; i++) {
+        parts.push('<div class="dc-bpf-line" data-fatal="' + (R.log[i].fatal ? "1" : "0") + '">' +
+          '<span class="dc-bpf-stage">' + esc(R.log[i].stage) + "</span>" +
+          "<span>" + esc(R.log[i].text) + "</span></div>");
+      }
+      if (effUse(cfg) !== cfg.use) {
+        parts.push('<div class="dc-bpf-line" data-fatal="0">' +
+          '<span class="dc-bpf-stage">note</span><span>while (n--) has no counter register, so ' +
+          '&ldquo;what the body does with the counter&rdquo; has no instruction to change here; ' +
+          "the listing is the same whichever of its three settings you pick.</span></div>");
+      }
+      lg.innerHTML = parts.join("");
+      lg.setAttribute("aria-label", "Decision log, " + R.log.length + " " +
+        plural(R.log.length, "stage", "stages") + ".");
+    }
+
+    root.addEventListener("input", render);
+    root.addEventListener("change", render);
+    render();
+  })();
+  </script>
+
+  <p>
+    At those settings the panel says <b>rejected</b>, and the line it gives you
+    is <code>The sequence of 8193 jumps is too complex.</code> Nothing about
+    that program is unsafe. It reads one map entry, loops a bounded number of
+    times at run time, masks its index, and exits. A human reads it in ten
+    seconds and can see it terminates. The verifier processed <b>57,351</b>
+    instruction steps, walked the body <b>2,730</b> times, and gave up — not on
+    the budget of a million steps, which it had barely touched, but on the
+    queue of branches it had saved and not yet explored.
+  </p>
+
+  <p>
+    Now change one control. Set <b>how the loop is written</b> to
+    <code>for (i = 0; i &lt; K; i++)</code>, leaving everything else alone. The
+    verdict flips to <b>accepted</b> at <b>3,797</b> instruction steps and
+    <b>256</b> walks through the body. The program does the same work. The loop
+    runs the same number of times. The only thing that changed is that the trip
+    count is now a number the verifier can read off the instruction stream
+    instead of a number that arrives from a map at run time.
+  </p>
+
+  <p>
+    That is the shape of almost every eBPF rejection you will meet. The kernel
+    is not evaluating your program. It is attempting a proof about your program,
+    and the proof has a budget.
+  </p>
+</section>
+<!--PAYWALL-->
+<section>
+  <h2>Where you are standing</h2>
+
+  <p>
+    The free preview left the panel at: loop written as
+    <code>for (i = 0; i &lt; K; i++)</code>, trip count <b>64</b>, body indexing
+    the buffer after a mask, <b>2</b> guards, guard results kept in registers,
+    the null check on, 128 bytes of stack in 1 frame, a
+    <code>CAP_BPF</code>-and-<code>CAP_PERFMON</code> loader, a
+    <code>kprobe</code> program calling <code>bpf_ktime_get_ns</code>, GPL
+    declared. It reads <b>accepted</b>, <b>3,797</b> instruction steps. Every
+    number below is quoted from that starting point, and every excursion says
+    how to come back.
+  </p>
+
+  <h2>Six stages, and only one of them is about your logic</h2>
+
+  <p>
+    Loading a program runs a pipeline, and the decision log names which stage
+    stopped it. The order matters because a rejection from an early stage tells
+    you nothing about the later ones.
+  </p>
+
+  <ol>
+    <li><b>The loader.</b> <code>bpf_prog_load()</code> checks capabilities and
+      program size before anything is examined. Most program types need
+      <code>CAP_BPF</code>; without it only <code>BPF_PROG_TYPE_SOCKET_FILTER</code>
+      and <code>BPF_PROG_TYPE_CGROUP_SKB</code> get in at all.</li>
+    <li><b>The compiler.</b> Not part of the kernel, but it enforces one of the
+      same numbers, and it does so before the kernel ever sees the program.</li>
+    <li><b>Helper resolution.</b> <code>get_func_proto()</code> is asked, per
+      program type, whether each helper the program calls exists for it.</li>
+    <li><b>Stack accounting.</b> <code>check_max_stack_depth()</code> adds the
+      frame sizes along every call chain.</li>
+    <li><b>The graph walk.</b> <code>bpf_check_cfg()</code> does a depth-first
+      search over the control-flow graph, catching unreachable instructions and
+      — for unprivileged loaders only — loops.</li>
+    <li><b>The symbolic walk.</b> <code>do_check()</code> simulates execution of
+      every reachable path, tracking a type and a value range for every register
+      and stack slot. This is the stage people mean when they say "the
+      verifier", and it is the only stage that can run out of budget.</li>
+  </ol>
+
+  <p>
+    The <b>stage that decided</b> readout tells you which one you are arguing
+    with. Rejections from stages one to five are facts about your build, your
+    capabilities and your kernel version. Only stage six is about the shape of
+    the code you wrote, and it is the only one where the answer can be "I ran
+    out of room to think about it".
+  </p>
+
+  <h2>The verifier does not ask whether your loop terminates</h2>
+
+  <p>
+    It asks a narrower question: <i>can I reach a state I have already proved
+    safe, on every path, before I run out of budget?</i> The gap between those
+    two questions is where correct programs die.
+  </p>
+
+  <p>
+    Set <b>how the loop is written</b> back to
+    <code>for (i = 0; i &lt; n; i++)</code> and set <b>what the body does with
+    the counter</b> to <code>nothing — it only counts</code>. Leave the trip
+    count at 64 and the guard count at 2. The verdict is <b>accepted</b>, at
+    <b>64</b> instruction steps and <b>4</b> walks through the body.
+  </p>
+
+  <p>
+    Read that again, because it is the opposite of the folklore. The loop bound
+    is still a value that arrives from a map at run time. The verifier still
+    cannot say how many times the loop runs. It accepted anyway, in sixty-four
+    steps.
+  </p>
+
+  <p>
+    Here is why. A verifier state is a set of facts about registers and stack
+    slots. When the walk arrives at the loop head it compares its current state
+    against the states it recorded there earlier, and if an earlier state covers
+    this one, the branch is pruned — the earlier state was, or will be, proved
+    safe, so this one is too. Whether two states match depends on which scalars
+    the verifier has decided it must know <i>exactly</i>. Registers whose exact
+    value is not needed for safety are marked imprecise, and an imprecise
+    recorded value matches anything. With the counter used for nothing, the loop
+    head's state is the same on the second trip as on the first, the branch
+    prunes, and the walk is over.
+  </p>
+
+  <p>
+    The kernel says this in its own words. From
+    <code>kernel/bpf/backtrack.c</code>, in the comment above
+    <code>bpf_mark_chain_precision()</code>:
+  </p>
+
+  <blockquote>
+    <p>
+      even if we needed precise SCALAR range to get to finalized state, but
+      from that point forward <i>that same</i> SCALAR register is never used in
+      a precise context (i.e., it's precise value is not needed for
+      correctness), it's correct and safe to mark such register as
+      "imprecise" (i.e., precise marking set to false).
+    </p>
+  </blockquote>
+
+  <p>
+    And, earlier in the same comment, what puts a register back into a precise
+    context: "when register's value is used to calculate offset or memory
+    address, exact knowledge of SCALAR range is assumed, checked, and
+    enforced."
+  </p>
+
+  <p>
+    So change <b>what the body does with the counter</b> to <code>indexes the
+    buffer directly</code>, changing nothing else. Rejected, at <b>34</b>
+    instruction steps: <code>R3 unbounded memory access, make sure to bounds
+    check any such access</code>. Using the counter as an address made it
+    precise, and precise means the verifier now needs a bound on it — which
+    <code>i &lt; n</code> with <code>n</code> unknown does not give.
+  </p>
+
+  <p>
+    Set <b>what the body does with the counter</b> to <code>indexes the buffer
+    after a mask</code> to put the bound back. Rejected again, but now with
+    <b>57,351</b> instruction steps and <code>The sequence of 8193 jumps is too
+    complex.</code> — the free preview's starting state. Three settings of one
+    control, three completely different verdicts, and the program computes
+    almost the same thing in all three.
+  </p>
+
+  <h2>bpf_loop, and why it is not a syntactic nicety</h2>
+
+  <p>
+    From that state — <code>for (i = 0; i &lt; n; i++)</code>, masked index, 2
+    guards, trip count 64 — set <b>how the loop is written</b> to
+    <code>bpf_loop(K, body, ctx, 0)</code>. Accepted, at <b>75</b> instruction
+    steps and <b>4</b> walks through the body.
+  </p>
+
+  <p>
+    Now drag the <b>trip count K</b> slider all the way to <b>2,048</b>. The
+    readouts do not move. Still <b>75</b> instruction steps, still <b>4</b>
+    walks. That is the entire point of the helper: the body is compiled as a
+    separate subprogram and handed to <code>bpf_loop()</code> as a callback, so
+    the verifier proves the body once and the trip count becomes a run-time
+    argument it never has to enumerate. The uapi header pins the ceiling:
+    "Currently, nr_loops is limited to 1 &lt;&lt; 23 (~8 million) loops."
+  </p>
+
+  <p>
+    Compare it against the in-line loop at the same trip count. Set the loop
+    style to <code>for (i = 0; i &lt; K; i++)</code> and leave K at 2,048:
+    accepted, but at <b>120,853</b> instruction steps and <b>8,192</b> walks
+    through the body — 1,611 times the work for the same behaviour, because the
+    verifier is now walking every iteration. Drop <b>trip count K</b> back to
+    <b>64</b> to return to <b>3,797</b> steps before the next section.
+  </p>
+
+  <p>
+    <code>bpf_loop()</code> arrived in Linux 5.17 and is gated on
+    <code>CAP_BPF</code>: in <code>bpf_base_func_proto()</code> it sits in the
+    switch below <code>if (!bpf_token_capable(prog-&gt;aux-&gt;token, CAP_BPF)) return NULL;</code>.
+    Set <b>capabilities held</b> to <code>none</code> and <b>program type</b> to
+    <code>socket_filter</code> — the only type in this panel an unprivileged
+    loader can use at all — and pick the <code>bpf_loop</code> loop style: the
+    load fails at helper resolution with <code>program of this type cannot use
+    helper bpf_loop#181</code>. Put <b>capabilities held</b> back to
+    <code>CAP_BPF and CAP_PERFMON</code>, <b>program type</b> back to
+    <code>kprobe</code>, and the loop style back to
+    <code>for (i = 0; i &lt; K; i++)</code>.
+  </p>
+
+  <h2>Path explosion: every branch is fine, the product is not</h2>
+
+  <p>
+    You should be at: <code>for (i = 0; i &lt; K; i++)</code>, K = 64, masked
+    index, 2 guards, guard results in registers, null check on, 128 bytes in 1
+    frame, <code>CAP_BPF</code> and <code>CAP_PERFMON</code>, <code>kprobe</code>,
+    <code>bpf_ktime_get_ns</code>, GPL on — reading <b>accepted</b> at
+    <b>3,797</b> steps.
+  </p>
+
+  <p>
+    Set <b>what the body does with the counter</b> to <code>indexes the buffer
+    directly</code> and push <b>independent if guards</b> to <b>11</b>.
+    Rejected: <code>BPF program is too large. Processed 1000003 insn</code>,
+    with <b>71,333</b> walks through the body and <b>214,265</b> states kept.
+  </p>
+
+  <p>
+    There is no bug in any of those eleven guards. Each one is three
+    instructions, a conditional jump and a one-instruction arm. What went wrong
+    is arithmetic: the
+    verifier explores both arms of each guard, the arms leave different values
+    in <code>r2</code>, <code>r2</code> is then added to a pointer, so the two
+    futures cannot be merged — and eleven of those in a row is 2,048 distinct
+    paths through the body, walked once for each of the 64 iterations, because
+    the counter is precise so no two iterations look alike either. That is
+    131,072 body paths at fourteen or so instructions each. The budget runs out
+    at 71,333 of them, a little over half way.
+  </p>
+
+  <p>
+    Look at the <b>peak jump queue</b> readout while you are here: <b>705</b>
+    of 8,192, nowhere near its limit. This rejection is about volume. The free
+    preview's rejection spent only 57,351 steps and died on the queue instead.
+    Two limits, two different failures, two different fixes, and the panel names
+    which one you have.
+  </p>
+
+  <p>
+    Now the fix, and it is not in the guards. Tick <b>each guard parks its
+    result in the map, not in a register</b>. Accepted, at <b>4,053</b>
+    instruction steps and <b>64</b> walks through the body: one per iteration
+    instead of 2,048. Nothing about what the guards decide has changed. What
+    changed is that the value they produce no longer survives to a place the
+    verifier must know exactly, so the two arms of each guard arrive at the next
+    merge point with identical states and the second one prunes.
+  </p>
+
+  <p>
+    That is the whole technique for path-explosion rejections, and it is why
+    reading the message as a bug report wastes the afternoon. You are not
+    looking for a wrong branch. You are looking for a value that is
+    path-dependent, live across a merge point, and used somewhere that forces
+    precision. Kill any one of those three properties and the product collapses
+    to a sum.
+  </p>
+
+  <p>
+    Untick <b>each guard parks its result in the map</b> and set
+    <b>independent if guards</b> back to <b>8</b>: accepted, at <b>229,077</b>
+    instruction steps — nearly a quarter of the budget, on a program with eight
+    <code>if</code> statements in it. Step the slider up one at a time.
+    Nine guards is <b>458,453</b> steps, ten is <b>917,205</b>, eleven is over
+    the wall. There is no warning in any of that. The last setting that loads
+    stands at 917,205 steps of the million, and the panel calls it
+    <b>accepted</b> — the same word in the same colour it used at 3,797.
+  </p>
+
+  <h2>The pointer that is never null, and cannot be proved never null</h2>
+
+  <p>
+    Set <b>independent if guards</b> back to <b>2</b>, leaving the body
+    indexing the buffer directly; the panel reads <b>accepted</b> at
+    <b>3,285</b> steps. Now untick <b>null-check the map lookup before using
+    the pointer</b>.
+  </p>
+
+  <p>
+    Rejected after <b>13</b> instruction steps:
+    <code>R7 invalid mem access 'map_value_or_null'</code>. This is the
+    rejection most people meet first, and the one most often mistaken for
+    pedantry. <code>bpf_map_lookup_elem()</code> returns a pointer whose type is
+    <code>PTR_TO_MAP_VALUE_OR_NULL</code>. Your map may be populated at load
+    time by the loader and never miss in production. The verifier does not
+    model your loader. It walks the path where the lookup returned NULL, because
+    that path exists in the instruction stream, and on that path the load
+    dereferences zero.
+  </p>
+
+  <p>
+    The kernel's own documentation carries this example, with the same message
+    from a program that never checks the return value:
+  </p>
+
+  <blockquote>
+    <p><code>R0 invalid mem access 'map_value_or_null'</code></p>
+  </blockquote>
+
+  <p>
+    The register number differs because in this program the pointer has been
+    copied into <code>r7</code> first, which is also worth knowing: the verifier
+    propagates the type through the copy, so moving the pointer around does not
+    launder it. Re-tick <b>null-check the map lookup before using the
+    pointer</b> — back to <b>accepted</b> at <b>3,285</b> steps — and notice
+    that the check costs one instruction. Almost every memory-safety rejection
+    is this cheap to fix, which is exactly why it is worth being able to tell
+    them apart from the budget ones, which are not.
+  </p>
+
+  <h2>The budgets you cannot argue with</h2>
+
+  <p>
+    The panel is at 2 guards, direct index, null check on, K = 64,
+    <code>accepted</code> at <b>3,285</b> steps. Everything in this section
+    moves one control and puts it back.
+  </p>
+
+  <p>
+    <b>Stack.</b> Drag <b>stack bytes per frame</b> to <b>544</b>. The load
+    fails at <i>the compiler</i>, not the kernel:
+    <code>clang: Looks like the BPF stack limit is exceeded.</code> That string
+    comes from <code>llvm/lib/Target/BPF/BPFRegisterInfo.cpp</code>, where
+    <code>BPFStackSizeOption</code> is initialised to 512 and the back end
+    refuses to lay out a frame past it. There is no verifier log to read because
+    there is no object file. The older wording of that diagnostic — the one most
+    search results still carry — said "of 512 bytes"; the current one does not
+    name the number.
+  </p>
+
+  <p>
+    <b>Frames.</b> Put <b>stack bytes per frame</b> back to <b>128</b> and drag
+    <b>frames in the call chain</b> to <b>5</b>. Now it is the kernel:
+    <code>combined stack size of 5 calls is 640. Too large</code>.
+    <code>MAX_BPF_STACK</code> is 512 bytes for the whole chain, not per
+    function, so five 128-byte frames overflow it while one 512-byte frame does
+    not. Drop to <b>4</b> frames and it is accepted at exactly 512 bytes and
+    <b>3,285</b> steps — the limit is inclusive.
+  </p>
+
+  <p>
+    Drag <b>frames in the call chain</b> to <b>17</b>:
+    <code>the call stack of 17 frames is too deep !</code>, exclamation mark and
+    stray space included, straight out of <code>check_max_stack_depth()</code>.
+    <code>MAX_CALL_FRAMES</code> is <b>16</b> as of Linux v7.2, raised from 8 by
+    commit 2148794eeaf2 ("bpf: Raise maximum call chain depth to 16 frames") to
+    accommodate Rust. It was 8 in every release up to and including v7.1, so
+    this is a number that must be version-pinned in any advice you give. Put
+    <b>frames in the call chain</b> back to <b>1</b>.
+  </p>
+
+  <p>
+    <b>Privilege.</b> Set <b>capabilities held</b> to <code>none</code> and
+    <b>program type</b> to <code>socket_filter</code>. Rejected at the graph
+    walk: <code>back-edge from insn 33 to 15</code>. This is the rejection every
+    older article describes as <i>the</i> loop behaviour of eBPF, and it is now
+    conditional. In <code>kernel/bpf/cfg.c</code>, <code>push_insn()</code>
+    reaching an already-discovered instruction does this:
+  </p>
+
+  <blockquote>
+    <p>
+      <code>} else if ((insn_state[w] &amp; 0xF0) == DISCOVERED) {</code><br>
+      <code>&nbsp;&nbsp;&nbsp;&nbsp;if (env-&gt;bpf_capable)</code><br>
+      <code>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;return DONE_EXPLORING;</code><br>
+      <code>&nbsp;&nbsp;&nbsp;&nbsp;&hellip;</code><br>
+      <code>&nbsp;&nbsp;&nbsp;&nbsp;verbose(env, "back-edge from insn %d to %d\n", t, w);</code><br>
+      <code>&nbsp;&nbsp;&nbsp;&nbsp;return -EINVAL;</code>
+    </p>
+  </blockquote>
+
+  <p>
+    A privileged loader's back-edge is waved through and the question of
+    termination is handed to the symbolic walk. Bounded loops landed in Linux
+    5.3, with the commit message "Instead let the verifier simulate all
+    iterations of the loop". Everything in the two sections above is the price
+    of that simulation. An unprivileged loader still gets the 5.2 behaviour, and
+    also gets a program-size cap of <code>BPF_MAXINSNS</code> = 4,096
+    instructions instead of a million, and one more restriction a privileged
+    loader escapes: once an instruction has 64 recorded states
+    (<code>BPF_COMPLEXITY_LIMIT_STATES</code>) the walk stops recording new ones
+    there, so nothing further prunes at that point and the budget drains faster.
+  </p>
+
+  <p>
+    Put <b>capabilities held</b> back to <code>CAP_BPF and CAP_PERFMON</code>
+    and <b>program type</b> back to <code>kprobe</code>: <b>accepted</b>,
+    <b>3,285</b> steps.
+  </p>
+
+  <p>
+    <b>Helpers.</b> Set <b>helper called in the body</b> to
+    <code>bpf_probe_read_kernel</code>. Still accepted at <b>3,285</b> steps.
+    Now set <b>capabilities held</b> to <code>CAP_BPF only</code>:
+    <code>program of this type cannot use helper bpf_probe_read_kernel#113</code>.
+    Note what the gate actually is. Most writing files
+    <code>bpf_probe_read_kernel</code> under "tracing helpers", but in Linux v7.2
+    it lives in <code>bpf_base_func_proto()</code> in
+    <code>kernel/bpf/helpers.c</code>, behind
+    <code>bpf_token_capable(prog-&gt;aux-&gt;token, CAP_PERFMON)</code> and a
+    kernel-lockdown check — not behind the program type. An XDP program — XDP
+    is eXpress Data Path, the earliest attach point in the network receive
+    path — held by a loader with <code>CAP_PERFMON</code> can call it. Set <b>capabilities
+    held</b> back to <code>CAP_BPF and CAP_PERFMON</code>.
+  </p>
+
+  <p>
+    <b>Licence.</b> Untick <b>the object declares a GPL-compatible licence</b>:
+    <code>cannot call GPL-restricted function from non-GPL compatible
+    program</code>. <code>bpf_probe_read_kernel_proto</code> carries
+    <code>.gpl_only = true</code>, and
+    <code>check_helper_call()</code> refuses it against a program whose licence
+    string is not GPL-compatible. This is not a lint; it is a load failure with
+    no workaround short of changing the licence. Re-tick it and set <b>helper
+    called in the body</b> back to <code>bpf_ktime_get_ns</code>. Accepted,
+    <b>3,285</b> steps.
+  </p>
+
+  <p>
+    <b>Attach-point-specific helpers.</b> Set <b>helper called in the body</b>
+    to <code>bpf_override_return</code>, then set <b>program type</b> to
+    <code>xdp</code>:
+    <code>program of this type cannot use helper bpf_override_return#58</code>.
+    That helper is returned only by <code>kprobe_prog_func_proto()</code>, and
+    only inside <code>#ifdef CONFIG_BPF_KPROBE_OVERRIDE</code>. Which helpers
+    exist for you is a property of where the program attaches, which is the
+    subject of [[ebpf-hooks-and-enforcement|the next lesson]] and the reason
+    [[agentsec-ebpf-agent-enforcement|an eBPF policy engine]] can enforce at some
+    attach points and only observe at others. Put <b>program type</b> back to
+    <code>kprobe</code> and <b>helper called in the body</b> back to
+    <code>bpf_ktime_get_ns</code>.
+  </p>
+
+  <h2>Where the fixes stop working</h2>
+
+  <p>
+    Every fix in this lesson makes an existing fact provable. There are two
+    places where that stops being available, and both are reachable in the
+    panel.
+  </p>
+
+  <p>
+    The first is a real bug wearing the same clothes. From the current state —
+    2 guards, direct index, K = 64, accepted at <b>3,285</b> steps — set
+    <b>trip count K</b> to <b>2</b> and <b>independent if guards</b> to
+    <b>12</b>. Rejected:
+    <code>invalid access to map value, value_size=4096 off=4096 size=1</code>.
+    That one is not a proof failure. Twelve guards each contributing a distinct
+    bit means <code>r2</code> alone can reach 4,095, the counter adds one more,
+    and the load genuinely runs off the end of a 4,096-byte value. The message
+    is different in kind: it names an offset and a size, because the verifier
+    knows exactly where the access lands and that place is out of bounds. A
+    rejection that quotes a concrete offset is usually a bug; a rejection that
+    quotes a budget usually is not.
+  </p>
+
+  <p>
+    The second is the case where restructuring has nowhere left to go. Set
+    <b>trip count K</b> back to <b>64</b> and <b>independent if guards</b> back
+    to <b>2</b> (accepted, <b>3,285</b> steps), then set <b>how the loop is
+    written</b> to <code>while (n--) — no counter the verifier can see</code>.
+    Rejected: <code>infinite loop detected at insn 14</code>, after <b>63</b>
+    instruction steps.
+  </p>
+
+  <p>
+    Try the fixes. Change <b>what the body does with the counter</b> through all
+    three settings: the verdict does not move, and the log says why — this loop
+    has no counter register, so that control has no instruction to change. Tick
+    and untick <b>each guard parks its result in the map</b>: the step count
+    moves between 31 and 63, the verdict does not. Change <b>independent if
+    guards</b> from 0 to 12 and back: the step count moves again, the verdict
+    still does not. There is nothing to make provable, because the loop makes
+    no progress that
+    the verifier can observe: <code>n</code> is an unknown scalar, and
+    <code>n--</code> on an unknown scalar produces an unknown scalar. The state
+    at the loop head on the second trip is byte-for-byte the state on the first.
+    <code>kernel/bpf/states.c</code> carries this exact program in a comment as
+    something that "is and will be detected as infinitely looping":
+    <code>while (x--) {}</code>.
+  </p>
+
+  <p>
+    The only fix is a different loop. Put the body back where it was — <b>2</b>
+    guards, <b>each guard parks its result in the map</b> unticked — and set
+    <b>what the body does with the counter</b> to <code>indexes the buffer after
+    a mask</code>. That last one is not cosmetic:
+    <code>set_loop_callback_state()</code> gives the callback's first argument
+    the type <code>SCALAR_VALUE</code> and attaches no range to it, so a
+    callback that uses the index as an address needs the mask for exactly the
+    reason the runtime-bounded loop did. Now set <b>how the loop is
+    written</b> to <code>bpf_loop(K, body, ctx, 0)</code>: accepted at <b>75</b>
+    instruction steps. Set it back to <code>for (i = 0; i &lt; K; i++)</code>
+    for the last section — <b>accepted</b>, <b>3,797</b> steps.
+  </p>
+
+  <h2>Reading this on a machine you actually run</h2>
+
+  <p>
+    The verifier log is the primary diagnostic and it is off by default, which is
+    why so many people meet this as a bare <code>EACCES</code>. Three ways to
+    turn it on:
+  </p>
+
+  <ul>
+    <li><code>bpftool -d prog load obj.o /sys/fs/bpf/x</code>. The
+      <code>-d</code> flag is documented as "Print all logs available, even
+      debug-level information. This includes logs from libbpf as well as from
+      the verifier, when attempting to load programs."</li>
+    <li>In libbpf, set <code>kernel_log_level</code> in
+      <code>struct bpf_object_open_opts</code>. The bits are
+      <code>BPF_LOG_LEVEL1</code> = 1 for the instruction trace,
+      <code>BPF_LOG_LEVEL2</code> = 2 for register state at every step, and
+      <code>BPF_LOG_STATS</code> = 4 for the summary counters. Level 2 output is
+      enormous; start at 1 and add 4.</li>
+    <li><code>veristat</code>, in
+      <code>tools/testing/selftests/bpf/</code>, loads every program in an
+      object and prints one row each: <code>Verdict</code>,
+      <code>Duration (us)</code>, <code>Insns</code>, <code>States</code>,
+      <code>Peak states</code>, <code>Max states per insn</code>,
+      <code>Stack depth</code>. It also diffs two runs, which is the tool you
+      want when a refactor pushes a program over a limit and you need to know
+      which change did it.</li>
+  </ul>
+
+  <p>
+    The line to look for at the end of any successful load is the one
+    <code>print_verification_stats()</code> emits:
+  </p>
+
+  <blockquote>
+    <p>
+      <code>processed %d insns (limit %d) max_states_per_insn %d total_states %d peak_states %d mark_read %d</code>
+    </p>
+  </blockquote>
+
+  <p>
+    That is the format string itself, from
+    <code>print_verification_stats()</code>; the numbers your kernel fills in
+    are the ones to keep.
+    <code>processed</code> against <code>limit</code> is your headroom in the
+    budget this lesson has been spending. Treat it as a number you watch across
+    releases of your own code, the way you watch a binary's size: a program at
+    200,000 processed instructions is one refactor away from a rejection that
+    will look, in the pull request that causes it, like an unrelated failure.
+    <code>max_states_per_insn</code> is the path-explosion signal — a big number
+    there and a small program means one merge point is carrying many
+    incompatible futures, and that is the merge point to go and look at.
+  </p>
+
+  <p>
+    Two more things to check on the machine itself.
+    <code>cat /proc/sys/kernel/unprivileged_bpf_disabled</code> tells you which
+    half of this lesson applies: <code>2</code> is the
+    <code>CONFIG_BPF_UNPRIV_DEFAULT_OFF=y</code> default and means only
+    privileged loaders exist here, <code>1</code> means unprivileged BPF is
+    permanently off and cannot be re-enabled without a reboot, and
+    <code>0</code> means an unprivileged loader is possible and gets the smaller
+    budgets. And <code>bpftool feature probe</code> enumerates which helpers the
+    running kernel will actually hand your program type, which is the fast way
+    to settle a "this helper should exist" argument before you start reading
+    <code>get_func_proto()</code>.
+  </p>
+
+  <p>
+    The habit worth forming is small: when a load fails, read the
+    <i>stage</i> before you read the message. A capability problem, a licence
+    problem, a stack-arithmetic problem and a budget problem all arrive through
+    the same <code>bpf()</code> syscall as the same errno, and only one of them
+    is about the code you just wrote. The kernel's own layering here also
+    explains why a program that loads on your laptop fails on a customer's
+    kernel with no code change at all: the limits, the helper table and the
+    graph-stage rules are all properties of a version, and
+    [[agentsec-sandbox-isolation-layers|the enforcement point you chose]] does
+    not travel with you.
+  </p>
+
+  <div class="dc-quiz" id="dc-bpfverify-quiz">
+    <p class="dc-quiz-q">
+      A colleague's program is rejected with
+      <code>BPF program is too large. Processed 1000001 insn</code>. It is 180
+      instructions long. Which reading is right?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-q="a">The program is over a size limit and needs splitting into tail calls.</button>
+      <button type="button" data-q="b">The verifier walked more than a million instruction <i>steps</i> across all paths; the program's own length is unrelated.</button>
+      <button type="button" data-q="c">There is an infinite loop somewhere in it.</button>
+      <button type="button" data-q="d">The program exceeded the 8,192-jump limit.</button>
+    </div>
+    <p class="dc-quiz-feedback" data-quiz-out="fb">&nbsp;</p>
+  </div>
+
+  <script>
+  (function () {
+    var root = document.getElementById("dc-bpfverify-quiz");
+    if (!root || root.dataset.ready) return;
+    root.dataset.ready = "1";
+    var fb = root.querySelector('[data-quiz-out="fb"]');
+    var ANS = {
+      a: ["wrong", "Size and steps are different budgets. Set the loop to for (i = 0; i < K; i++), K = 64, the body indexing the buffer directly, and walk the guard slider: the “program length in insns” readout reads 36 at 2 guards, 66 at 8 and 81 at 11, while the instruction-steps readout goes 3,285, 229,077, 1,000,003. The program-length cap for a CAP_BPF loader is also 1,000,000 and nothing here is within four orders of magnitude of it."],
+      b: ["right", "Set the loop to for (i = 0; i < K; i++), K = 64, the body indexing the buffer directly, and the guards to 11: the program length readout says 81 and the instruction-steps readout says 1,000,003. The million is paths × iterations × instructions, not code size."],
+      c: ["wrong", "An unprovable loop has its own message. From that same state, drop the guards back to 2 and choose while (n--): infinite loop detected at insn 14 after 63 steps. The walk stops the moment a state repeats, so it never reaches a million."],
+      d: ["wrong", "That is a different limit with a different message, and the panel shows both. At 11 guards with a constant trip count the jump queue peaks at 705 of 8,192 while the step count hits the million; the free preview's runtime-bound loop does the opposite, peaking the queue at 8,192 after only 57,351 steps."]
+    };
+    var btns = root.querySelectorAll("button");
+    for (var i = 0; i < btns.length; i++) {
+      (function (b) {
+        b.addEventListener("click", function () {
+          var a = ANS[b.dataset.q];
+          b.setAttribute("data-state", a[0]);
+          fb.textContent = a[1];
+        });
+      })(btns[i]);
+    }
+  })();
+  </script>
+</section>

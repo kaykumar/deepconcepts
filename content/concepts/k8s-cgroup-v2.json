@@ -1,0 +1,169 @@
+{
+  "slug": "k8s-cgroup-v2",
+  "title": "cgroup v2: The Limit That Kills You Is Four Levels Above Your Container",
+  "aliases": [
+    "cgroup v2",
+    "cgroups v2",
+    "cgroup2fs",
+    "unified hierarchy",
+    "cgroup.subtree_control",
+    "memory.oom.group",
+    "oom_group_kill",
+    "kubepods.slice",
+    "pod cgroup",
+    "singleProcessOOMKill",
+    "cpu.weight",
+    "memory.events",
+    "page_counter_try_charge",
+    "try_charge_memcg",
+    "enforceNodeAllocatable"
+  ],
+  "technology": "Kubernetes",
+  "subsystem": [
+    "node",
+    "resource management",
+    "cgroups"
+  ],
+  "difficulty": 4,
+  "readMinutes": 16,
+  "status": "published",
+  "tier": "pro",
+  "summary": "cgroup v2 puts every controller in one tree, so a container sits four levels deep in it and every page it allocates is charged against its container cgroup, its pod cgroup and the node's kubepods slice in turn; the first ancestor whose limit is reached is the one that reclaims, the one that OOMs, and the one whose entire subtree is scanned for a victim.",
+  "misconception": "That migrating a node to cgroup v2 renames files and changes nothing — memory.limit_in_bytes becomes memory.max, cpu.shares becomes cpu.weight, same behaviour. Two structural changes bite. First, the single hierarchy means your container's memory limit is only the innermost of three or four limits it is charged against, and when the failing one is kubepods.slice — which the kubelet limits by default — the OOM domain becomes every pod on the node, the badness denominator becomes node allocatable rather than your limit, and oom_score_adj stops cancelling out and starts outweighing resident memory by three orders of magnitude, so the pod that dies is the Burstable pod with the smallest memory request rather than the pod that allocated. Second, since Kubernetes 1.28 the kubelet sets memory.oom.group=1 on container cgroups, so the kernel kills every process in the victim's container instead of the single fattest one.",
+  "symptoms": [
+    "pod OOMKilled but memory.current was far below memory.max",
+    "container killed and it was not the one using memory",
+    "Memory cgroup out of memory: Killed process",
+    "all processes in my container died at once after upgrading to 1.28",
+    "my worker used to survive when a child was OOM killed",
+    "kubepods.slice memory.max smaller than node memory",
+    "stat -fc %T /sys/fs/cgroup says cgroup2fs",
+    "cpu.shares missing after moving to cgroup v2",
+    "memory.events oom_group_kill is nonzero",
+    "OOMKilled before the kubelet evicted anything",
+    "small pod keeps getting killed on a busy node",
+    "singleProcessOOMKill kubelet option"
+  ],
+  "edges": [
+    {
+      "slug": "k8s-memory-limits-oomkill",
+      "kind": "next",
+      "note": "That lesson is the OOM inside your own container cgroup; this one is the OOM in an ancestor of it."
+    },
+    {
+      "slug": "k8s-cpu-limits-throttling",
+      "kind": "next",
+      "note": "cpu.max and cpu.weight are the CPU half of the same unified tree, and the pod cgroup carries a quota too."
+    },
+    {
+      "slug": "k8s-qos-classes",
+      "kind": "mentions",
+      "note": "QoS decides oom_score_adj, which is the term that dominates victim selection once the OOM domain is the node's kubepods slice."
+    },
+    {
+      "slug": "k8s-scheduling",
+      "kind": "mentions",
+      "note": "The scheduler admits pods on requests, so the sum of limits on a node routinely exceeds what kubepods.slice will actually allow."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://stackoverflow.com/questions/67233709/gke-container-killed-by-memory-cgroup-out-of-memory-but-monitoring-local-test",
+      "source": "stackoverflow",
+      "signal": "12 votes, 10,796 views, 4 answers",
+      "weight": 10796,
+      "note": "\"Memory cgroup out of memory\" on a container whose own usage is far below its limit — the exact reading failure this lesson is about, with four answers that all look at the container's own numbers.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://serverfault.com/questions/1166165/how-do-memory-limits-in-kubernetes-work-with-cgroup-v2-memory-high",
+      "source": "stackoverflow",
+      "signal": "5 votes, 2,091 views, 1 answer",
+      "weight": 2091,
+      "note": "Someone who has read the cgroup v2 files and still cannot map them onto what the kubelet writes at each level of the tree.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://serverfault.com/questions/1192733/actual-sequence-of-events-from-memory-pressure-to-oom-for-cgroups-v2",
+      "source": "stackoverflow",
+      "signal": "6 votes, 653 views, 1 answer, asked 2025-09-15",
+      "weight": 653,
+      "note": "The question is literally \"what is the actual sequence of events\" between pressure and the kill — the charge walk is not documented anywhere a operator would find it.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/76303384/meaning-of-heavy-reclaim-pressure",
+      "source": "stackoverflow",
+      "signal": "4 votes, 391 views, 0 answers",
+      "weight": 391,
+      "note": "The kernel documentation's phrase for what memory.high does, asked about and never answered.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/kubernetes/kubernetes/issues/124253",
+      "source": "github",
+      "signal": "9 reactions, 9 comments, opened 2024-04-10",
+      "weight": 9,
+      "note": "\"Ability to Configure Whether cgroupv2's group OOMKill is Used at the Pod Level\" — operators discovering after the fact that 1.28 changed which processes die.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/kubernetes/kubernetes/pull/122813",
+      "source": "github",
+      "signal": "48 comments on the PR, opened 2024-01-16",
+      "weight": 48,
+      "note": "Forty-eight comments arguing about how to let people opt back out of group OOM kill, which is the size of the behaviour change 1.28 shipped.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/kubernetes/kubernetes/pull/117793",
+      "source": "github",
+      "signal": "merged into the v1.28 milestone 2023-06-12",
+      "weight": 1,
+      "note": "Primary source for the change: \"use the cgroup aware OOM killer if available\", the PR that sets memory.oom.group on container cgroups.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://docs.kernel.org/admin-guide/cgroup-v2.html",
+      "source": "docs",
+      "signal": "primary reference for the unified hierarchy and the memory controller",
+      "note": "Defines memory.max, memory.high, memory.min, memory.oom.group, the no-internal-process constraint and the top-down cgroup.subtree_control rule.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/torvalds/linux/blob/master/mm/page_counter.c",
+      "source": "github",
+      "signal": "primary source for the charge walk",
+      "note": "page_counter_try_charge() walks the parent chain and returns the first counter to hit its limit, which becomes mem_over_limit.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/torvalds/linux/blob/master/mm/oom_kill.c",
+      "source": "github",
+      "signal": "primary source for victim selection",
+      "note": "oom_badness() adds oom_score_adj scaled by totalpages/1000 to resident pages; for a memcg OOM totalpages is the OOMing cgroup's own max.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://kubernetes.io/docs/concepts/architecture/cgroups/",
+      "source": "docs",
+      "signal": "primary reference for cgroup v2 support in Kubernetes",
+      "note": "cgroup v2 support is stable as of v1.25; cgroup v1 is deprecated as of v1.35 and the kubelet refuses to start on it unless failCgroupV1 is set to false.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://kubernetes.io/docs/tasks/administer-cluster/reserve-compute-resources/",
+      "source": "docs",
+      "signal": "primary reference for node allocatable enforcement",
+      "note": "Documents enforceNodeAllocatable defaulting to [pods] and describes enforcement purely as eviction, which is what makes the cgroup limit underneath it a surprise.",
+      "capturedAt": "2026-08-20"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-20",
+  "review": {
+    "passedAt": "2026-08-20",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "Every number in the prose was re-derived by extracting the simulation's simulate() into Node and running it at the control settings each paragraph names. All of them matched; nothing numeric needed correcting. Confirmed the node arithmetic (requests 5,376 MiB, limits 21,632 MiB, kubepods.slice capped at 15,360 = 16,384 - 1,024), the whole badness board at the first kill (batch/worker 16,679 killed; web/server 15,352 second; checkout-b/app 15,278 fourth despite holding 3,482 MiB against web/server's 300), the worker-process walk (1 process -> 15,552 points, 4 kills of your container, 735 MiB of page cache reclaimed; 3 -> 15,352 and never killed; 12 -> 15,277 and fourth), the Guaranteed swing (-15,214, sixth of seven, below a redis holding 1,894 MiB, a 1,990-point / 30,566 MiB move), the page-cache walk (0% -> first kill t+75 s, 19 kills, 41 MiB; 35% -> t+80 s, 18 kills, 213 MiB; 80% -> t+93 s, 10 kills, 1,321 MiB), the group-kill toggle (84 kill events against 18, with restarts staying at 0), the raise-your-limit non-result (board byte-for-byte identical, pod cgroup climbing to 8,320 MiB), the request lever (2048Mi request -> 13,540, falling below the untouched otel-agent at 15,344; 62 points and 952 MiB per GiB of request on a 16 GiB node), enforcement off (kubepods.slice 15,422/16,384, root 16,190/16,384 with the failure on the root, first kill t+82 s, daemons giving up 256 MiB against 0 MiB with enforcement on, kubelet.service at -16,163 and system.slice at 28), the reserved walk (0 -> t+92 s and 7 kills; 2048Mi -> t+69 s and 22), and the pod-level limit case (pod cgroup domain, totalpages 512 MiB, 0.5 MiB per point, server 660 against otel-agent 576, 8 kills). Swept 2,038 control combinations for exceptions, NaN and Infinity in rendered text: none, worst render 6 ms. CORRECTED: only clarity, no facts. OOM was used in the lede three paragraphs before it was expanded; Quality of Service was never expanded behind 'QoS'; KEP was never expanded. All three fixed at first use. PRIMARY SOURCES OPENED. Linux master: mm/page_counter.c - the page_counter_try_charge kernel-doc verbatim ('try to hierarchically charge pages ... Returns %true on success, or %false and @fail if the counter or one of its ancestors has hit its configured limit') and the loop `for (c = counter; c; c = c->parent)`. mm/memcontrol.c - try_charge_memcg naming the failing counter mem_over_limit, then try_to_free_mem_cgroup_pages(mem_over_limit, ...) wrapped in psi_memstall_enter/psi_memstall_leave, then mem_cgroup_oom(mem_over_limit, ...); and mem_cgroup_get_oom_group's comment, 'Traverse the memory cgroup hierarchy from the victim task's cgroup up to the OOMing cgroup (or root) to find the highest-level memory cgroup with oom.group set', with mem_cgroup_print_oom_group emitting exactly 'Tasks in ... are going to be killed due to memory.oom.group set'. mm/oom_kill.c - oom_badness computing rss + MM_SWAPENTS + pgtables/PAGE_SIZE then `adj *= totalpages / 1000; points += adj`, returning LONG_MIN when `adj == OOM_SCORE_ADJ_MIN`; `oc->totalpages = mem_cgroup_get_max(oc->memcg)` for a memcg OOM; and select_bad_process calling mem_cgroup_scan_tasks over tasks, not cgroups. Documentation/admin-guide/cgroup-v2.rst - memory.high is 'Memory usage throttle limit' and 'Going over the high limit never invokes the OOM killer'; memory.oom.group defaults to '0' and 'all tasks belonging to the cgroup or to its descendants ... are killed together or not at all', with 'Tasks with the OOM protection (oom_score_adj set to -1000) are treated as an exception and are never killed'; the No Internal Process Constraint ('Non-root cgroups can distribute domain resources to their children only when they don't have any processes of their own') and the Top-down Constraint on cgroup.subtree_control; and memory.events carrying low/high/max/oom/oom_kill/oom_group_kill. Kubernetes master: pkg/kubelet/qos/policy.go - guaranteedOOMScoreAdj -997, besteffortOOMScoreAdj 1000, the Burstable formula `1000 - (1000*containerMemReq)/memoryCapacity` with the clamps to 3 and 999, the comment 'Note that this is a heuristic, it won't work if a container has many small processes' verbatim, KubeletOOMScoreAdj -999, and the native-sidecar branch (isSidecarContainer keyed on restartPolicy Always plus membership in spec.initContainers, clamping the sidecar's adjustment down to minRegularContainerMemory's). pkg/kubelet/cm/node_container_manager_linux.go - 'We need to update limits on node allocatable cgroup no matter what because default cpu shares on cgroups are low and can cause cpu starvation', with `nodeAllocatable := cm.internalCapacity` as the non-enforced value. staging/src/k8s.io/kubelet/config/v1beta1/types.go - the singleProcessOOMKill doc comment verbatim including 'On cgroup v1 linux, only null / absent and true are allowed', FailCgroupV1 'Default: true', and MemoryReservationPolicy with None as the default. pkg/features/kube_features.go - MemoryQoS is {1.22 alpha off, 1.37 beta on} and PodLevelResources is {1.32 alpha off, 1.34 beta on}, exactly as the lesson states. kubelet-config reference: memoryThrottlingFactor 'Default: 0.9'. Kubernetes docs: the cgroups page carries 'FEATURE STATE: Kubernetes v1.35 [deprecated]', 'Kubelet will no longer start on a cgroup v1 node by default. To disable this setting a cluster admin should set failCgroupV1 to false', and cgroup v2 stable since v1.25. Reserve-compute-resources: 'Enforcement is performed by evicting pods whenever the overall usage across all pods exceeds Allocatable', and its worked example confirms the cgroup limit is capacity minus reserves while Allocatable additionally subtracts the eviction threshold - the difference the lesson tells you to look for. GitHub: PR #117793 'use the cgroup aware OOM killer if available' carries milestone v1.28; PR #122813 opened 2024-01-16 and closed unmerged 2024-05-23 with no milestone; PR #126096 merged 2024-11-07 with milestone v1.32 - the two attempts and ten months the lesson describes. DELIBERATELY SIMPLIFIED, and the captions say so: sizes, growth rates and the 180-second horizon are illustrative; the arithmetic on top of them (the charge walk, the reclaim target, the badness formula, the group kill) is the kernel's. The root cgroup is drawn with a 16,384 MiB limit so the failure can be watched moving up to it - the real root cgroup has no memory.max file, which the prose states. A container's processes are modelled as equal shares of its anonymous memory, so the largest task is anon/procs; real processes are uneven, which makes the process-count effect a clean version of a noisy real one. Page tables and swap entries are omitted from the badness score (under a percent at these sizes). Reclaim is modelled as taking 90% of each member's file pages in proportion, with no LRU, no dirty writeback and no refault cost. The QoS slice row is drawn without a limit because the kubelet leaves memory.max at max there unless the alpha QOSReserved gate is enabled. Eviction by the kubelet is not modelled at all - only the kernel's cgroup limits, which is the point the lesson makes about the two reacting on different clocks."
+  }
+}

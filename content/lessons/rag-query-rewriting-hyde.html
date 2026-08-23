@@ -1,0 +1,908 @@
+<section>
+  <p class="dc-lede">
+    HyDE does not improve your query. It throws your query away. An
+    instruction-following model is asked to "write a paragraph that answers the
+    question", the paragraph it invents is embedded, and the [[rag-vector-retrieval|vector search]] runs
+    on that instead. Your question never touches the index. Understanding why
+    that helps — and exactly when it stops helping — is a fact about the shape of
+    text, not about the quality of the question.
+  </p>
+
+  <p>
+    Start with the problem it solves. A question and its answer are written
+    differently. "How do I stop getting 429 errors?" is interrogative, short, and
+    contains the user's confusion. The reference page that answers it is
+    declarative, states a rule, and never uses the word "how". [[rag-cosine-similarity-relevance|An embedding model
+    trained without relevance labels]] — trained, that is, on whether two pieces
+    of text are <em>alike</em> — puts your question next to other questions. That is
+    why vector search so often returns the FAQ entry that restates what you
+    asked, sitting above the page that answers it.
+  </p>
+
+  <p>
+    HyDE — hypothetical document embeddings — closes that gap by making the
+    search text document-shaped. Its authors say so plainly: it "circumvents the
+    aforementioned learning problem by performing search in document-only
+    embedding space that captures document-document similarity." The generated
+    paragraph does not need to be true. It needs to be the right <em>shape</em>.
+  </p>
+
+  <p>
+    Below is an 18-chunk API documentation corpus with reference pages, FAQ
+    entries, forum threads and blog posts in it, each carrying a measured
+    position between "written as a question" and "written as a statement". Turn
+    <b>HyDE</b> on and off first, then go looking for the settings that make it
+    lose.
+  </p>
+
+  <div class="dc-sim" id="dc-hy">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">the query</span>
+          <select data-in="query" class="dc-select">
+            <option value="question" selected>how do I stop getting 429 errors — a well-formed question</option>
+            <option value="keyword">rate limit — two keywords, no sentence</option>
+            <option value="followup">does it work with the new one? — a follow-up turn</option>
+            <option value="prior">what is the default request timeout — the model has a firm opinion</option>
+          </select>
+        </label>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="rewrite"> <span>rewrite the query first</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="hyde"> <span>HyDE — search with a generated answer</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="withq" checked> <span>average the original query in too</span></label>
+        </div>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">hypothetical documents generated, N<b data-out="n">4</b></span>
+          <input type="range" min="1" max="8" value="4" step="1" data-in="n">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">how wrong each generation is<b data-out="h">0.25</b></span>
+          <input type="range" min="0" max="100" value="25" step="5" data-in="h">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">how far this encoder separates questions from statements<b data-out="g">0.55</b></span>
+          <input type="range" min="0" max="90" value="55" step="5" data-in="g">
+        </label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      The last slider is a property of your embedding model, not of your data. At
+      <b>0</b> the encoder puts a question and its answer in the same place —
+      that is what training on question-and-answer pairs buys you. At <b>0.9</b>
+      almost all of a text's vector is taken up by what kind of text it is.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="rank">&mdash;</b><span>rank of the answer</span></div>
+      <div class="dc-readout"><b data-out="base">&mdash;</b><span>rank with the plain query</span></div>
+      <div class="dc-readout"><b data-out="top">&mdash;</b><span>what comes back first</span></div>
+      <div class="dc-readout"><b data-out="drift">&mdash;</b><span>drift per generation</span></div>
+      <div class="dc-readout"><b data-out="adrift">&mdash;</b><span>drift after averaging</span></div>
+      <div class="dc-readout"><b data-out="calls">&mdash;</b><span>LLM calls before retrieval</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>What each search vector actually retrieves</figcaption>
+      <div class="dc-cols" data-out="cols" role="img" aria-label="Ranked results for the plain query and for the current configuration"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> the chunk that answers
+        the question &middot;
+        <span class="dc-swatch dc-swatch--hot"></span> whatever outranks it
+        &middot;
+        <span class="dc-swatch dc-swatch--merged"></span> everything else. The
+        bar after each id is how statement-shaped that chunk is: empty for an FAQ
+        title, full for a reference page.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption data-out="gencap">What the model wrote, and where it landed</figcaption>
+      <div class="dc-gens" data-out="gens" role="img" aria-label="Topic drift of each generated document and of their average"></div>
+      <p class="dc-caption">
+        Drift is <code>1 &minus; cos(generated topic, the topic you asked
+        about)</code>. The last row is the vector actually sent to the index. If
+        the generations are wrong in different directions the average is closer
+        to the truth than any of them; if they are wrong in the same direction it
+        is exactly as wrong as each one.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      <b>The corpus is synthetic; the geometry is not.</b> Eight topic axes and
+      two style axes, <code>ask</code> and <code>tell</code>, orthogonal to the
+      topics and to each other. Every text is embedded as
+      <code>&radic;(1&minus;g²) &middot; unit(topic) + g &middot;
+      unit(style)</code>, where the style direction is
+      <code>cos(&pi;&middot;shape/2)&middot;ask +
+      sin(&pi;&middot;shape/2)&middot;tell</code> and <code>shape</code> runs
+      from 0 for an FAQ title to 1 for a reference page. Hand-assigning topics
+      and shapes to eighteen chunks is the synthetic part. Everything else is
+      arithmetic: the cosine between a question and a statement loses the whole
+      style term, generations perturb the topic by
+      <code>(1&minus;h)&middot;topic + h&middot;drift</code> with a deterministic
+      per-generation drift direction, and the search vector is the L2-normalised
+      mean of the generated vectors plus, optionally, the query vector — which is
+      equation 8 of the HyDE paper. Nothing is scripted; move a control and the
+      numbers fall out.
+    </p>
+  </div>
+
+  <p>
+    Read the default. The query is "how do I stop getting 429 errors" and the
+    answer is <code>ref#retry-budget</code>, which says to back off exponentially
+    and gives the retry budget. The plain query returns
+    <code>faq#stop-429</code> first at 0.993 — an FAQ heading whose entire text
+    is "How do I stop getting 429 errors?" — then a forum thread at 0.965, then
+    another FAQ at 0.959. The answer is <b>fourth</b>, at 0.646.
+  </p>
+
+  <p>
+    Nothing is broken. Those three chunks are genuinely the most similar things
+    in the corpus to what you typed, because what you typed is a question and
+    they are questions. The retriever is doing similarity, and you wanted
+    relevance.
+  </p>
+
+  <p>
+    Now tick <b>HyDE</b>. <code>ref#retry-budget</code> goes to rank 1 at 0.909
+    and the FAQ that restates your question falls to third. The search vector
+    moved from the question corner of the space to the statement corner, and the
+    ranking followed. No retriever was retrained, no chunk was re-indexed, and
+    nothing in the corpus changed.
+  </p>
+
+<style>
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-sim .dc-select {
+    width: 100%;
+    font: 500 0.72rem/1.3 var(--mono);
+    color: var(--ink);
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.35rem 0.4rem;
+  }
+  .dc-formula {
+    font: 500 0.86rem/1.8 var(--mono);
+    background: var(--surface);
+    border-left: 2px solid var(--calm);
+    padding: 0.7rem 0.9rem;
+    margin: 1.2rem 0;
+  }
+  .dc-formula b { color: var(--hot); font-weight: 600; }
+
+  .dc-cols {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.6rem;
+  }
+  .dc-col-head {
+    font: 600 0.64rem/1.3 var(--mono);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink);
+    border-bottom: 1px solid var(--ink);
+    padding-bottom: 0.35rem;
+    margin-bottom: 0.5rem;
+  }
+  .dc-col-head span { display: block; color: var(--muted); font-weight: 500; letter-spacing: 0.04em; text-transform: none; }
+  .dc-col-row {
+    display: grid;
+    grid-template-columns: 1.3rem 1fr 2.2rem auto;
+    gap: 0.45rem;
+    align-items: center;
+    padding: 0.22rem 0.3rem;
+    font: 500 0.68rem/1.35 var(--mono);
+    border-left: 2px solid transparent;
+  }
+  .dc-col-row[data-kind="gold"] { border-left-color: var(--calm); background: var(--calm-wash); }
+  .dc-col-row[data-kind="max"] { border-left-color: var(--hot); background: var(--hot-wash); }
+  .dc-col-n { color: var(--muted); text-align: right; }
+  .dc-col-id { color: var(--ink); overflow-wrap: anywhere; }
+  .dc-col-s { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .dc-shape { display: block; height: 0.5rem; border: 1px solid var(--rule); }
+  .dc-shape i { display: block; height: 100%; background: var(--ink); opacity: 0.4; }
+
+  .dc-gens { display: flex; flex-direction: column; gap: 0.35rem; }
+  .dc-gen {
+    display: grid;
+    grid-template-columns: 5.5rem 3.4rem 1fr;
+    gap: 0.7rem;
+    align-items: center;
+    font: 400 0.7rem/1.4 var(--mono);
+  }
+  .dc-gen-n { color: var(--muted); text-align: right; }
+  .dc-gen-v { color: var(--ink); font-variant-numeric: tabular-nums; text-align: right; }
+  .dc-gen-bar { display: block; height: 0.6rem; background: var(--ink); opacity: 0.3; min-width: 1px; }
+  .dc-gen[data-kind="max"] .dc-gen-bar { background: var(--hot); opacity: 1; }
+  .dc-gen[data-kind="ok"] .dc-gen-bar { background: var(--calm); opacity: 1; }
+  .dc-gen[data-kind="spill"] .dc-gen-bar { background: var(--warm); opacity: 1; }
+  .dc-gen-none { font: 400 0.72rem/1.5 var(--mono); color: var(--muted); }
+
+  .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 7rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="blocked"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="info"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+
+  @media (max-width: 720px) {
+    .dc-cols { grid-template-columns: minmax(0, 1fr); }
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+    .dc-gen { grid-template-columns: 4.4rem 3rem 1fr; }
+  }
+</style><script>
+(function () {
+  var root = document.getElementById("dc-hy");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  // Eight topic axes plus two style axes, ask and tell, orthogonal to
+  // everything else. The style pair is what makes the question/answer gap real.
+  var T = ["ratelimit", "retry", "reqtimeout", "conntimeout", "auth", "versioning", "billing", "webhooks"];
+  var NT = T.length, D = NT + 2, ASK = NT, TELL = NT + 1;
+
+  function zero() { var a = new Array(D); for (var i = 0; i < D; i++) a[i] = 0; return a; }
+  function topic(o) { var a = zero(); for (var k in o) a[T.indexOf(k)] = o[k]; return a; }
+  function dot(a, b) { var s = 0; for (var i = 0; i < D; i++) s += a[i] * b[i]; return s; }
+  function len(a) { return Math.sqrt(dot(a, a)); }
+  function nrm(a) { var n = len(a); if (n === 0) return a.slice();
+    var o = new Array(D); for (var i = 0; i < D; i++) o[i] = a[i] / n; return o; }
+  function cos(a, b) { var n = len(a) * len(b); return n === 0 ? 0 : dot(a, b) / n; }
+
+  function embed(topicVec, shape, g) {
+    var t = nrm(topicVec), o = zero(), i;
+    for (i = 0; i < NT; i++) o[i] = t[i] * Math.sqrt(1 - g * g);
+    o[ASK] = g * Math.cos(shape * Math.PI / 2);
+    o[TELL] = g * Math.sin(shape * Math.PI / 2);
+    return o;
+  }
+
+  var DOCS = [
+    ["ref#rate-limit",       { ratelimit: 1.0 },                    1.00],
+    ["ref#retry-budget",     { retry: 1.0, ratelimit: 0.35 },       1.00],
+    ["ref#request-timeout",  { reqtimeout: 1.0 },                   1.00],
+    ["ref#connect-timeout",  { conntimeout: 1.0 },                  1.00],
+    ["ref#auth-tokens",      { auth: 1.0 },                         1.00],
+    ["ref#versioning",       { versioning: 1.0 },                   1.00],
+    ["ref#billing",          { billing: 1.0 },                      1.00],
+    ["ref#webhooks",         { webhooks: 1.0 },                     1.00],
+    ["ref#retry-v3",         { retry: 1.0, versioning: 0.85 },      1.00],
+    ["faq#why-429",          { ratelimit: 0.9, retry: 0.5 },        0.05],
+    ["faq#stop-429",         { ratelimit: 0.8, retry: 0.7 },        0.05],
+    ["faq#timeout",          { reqtimeout: 0.8, conntimeout: 0.5 }, 0.05],
+    ["faq#new-version",      { versioning: 1.0 },                   0.05],
+    ["forum#429-thread",     { ratelimit: 0.7, retry: 0.45 },       0.15],
+    ["forum#timeout-thread", { conntimeout: 0.7, reqtimeout: 0.4 }, 0.15],
+    ["blog#rate-limits",     { ratelimit: 0.8, billing: 0.3 },      0.80],
+    ["changelog#v3",         { versioning: 1.0, retry: 0.3 },       0.90],
+    ["guide#backoff",        { retry: 0.9, reqtimeout: 0.3 },       0.85]
+  ];
+
+  var QUERIES = {
+    question: {
+      text: "how do I stop getting 429 errors",
+      rewritten: "how do I stop getting 429 errors",
+      raw: { ratelimit: 0.75, retry: 0.85 },
+      rw:  { ratelimit: 0.75, retry: 0.85 },
+      gold: "ref#retry-budget", drift: null,
+      note: "already well formed, so rewriting has nothing to add"
+    },
+    keyword: {
+      text: "rate limit",
+      rewritten: "what is the per key rate limit for the api",
+      raw: { ratelimit: 1.0 },
+      rw:  { ratelimit: 1.0, auth: 0.35 },
+      gold: "ref#rate-limit", drift: null,
+      note: "two keywords: no shape at all, and less topic than it looks"
+    },
+    followup: {
+      text: "does it work with the new one?",
+      rewritten: "does the retry budget setting still work with client library version 3",
+      raw: { versioning: 1.0 },
+      rw:  { retry: 0.9, versioning: 1.0 },
+      gold: "ref#retry-v3", drift: null,
+      note: "a second conversational turn; the subject is in the previous message"
+    },
+    prior: {
+      text: "what is the default request timeout",
+      rewritten: "what is the default request timeout",
+      raw: { reqtimeout: 1.0 },
+      rw:  { reqtimeout: 1.0 },
+      gold: "ref#request-timeout",
+      drift: { conntimeout: 1.0 },
+      note: "the model is confident the answer is about connection timeouts, every single time"
+    }
+  };
+
+  // Deterministic drift direction per generation, so the page is reproducible.
+  function driftDir(seed, k) {
+    var h = 2166136261 ^ seed, i;
+    for (i = 0; i < 4 + k; i++) { h = Math.imul(h ^ (h >>> 15), 2246822519); }
+    var a = zero(), used = 0;
+    for (i = 0; i < NT; i++) {
+      h = Math.imul(h ^ (h >>> 13), 3266489917);
+      var v = ((h >>> 9) & 1023) / 1023;
+      if (v > 0.62) { a[i] = v; used++; }
+    }
+    if (!used) a[(k * 3 + 1) % NT] = 1;
+    return nrm(a);
+  }
+  function seedOf(s) { var h = 0; for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return h; }
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  function f(x, n) { return x.toFixed(n); }
+  function rankIn(list, id) { for (var i = 0; i < list.length; i++) if (list[i].id === id) return i + 1; return 0; }
+
+  function rankAll(index, vec) {
+    return index.map(function (d) { return { id: d.id, s: cos(vec, d.vec), shape: d.shape }; })
+      .sort(function (a, b) { return b.s - a.s; });
+  }
+
+  function compute() {
+    var qk = input("query").value;
+    var rewrite = input("rewrite").checked;
+    var hyde = input("hyde").checked;
+    var withQ = input("withq").checked;
+    var n = +input("n").value;
+    var h = +input("h").value / 100;
+    var g = +input("g").value / 100;
+
+    var Q = QUERIES[qk];
+    var index = DOCS.map(function (d) {
+      return { id: d[0], shape: d[2], vec: embed(topic(d[1]), d[2], g) };
+    });
+
+    var baseTopic = nrm(topic(Q.raw));
+    var useTopic = nrm(topic(rewrite ? Q.rw : Q.raw));
+    var plainVec = embed(topic(Q.raw), 0, g);        // always the user's own text
+    var queryVec = embed(topic(rewrite ? Q.rw : Q.raw), 0, g);
+
+    var gens = [];
+    if (hyde) {
+      for (var k = 0; k < n; k++) {
+        var dir = Q.drift ? nrm(topic(Q.drift)) : driftDir(seedOf(qk), k);
+        var tv = zero();
+        for (var i = 0; i < D; i++) tv[i] = useTopic[i] * (1 - h) + dir[i] * h;
+        gens.push({ vec: embed(tv, 1, g), topic: nrm(tv), drift: 1 - cos(nrm(tv), useTopic) });
+      }
+    }
+
+    var search = queryVec, acc;
+    if (hyde) {
+      acc = zero();
+      gens.forEach(function (x) { for (var i = 0; i < D; i++) acc[i] += x.vec[i]; });
+      if (withQ) { for (var j = 0; j < D; j++) acc[j] += queryVec[j]; }
+      search = nrm(acc);
+    }
+
+    var plain = rankAll(index, plainVec);
+    var now = rankAll(index, search);
+    var gBase = rankIn(plain, Q.gold), gNow = rankIn(now, Q.gold);
+
+    var meanDrift = gens.length
+      ? gens.reduce(function (s, x) { return s + x.drift; }, 0) / gens.length : 0;
+    var avgTopic = zero();
+    gens.forEach(function (x) { for (var i = 0; i < D; i++) avgTopic[i] += x.topic[i]; });
+    var avgDrift = gens.length ? 1 - cos(nrm(avgTopic), useTopic) : 0;
+
+    var log = [];
+    log.push({ kind: "info", tag: "query",
+      text: '"' + (rewrite ? Q.rewritten : Q.text) + '"' +
+        (rewrite && Q.rewritten !== Q.text ? " &mdash; rewritten from &ldquo;" + Q.text + "&rdquo;" : "") +
+        ". " + Q.note + "." });
+
+    log.push({ kind: gBase === 1 ? "ok" : "warn", tag: "plain query",
+      text: "searching with the user's own text puts <b>" + Q.gold + "</b> at rank " + gBase +
+        " (" + f(plain[gBase - 1].s, 3) + "). Rank 1 is <b>" + plain[0].id + "</b> at " +
+        f(plain[0].s, 3) + ", which is " +
+        (plain[0].shape < 0.3 ? "written as a question, like your query"
+          : plain[0].shape > 0.7 ? "written as a statement" : "somewhere between the two") + "." });
+
+    if (g < 0.05) {
+      log.push({ kind: "blocked", tag: "no gap",
+        text: "at g = " + f(g, 2) + " the style term is gone from both cosines, so a question and " +
+          "its answer are compared on topic alone. <b>HyDE cannot change the ranking here</b>; it can " +
+          "only change the topic, and only for the worse. This is the regime a retriever fine-tuned " +
+          "on your own question-passage pairs is in." });
+    }
+
+    if (hyde) {
+      log.push({ kind: avgDrift > 0.35 ? "blocked" : (avgDrift > 0.15 ? "warn" : "ok"), tag: "generated",
+        text: n + " hypothetical document" + (n === 1 ? "" : "s") + " at wrongness " + f(h, 2) +
+          ". Mean drift per generation <b>" + f(meanDrift, 3) + "</b>; drift of their average <b>" +
+          f(avgDrift, 3) + "</b>. " +
+          (Q.drift
+            ? "Every generation drifts the same way, so averaging removes none of it &mdash; raise N and this number will not move."
+            : "The generations drift in different directions, so the average is closer to the topic you asked about than the typical single sample is.") });
+      log.push({ kind: "info", tag: "search vector",
+        text: "the index is queried with the L2-normalised mean of " + n + " generated vectors" +
+          (withQ ? " plus the query itself, weight 1/(N+1) = " + f(1 / (n + 1), 3) +
+            " &mdash; the paper's equation 8."
+                 : " and <b>not</b> the query, so nothing anchors it if the generations go wrong.") +
+          " Its cosine with the answer is " + f(cos(search, index.filter(function (d) {
+            return d.id === Q.gold; })[0].vec), 3) + "." });
+    } else {
+      log.push({ kind: "info", tag: "search vector",
+        text: "the index is queried with the embedding of your question, shape 0. Every chunk written " +
+          "as a question collects up to g² = " + f(g * g, 3) +
+          " of similarity for that reason alone, before topic is considered." });
+    }
+
+    var delta = (gBase === 0 ? 99 : gBase) - (gNow === 0 ? 99 : gNow);
+    log.push({ kind: gNow === 1 ? "ok" : (delta > 0 ? "warn" : "blocked"), tag: "result",
+      text: gNow === 1
+        ? "<b>" + Q.gold + "</b> is first at " + f(now[0].s, 3) +
+          (now[1] ? ", ahead of " + now[1].id + " by " + f(now[0].s - now[1].s, 3) : "") + "."
+        : "<b>" + now[0].id + "</b> is first at " + f(now[0].s, 3) + " and the answer is rank " + gNow +
+          " at " + f(now[gNow - 1].s, 3) + ". " +
+          (delta > 0 ? "Better than the plain query, but not fixed."
+            : delta === 0 ? "Exactly where the plain query left it."
+            : "<b>Worse than doing nothing.</b>") });
+
+    return { Q: Q, plain: plain, now: now, gBase: gBase, gNow: gNow, gens: gens,
+             meanDrift: meanDrift, avgDrift: avgDrift, n: n, h: h, g: g,
+             hyde: hyde, rewrite: rewrite, withQ: withQ, log: log };
+  }
+
+  function col(title, sub, rows, goldId) {
+    var html = '<div><div class="dc-col-head">' + title + "<span>" + sub + "</span></div>";
+    rows.forEach(function (x, i) {
+      var kind = x.id === goldId ? "gold" : (i === 0 ? "max" : "");
+      html += '<div class="dc-col-row" data-kind="' + kind + '">' +
+        '<span class="dc-col-n">' + (i + 1) + "</span>" +
+        '<span class="dc-col-id">' + x.id + "</span>" +
+        '<span class="dc-shape"><i style="width:' + Math.round(x.shape * 100) + '%"></i></span>' +
+        '<span class="dc-col-s">' + f(x.s, 3) + "</span></div>";
+    });
+    return html + "</div>";
+  }
+
+  function render() {
+    var s = compute();
+
+    out.n.textContent = s.n;
+    out.h.textContent = f(s.h, 2);
+    out.g.textContent = f(s.g, 2);
+
+    out.rank.textContent = s.gNow;
+    out.base.textContent = s.gBase;
+    out.top.textContent = s.now[0].id === s.Q.gold ? "the answer" : s.now[0].id;
+    out.top.parentNode.dataset.state = s.gNow === 1 ? "" : "warn";
+    out.drift.textContent = s.hyde ? f(s.meanDrift, 3) : "—";
+    out.adrift.textContent = s.hyde ? f(s.avgDrift, 3) : "—";
+    out.adrift.parentNode.dataset.state = s.hyde && s.avgDrift > 0.15 ? "warn" : "";
+    out.calls.textContent = (s.rewrite ? 1 : 0) + (s.hyde ? s.n : 0);
+    out.calls.parentNode.dataset.state = (s.rewrite ? 1 : 0) + (s.hyde ? s.n : 0) > 4 ? "warn" : "";
+
+    out.cols.innerHTML =
+      col("1 &middot; the plain query", "the user's own words, shape 0", s.plain, s.Q.gold) +
+      col("2 &middot; what you are searching with",
+          (s.rewrite ? "rewritten" : "raw") + (s.hyde ? " &rarr; HyDE, N = " + s.n : ", no HyDE"),
+          s.now, s.Q.gold);
+    out.cols.setAttribute("aria-label",
+      "The answer, " + s.Q.gold + ", is rank " + s.gBase + " for the plain query and rank " +
+      s.gNow + " for the current configuration, whose top result is " + s.now[0].id + ".");
+
+    out.gencap.innerHTML = s.hyde
+      ? "What the model wrote, and where it landed &mdash; " + s.n + " generation" + (s.n === 1 ? "" : "s")
+      : "What the model wrote, and where it landed";
+    if (!s.hyde) {
+      out.gens.innerHTML = '<p class="dc-gen-none">HyDE is off: the index is being queried with your ' +
+        "question directly, so nothing was generated.</p>";
+    } else {
+      var maxD = Math.max(0.001, s.meanDrift, s.avgDrift);
+      out.gens.innerHTML = s.gens.map(function (x, i) {
+        return '<div class="dc-gen" data-kind="spill">' +
+          '<span class="dc-gen-n">doc ' + (i + 1) + "</span>" +
+          '<span class="dc-gen-v">' + f(x.drift, 3) + "</span>" +
+          '<span><i class="dc-gen-bar" style="width:' +
+            Math.max(1, Math.round(x.drift / maxD * 100)) + '%"></i></span></div>';
+      }).join("") +
+        '<div class="dc-gen" data-kind="' + (s.avgDrift < s.meanDrift - 0.005 ? "ok" : "max") + '">' +
+        '<span class="dc-gen-n">average</span>' +
+        '<span class="dc-gen-v">' + f(s.avgDrift, 3) + "</span>" +
+        '<span><i class="dc-gen-bar" style="width:' +
+          Math.max(1, Math.round(s.avgDrift / maxD * 100)) + '%"></i></span></div>';
+    }
+    out.gens.setAttribute("aria-label", s.hyde
+      ? "Mean drift per generation " + f(s.meanDrift, 3) + ", drift of the average " + f(s.avgDrift, 3) + "."
+      : "HyDE is off; nothing was generated.");
+
+    out.log.innerHTML = s.log.map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>The gap it closes is a property of your encoder</h2>
+
+  <p>
+    Work the geometry, because it tells you in one step whether HyDE is worth
+    trying on your system. Every text here is a topic direction of length
+    <code>&radic;(1&minus;g²)</code> plus a style direction of length
+    <code>g</code>. Take the cosine between a query and a document:
+  </p>
+
+  <p class="dc-formula">
+    cos(query, doc) = (1 &minus; g²)&middot;cos(topics) + g²&middot;<b>cos(ask, style of doc)</b><br>
+    cos(hypothetical, doc) = (1 &minus; g²)&middot;cos(topics) + g²&middot;<b>cos(tell, style of doc)</b>
+  </p>
+
+  <p>
+    The topical term is the same in both lines. The difference is entirely the
+    second term, and it is not a constant: it depends on the shape of each
+    document. A question-shaped query gets a bonus of up to <code>g²</code> on
+    question-shaped chunks and nothing on reference pages. A statement-shaped
+    hypothetical gets the mirror image. That is the whole mechanism, and it
+    explains a complaint you have probably made: your vector search keeps
+    returning the FAQ.
+  </p>
+
+  <p>
+    Now drag <b>how far this encoder separates questions from statements</b> down
+    to 0.00 with HyDE still on. The answer sits at rank 4 with HyDE and at rank 4
+    without it — the two columns become identical, because the second term is
+    zero in both lines and only the topical term remains. HyDE has become an
+    extra language model call that changes nothing. Bring it back up: at 0.35
+    the answer moves to rank 3, and at 0.50 it reaches rank 1 and stays there.
+  </p>
+
+  <p>
+    That slider is not a hyperparameter. It is a fact about the model in your
+    index, and it has a name: an encoder trained on question-passage pairs, like
+    Karpukhin et al.'s Dense Passage Retrieval, learns the two encoders jointly
+    so that a question lands on its answer. It has <em>been trained</em> to have
+    a small gap. An unsupervised contrastive encoder has not.
+  </p>
+
+  <p>
+    HyDE's own authors say the quiet part. Section 5.2 of the paper opens: "HyDE
+    with fine-tuned encoder is not the intended usage: HyDE is more powerful and
+    irreplaceable when few relevance labels are present." They ran it anyway, and
+    found that "less powerful instruction LMs can negatively impact the overall
+    performance of the fine-tuned retriever" — FLAN-T5-11b takes a fine-tuned
+    Contriever from 62.1 to 60.2 nDCG@10 on TREC DL19. So the decision rule is
+    short. If your retriever was fine-tuned on your query distribution, expect
+    HyDE to cost you a language model call and buy nothing. If it is an
+    off-the-shelf embedding model and your users type questions, expect a large
+    win.
+  </p>
+</section>
+
+<section>
+  <h2>The hallucination is load-bearing</h2>
+
+  <p>
+    Turn <b>how wrong each generation is</b> up and watch what happens. This is
+    not a defect the technique tolerates; it is the thing the technique is built
+    around. The paper is direct: the generated document "is not real, can and is
+    likely to be ungrounded factually. We only require it to capture relevance
+    pattern." The encoder is expected to do the cleanup — "we expect the
+    encoder's dense bottleneck to serve a lossy compressor, where the extra
+    (hallucinated) details are filtered out from the embedding."
+  </p>
+
+  <p>
+    That is a real mechanism and it has a real limit, and the panel lets you find
+    it. Set the query to the well-formed question, untick <b>average the original
+    query in too</b>, push <b>how wrong each generation is</b> to 0.80, and step
+    <b>N</b> through 1, 2, 4 and 8. The rank of the answer goes 1, then 6, then
+    4, then 2.
+  </p>
+
+  <p>
+    That sequence is the whole argument for sampling more than one document. At
+    N = 1 the answer is first, and it is first by luck: that single generation
+    drifted 0.314 and happened to land near the right neighbourhood. At N = 2 the
+    two samples average 0.536 of drift and the top result becomes
+    <code>ref#billing</code>, a page about invoicing. By N = 8 the mean drift of
+    the individual generations is <b>0.557</b> — higher than at any smaller N —
+    and yet the drift of their average is <b>0.429</b> and the answer is back at
+    rank 2. The samples are not getting better. Their mean is, because they are
+    wrong in different directions and the errors partly cancel.
+  </p>
+
+  <p>
+    The corollary is the uncomfortable one. With a single generation you cannot
+    tell a good sample from a bad one, because the mean drift of one sample is
+    that sample: the two drift readouts show the same number and there is nothing
+    to compare it against. Equation 8 of the paper is what averaging looks like
+    when you write it down:
+  </p>
+
+  <p class="dc-formula">
+    v&#770;<sub>q</sub> = <sup>1</sup>&frasl;<sub>N+1</sub>
+    [ &sum;<sub>k=1..N</sub> f(d&#770;<sub>k</sub>) + f(q) ]
+  </p>
+
+  <p>
+    Note what else is in that sum: <code>f(q)</code>, the embedding of the
+    original question. The paper "also considers the query as a possible
+    hypothesis". It is a safety line — if every generation goes somewhere
+    strange, the query drags the search vector part of the way back.
+  </p>
+
+  <p>
+    And notice the coefficient. The query gets weight <code>1/(N+1)</code>. At
+    N = 8 that is 11% and the anchor is gentle. At <b>N = 1 it is 50%</b>, which
+    means half of your search vector is the question you were trying not to
+    search with. Tick <b>average the original query in too</b>, set N to 1, and
+    set wrongness to 0: the answer is at rank 4, exactly where the plain query
+    left it. HyDE with one generation and the query averaged in is HyDE half
+    switched off. Either raise N or drop the query from the average; do not
+    quietly do both halves of the wrong thing.
+  </p>
+</section>
+
+<section>
+  <h2>Where averaging cannot save you</h2>
+
+  <p>
+    Switch the query to "what is the default request timeout". The corpus has two
+    chunks that could match: <code>ref#request-timeout</code>, which says 5
+    seconds, and <code>ref#connect-timeout</code>, which says 30. The model in
+    this simulation has a firm belief that the answer is about connection
+    timeouts — the same kind of belief a real model has about your product's
+    defaults, your flag names and your version numbers, learned from a hundred
+    other products' documentation and applied confidently to yours.
+  </p>
+
+  <p>
+    At the default wrongness of 0.25, HyDE still works: the answer goes from rank
+    2 to rank 1. Now set wrongness to 0.8. The top result is
+    <code>ref#connect-timeout</code> at 0.914 and the answer has fallen to rank
+    4 at 0.603. HyDE retrieved the document that matches what the model believes
+    instead of the document that answers the question, and it did so
+    <em>confidently</em>, with a higher score than it ever gave the right answer.
+  </p>
+
+  <p>
+    Now the part that matters. Untick the query from the average and step
+    <b>N</b> through 1, 2, 4 and 8. The rank does not move. Not by one position,
+    at any wrongness setting. When every generation is wrong in the same
+    direction, the mean of N of them is that same wrong vector, and the averaging
+    that rescued the random case is arithmetically a no-op. The drift readout
+    makes it explicit: drift per generation and drift after averaging are the
+    same number.
+  </p>
+
+  <p>
+    Worse, with the query left in the average, raising N actively hurts here,
+    because the only thing correcting the error is the query's
+    <code>1/(N+1)</code> share and you are shrinking it. Generating more
+    hypothetical documents is a variance reduction technique. It does nothing
+    about bias, and a language model's confident belief about your system is
+    bias.
+  </p>
+
+  <p>
+    The practical form of this: HyDE is at its most dangerous on exactly the
+    queries where you most need the corpus rather than the model — internal
+    product names, version-specific behaviour, numeric defaults, error codes, and
+    anything the model has seen a plausible-but-different version of elsewhere.
+    A generated paragraph also paraphrases, which means a rare identifier in the
+    original query can simply not survive into the text you search with. If your
+    corpus depends on exact identifiers, keep a lexical channel that never sees
+    the rewrite at all —
+    [[rag-hybrid-retrieval-fusion|run BM25 on the original query and fuse]] — and
+    treat HyDE as the dense half only.
+  </p>
+</section>
+
+<section>
+  <h2>Rewriting is a different technique with a different failure</h2>
+
+  <p>
+    Switch to "does it work with the new one?" and leave both toggles off. This
+    is a second conversational turn; on its own it means nothing. The retriever
+    returns <code>faq#new-version</code> at 0.999 — an FAQ entry reading "Does it
+    work with the new version?" — which is a perfect similarity match and a
+    perfectly useless result. The answer, <code>ref#retry-v3</code>, is fourth at
+    0.452.
+  </p>
+
+  <p>
+    Now try the three other cells of the grid:
+  </p>
+
+  <ul>
+    <li><b>Rewrite only</b> — "does the retry budget setting still work with
+      client library version 3" — moves the answer to rank 2. The topic is now
+      correct and the text is still a question, so the FAQ still wins.</li>
+    <li><b>HyDE only</b> moves it to rank 3, and the top result becomes
+      <code>changelog#v3</code> at 0.985. HyDE generated a statement-shaped
+      document about the only topic the raw query contained, which was
+      "versions". It fixed the shape and amplified the underspecification.</li>
+    <li><b>Both</b> puts the answer first at 0.985.</li>
+  </ul>
+
+  <p>
+    That is the whole relationship between the two techniques, and it is worth
+    stating as a rule: <b>rewriting fixes what the query says; HyDE fixes what
+    the query looks like.</b> Neither touches the other's failure. A follow-up
+    turn missing its referent cannot be repaired by making it more
+    document-shaped, and a well-formed question does not get better by being
+    restated — try the rewrite toggle on the 429 query and watch every number
+    stay where it was.
+  </p>
+
+  <p>
+    The order matters too, and it is forced: rewrite, then generate. HyDE
+    generates from whatever text you hand it, so handing it an unresolved
+    pronoun means generating a confident paragraph about the wrong subject.
+  </p>
+
+  <p>
+    Rewriting also covers ground HyDE cannot. Ma and colleagues' Rewrite-Retrieve-Read
+    frames it as closing the gap "between the input text and the needed knowledge
+    in retrieval", and trains a small rewriter with feedback from the reader
+    rather than assuming a prompt is enough. And the same generate-then-search
+    idea works on the lexical side: Wang, Yang and Wei's query2doc appends a
+    few-shot generated pseudo-document to the query and reports BM25 improving 3%
+    to 15% on MS MARCO and TREC DL with no fine-tuning — which is a useful sanity
+    check that the effect is about giving the retriever more of the answer's
+    vocabulary, not about anything specific to embeddings.
+  </p>
+
+  <p>
+    Rewriting has its own failure and it is the mirror of HyDE's: a rewriter that
+    normalises a query can delete the one token that mattered. "Why does
+    ERR_CONN_2043 happen on deploy" becoming "why do connection errors happen
+    during deployment" is a better sentence and a worse query. If you rewrite,
+    log the before and after, and add a rule that any token matching an
+    identifier pattern survives verbatim.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    <b>Log the generated document. Every time.</b> This is the single highest
+    value thing in this lesson and almost nobody does it — there is an open issue
+    against LlamaIndex because HyDE's generation was not appearing in traces at
+    all. When retrieval goes wrong with HyDE in the pipeline, the question is
+    never "why did the retriever do that"; it is "what did the model write". Put
+    the generated text next to the retrieved chunks in your trace and most
+    debugging becomes reading.
+  </p>
+
+  <p>
+    <b>Measure the encoder gap before you build anything.</b> Take fifty
+    question-and-answer pairs from your own corpus. Embed each question, embed
+    its answering chunk, and record the cosine. Then embed the answering chunk
+    against a different, unrelated chunk and record that cosine. If
+    question-to-answer similarity is systematically lower than
+    chunk-to-chunk similarity for unrelated chunks, your encoder has the gap
+    HyDE exploits and HyDE will help. If they are comparable, it will not. That
+    experiment takes an hour and settles the question before you put a language
+    model on the critical path.
+  </p>
+
+  <p>
+    <b>Budget the latency honestly.</b> HyDE adds a full generation before
+    retrieval starts, and N generations if you follow the paper. It is serial: no
+    part of the retrieval can begin until the text exists. In an interactive
+    search box that is usually the end of the discussion. Mitigations that
+    actually work are caching generated documents by normalised query — head
+    queries repeat far more than people expect — capping the generation at
+    roughly [[rag-chunking-boundaries|the length of one of your chunks]], since a
+    hypothetical document much longer or shorter than the things it is being
+    compared against matches them worse, and using a small fast model for it, remembering that the
+    paper measured smaller instruction models producing smaller gains.
+  </p>
+
+  <p>
+    <b>Route rather than switch on.</b> The four queries in the panel want
+    different treatments: a conversational turn needs rewriting, keywords and
+    well-formed questions benefit from HyDE, and a query containing an exact
+    identifier or asking for a specific numeric default should go straight to the
+    lexical retriever with the user's own text. A cheap classifier over query
+    length, question-mark presence and identifier patterns captures most of that.
+    HyDE's own authors end their paper describing routing: as a supervised
+    retriever improves, "more queries will be routed to it, with only less common
+    and emerging ones going to HyDE backend."
+  </p>
+
+  <p>
+    <b>Evaluate at fixed k with the answer labelled, not by eyeballing.</b>
+    Report [[rag-evaluation-recall-at-k|recall at your candidate depth]] for four
+    configurations — plain, rewritten, HyDE, rewritten plus HyDE — and look at
+    the per-query table rather than the mean. The signature of a HyDE regression
+    is a small average improvement hiding a handful of queries that went from
+    rank 1 to unranked, and those queries will nearly all be the
+    identifier-shaped ones. Then run [[rag-reranking|a cross-encoder]] over
+    whatever HyDE returned, because the two stages compose: HyDE changes which
+    candidates you have, the reranker changes their order, and only the first of
+    those can raise recall.
+  </p>
+
+  <p>
+    <b>One thing not to do.</b> Do not feed the generated hypothetical document
+    to the model as context. It is fabricated text that looks exactly like a
+    retrieved chunk, it is the wrong shape of thing to cite, and it will be
+    cited. It exists to produce a vector and it should be discarded the moment
+    the search returns. What reaches the prompt is chunks, and every one of them
+    costs [[llm-kv-cache|prefill]].
+  </p>
+
+  <div class="dc-quiz" id="dc-hy-quiz">
+    <p class="dc-quiz-q">
+      You add HyDE with N = 8. Average recall@20 improves from 0.66 to 0.71, but
+      support reports that questions containing internal service names now return
+      nothing useful. What is the most likely cause and the right fix?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="n">N is too low — raise it to 16 so the average is more stable</button>
+      <button type="button" data-choice="bias" data-correct="1">The generated paragraphs paraphrase away the service name, and averaging cannot fix a systematic omission — route those queries around HyDE or keep a lexical channel on the raw query</button>
+      <button type="button" data-choice="prompt">The prompt is wrong — instruct the model to write a longer hypothetical document</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+</section>
+
+
+
+
+
+<script>
+(function () {
+  var root = document.getElementById("dc-hy-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    n: "Raising N reduces variance between generations. The problem here is not variance: every generation omits the service name, because the model does not know it and paraphrases around it. The mean of eight paragraphs that all leave out the same token still leaves it out. Watch the drift readouts on the timeout query in this lesson's panel — with a systematic error, drift after averaging equals drift per generation at every N.",
+    bias: "Right. A hallucination that varies is cancelled by averaging; an omission or a wrong belief that is constant across generations is not, because the mean of N identical errors is the error. The fix is upstream of HyDE: detect identifier-shaped tokens in the query and either skip the generation step for those queries or run BM25 on the raw text in parallel and fuse the two lists, so a channel exists that never paraphrases. Note also that your mean improved while a subpopulation collapsed, which is why the per-query table matters more than the average.",
+    prompt: "A longer hypothetical document does not reintroduce a token the model has never seen. It usually makes things worse, because more invented specifics means more drift in the topic direction and a search vector further from anything in your corpus. The problem is that the query contained information the generation step cannot preserve."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

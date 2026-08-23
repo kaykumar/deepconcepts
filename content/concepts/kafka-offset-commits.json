@@ -1,0 +1,227 @@
+{
+  "slug": "kafka-offset-commits",
+  "title": "Offset Commits, and the Window That Decides Your Semantics",
+  "aliases": [
+    "enable.auto.commit",
+    "auto.commit.interval.ms",
+    "commitSync",
+    "commitAsync",
+    "at-least-once",
+    "at-most-once",
+    "exactly-once semantics",
+    "sendOffsetsToTransaction",
+    "isolation.level=read_committed",
+    "processing.guarantee=exactly_once_v2",
+    "CommitFailedException",
+    "duplicate messages after restart",
+    "committed offset vs position"
+  ],
+  "technology": "Kafka",
+  "subsystem": [
+    "consumer",
+    "delivery semantics"
+  ],
+  "difficulty": 3,
+  "readMinutes": 16,
+  "status": "published",
+  "tier": "pro",
+  "summary": "A commit records where a consumer will restart, and the gap between the moment a record's side effect becomes durable and the moment its offset is committed is the only thing that decides whether a crash loses records or repeats them. Auto-commit does not make that gap bigger than manual commit does — the batch size usually decides it — and neither one produces exactly-once, which requires the transactional producer.",
+  "misconception": "That enable.auto.commit is the unsafe setting and switching to a manual commitSync() after each batch gives you correctness. Both are at-least-once and both duplicate on a crash; manual commit only moves the window from auto.commit.interval.ms to one batch, and with max.poll.records at its default of 500 the manual window is routinely the larger of the two. The genuinely different behaviour is loss, not duplication: the javadoc says records are 'considered consumed after they were returned to the user in poll', so the instant processing stops being synchronous with the poll loop — a thread pool, an async handler, a buffered writer — auto-commit starts committing records nobody has processed, and a crash silently skips them forever. Exactly-once is not a commit setting at all; it needs the transactional producer writing the offsets into the same transaction as the output.",
+  "edges": [
+    {
+      "slug": "kafka-consumer-groups",
+      "kind": "prerequisite",
+      "note": "A commit is scoped to (group.id, topic, partition), so you need to know how partitions get assigned to members before commits mean anything."
+    },
+    {
+      "slug": "kafka-partitions",
+      "kind": "prerequisite",
+      "note": "Offsets are per-partition, and a commit for one partition says nothing about any other."
+    },
+    {
+      "slug": "kafka-consumer-lag",
+      "kind": "next",
+      "note": "Lag is measured against the committed offset, so an unusual commit strategy changes what the lag number means before it changes anything real."
+    },
+    {
+      "slug": "kafka-consumer-rebalancing",
+      "kind": "contrasts-with",
+      "note": "A rebalance is the other event that forces the commit question, and CommitFailedException is where the two mechanisms meet."
+    },
+    {
+      "slug": "kafka-static-membership",
+      "kind": "next",
+      "note": "Static membership removes the rebalance on a rolling restart, and with it the duplicate burst that every rebalance causes."
+    },
+    {
+      "slug": "kafka-group-coordinator",
+      "kind": "mentions",
+      "note": "Commits are OffsetCommit requests to the group coordinator, which appends them to the offsets topic."
+    },
+    {
+      "slug": "postgres-transaction-isolation-levels",
+      "kind": "mentions",
+      "note": "read_committed on a Kafka consumer is the same word used for a different mechanism — it filters aborted transactional records rather than concurrent writers."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://stackoverflow.com/questions/29647656/effective-strategy-to-avoid-duplicate-messages-in-apache-kafka-consumer",
+      "source": "stackoverflow",
+      "signal": "90 votes, 157,399 views, 7 answers",
+      "weight": 157399,
+      "note": "The canonical question. A hundred and fifty thousand people looking for a commit setting that stops duplicates; there isn't one, and the accepted framing is idempotent consumers.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/45560255/commitfailedexception-commit-cannot-be-completed-since-the-group-has-already-reb",
+      "source": "stackoverflow",
+      "signal": "51 votes, 94,572 views, 3 answers",
+      "weight": 94572,
+      "note": "The CommitFailedException text pasted verbatim. People read it as a commit bug rather than as 'your batch outran max.poll.interval.ms and the partitions are already someone else's'.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/46546489/how-does-kafka-consumer-auto-commit-work",
+      "source": "stackoverflow",
+      "signal": "35 votes, 53,088 views, 4 answers",
+      "weight": 53088,
+      "note": "Fifty thousand views on 'when exactly does the auto-commit fire'. The answer — inside poll(), for the positions of the previous poll — is the whole lesson.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/46546174/kafka-consumer-commitsync-vs-commitasync",
+      "source": "stackoverflow",
+      "signal": "26 votes, 48,737 views, 5 answers",
+      "weight": 48737,
+      "note": "The sync/async choice is treated as the safety decision. It is a latency decision; the ordering of commit against processing is the safety decision.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/61885717/kafka-consumer-with-enable-auto-commit-false-still-committing-the-offsets",
+      "source": "stackoverflow",
+      "signal": "13 votes, 47,254 views, 2 answers",
+      "weight": 47254,
+      "note": "'enable.auto.commit = false still committing the offsets' — a framework was committing on their behalf. Almost nobody using Kafka through Spring, Flink or Streams knows which layer owns their commits.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/38230862/need-clarification-about-kafka-auto-commit-and-auto-commit-interval-ms",
+      "source": "stackoverflow",
+      "signal": "29 votes, 37,399 views, 1 answer",
+      "weight": 37399,
+      "note": "Direct evidence that auto.commit.interval.ms is read as 'how often a background thread commits'. In the classic consumer nothing commits unless the application calls poll().",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/43085071/kafka-consumer-exception-and-offset-commits",
+      "source": "stackoverflow",
+      "signal": "17 votes, 24,890 views, 1 answer",
+      "weight": 24890,
+      "note": "What happens to the offset when processing throws. The commit is not tied to the outcome of your code in any mode except the transactional one.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/58517125/kafka-offset-management-enable-auto-commit-vs-enable-auto-offset-store",
+      "source": "stackoverflow",
+      "signal": "21 votes, 17,155 views, 1 answer",
+      "weight": 17155,
+      "note": "librdkafka splits the position store from the commit, which is precisely the distinction the Java client hides — and the reason its users hit the loss case first.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/47103436/kafka-rebalancing-duplicate-processing-issue",
+      "source": "stackoverflow",
+      "signal": "16 votes, 11,705 views, 2 answers",
+      "weight": 11705,
+      "note": "Duplicates that appear only during rebalances. The uncommitted window is replayed by whichever member picks the partition up.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/45195010/meaning-of-sendoffsetstotransaction-in-kafka-0-11",
+      "source": "stackoverflow",
+      "signal": "12 votes, 4,685 views, 1 answer",
+      "weight": 4685,
+      "note": "The one API that actually delivers exactly-once, and it has a fraction of the traffic of the questions asking how to get exactly-once from a commit setting.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=14670801",
+      "source": "hn",
+      "signal": "259 points, 39 comments, submitted 2017-06-30",
+      "weight": 259,
+      "note": "The Confluent exactly-once announcement, and the comment thread is an argument about whether the claim is even meaningful. It is, but only for the Kafka-to-Kafka case.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://kafka.apache.org/42/javadoc/org/apache/kafka/clients/consumer/KafkaConsumer.html",
+      "source": "docs",
+      "signal": "primary source for position, committed position and the auto-commit contract",
+      "note": "\"If we allowed offsets to auto commit ... records would be considered consumed after they were returned to the user in poll.\" Also: \"The committed offset should always be the offset of the next message that your application will read.\"",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/apache/kafka/trunk/docs/design/design.md",
+      "source": "docs",
+      "signal": "primary source for the three delivery semantics",
+      "note": "The Message Delivery Semantics section defines at-most-once and at-least-once purely as an ordering of 'save position' against 'process', and states the exactly-once construction as writing the offset into the same transaction as the output.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://github.com/apache/kafka/blob/trunk/clients/src/main/java/org/apache/kafka/clients/consumer/internals/ConsumerCoordinator.java",
+      "source": "github",
+      "signal": "primary source for when the auto-commit actually fires",
+      "note": "ConsumerCoordinator.poll() ends with maybeAutoCommitOffsetsAsync(timer.currentTimeMs()); the timer is checked there and the committed value is subscriptions.allConsumed(), i.e. the current positions. onJoinPrepare also auto-commits before revoking partitions.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://github.com/apache/kafka/blob/trunk/clients/src/main/java/org/apache/kafka/clients/consumer/CommitFailedException.java",
+      "source": "github",
+      "signal": "primary source for the exact exception text",
+      "note": "The no-argument constructor carries the full \"Commit cannot be completed since the group has already rebalanced...\" message quoted in the lesson.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://cwiki.apache.org/confluence/display/KAFKA/KIP-98+-+Exactly+Once+Delivery+and+Transactional+Messaging",
+      "source": "docs",
+      "signal": "the design document for idempotent and transactional produce",
+      "note": "Defines the producer id, the epoch fencing and the transaction markers that make read_committed possible. Shipped in 0.11.0.0.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://cwiki.apache.org/confluence/display/KAFKA/KIP-447%3A+Producer+scalability+for+exactly+once+semantics",
+      "source": "docs",
+      "signal": "the design document behind exactly_once_v2",
+      "note": "Replaces one producer per input partition with consumer-group-metadata fencing, which is why sendOffsetsToTransaction now takes a ConsumerGroupMetadata. Requires brokers 2.5 or higher.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://kafka.apache.org/42/generated/consumer_config.html",
+      "source": "docs",
+      "signal": "primary source for every consumer default quoted",
+      "note": "enable.auto.commit true, auto.commit.interval.ms 5000, max.poll.records 500, auto.offset.reset latest, isolation.level read_uncommitted, group.protocol classic.",
+      "capturedAt": "2026-08-14"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "symptoms": [
+    "duplicate messages after restart",
+    "CommitFailedException: Commit cannot be completed since the group has already rebalanced and assigned the partitions to another member",
+    "Offset commit failed on partition orders-3 at offset 84213: The coordinator is not aware of this member",
+    "Commit offsets failed with retriable exception. You should retry committing the latest consumed offsets",
+    "messages processed twice during a deploy",
+    "some records silently never processed after a crash",
+    "enable.auto.commit=false but offsets are still moving",
+    "consumer restarted and reprocessed the last five seconds of traffic",
+    "records disappear when we hand off to a thread pool",
+    "exactly-once configured but downstream still sees duplicates",
+    "lag jumps backwards after a rebalance",
+    "Unknown member id error on commit after a long batch"
+  ],
+  "publishedAt": "2026-08-14",
+  "review": {
+    "passedAt": "2026-08-14",
+    "reviewer": "self-verified (author)",
+    "accuracyNotes": "VERIFIED against primary sources read during authoring. Consumer defaults quoted from kafka.apache.org/42/generated/consumer_config.html: enable.auto.commit true, auto.commit.interval.ms 5000, max.poll.records 500, auto.offset.reset latest, isolation.level read_uncommitted, group.protocol classic (still the default in 4.2, so the poll-driven auto-commit described in the lesson is the shipped behaviour). Broker defaults from kafka_config.html: offsets.topic.num.partitions 50, offsets.retention.minutes description as quoted (default 10080 minutes = 7 days, measured from the group becoming empty). Producer defaults from producer_config.html: enable.idempotence true, transaction.timeout.ms 60000, transactional.id null. processing.guarantee valid values are exactly [at_least_once, exactly_once_v2] in streams_config.html - the lesson's claim that exactly_once_v2 is now the only exactly-once value the config accepts is checked, not remembered. The auto-commit trigger point is quoted from ConsumerCoordinator.java at trunk: poll() ends with maybeAutoCommitOffsetsAsync(timer.currentTimeMs()), the timer body is reproduced verbatim, and autoCommitOffsetsAsync() commits subscriptions.allConsumed(). onJoinPrepare's pre-revocation auto-commit was read in the same file. The CommitFailedException text is the no-argument constructor in CommitFailedException.java, copied character for character. The two javadoc quotations ('records would be considered consumed after they were returned to the user in poll' and 'The committed offset should always be the offset of the next message that your application will read') are from the KafkaConsumer javadoc for 4.2. The at-most-once / at-least-once definitions and the 'write the offset to Kafka in the same transaction as the output topics' construction are from the Message Delivery Semantics section of docs/design/design.md at trunk. The AsyncKafkaConsumer note was checked in CommitRequestManager.java, where updateTimerAndMaybeCommit is driven by the background request-manager poll rather than by the application's poll. NOT INDEPENDENTLY VERIFIED: the librdkafka enable.auto.offset.store behaviour is described from its documented purpose and the Stack Overflow question in the evidence list, not from librdkafka source; the JMX metric and object names (records-lag, commit-latency-avg, commit-rate, failed-rebalance-rate-per-hour) are quoted from the Kafka monitoring documentation's naming scheme rather than re-derived from client source; the GroupMetadataManager$OffsetsMessageFormatter class path is the long-standing one and may differ on very new or very old brokers. MODEL SCOPE, stated in the lesson's help text: record rates are scaled down (max.poll.records slider tops out at 25 against a real default of 500), the 5 ms commit round trip and 1 ms poll cost are illustrative, and the worker pool is a bounded three-batch FIFO queue rather than a real executor. The model omits fetch latency, rebalances, multiple partitions and multiple members - the lesson says so and treats the rebalance case separately in prose rather than pretending the simulation covers it. SIMULATION EXECUTED HEADLESSLY: 960 renders across the full range of every control and every strategy/handoff combination, with assertions that no readout or aria-label ever contains undefined, NaN or Infinity; zero exceptions. Every number quoted in the prose was read back out of that harness rather than estimated: defaults give 15 duplicates at the 8.2 s crash and a worst case of 25; commitSync-after-batch gives a worst case of 5; at max.poll.records 25 auto-commit and commitSync-after-batch both give a worst case of 25, and dropping auto.commit.interval.ms to 100 leaves it at 25; auto-commit plus the worker pool loses 10 records at a 5.05 s crash (10 is also the swept maximum over all crash instants); commitSync-after-batch plus the worker pool loses 15; per-record commit at 50 ms/record and max.poll.records 25 costs 9.1% of loop wall clock against 0.4% for per-batch; the transactional strategy reports 0 lost / 0 duplicated at every crash instant while still showing 5 records re-read, which is the caveat the lesson is built around."
+  }
+}

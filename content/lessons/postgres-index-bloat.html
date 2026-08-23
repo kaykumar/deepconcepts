@@ -1,0 +1,1097 @@
+<section>
+  <p class="dc-lede">
+    A B-tree leaf page in Postgres can be split in two. It can be deleted, but
+    only once it holds nothing at all. There is no operation anywhere in nbtree
+    — Postgres's B-tree implementation — that takes two pages that are each a
+    third full and combines them into one. So an index that has been through a
+    large <code>DELETE</code> keeps every page it ever allocated, at whatever
+    density the deletes happened to leave, and <code>VACUUM</code> will report
+    complete success while it does.
+  </p>
+
+  <p>
+    This is not the same problem as heap bloat, and it does not have the same
+    fix. When [[postgres-mvcc-vacuum|VACUUM]] frees space in the heap, that
+    space is genuinely reusable: the next row of any size can land in it,
+    because a heap page is an unordered bag of tuples. A leaf page is not a bag.
+    It covers a contiguous range of the key space, and it can only ever be
+    filled by keys from that range. A leaf page that is 9% full and covers a
+    range of keys nobody will ever insert again is 7.2&nbsp;kB that no future
+    row can use, no matter how many rows you insert.
+  </p>
+
+  <p>
+    The panel below builds a real B-tree leaf level over 500,000 rows, runs a
+    workload of deletes and inserts against it, vacuums it, and reports the
+    file. The slider that carries the lesson is <b>rows deleted</b>. The two
+    controls that decide the answer are <b>which rows</b> and
+    <b>where the new keys land</b>, and neither of them changes how many rows
+    are deleted.
+  </p>
+
+  <div class="dc-sim" id="dc-idx">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">rows deleted<b data-out="del">90%</b></span>
+          <input type="range" min="0" max="95" value="90" step="5" data-in="del">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">which rows</span>
+          <select data-in="pattern">
+            <option value="uniform" selected>scattered evenly over the key space</option>
+            <option value="blocks">whole key ranges at a time</option>
+            <option value="oldest">the oldest keys, a retention cutoff</option>
+          </select>
+        </label>
+      </div>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">new rows inserted<b data-out="ins">20%</b></span>
+          <input type="range" min="0" max="100" value="20" step="5" data-in="ins">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">where the new keys land</span>
+          <select data-in="ipos">
+            <option value="random" selected>anywhere — a random or hashed key</option>
+            <option value="right">at the right edge — a serial id or timestamp</option>
+          </select>
+        </label>
+      </div>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">index fillfactor at build<b data-out="ff">90</b></span>
+          <input type="range" min="50" max="100" value="90" step="5" data-in="ff">
+        </label>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="vac" checked> <span>VACUUM runs during the workload</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="reindex"> <span>REINDEX CONCURRENTLY at the end</span></label>
+        </div>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      The index is on a <code>bigint</code> column: a 16-byte index tuple plus a
+      4-byte line pointer, so 407 entries fit in the 8,152 usable bytes of an
+      8&nbsp;kB leaf page. Deletes and inserts are interleaved, a row can be
+      deleted at most once, and a vacuum round runs every 100,000 operations.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="sizen">—</b><span>index on disk</span></div>
+      <div class="dc-readout"><b data-out="density">—</b><span>avg_leaf_density</span></div>
+      <div class="dc-readout"><b data-out="rebuilt">—</b><span>a fresh rebuild would be</span></div>
+      <div class="dc-readout"><b data-out="stranded">—</b><span>stranded inside live pages</span></div>
+      <div class="dc-readout"><b data-out="emptied">—</b><span>pages that became empty</span></div>
+      <div class="dc-readout"><b data-out="freed">—</b><span>free pages a split can reuse</span></div>
+      <div class="dc-readout"><b data-out="splits">—</b><span>leaf page splits</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>The leaf level in file order — 90 pages sampled, bar height is how full each one is</figcaption>
+      <div class="dc-bars" data-out="bars" role="img" aria-label="leaf page fullness"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> at least 40% full ·
+        <span class="dc-swatch dc-swatch--hot"></span> under 40% full — only a key
+        from this page's own range can refill it ·
+        <span class="dc-swatch dc-swatch--merged"></span> deleted, in the index's own
+        [[postgres-free-space-map|free space map]], waiting to be reused by a future split
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      The leaf level is modelled entry by entry: every key is routed to the page
+      whose range covers it, a full page is split, and a page is unlinked only
+      when it is completely empty. Internal pages and the metapage are added at
+      the end as a computed overhead and are under 1% of the file. Four things
+      are simplified: simple deletion is assumed to find its LP_DEAD bits
+      whenever a split is imminent, where real index scans set those bits
+      opportunistically; a deleted page becomes recyclable one vacuum round
+      after it is unlinked, standing in for "the stamped XID is visible to
+      everyone"; deduplication of equal keys is out of scope because the key
+      here is unique; and the split point is a flat 50/50 for interior pages
+      rather than nbtree's fillfactor-aware choice. Sizes are a model of the
+      mechanism, not a benchmark.
+    </p>
+  </div>
+
+  <p>
+    Start at the defaults: 90% of the 500,000 rows deleted, scattered evenly
+    over the key space, 100,000 new rows inserted at random positions while the
+    deletes run, fillfactor 90, vacuum on, REINDEX off. The index ends at
+    <b>10.7&nbsp;MB</b> holding 150,000 live entries — 500,000 built, 450,000
+    deleted, 100,000 inserted — that a fresh rebuild would fit into
+    3.2&nbsp;MB. <code>VACUUM</code> ran six times and removed all 450,000 dead
+    entries. It deleted <b>zero</b> leaf pages, because not one of the 1,367
+    pages ended up completely empty.
+  </p>
+
+  <p>
+    Drag <b>new rows inserted</b> to 0% and change nothing else: a one-off purge
+    with no traffic behind it. The file does not move — still 10.7&nbsp;MB.
+    <b>avg_leaf_density</b> falls to 9.0%, a rebuild would be 1.1&nbsp;MB, and
+    <b>pages that became empty</b> is still 0. 9.7&nbsp;MB is now stranded
+    inside pages that are still linked into the tree.
+  </p>
+
+  <p>
+    Leaving <b>new rows inserted</b> at 0%, change <b>which rows</b> to "whole
+    key ranges at a time". Same 450,000 rows deleted, same vacuum, same
+    fillfactor. The hero number does not move either — still 10.7&nbsp;MB,
+    because the file is a high-water mark and nothing in normal operation walks
+    it back. Every other readout does move: 1,205 leaf pages became empty and
+    went to the index's free space map, <b>avg_leaf_density</b> is 75.7%, and
+    the stranded space drops from 9.7&nbsp;MB to 313&nbsp;kB. Two workloads that
+    deleted exactly the same rows, and only one of them left the space usable.
+  </p>
+
+<style>
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-sim select {
+    width: 100%;
+    font: 400 0.8rem/1.3 var(--mono);
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.4rem 0.5rem;
+  }
+  .dc-log {
+    margin-top: 1.25rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 8rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="blocked"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="note"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+  .dc-code {
+    border: 1px solid var(--rule);
+    background: var(--surface);
+    border-radius: 2px;
+    padding: 0.85rem 0.95rem;
+    overflow-x: auto;
+    font-size: 0.78rem;
+    line-height: 1.6;
+  }
+  .dc-code code {
+    background: none;
+    border: 0;
+    padding: 0;
+    font-size: 1em;
+    white-space: pre;
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-idx");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var BLCKSZ = 8192;
+  var USABLE = 8192 - 24 - 16;   // page header, and BTPageOpaqueData special space
+  var ENTRY = 16 + 4;            // MAXALIGN(IndexTupleData + int8) plus a line pointer
+  var CAP = Math.floor(USABLE / ENTRY);   // 407 entries per leaf page
+  var ROWS = 500000;
+  var VAC_EVERY = 100000;
+  var SHOWN = 90;
+  var INTERNAL_FANOUT = 280;     // pivot tuples per internal page, for the file total
+  var BLOCK_SIZE = 2000;         // one contiguous key range for the "whole key ranges" pattern
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  function seeded(s) {
+    var x = s || 1;
+    return function () { x = (x * 1103515245 + 12345) % 2147483648; return x / 2147483648; };
+  }
+  function num(v) {
+    return Math.round(v).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  }
+  function plural(n, one, many) { return num(n) + " " + (Math.round(n) === 1 ? one : many); }
+  function were(n) { return Math.round(n) === 1 ? "was" : "were"; }
+  function size(bytes) {
+    if (bytes >= 1048576) return (bytes / 1048576).toFixed(1) + " MB";
+    return Math.round(bytes / 1024) + " kB";
+  }
+
+  /**
+   * A row can only be deleted once. The scattered pattern therefore walks a
+   * shuffled permutation of the 500,000 distinct keys, not an independent
+   * random draw each time: sampling with replacement would let one page
+   * receive more decrements than it holds entries and empty by accident,
+   * which is the one thing a scattered delete cannot do in a real index.
+   * Built once and reused, because it depends on nothing the controls change.
+   */
+  var PERM = null;
+  function perm() {
+    if (PERM) return PERM;
+    PERM = new Int32Array(ROWS);
+    for (var i = 0; i < ROWS; i++) PERM[i] = i;
+    var r = seeded(90210);
+    for (var k = ROWS - 1; k > 0; k--) {
+      var j = (r() * (k + 1)) | 0;
+      var t = PERM[k]; PERM[k] = PERM[j]; PERM[j] = t;
+    }
+    return PERM;
+  }
+
+  /**
+   * The leaf level of a B-tree, entry by entry.
+   *
+   *  pages[]  physical file order — this array only ever grows
+   *  order[]  logical key order, which is what a page split inserts into
+   *
+   * A page is split when a key arrives and it is full; it is deleted only when
+   * it holds nothing at all; and a deleted page goes to the index's own free
+   * space map, never back to the operating system.
+   */
+  function simulate(cfg) {
+    var buildFill = Math.max(1, Math.floor(CAP * cfg.ff / 100));
+    var nPages = Math.ceil(ROWS / buildFill);
+
+    var lo = new Float64Array(nPages * 4);
+    var live = new Int32Array(nPages * 4);
+    var dead = new Int32Array(nPages * 4);
+    var state = new Uint8Array(nPages * 4);   // 0 live, 1 deleted, 2 recyclable
+    var count = 0;
+    var order = [];
+
+    function ensure(n) {
+      if (n < lo.length) return;
+      var grow = function (a, C) { var b = new C(a.length * 2); b.set(a); return b; };
+      lo = grow(lo, Float64Array); live = grow(live, Int32Array);
+      dead = grow(dead, Int32Array); state = grow(state, Uint8Array);
+    }
+
+    // Build: keys 0 .. ROWS-1 in order, each page filled to fillfactor.
+    for (var p = 0; p < nPages; p++) {
+      lo[p] = p * buildFill;
+      live[p] = Math.min(buildFill, ROWS - p * buildFill);
+      order.push(p);
+    }
+    count = nPages;
+    var buildPages = nPages;
+    var keyMax = ROWS;
+
+    // Logical-order lookup: the last page whose lo is <= key.
+    function findSlot(key) {
+      var a = 0, b = order.length - 1;
+      while (a < b) {
+        var mid = (a + b + 1) >> 1;
+        if (lo[order[mid]] <= key) a = mid; else b = mid - 1;
+      }
+      return a;
+    }
+
+    var freeList = [];
+    var pendingFree = [];
+    var splits = 0, splitsRecycled = 0, emptied = 0, simpleDeletes = 0;
+    var vacRounds = 0, entriesRemoved = 0;
+
+    function newPage() {
+      if (freeList.length) { splitsRecycled++; return freeList.pop(); }
+      ensure(count);
+      var p = count++;
+      lo[p] = 0; live[p] = 0; dead[p] = 0; state[p] = 0;
+      return p;
+    }
+
+    function insertKey(key) {
+      var slot = findSlot(key);
+      var p = order[slot];
+      if (live[p] + dead[p] < CAP) { live[p]++; return; }
+
+      // _bt_delete_or_dedup_one_page: before splitting, try to reclaim the
+      // entries on this page that are already known dead.
+      if (dead[p] > 0) {
+        simpleDeletes += dead[p];
+        entriesRemoved += dead[p];
+        dead[p] = 0;
+        live[p]++;
+        return;
+      }
+
+      splits++;
+      var q = newPage();
+      var isRightmost = slot === order.length - 1;
+      var keepLeft, splitKey;
+      if (isRightmost && key >= lo[p]) {
+        // Ascending insertion at the right edge: nbtree leaves the left page
+        // filled to fillfactor instead of splitting it down the middle.
+        keepLeft = buildFill;
+        splitKey = lo[p] + (key - lo[p]) * keepLeft / CAP;
+      } else {
+        keepLeft = CAP >> 1;
+        splitKey = lo[p] + (nextLo(slot) - lo[p]) / 2;
+      }
+      var moved = live[p] - keepLeft;
+      if (moved < 0) moved = 0;
+      live[p] -= moved;
+      live[q] = moved;
+      dead[q] = 0;
+      state[q] = 0;
+      lo[q] = splitKey;
+      order.splice(slot + 1, 0, q);
+      if (key >= splitKey) live[q]++; else live[p]++;
+    }
+
+    function nextLo(slot) {
+      return slot + 1 < order.length ? lo[order[slot + 1]] : keyMax + ROWS;
+    }
+
+    function deleteKey(key) {
+      var p = order[findSlot(key)];
+      if (live[p] > 0) { live[p]--; dead[p]++; return true; }
+      return false;
+    }
+
+    function vacuum() {
+      vacRounds++;
+      // Pages unlinked by the previous round become recyclable now: their
+      // stamped XID is finally visible to everyone.
+      while (pendingFree.length) freeList.push(pendingFree.pop());
+      for (var i = order.length - 1; i >= 0; i--) {
+        var p = order[i];
+        entriesRemoved += dead[p];
+        dead[p] = 0;
+        // Never delete the rightmost page on the level, and never the last one.
+        if (live[p] === 0 && order.length > 1 && i !== order.length - 1) {
+          state[p] = 1;
+          order.splice(i, 1);
+          pendingFree.push(p);
+          emptied++;
+        }
+      }
+    }
+
+    // Interleave deletes and inserts in proportion.
+    var nDel = Math.round(ROWS * cfg.del / 100);
+    var nIns = Math.round(ROWS * cfg.ins / 100);
+    var total = nDel + nIns;
+    var rnd = seeded(31337);
+    var delDone = 0, insDone = 0, nextOldest = 0, blockCursor = 0;
+    var blockSize = BLOCK_SIZE;            // about 5.5 leaf pages at fillfactor 90
+    var BLOCKS = ROWS / blockSize;         // 250 of them, and 250 divides 500,000 exactly
+    var blockOrder = [];
+    for (var b = 0; b < BLOCKS; b++) blockOrder.push(b);
+    for (var s = BLOCKS - 1; s > 0; s--) {
+      var j = (rnd() * (s + 1)) | 0;
+      var t = blockOrder[s]; blockOrder[s] = blockOrder[j]; blockOrder[j] = t;
+    }
+    var withinBlock = 0;
+    var scattered = cfg.pattern === "uniform" && nDel > 0 ? perm() : null;
+
+    for (var op = 1; op <= total; op++) {
+      var wantDelete = total > 0 &&
+        (insDone >= nIns || (delDone < nDel && delDone * nIns <= insDone * nDel));
+      if (wantDelete) {
+        var key;
+        if (cfg.pattern === "oldest") {
+          key = nextOldest++;
+        } else if (cfg.pattern === "blocks") {
+          key = blockOrder[blockCursor] * blockSize + withinBlock;
+          withinBlock++;
+          if (withinBlock >= blockSize) { withinBlock = 0; blockCursor++; }
+        } else {
+          key = scattered[delDone];
+        }
+        deleteKey(key);
+        delDone++;
+      } else {
+        insertKey(cfg.ipos === "right" ? keyMax + insDone : rnd() * ROWS);
+        insDone++;
+      }
+      if (cfg.vac && op % VAC_EVERY === 0) vacuum();
+    }
+    if (cfg.vac) vacuum();
+
+    var liveEntries = 0, deadEntries = 0;
+    for (var k = 0; k < order.length; k++) {
+      liveEntries += live[order[k]];
+      deadEntries += dead[order[k]];
+    }
+    var leafPages = order.length;
+    var deletedPages = count - leafPages;
+    // count is the high-water mark of leaf pages ever allocated, so deriving the
+    // internal level from it keeps the file monotone: an internal page that is
+    // no longer needed goes on the free space map too, never back to the OS.
+    var internal = Math.max(1, Math.ceil(count / INTERNAL_FANOUT));
+    var filePages = count + internal + 1;      // + metapage
+    var density = 100 * liveEntries * ENTRY / (leafPages * USABLE);
+    var rebuiltLeaf = Math.max(1, Math.ceil(liveEntries / buildFill));
+    var rebuiltPages = rebuiltLeaf + Math.max(1, Math.ceil(rebuiltLeaf / INTERNAL_FANOUT)) + 1;
+
+    // Logical successor is not the physical successor: what leaf_fragmentation
+    // measures. A freshly built index is 0.
+    var frag = 0;
+    for (var f = 0; f + 1 < order.length; f++) {
+      if (order[f + 1] !== order[f] + 1) frag++;
+    }
+
+    var sample = [];
+    for (var c = 0; c < SHOWN; c++) {
+      var idx = count <= SHOWN ? Math.min(c, count - 1)
+        : Math.floor(c * (count - 1) / (SHOWN - 1));
+      sample.push({
+        deleted: state[idx] !== 0,
+        fill: (live[idx] + dead[idx]) / CAP
+      });
+    }
+
+    // Empty space sitting inside pages that are still linked into the tree.
+    // Distinct from deletedPages, which is whole pages already on the free
+    // space map: those a future split takes for free, these only a rebuild.
+    var strandedBytes = Math.max(0, leafPages * USABLE - liveEntries * ENTRY);
+
+    return {
+      strandedBytes: strandedBytes,
+      buildFill: buildFill, buildPages: buildPages, leafPages: leafPages,
+      deletedPages: deletedPages, filePages: filePages, liveEntries: liveEntries,
+      deadEntries: deadEntries, density: density, rebuiltPages: rebuiltPages,
+      splits: splits, splitsRecycled: splitsRecycled, emptied: emptied,
+      simpleDeletes: simpleDeletes, vacRounds: vacRounds,
+      entriesRemoved: entriesRemoved, frag: 100 * frag / Math.max(1, order.length),
+      nDel: nDel, nIns: nIns, sample: sample
+    };
+  }
+
+  function buildLog(m, cfg) {
+    var log = [];
+    var fileBytes = m.filePages * BLCKSZ;
+    var buildBytes = (m.buildPages + Math.max(1, Math.ceil(m.buildPages / INTERNAL_FANOUT)) + 1) * BLCKSZ;
+    var patternName = cfg.pattern === "uniform" ? "scattered evenly over the key space"
+      : cfg.pattern === "blocks" ? "delivered as whole contiguous key ranges of " + num(BLOCK_SIZE) + " keys"
+      : "sweeping the oldest keys forward, as a retention cutoff";
+
+    log.push({
+      kind: "note", tag: "build",
+      text: num(ROWS) + " entries at " + ENTRY + " bytes each, packed to fillfactor " + cfg.ff +
+        " = <b>" + m.buildFill + "</b> of the " + CAP + " entries an 8 kB leaf page holds, giving " +
+        plural(m.buildPages, "leaf page", "leaf pages") + " (" + size(buildBytes) + ")."
+    });
+
+    log.push({
+      kind: "note", tag: "workload",
+      text: (m.nDel === 0
+        ? "No deletes at all. "
+        : plural(m.nDel, "delete", "deletes") + " " + patternName + ", interleaved with ") +
+        (m.nIns === 0
+          ? (m.nDel === 0 ? "No inserts either, so the index is exactly as it was built." : "no inserts at all.")
+          : plural(m.nIns, "insert", "inserts") + " " +
+            (cfg.ipos === "right" ? "at the right edge of the key space." : "at random positions across the whole key space.")) +
+        (m.splits === 0
+          ? " No leaf page split, so the file never grew past its build size."
+          : " " + plural(m.splits, "leaf page split", "leaf page splits") + "; " +
+            num(m.splitsRecycled) + " of those took a page from the index's own free space map instead of extending the file.")
+    });
+
+    var whyNoneEmpty;
+    if (m.nDel === 0) {
+      whyNoneEmpty = "There were no deletes, so page deletion had nothing to look for.";
+    } else if (cfg.pattern === "uniform") {
+      whyNoneEmpty = "Every row is deleted at most once, so a page empties only if all " + m.buildFill +
+        " of its entries are among the deleted — about " + Math.pow(cfg.del / 100, m.buildFill).toExponential(1) +
+        " per page at " + cfg.del + "% scattered, across " + num(m.leafPages) +
+        " pages. nbtree has no way to merge two partly-full neighbours, so all of them stay allocated at whatever density the deletes left.";
+    } else if (m.nIns > 0 && cfg.ipos === "random") {
+      whyNoneEmpty = "The deletes do empty whole key ranges, but the inserts land at random positions across the whole key space, so a purged range is refilled before the next vacuum round looks at it. A page has to hold nothing <em>at the moment vacuum reaches it</em>. Set <b>where the new keys land</b> to the right edge and these same deletes free pages.";
+    } else {
+      whyNoneEmpty = "No page in a purged range reached zero entries at a moment when vacuum was looking at it.";
+    }
+
+    log.push({
+      kind: m.emptied === 0 && m.nDel > 0 ? "blocked" : "ok",
+      tag: "page deletion",
+      text: cfg.vac
+        ? plural(m.vacRounds, "vacuum round", "vacuum rounds") + " removed " +
+          plural(m.entriesRemoved, "index entry", "index entries") + ". <b>" +
+          plural(m.emptied, "leaf page", "leaf pages") + "</b> ended up completely empty and " +
+          were(m.emptied) + " unlinked from the tree. " +
+          (m.emptied === 0
+            ? whyNoneEmpty
+            : (m.emptied === 1 ? "It went" : "They went") +
+              " to the index's own free space map for a future split to reuse — not back to the operating system, and only one vacuum round after " +
+              (m.emptied === 1 ? "it was" : "they were") + " unlinked. " +
+              plural(m.deletedPages, "page is", "pages are") + " still sitting there unused.")
+        : "VACUUM is switched off, so " + plural(m.deadEntries, "dead entry", "dead entries") +
+          " " + (m.deadEntries === 1 ? "is" : "are") + " still on the pages, and no page can be unlinked at all. " +
+          plural(m.simpleDeletes, "entry", "entries") + " " + were(m.simpleDeletes) +
+          " removed anyway by simple deletion, which runs in _bt_delete_or_dedup_one_page when a page is about to split and finds entries already marked dead."
+    });
+
+    log.push({
+      kind: m.density < 50 ? "warn" : "ok",
+      tag: "density",
+      text: plural(m.liveEntries, "live entry", "live entries") + " across " +
+        plural(m.leafPages, "leaf page", "leaf pages") + ": avg_leaf_density <b>" +
+        m.density.toFixed(1) + "%</b>. A fresh build of the same entries at fillfactor " + cfg.ff +
+        " needs " + plural(m.rebuiltPages, "page", "pages") + " (" + size(m.rebuiltPages * BLCKSZ) +
+        ") against the " + plural(m.filePages, "page", "pages") + " (" + size(fileBytes) +
+        ") on disk. leaf_fragmentation is " + m.frag.toFixed(1) +
+        "%: that share of leaf pages has a logical successor that is not its physical successor, which is what turns a range scan into a seek."
+    });
+
+    log.push({
+      kind: m.density < 50 && m.nDel > 0 ? "warn" : "ok",
+      tag: "verdict",
+      text: m.density < 50
+        ? "<b>" + size(m.strandedBytes) + "</b> of empty space is stranded inside pages that are still linked into the tree. " +
+          "It is not free space the operating system can have back, and it is not free space an arbitrary new row can use: each hole can only be filled by a key from that page's own range. REINDEX is the only operation that collects it. " +
+          (m.deletedPages > 0
+            ? "Separately, " + plural(m.deletedPages, "whole page is", "whole pages are") + " already deleted and on the free space map, and the next " +
+              (m.deletedPages === 1 ? "split can take it" : "splits can take them") + " without extending the file — that part needs no rebuild."
+            : "Not one whole page is on the free space map, so there is nothing here a future split can reuse for free.")
+        : "avg_leaf_density is " + m.density.toFixed(1) +
+          "%, at or above the 50% mark where a rebuild starts to pay for itself, and only " + size(m.strandedBytes) +
+          " is stranded inside live pages. The file is still " + size(fileBytes) +
+          " — a deleted page never goes back to the operating system — but the space inside it is reusable, so a reindex would buy back disk and nothing else." +
+          (m.deletedPages > 0
+            ? " " + plural(m.deletedPages, "whole page is", "whole pages are") + " on the free space map, waiting for a split."
+            : "")
+    });
+
+    return log;
+  }
+
+  function render() {
+    var cfg = {
+      del: +input("del").value,
+      ins: +input("ins").value,
+      ff: +input("ff").value,
+      pattern: input("pattern").value,
+      ipos: input("ipos").value,
+      vac: input("vac").checked,
+      reindex: input("reindex").checked
+    };
+
+    out.del.textContent = cfg.del + "%";
+    out.ins.textContent = cfg.ins + "%";
+    out.ff.textContent = cfg.ff;
+
+    var m = simulate(cfg);
+    var fileBytes = m.filePages * BLCKSZ;
+    var rebuiltBytes = m.rebuiltPages * BLCKSZ;
+    var shown = cfg.reindex ? rebuiltBytes : fileBytes;
+
+    var rebuiltDensity = 100 * m.buildFill * ENTRY / USABLE;
+    out.sizen.textContent = size(shown);
+    out.density.textContent = (cfg.reindex ? rebuiltDensity : m.density).toFixed(1) + "%";
+    out.rebuilt.textContent = size(rebuiltBytes);
+    out.stranded.textContent = cfg.reindex ? "none" : size(m.strandedBytes);
+    out.stranded.parentNode.dataset.state = !cfg.reindex && m.density < 50 ? "warn" : "";
+    out.emptied.textContent = num(m.emptied);
+    out.emptied.parentNode.dataset.state = m.emptied === 0 && m.nDel > 0 ? "warn" : "";
+    out.freed.textContent = cfg.reindex ? "0" : num(m.deletedPages);
+    out.splits.textContent = num(m.splits);
+
+    var bars = m.sample.map(function (s) {
+      var kind = s.deleted ? "merged" : s.fill < 0.4 ? "max" : "";
+      var h = s.deleted ? 4 : Math.max(2, s.fill * 100);
+      return '<div class="dc-bar" data-kind="' + kind + '" style="height:' + h + '%"></div>';
+    });
+    if (cfg.reindex) {
+      bars = m.sample.map(function () {
+        return '<div class="dc-bar" style="height:' + (100 * m.buildFill / CAP) + '%"></div>';
+      });
+    }
+    out.bars.innerHTML = bars.join("");
+    out.bars.setAttribute(
+      "aria-label",
+      cfg.reindex
+        ? "After REINDEX the index is " + plural(m.rebuiltPages, "page", "pages") +
+          ", every leaf page filled to fillfactor " + cfg.ff + ", and nothing stranded."
+        : "Average leaf density " + m.density.toFixed(1) + "% across " +
+          plural(m.leafPages, "live leaf page", "live leaf pages") + ", with " +
+          plural(m.deletedPages, "deleted page", "deleted pages") + " in the file and " +
+          size(m.strandedBytes) + " of empty space stranded inside the live ones."
+    );
+
+    out.log.innerHTML = buildLog(m, cfg).map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+
+    if (cfg.reindex) {
+      out.log.innerHTML +=
+        '<div class="dc-log-row" data-kind="ok"><span class="dc-log-tag">reindex</span><span>' +
+        "The four rows above describe the index as the workload left it; this one replaces it. " +
+        "REINDEX CONCURRENTLY rewrote it into " + plural(m.rebuiltPages, "page", "pages") + " (" +
+        size(rebuiltBytes) + "), every leaf page filled to fillfactor " + cfg.ff +
+        ", nothing stranded, nothing on the free space map, and every logical successor physically adjacent. It needed room for both copies at once, did two passes over the table, and waited for every transaction that could still have used the old index." +
+        "</span></div>";
+    }
+  }
+
+  var queued = false;
+  function schedule() {
+    if (queued) return;
+    queued = true;
+    window.requestAnimationFrame(function () { queued = false; render(); });
+  }
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", schedule);
+    n.addEventListener("change", schedule);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Why the distribution of the deletes is the whole story</h2>
+
+  <p>
+    The preview left the panel on: <b>rows deleted</b> 90%, <b>which rows</b>
+    "whole key ranges at a time", <b>new rows inserted</b> 0%,
+    <b>where the new keys land</b> "anywhere", <b>fillfactor</b> 90, VACUUM on,
+    REINDEX off. Put <b>which rows</b> back to "scattered evenly over the key
+    space" and leave the rest exactly as it is.
+  </p>
+
+  <p>
+    Deleting 450,000 of 500,000 rows scattered evenly means deleting about 90%
+    of the keys on <em>every</em> leaf page. Each of the 1,367 pages keeps
+    roughly 37 of its 366 entries. None of them keeps zero. A row can only be
+    deleted once, so a page empties only if all 366 of its entries fall inside
+    the deleted 90% — that is 0.9<sup>366</sup>, about 2 chances in 10<sup>17</sup>
+    per page, and the panel's <b>page deletion</b> line prints the number. There
+    are 1,367 pages. Expect none, ever.
+  </p>
+
+  <p>
+    nbtree's rule is unambiguous, and the README states it as a deliberate
+    decision rather than an oversight: "We consider deleting an entire page from
+    the btree only when it's become completely empty of items. (Merging
+    partly-full pages would allow better space reuse, but it seems impractical
+    to move existing data items left or right to make this happen --- a scan
+    moving in the opposite direction might miss the items if so.)"
+  </p>
+
+  <p>
+    So <code>VACUUM</code> does exactly what it promises. It scans the index,
+    removes 450,000 entries, marks the space inside each page as reusable, and
+    finishes. Every one of those 1,367 pages is still allocated, still linked
+    into the tree, and still covers its slice of the key space. The
+    user-visible result is an index file that has not moved a byte while its
+    contents shrank by 90%: 10.7&nbsp;MB whose 50,000 surviving entries a fresh
+    build would put in 1.1&nbsp;MB, with 9.7&nbsp;MB stranded.
+  </p>
+
+  <p>
+    Change <b>which rows</b> back to "whole key ranges at a time", still with
+    <b>new rows inserted</b> at 0%, and the arithmetic inverts. The deletes
+    arrive as contiguous runs of 2,000 keys, and a run of 2,000 keys covers
+    about five and a half leaf pages, so the pages in its interior lose
+    everything. 1,205 of the 1,367 pages end up completely empty and are
+    unlinked. What is left is 162 live leaf pages holding the same 50,000
+    entries at 75.7% density, and 313&nbsp;kB stranded instead of 9.7&nbsp;MB.
+    The file is 10.7&nbsp;MB in both cases.
+  </p>
+
+  <p>
+    This is the documentation's sentence, and it is worth having memorised
+    because it tells you which of your indexes are at risk before you measure
+    anything: "if all but a few index keys on a page have been deleted, the page
+    remains allocated. Therefore, a usage pattern in which most, but not all,
+    keys in each range are eventually deleted will see poor use of space."
+  </p>
+
+  <p>
+    In practice that maps onto index shape more than onto workload. The same
+    retention job, run against three different indexes on the same table, gives
+    three different outcomes:
+  </p>
+
+  <ul>
+    <li>An index on <code>created_at</code>, with a job deleting everything
+      older than 90 days, empties its leftmost pages completely. Choose "the
+      oldest keys, a retention cutoff" with inserts still at 0% and see it:
+      1,229 pages emptied, 88.9% density, and the file unchanged at
+      10.7&nbsp;MB. Nobody complains about time-series indexes, and this is
+      why.</li>
+    <li>An index on a UUID, a hash, or a <code>customer_id</code> that is
+      scattered across the whole key space, with the same retention job, deletes
+      90% of the keys on every page and empties none. Same rows, same job, and
+      9.7&nbsp;MB stranded against the 122&nbsp;kB of the bullet above. Choose
+      "scattered evenly" to see it.</li>
+    <li>An index on a low-cardinality column such as <code>status</code> sits
+      in between and is helped by a different mechanism entirely — B-tree
+      deduplication, on by default since PostgreSQL 13, which stores one key
+      with a list of row pointers instead of repeating the key. That reduces the
+      entries, not the pages, and it is switched off by
+      <code>deduplicate_items = off</code> or by adding an
+      [[postgres-index-only-scans|<code>INCLUDE</code> column]]: "B-tree
+      deduplication is never used with indexes that have a non-key column."
+      This panel does not model it, because the key here is unique.</li>
+  </ul>
+</section>
+
+<section>
+  <h2>Where the pages that do get deleted actually go</h2>
+
+  <p>
+    Set the panel to <b>which rows</b> = "the oldest keys, a retention cutoff",
+    with <b>rows deleted</b> 90%, <b>new rows inserted</b> 0%, <b>where the new
+    keys land</b> "anywhere", <b>fillfactor</b> 90, VACUUM on, REINDEX off.
+    1,229 leaf pages became empty. The file is 10.7&nbsp;MB — exactly its build
+    size. Every page the retention job freed is still in the file.
+  </p>
+
+  <p>
+    That is the second rule, and it is the one people miss. Deleting a leaf page
+    unlinks it from the tree; it does not return it to the operating system. The
+    page goes onto the index's own [[postgres-free-space-map|free space map]] —
+    which for an index tracks whole unused pages rather than space inside a page
+    — and is handed to the next page split that needs one. The readout
+    <b>free pages a split can reuse</b> is that queue: 1,229 pages, 9.6&nbsp;MB,
+    sitting inside a 10.7&nbsp;MB file.
+  </p>
+
+  <p>
+    A deleted page is also not immediately recyclable. Page deletion is two
+    stages: the page is unlinked from its parent and marked half-dead, then
+    unlinked from its siblings and marked deleted. At that point, in the
+    README's words, "a deleted page is labeled with the next-transaction counter
+    value. VACUUM can reclaim the page for re-use when the stored XID is
+    guaranteed to be 'visible to everyone'." The reason is that a scan in flight
+    when the deletion happened must still be able to land on the page and
+    recover by moving right. So the same open transaction that stops
+    [[postgres-mvcc-vacuum|heap tuples being removed]] also stops freed index
+    pages being reused, and an old [[postgres-replication-slots|replication
+    slot]] does it for as long as it exists. Before PostgreSQL 14 this was
+    stricter still: "VACUUM would only place _old_ deleted pages that it
+    encounters during its linear scan (pages deleted by a previous VACUUM
+    operation) in the FSM", so a newly deleted page always waited a full cycle.
+  </p>
+
+  <p>
+    Now watch the free space map do its job. Raise <b>new rows inserted</b> to
+    100% and set <b>where the new keys land</b> to "at the right edge" — a
+    retention workload appends, and this is the pairing that makes the retention
+    case healthy. 500,000 new keys arrive, 1,366 leaf pages split, and
+    <b>977 of those splits took a page off the free space map instead of
+    extending the file</b>. The index goes to 13.8&nbsp;MB holding 550,000
+    entries that a fresh build would put in 11.8&nbsp;MB, at 89.7% density with
+    1.2&nbsp;MB stranded. That is the mechanism working perfectly. It is also
+    the mechanism never giving you a smaller file.
+  </p>
+
+  <p>
+    Here is where it fails. Leave everything and switch <b>where the new keys
+    land</b> back to "anywhere". The retention pattern becomes the worst setting
+    on the panel: 22.4&nbsp;MB, avg_leaf_density 47.3%, 11.7&nbsp;MB stranded,
+    and <b>pages that became empty</b> back to 0. The deletes still empty whole
+    key ranges. The inserts refill those ranges before the next vacuum round
+    reaches them, and a page has to hold nothing <em>at the moment vacuum looks
+    at it</em>. A purge frees pages only if nothing writes into the purged range
+    in the meantime; the panel's <b>page deletion</b> line says exactly that
+    whenever it reads 0 on a range-delete pattern. If your retention job runs on
+    <code>created_at</code> but your writes carry backdated timestamps, this is
+    the setting you are on.
+  </p>
+
+  <p>
+    One more thing the healthy case does not fix. Put <b>where the new keys
+    land</b> back to "at the right edge" and read <code>leaf_fragmentation</code>
+    in the <b>density</b> line: 65.4%. Two thirds of the leaf pages have a
+    logical successor that is not their physical successor, because the splits
+    recycled pages from all over the file. Density is 89.7% and the index is
+    still worth rebuilding for range-scan speed — which is why the
+    documentation says "it might be worthwhile to reindex periodically just to
+    improve access speed" in a sentence that has nothing to do with bloat.
+  </p>
+
+  <p>
+    The practical consequence: the index file records the high-water mark of
+    every page split that ever happened, exactly as the heap file records the
+    worst hour the table ever had. Nothing in normal operation walks that number
+    back.
+  </p>
+</section>
+
+<section>
+  <h2>Splits, and why fillfactor 100 is a trap on an index</h2>
+
+  <p>
+    You are on: <b>rows deleted</b> 90%, <b>which rows</b> "the oldest keys",
+    <b>new rows inserted</b> 100%, <b>where the new keys land</b> "at the right
+    edge", <b>fillfactor</b> 90, VACUUM on, REINDEX off. Set <b>rows deleted</b>
+    to 0, <b>which rows</b> to "scattered evenly", and <b>where the new keys
+    land</b> to "anywhere". No deletes at all, and the index still bloats: from
+    a 10.7&nbsp;MB build to <b>28.7&nbsp;MB</b>, with 2,287 leaf page splits,
+    avg_leaf_density 67.1% and 9.3&nbsp;MB stranded. That catches people who
+    have concluded that bloat means dead tuples. Every insert into a full leaf
+    page splits it into two half-full pages, and a random-key index settles at
+    roughly two-thirds density under continuous insertion whatever fillfactor
+    you built it with: 67.1% at fillfactor 90, 69.8% at 100.
+  </p>
+
+  <p>
+    Now the fillfactor trap, and it only shows up on a normal day rather than a
+    doubling. Drop <b>new rows inserted</b> to 5% — 25,000 new rows — and leave
+    everything else. At <b>fillfactor</b> 90 that costs <b>2</b> leaf page
+    splits; the file stays at 10.7&nbsp;MB and density rises to 94.1%, because
+    each page was built with 41 spare slots (407 minus 366) and 25,000 inserts
+    spread over 1,367 pages is 18 per page. Now drag <b>index fillfactor at
+    build</b> to 100 and re-read <b>leaf page splits</b>: <b>1,228</b>. The file
+    goes from a 9.6&nbsp;MB build to 19.3&nbsp;MB. Same 25,000 inserts.
+  </p>
+
+  <p>
+    The B-tree default is 90 for a reason the documentation states plainly: a
+    fillfactor of 100 "otherwise risks harming performance: even a few updates
+    or inserts will cause a sudden flood of page splits." A page built
+    completely full splits on its very first insert, and nearly every page got
+    one. The end state after a doubling is similar either way — at 100% inserts
+    the two fillfactors land within one split of each other, 2,286 against
+    2,287 — but the transient is where the write amplification and the
+    write-ahead log volume live, and the transient is what you get on an
+    ordinary Tuesday.
+  </p>
+
+  <p>
+    Leave <b>fillfactor</b> at 100 and <b>new rows inserted</b> at 5%, and
+    switch <b>where the new keys land</b> to "at the right edge". Splits fall
+    from 1,228 to <b>61</b> and the file from 19.3&nbsp;MB to 10.1&nbsp;MB. An
+    ascending key — a <code>bigserial</code>, a <code>created_at</code> — only
+    ever splits the rightmost page, and nbtree performs a lopsided split there:
+    the documentation says leaf pages are filled to fillfactor "during initial
+    index builds, and also when extending the index at the right (adding new
+    largest key values)."
+  </p>
+
+  <p>
+    Set <b>fillfactor</b> back to 90 and <b>new rows inserted</b> back to 100%,
+    with the keys still landing at the right edge: 21.4&nbsp;MB at 89.8%
+    density, against 28.7&nbsp;MB at 67.1% for the same 500,000 inserts landing
+    anywhere. That is why an append-only index runs at close to its fillfactor
+    while a UUID index on the same table runs at two-thirds, and it is the
+    single strongest argument for a sequential surrogate key over a random one
+    when you have the choice.
+  </p>
+
+  <p>
+    There is a third source of index growth that this panel does not model,
+    because it belongs to [[postgres-hot-updates|Heap-Only Tuple updates]]: an
+    <code>UPDATE</code> that fails the HOT test writes a new entry into every
+    index on the table, even the indexes whose columns did not change. Those
+    entries are logically redundant duplicates. PostgreSQL 14 added
+    <b>bottom-up index deletion</b> to attack exactly them: when a leaf page is
+    about to split and nbtree can see that the incoming tuple is a logically
+    unchanged duplicate, it first tries to delete the obsolete versions already
+    on the page, and usually finds enough to avoid the split entirely. It is
+    triggered by an imminent split rather than by a table-level threshold, which
+    is what makes it a genuinely different mechanism from vacuum rather than a
+    faster version of it. If you are on 13 or earlier, version churn is the
+    likeliest explanation for an index that grows without any deletes at all.
+  </p>
+</section>
+
+<section>
+  <h2>Measuring it, and the cost of the fix</h2>
+
+  <p>
+    Stop estimating. The estimation queries that circulate on wikis are built
+    out of <code>pg_class.reltuples</code> and average column widths and are
+    routinely off by a factor of two in both directions. There is an exact
+    answer:
+  </p>
+
+  <pre class="dc-code"><code>CREATE EXTENSION IF NOT EXISTS pgstattuple;
+
+SELECT * FROM pgstatindex('orders_customer_id_idx');
+-- version | tree_level | index_size | root_block_no | internal_pages
+-- leaf_pages | empty_pages | deleted_pages | avg_leaf_density | leaf_fragmentation</code></pre>
+
+  <p>
+    Three of those columns answer the question. <code>avg_leaf_density</code> is
+    the percentage of usable leaf space actually holding entries; a freshly
+    built index reads about 90, and anything under 50 is a rebuild candidate.
+    <code>deleted_pages</code> tells you how much of the file is already free
+    and simply not returned — if it is large, vacuum has been working and the
+    file is a high-water mark rather than live bloat.
+    <code>leaf_fragmentation</code> is the percentage of leaf pages whose
+    logical successor is not their physical successor, which is what makes a
+    range scan seek; it is the reason the documentation suggests reindexing
+    "just to improve access speed" even when density is fine. The panel prints
+    <code>avg_leaf_density</code> and <code>leaf_fragmentation</code> in its
+    <b>density</b> line, and <code>deleted_pages</code> is the readout labelled
+    <b>free pages a split can reuse</b>.
+  </p>
+
+  <p>
+    <code>pgstatindex</code> reads the index a page at a time — the
+    documentation notes that "the results are accumulated page-by-page, and
+    should not be expected to represent an instantaneous snapshot of the whole
+    index" — so it costs I/O proportional to the index rather than being a
+    catalog lookup. Run it on one suspect index at a time rather than in a loop
+    over the database. For a cheap first pass,
+    <code>pg_relation_size</code> against a count of live rows will find the
+    outliers:
+  </p>
+
+  <pre class="dc-code"><code>SELECT i.indexrelname,
+       pg_size_pretty(pg_relation_size(i.indexrelid)) AS size,
+       i.idx_scan,
+       pg_size_pretty(pg_relation_size(i.indexrelid) / greatest(c.reltuples, 1)::bigint)
+         AS bytes_per_live_row
+FROM pg_stat_user_indexes i
+JOIN pg_class c ON c.oid = i.relid
+WHERE pg_relation_size(i.indexrelid) &gt; 100 * 1024 * 1024
+ORDER BY pg_relation_size(i.indexrelid) DESC;</code></pre>
+
+  <p>
+    A B-tree on a <code>bigint</code> stores 20 bytes per entry, which at
+    fillfactor 90 and with the internal levels counted is about 22 bytes of file
+    per row — the panel's build line, 500,000 rows in 10.7&nbsp;MB, is exactly
+    that. Anything reporting 60 or more is at roughly a third of the density it
+    could have. And check
+    <code>idx_scan</code> in the same pass: an index with zero scans since the
+    last statistics reset does not need reindexing, it needs dropping, and that
+    also removes it from the "every index gets an entry" cost of every non-HOT
+    <code>UPDATE</code> on the table.
+  </p>
+
+  <p>
+    Before the cost list, put the panel where a real purge leaves you. You are
+    on: <b>rows deleted</b> 0%, <b>which rows</b> "scattered evenly", <b>new
+    rows inserted</b> 100%, <b>where the new keys land</b> "at the right edge",
+    <b>fillfactor</b> 90, VACUUM on, REINDEX off. Set <b>rows deleted</b> to 90%
+    and <b>where the new keys land</b> back to "anywhere": 16.5&nbsp;MB,
+    avg_leaf_density 64.0%, 5.9&nbsp;MB stranded, 0 pages emptied. Now tick
+    <b>REINDEX CONCURRENTLY at the end</b>: 11.8&nbsp;MB at 89.8%. The rebuild
+    buys back 4.7&nbsp;MB and costs the following.
+  </p>
+
+  <ul>
+    <li>Reads and writes continue: "A <code>SHARE UPDATE EXCLUSIVE</code> lock
+      at session level is taken on the indexes being reindexed as well as their
+      associated tables to prevent any schema modification while processing."
+      Plain <code>REINDEX</code> instead "locks out writes but not reads of the
+      index's parent table. It also takes an <code>ACCESS EXCLUSIVE</code> lock
+      on the specific index being processed, which will block reads that attempt
+      to use that index." In practice that second lock blocks nearly every read
+      of the table, not only the ones that would have used the index, because
+      the planner takes the executor's lock on <em>every</em> index of a table
+      it plans against — <code>get_relation_info</code> in
+      <code>src/backend/optimizer/util/plancat.c</code>: "For each index, we get
+      the same type of lock that the executor will need, and do not release
+      it."</li>
+    <li>It needs room for a second complete copy of the index while it runs, and
+      it does two full passes over the table rather than one, so it costs more
+      total work and takes considerably longer than the blocking form.</li>
+    <li>It waits for every transaction that could still use the old index. A
+      long-running query delays it indefinitely, and while it waits it is itself
+      a long-running operation: the documentation notes that
+      "<code>REINDEX</code> on a table can affect which tuples can be removed by
+      concurrent <code>VACUUM</code> on any other table". Reindexing a large
+      index during business hours can therefore cause heap bloat elsewhere in
+      the database.</li>
+    <li>If it fails it leaves an invalid index behind, and which one you delete
+      depends on the suffix. An invalid index named
+      <code>..._ccnew</code> is the half-built replacement: drop it and retry.
+      One named <code>..._ccold</code> is the original that could not be
+      dropped: the rebuild already succeeded, so drop it and you are done.
+      <code>psql</code>'s <code>\d</code> marks both as
+      <code>INVALID</code>.</li>
+    <li>It cannot be run inside a transaction block, it is not supported for
+      exclusion-constraint indexes, and <code>REINDEX SYSTEM</code> does not
+      accept <code>CONCURRENTLY</code> at all.</li>
+  </ul>
+
+  <p>
+    Do not reach for <code>VACUUM FULL</code> on the table to fix an index. It
+    does rebuild the indexes, and it does return the space — under
+    <code>ACCESS EXCLUSIVE</code> for the whole table, needing free disk equal
+    to the entire live dataset, while nothing can read or write. If your problem
+    is one index, that is an outage to solve a problem that
+    <code>REINDEX CONCURRENTLY</code> solves online. If the heap is bloated too,
+    [[postgres-vacuum-full-alternatives|pg_repack]] does both without the
+    exclusive lock.
+  </p>
+
+  <p>
+    Finally, decide whether to reindex at all. Untick <b>REINDEX CONCURRENTLY at
+    the end</b> and drag <b>new rows inserted</b> from 100% down to 0%, leaving
+    <b>rows deleted</b> at 90% and <b>which rows</b> on "scattered evenly". The
+    delete pattern has not changed. Nothing else has changed. The index goes
+    from 16.5&nbsp;MB at 64.0% density with 5.9&nbsp;MB stranded, to
+    10.7&nbsp;MB at 9.0% density with 9.7&nbsp;MB stranded. Those are the same
+    450,000 deletes; the only difference is whether 500,000 new keys came in
+    behind them, and they landed in the space the deletes freed because they
+    were drawn from the same key space. An index that will refill does not need
+    a rebuild — it needs you to leave it alone. Reindex when the space is
+    stranded: after a one-off purge, a migration, or a retention change that
+    will never be reversed. Reindexing on a cron schedule is how teams pay the
+    cost of a rebuild every week to reclaim space their own workload would have
+    reused for free.
+  </p>
+
+  <div class="dc-quiz" id="dc-idx-quiz">
+    <p class="dc-quiz-q">
+      A 40&nbsp;GB index on a UUID column covers a table you have just purged
+      95% of. You run <code>VACUUM VERBOSE</code>; it reports that it removed
+      1.1&nbsp;billion index tuples and no errors. What does
+      <code>pgstatindex</code> report next?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="small">index_size about 2&nbsp;GB, avg_leaf_density about 90</button>
+      <button type="button" data-choice="deleted">index_size about 40&nbsp;GB, most of it in deleted_pages</button>
+      <button type="button" data-choice="sparse" data-correct="1">index_size about 40&nbsp;GB, avg_leaf_density about 5</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: where the redundant index entries come from in the first place, in
+    [[postgres-hot-updates|Heap-Only Tuple updates and fillfactor]]; and the
+    scan that a bloated index makes disproportionately expensive, in
+    [[postgres-index-only-scans|index-only scans]].
+  </p>
+</section>
+
+
+
+<script>
+(function () {
+  var root = document.getElementById("dc-idx-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    small: "That is what a rebuild would give you. VACUUM removes the entries; it does not move the surviving ones together, and it cannot free a page that still holds even one.",
+    deleted: "deleted_pages only counts pages that ended up completely empty. With a UUID key the deletes are spread over the whole key space, so almost every page kept a few of its entries and almost none qualified — the panel's free pages a split can reuse readout stays at 0 for every scattered setting.",
+    sparse: "Right. Roughly 5% of the entries survive on every page, so nearly every page survives too, and 38 GB is stranded until you REINDEX. Reproduce it in the panel above: rows deleted 95%, which rows scattered evenly, new rows inserted 0%, keys anywhere, fillfactor 90, VACUUM on, REINDEX off. avg_leaf_density reads 4.5%, pages that became empty reads 0, and 10.2 MB of the 10.7 MB file is stranded inside live pages."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

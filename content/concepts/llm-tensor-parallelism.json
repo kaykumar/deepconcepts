@@ -1,0 +1,153 @@
+{
+  "slug": "llm-tensor-parallelism",
+  "title": "Tensor Parallelism Does Not Divide Your KV Cache by N",
+  "aliases": [
+    "tensor parallelism",
+    "--tensor-parallel-size",
+    "tensor_parallel_size",
+    "Megatron-LM",
+    "RowParallelLinear",
+    "ColumnParallelLinear",
+    "all-reduce",
+    "NVLink",
+    "intra-layer model parallelism"
+  ],
+  "technology": "LLM internals",
+  "subsystem": [
+    "inference",
+    "serving",
+    "distributed"
+  ],
+  "difficulty": 4,
+  "readMinutes": 14,
+  "status": "published",
+  "tier": "pro",
+  "summary": "Tensor parallelism splits each weight matrix across N GPUs along one dimension — attention by head, the feed-forward network by column then row — so every GPU runs the same layer on its own slice and the two row-parallel outputs per layer are summed with an all-reduce; what shards cleanly is anything with at least N pieces to give, which is why the query heads and the feed-forward network divide by N and the key-value heads stop dividing the moment N passes num_key_value_heads.",
+  "misconception": "That --tensor-parallel-size N divides everything by N, so eight GPUs give eight times the weights capacity, eight times the KV cache room and eight times the throughput. Three parts of that are wrong. Grouped-query attention leaves most models with 8 key-value heads, and vLLM computes heads per GPU as max(1, total_num_kv_heads // tensor_parallel_size), so past N = 8 it replicates instead of splitting: on Qwen3-32B at 32k context, going from 8 GPUs to 16 takes concurrent sequences from 60 to 64, a 1.07x return on twice the hardware. Capacity is per-GPU and not summed, because every GPU holds a head-shard of every resident sequence rather than its own set of sequences. And the two all-reduces per layer do not shrink with N — their volume per GPU rises toward twice the tensor — so on a PCIe machine an 8,192-token prefill chunk at N = 32 spends 81% of its time in communication.",
+  "symptoms": [
+    "tensor parallel size not improving throughput",
+    "adding GPUs did not increase context length",
+    "tp=16 slower than tp=8",
+    "num_attention_heads not divisible by tensor_parallel_size",
+    "kv cache size unchanged after increasing tensor parallel",
+    "all-reduce overhead vllm",
+    "vllm cannot start with tensor-parallel-size 3",
+    "how does tensor_parallel_size increase throughput"
+  ],
+  "edges": [
+    {
+      "slug": "llm-kv-cache",
+      "kind": "prerequisite",
+      "note": "What tensor parallelism is trying to make room for, and the thing that stops shrinking first."
+    },
+    {
+      "slug": "llm-grouped-query-attention",
+      "kind": "prerequisite",
+      "note": "num_key_value_heads is the number that decides where sharding stops; GQA is why it is 8 and not 64."
+    },
+    {
+      "slug": "llm-arithmetic-intensity",
+      "kind": "mentions",
+      "note": "Splitting a matmul N ways lowers its arithmetic intensity, which is why small tensor-parallel shards fall off the roofline."
+    },
+    {
+      "slug": "llm-paged-attention",
+      "kind": "mentions",
+      "note": "The per-GPU pool that tensor parallelism enlarges is the block pool the allocator hands out."
+    },
+    {
+      "slug": "llm-quantization",
+      "kind": "contrasts-with",
+      "note": "The other way to buy pool space: quantization shrinks the same bytes on one GPU instead of spreading them over several."
+    },
+    {
+      "slug": "llm-continuous-batching",
+      "kind": "next",
+      "note": "Once the pool is larger, the scheduler's admission policy decides whether the extra room turns into throughput."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/1435",
+      "source": "github",
+      "signal": "11 comments, closed, opened 2023-10-20",
+      "weight": 11,
+      "note": "The misconception stated as a question: eight A100s configured with tensor_parallel_size 1 versus 8 'doesn't change performance much, even when using large batches (1000+)'.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/pull/5367",
+      "source": "github",
+      "signal": "7 reactions, 19 comments",
+      "weight": 19,
+      "note": "A patch written because a 70B model would not fit on two A100s and vLLM refuses three — the divisibility constraint on attention heads, hit in production.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/697",
+      "source": "github",
+      "signal": "3 comments, opened 2023-08-08",
+      "weight": 3,
+      "note": "GPU utilisation below expectation at tensor_parallel_size 2, with the asker looking for a setting rather than for the communication on the critical path.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/5370",
+      "source": "github",
+      "signal": "3 reactions, 3 comments",
+      "weight": 3,
+      "note": "An eight-GPU rig that starts at tensor-parallel-size 2 and not at 4 or 8 — tensor parallelism assumed to be a count you raise rather than a topology requirement.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/26525",
+      "source": "github",
+      "signal": "9 reactions, 3 comments",
+      "weight": 9,
+      "note": "A change to the default all-reduce implementation breaking tensor parallelism outright, which is a measure of how much of tensor parallelism is the collective rather than the sharding.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://arxiv.org/abs/1909.08053",
+      "source": "other",
+      "signal": "primary source: Shoeybi et al., Megatron-LM",
+      "note": "The original formulation of intra-layer model parallelism; the abstract states it 'can be fully implemented with the insertion of a few communication operations in native PyTorch' — those operations are the all-reduces this lesson costs.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/blob/main/vllm/config/model.py",
+      "source": "github",
+      "signal": "primary source: ModelConfig.get_num_kv_heads in vLLM main",
+      "note": "The rule verbatim: 'We will replicate the KV heads in the case where the number of KV heads is smaller than the tensor parallel size so each GPU has at least one KV head', implemented as max(1, total_num_kv_heads // tensor_parallel_size).",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/models/qwen3.py",
+      "source": "github",
+      "signal": "primary source: Qwen3Attention.__init__ in vLLM main",
+      "note": "The three assertions that decide which tensor-parallel sizes a model accepts, and the o_proj built as a RowParallelLinear — the layer whose output is all-reduced.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/layers/linear.py",
+      "source": "github",
+      "signal": "primary source: ColumnParallelLinear and RowParallelLinear docstrings",
+      "note": "Where the collectives live: column-parallel optionally all-gathers its output, row-parallel all-reduces it, and that pairing is what makes one collective per half-layer.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://www.nvidia.com/en-us/data-center/h100/",
+      "source": "docs",
+      "signal": "primary source: NVIDIA H100 specification table",
+      "note": "The hardware numbers this lesson costs against: H100 SXM 80GB, 3.35TB/s memory bandwidth, NVLink 900GB/s, PCIe Gen5 128GB/s.",
+      "capturedAt": "2026-08-20"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-20",
+  "review": {
+    "passedAt": "2026-08-20",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "Simulation extracted into Node and re-run at the exact control settings each paragraph names; every quoted figure reproduced. Verified at NVLink 900 GB/s, 8 KV heads, 32k context: TP 8 gives 60 sequences, 8.19 GB of weights, 1 KV head, 32,768 cache bytes per token; TP 16 gives 64 and 1.07x with 4.18 GB; TP 32 gives 1.03x. With num_key_value_heads 64: 7 -> 16 sequences (2.29x) and 2.06x again at 32. On PCIe Gen5 the 8,192-token prefill chunk is 393.6 ms and 49.9% all-reduce at TP 8 against 225.7 ms and 12.6% on NVLink, and 268.0 ms and 81.1% at TP 32 — slower than eight NVLink cards. At 256 sequences decoding: 2.28x from TP 4 to TP 8 and 1.06x from 8 to 16. At 1 sequence: 4.10 / 2.60 / 1.86 ms with all-reduce rising 15.7% -> 34.7%. TP 3 and TP 6 are refused. Full control-space sweep of 254,016 configurations (8 tensor-parallel sizes x 7 KV-head counts x 8 context lengths x 9 batch sizes x 3 links x 21 latency values): no throw, no NaN/Infinity, no negative capacity or time, no configuration where every size is refused. PRIMARY SOURCES OPENED (vLLM main, fetched 2026-08-20): vllm/model_executor/models/qwen3.py Qwen3Attention.__init__ — 'assert self.total_num_heads % tp_size == 0', 'if self.total_num_kv_heads >= tp_size: assert self.total_num_kv_heads % tp_size == 0' / 'else: assert tp_size % self.total_num_kv_heads == 0', 'self.num_kv_heads = max(1, self.total_num_kv_heads // tp_size)', qkv_proj = QKVParallelLinear and o_proj = RowParallelLinear; the simulation's refusal rules were checked line by line against those three assertions. vllm/config/model.py get_num_kv_heads — the four-line comment quoted in the lesson is verbatim, and the MLA short-circuit is 'if self.use_mla: # When using MLA during decode it becomes MQA / return 1'. vllm/model_executor/models/qwen2.py Qwen2MLP (imported by qwen3.py as Qwen3MLP) — gate_up_proj = MergedColumnParallelLinear, down_proj = RowParallelLinear. vllm/model_executor/layers/linear.py — the ColumnParallelLinear docstring 'A is parallelized along its second dimension as A = [A_1, ..., A_p]' with gather_output, the RowParallelLinear docstring, and 'reduce_results: bool = True' as the default, which is what makes the two collectives per layer unconditional. vllm/distributed/utils.py — the feed-forward divisibility is enforced by ensure_divisibility's 'assert numerator % denominator == 0' via divide(), not by an assert in the model file. vllm/v1/core/kv_cache_utils.py — the startup line is one logger.info_once: 'GPU KV cache size: %s tokens, Maximum concurrency for %s tokens per request: %.2fx', and the second field divides by max_model_len. vllm/config/cache.py — gpu_memory_utilization default 0.92. arxiv.org/abs/1909.08053 (Shoeybi et al., Megatron-LM) — the abstract sentence 'can be fully implemented with the insertion of a few communication operations in native PyTorch' is quoted verbatim. huggingface.co/Qwen/Qwen3-32B config.json (64 layers, hidden 5120, 64 query heads, 8 KV heads, head_dim 128, ffn 25600, vocab 151936, untied — 32.76B params). nvidia.com H100 page (80GB, 3.35TB/s, NVLink 900GB/s, PCIe Gen5 128GB/s, BFLOAT16 1,979 TFLOPS marked '* With sparsity', hence 989 dense). CORRECTED: (1) '128 all-reduces for every forward pass' undercounted — VocabParallelEmbedding.forward runs tensor_model_parallel_all_reduce as well when tp_size > 1, so it is 128 in the decoder stack plus one; reworded, and the default reduce_results=True is now stated. (2) The startup log was shown as two INFO lines; vLLM emits one, and the values shown (1,996,143 tokens, 60.92x) are this lesson's own model at TP 8 rather than a capture — both now stated in a caption, matching how the companion prefix-caching lesson labels its illustrative log. (3) Two control-state carry-overs where a real figure was quoted at a setting the prose had not left the reader on: the 2.28x / 1.06x throughput reading and the 4.10 / 2.60 / 1.86 ms latency reading both assume NVLink and 8 KV heads, but the preceding sections leave the reader on PCIe Gen5 with num_key_value_heads 1, where the first becomes 1.13x; both instructions now name the controls to restore, and the measured PCIe figures (2.22x / 1.06x) were added rather than hidden. (4) 'set num_key_value_heads to 1 and the capacity curve is flat from TP 4 onward' was an adjective in place of the numbers and wrong by one step against the lesson's own 1.2x magenta threshold: seats are 8, 38, 53, 60, 64, 66 and the bars turn magenta at TP 8 (1.13x). Replaced with the measured series and the reason — max(1, 1 // N) is 1 at every N, so the cache never shards and every seat gained came from weights. (5) Accessibility: the capacity-bar aria-label read 'TP 2: 1 sequences' — reachable in 49,896 of the 254,016 configurations — and silently dropped the refused sizes, which are conveyed to sighted readers only by a blank bar; it now pluralises correctly and names each refused size. The aria-live decision log had the same defect on sequences and pool tokens. (6) Expanded BF16, FP8 and NCCL on first use. (7) llm-quantization declared only a mentions edge back; promoted to the reverse contrasts-with. DELIBERATELY SIMPLIFIED: all-reduce is costed as a ring at 2(N-1)/N of the tensor and a flat 75% of link peak plus a user-set fixed cost — real NCCL picks between ring, tree and one-shot/two-shot custom all-reduce by size, and vLLM's own custom all-reduce beats ring at small sizes, so the decode-side communication share is pessimistic at small batches. Cross-node TP 16 and TP 32 are costed at the same per-link bandwidth as intra-node, which flatters them. The pool is gpu_memory_utilization minus weights with no activation workspace, so capacities are an upper bound; the caption says so. Pipeline parallelism, expert parallelism and decode context parallelism are out of scope. The absolute milliseconds are a ratio model, not a benchmark."
+  }
+}

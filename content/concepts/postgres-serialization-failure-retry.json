@@ -1,0 +1,190 @@
+{
+  "slug": "postgres-serialization-failure-retry",
+  "title": "Retrying a 40001: Everything the Second Attempt Must Forget",
+  "aliases": [
+    "serialization_failure",
+    "could not serialize access due to read/write dependencies among transactions",
+    "40001 retry loop",
+    "25P02",
+    "in_failed_sql_transaction",
+    "current transaction is aborted, commands ignored until end of transaction block",
+    "SERIALIZABLE READ ONLY DEFERRABLE",
+    "max_pred_locks_per_transaction",
+    "max_pred_locks_per_relation",
+    "max_pred_locks_per_page",
+    "dangerous structure",
+    "rw-antidependency",
+    "rw-conflict",
+    "OnConflict_CheckForSerializationFailure",
+    "PreCommit_CheckForSerializationFailure",
+    "Canceled on identification as a pivot",
+    "full jitter backoff",
+    "retry storm"
+  ],
+  "technology": "Postgres",
+  "subsystem": [
+    "mvcc",
+    "isolation",
+    "ssi"
+  ],
+  "difficulty": 4,
+  "readMinutes": 17,
+  "status": "published",
+  "tier": "pro",
+  "summary": "SQLSTATE 40001 aborts the whole transaction, not the statement that hit it: the session is left in a failed transaction block where every further command returns 25P02 until a ROLLBACK, the snapshot the attempt was reasoning from is gone, and a correct retry re-runs the transaction from BEGIN with a fresh snapshot — which means re-reading every value it is about to compute from, and not re-performing any side effect it already performed.",
+  "misconception": "That handling a serialization failure means catching the error and re-running the failed statement, and that once you have a retry loop the transaction is safe. Neither half holds. The statement did not fail, the transaction did — the connection is in a failed transaction block and will answer 25P02 to everything until you roll back. And a retry that carries a value read during the failed attempt into the new one reproduces exactly the anomaly the abort prevented, silently, with no error at any point: the model in this lesson loses 148 increments that way while reporting a perfect success rate. Meanwhile the loop itself is not free — on 2 contended rows, doubling from 8 clients to 16 buys 6% more completed work (342 to 363) while attempts per success go from 3.93 to 7.23; drop the backoff as well and the same 16 clients burn 106.9 seconds of server time inside an 8-second window and abandon 600 operations.",
+  "symptoms": [
+    "could not serialize access due to read/write dependencies among transactions",
+    "40001 retry loop",
+    "current transaction is aborted, commands ignored until end of transaction block",
+    "psycopg2.errors.SerializationFailure",
+    "TransactionRollbackError could not serialize access",
+    "serialization failures went up after we added workers",
+    "how many times should I retry on 40001",
+    "SERIALIZABLE is much slower than REPEATABLE READ",
+    "the retry sent the email twice",
+    "duplicate emails after a database retry",
+    "should I retry 40P01 as well as 40001",
+    "read-only transaction got a serialization failure",
+    "counter is lower than the number of successful requests",
+    "increments went missing under load postgres",
+    "SQLSTATE 40001 in production but never in staging"
+  ],
+  "edges": [
+    {
+      "slug": "postgres-transaction-isolation-levels",
+      "kind": "prerequisite",
+      "note": "Which level you are running at decides whether a conflict is an error at all, and which of the two 40001 messages you get."
+    },
+    {
+      "slug": "postgres-deadlocks",
+      "kind": "contrasts-with",
+      "note": "40P01 is the other retryable error and needs the same loop, but it is detected after a timeout rather than at the moment a conflicting edge appears."
+    },
+    {
+      "slug": "postgres-select-for-update",
+      "kind": "contrasts-with",
+      "note": "The two ways to stop the same anomaly: take the lock up front and wait, or let the conflict happen and re-run."
+    },
+    {
+      "slug": "postgres-mvcc-vacuum",
+      "kind": "mentions",
+      "note": "A failed attempt still wrote row versions, and every retry writes more of them."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://github.com/odoo/odoo/pull/162542",
+      "source": "github",
+      "signal": "6 comments, opened 2024-04-18, closed",
+      "weight": 6,
+      "note": "The retry bug in its purest form, fixed in a production ERP: a write triggered a concurrent update, the framework retried the whole button action, and the fix description says it was \"creating and sending emails until no concurrency issue is found\".",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/odoo/odoo/issues/8585",
+      "source": "github",
+      "signal": "41 comments",
+      "weight": 41,
+      "note": "The longest \"could not serialize access due to concurrent update\" thread on GitHub: a long batch job that fails intermittently, with years of people proposing retry counts rather than shortening the transaction.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/matrix-org/synapse/issues/9869",
+      "source": "github",
+      "signal": "21 comments",
+      "weight": 21,
+      "note": "A server reported as \"unhealthy\" where the underlying cause turns out to be serialization failures — the symptom people actually see is a health check, not an error message.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/inventree/InvenTree/issues/2241",
+      "source": "github",
+      "signal": "21 comments",
+      "weight": 21,
+      "note": "Filed as a bug in the application rather than as a concurrency-control outcome, which is the usual first reading of 40001.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/hangfire-postgres/Hangfire.PostgreSql/issues/73",
+      "source": "github",
+      "signal": "20 comments",
+      "weight": 20,
+      "note": "A background-job library hitting the error on a scheduling write; the discussion is about whether the library or the caller owns the retry.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/dexidp/dex/pull/4830",
+      "source": "github",
+      "signal": "5 comments, open",
+      "weight": 5,
+      "note": "An identity provider adding serialization-failure retries to refresh-token updates — evidence that the loop is still being written from scratch, per project, in 2025.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/project-kessel/inventory-api/pull/626",
+      "source": "github",
+      "signal": "2 comments, closed",
+      "weight": 2,
+      "note": "Titled \"Only retry serialization failures\" — a correction to an earlier loop that retried too broadly, which is the second-order version of this mistake.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=9206090",
+      "source": "hackernews",
+      "signal": "85 points, 15 comments",
+      "weight": 85,
+      "note": "The canonical backoff-and-jitter discussion engineers reach for when they write the retry loop, framed entirely around request retries rather than around transactions with side effects.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/18/transaction-iso.html",
+      "source": "docs",
+      "signal": "official reference, PostgreSQL 18, chapter 13.2",
+      "note": "Says the whole rule in one sentence — \"it should abort the current transaction and retry the whole transaction from the beginning\" — and then explains why the retry is safe: \"the transaction will see the previously-committed change as part of its initial view of the database\". Which is exactly the property a retry that reuses cached values throws away.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/18/sql-set-transaction.html",
+      "source": "docs",
+      "signal": "official reference, PostgreSQL 18",
+      "note": "The DEFERRABLE escape hatch: a SERIALIZABLE READ ONLY DEFERRABLE transaction \"may block when first acquiring its snapshot\" and then runs \"without any risk of contributing to or being canceled by a serialization failure\".",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/storage/lmgr/predicate.c",
+      "source": "github",
+      "signal": "primary source, REL_18_STABLE, 5,063 lines",
+      "note": "The detector. OnConflict_CheckForSerializationFailure is commented with the dangerous structure itself — Tin ->rw-> Tpivot ->rw-> Tout — plus \"Furthermore, Tout must commit first\", and its header says the check runs as an edge is added, which is why SERIALIZABLE can abort a transaction that has not called COMMIT.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/executor/nodeLockRows.c",
+      "source": "github",
+      "signal": "primary source, REL_18_STABLE",
+      "note": "Where the other 40001 comes from: TM_Updated raises \"could not serialize access due to concurrent update\" whenever IsolationUsesXactSnapshot() is true. Two different messages, two different causes, one SQLSTATE.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/postgres/postgres/REL_18_STABLE/doc/src/sgml/mvcc.sgml",
+      "source": "docs",
+      "signal": "official reference, PostgreSQL 18, chapter 13 in SGML source",
+      "note": "Source of the lesson's blockquote (\"abort the current transaction and retry the whole transaction from the beginning...\"), of \"only updating transactions might need to be retried; read-only transactions will never have serialization conflicts\" (which sits in the Repeatable Read section, not the Serializable one), of \"Control the number of active connections, using a connection pool if needed\", and of \"A sequential scan will always necessitate a relation-level predicate lock.\"",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/postgres/postgres/REL_18_STABLE/src/backend/utils/errcodes.txt",
+      "source": "github",
+      "signal": "primary source for every SQLSTATE quoted",
+      "note": "25P02 in_failed_sql_transaction, 40001 serialization_failure, 40P01 deadlock_detected, 23505 unique_violation — all four confirmed.",
+      "capturedAt": "2026-08-20"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-20",
+  "review": {
+    "passedAt": "2026-08-20",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "Both panels were extracted into Node and run at the exact settings each paragraph names. Every figure in the prose reproduces exactly: 342 operations / 995 concurrent-update failures / 192 give-ups / 3.93 attempts per success / 0 lost at the defaults; the same 342, 995 and 192 with the re-read unticked and 148 increments lost; 1,555 operations, 0 errors and 1,205 lost at READ COMMITTED; 363 operations (6.1% more than 342), 7.23 attempts and 90.2 wasted server-seconds at 16 clients; 106.9 seconds and 600 abandoned with backoff off; 1,172 abandoned and p99 40 ms at zero retries, 192 and 198 ms at three, 12 and 1,323 ms at eight; 798 duplicate emails; 1,036 operations at 1.43 attempts with 16 hot rows. A sweep of 57,600 configurations (2 scenarios x 3 isolation levels x 6 client counts x 5 hot-row counts x 4 think times x 5 retry budgets x 4 backoff policies x re-read on/off x email on/off) produced no throw, no NaN/Infinity/undefined or negative readout, no negative CSS geometry and no malformed accessible text. Both detectors are reachable: the write-conflict rule fires in 32,000 configurations and the SSI read/write-dependency rule in 7,870; give-ups in 26,530; silent wrongness in 32,344; duplicate side effects in 12,800. All five verdict branches are reachable. The five psql transcripts were rendered and checked line by line. VERIFIED against postgres REL_18_STABLE: predicate.c line 4517-4534 carries the dangerous-structure comment verbatim, including \"We are about to add a RW-edge to the dependency graph\", the Tin/Tpivot/Tout diagram and \"Furthermore, Tout must commit first.\", and it does sit directly above OnConflict_CheckForSerializationFailure at line 4536. errmsg \"could not serialize access due to read/write dependencies among transactions\" and errhint \"The transaction might succeed if retried.\" are verbatim. nodeLockRows.c gates the TM_Updated 40001 on IsolationUsesXactSnapshot(). mvcc.sgml supplies the blockquote, the connection-pool advice, the read-only sentence and the sequential-scan sentence, all verbatim; ref/set_transaction.sgml supplies the DEFERRABLE sentence verbatim. errcodes.txt confirms 25P02, 40001, 40P01 and 23505. guc_tables.c confirms max_pred_locks_per_transaction, _per_relation and _per_page all exist. monitoring.sgml has no serialization-failure counter, so \"Postgres has no counter for serialization failures\" stands. CORRECTED (accuracy): the claim that a read-only SERIALIZABLE transaction can be cancelled cited reason code \"Canceled on conflict out to pivot ..., during read\". That code is raised only in the `else if (SxactIsPrepared(writer))` branch of OnConflict_CheckForSerializationFailure — it needs the writer to be an already-prepared two-phase-commit transaction, which almost no reader has. The ordinary paths are CheckForSerializableConflictOutNeeded raising \"Canceled on identification as a pivot, during conflict out checking\" when another backend has already set SXACT_FLAG_DOOMED, and CheckForSerializableConflictOut raising \"Canceled on conflict out to old pivot\" when the conflicting transaction has been summarized to SLRU. The lesson now cites those, and quotes the documentation line it is contradicting so the reader can see the scope. CORRECTED: the errdetail was described as though there were one reason code; predicate.c has nine, all sharing the same errmsg, so the lesson now says to log the detail line. CORRECTED (accessibility): the per-client bar chart and the psql transcript both carried role=\"img\" with a `data-label` attribute instead of `aria-label`, leaving them unnamed until the script ran. ADDED: the psql transcript now tracks the prompt state — `postgres=#` outside a block, `=*#` inside one, `=!#` inside a failed one — which makes the savepoint transcript show the session becoming usable again (`=!#` to `=*#`) while the snapshot demonstrably has not moved. CORRECTED (record): the misconception field mixed two configurations, quoting the no-backoff waste figure alongside a percentage computed from the with-backoff run. It now states both consistently. DELIBERATELY SIMPLIFIED, and captioned as such in the panel: the SSI model is row-granular and checks the dangerous structure as each edge is added. Real Postgres tracks predicate locks at tuple, page and relation granularity and promotes them under memory pressure, producing conflicts this model never sees — which is exactly the false-positive case the lesson discusses separately. Time is simulated, so absolute counts are only comparable against each other."
+  }
+}

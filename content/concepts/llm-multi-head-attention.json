@@ -1,0 +1,156 @@
+{
+  "slug": "llm-multi-head-attention",
+  "title": "num_heads Is Not a Capacity Knob",
+  "aliases": [
+    "multi-head attention",
+    "MHA",
+    "num_attention_heads",
+    "num_heads",
+    "n_head",
+    "head_dim",
+    "head size",
+    "low-rank bottleneck",
+    "attention head pruning",
+    "output projection W^O",
+    "head partitioning"
+  ],
+  "technology": "LLM internals",
+  "subsystem": [
+    "model",
+    "attention"
+  ],
+  "difficulty": 4,
+  "readMinutes": 15,
+  "status": "published",
+  "tier": "pro",
+  "summary": "In the standard parameterisation the head dimension is d_model divided by the number of heads, so an attention block holds exactly 4 x d_model^2 parameters and performs exactly the same multiply-accumulates at 1 head as at 512 — heads partition the model dimension rather than extending it, and what the count actually buys is more simultaneous attention patterns at the price of a lower rank ceiling on each one.",
+  "misconception": "That the number of heads is a size setting: more heads means more parameters, more arithmetic, and a more expressive layer, so raising num_attention_heads is a way to make the model stronger. Nothing about the cost changes. With d_k = d_v = d_model/h the four projection matrices together are 4 x d_model^2 weights at every head count, and the score and value matmuls do 2 x n x d_model multiply-accumulates per token at every head count. The one thing that does change is head_dim, and head_dim is a hard ceiling on the rank of that head's n-by-n score matrix — so heads trade the complexity of a single pattern for the number of patterns the layer can run at once.",
+  "symptoms": [
+    "should I increase num_attention_heads",
+    "does more attention heads mean more parameters",
+    "num_heads must divide hidden_size",
+    "ValueError: hidden_size must be divisible by num_heads",
+    "Only support when num_heads is even in transformer",
+    "tensor parallelism with a non-divisible number of attention heads",
+    "why is head_dim always 64 or 128",
+    "num_attention_heads times head_dim does not equal hidden_size",
+    "can I prune attention heads without retraining",
+    "what does the output projection W_O actually do",
+    "is multi-head attention just h attention layers in parallel",
+    "setting num_heads = 1 does not train",
+    "how many heads should my transformer have"
+  ],
+  "edges": [
+    {
+      "slug": "llm-attention",
+      "kind": "prerequisite",
+      "note": "One head is scaled dot-product attention; this lesson is about what happens when you cut d_model into several of them."
+    },
+    {
+      "slug": "llm-grouped-query-attention",
+      "kind": "contrasts-with",
+      "note": "GQA changes only the key/value heads and leaves this partition of the query heads alone — the two counts move independently."
+    },
+    {
+      "slug": "llm-tensor-parallelism",
+      "kind": "next",
+      "note": "Heads are the unit tensor parallelism splits on, which is why the head count must divide the world size."
+    },
+    {
+      "slug": "llm-positional-encoding",
+      "kind": "next",
+      "note": "The patterns that a low-rank head cannot express are exactly the position-indexed ones, which is what the positional scheme has to supply."
+    },
+    {
+      "slug": "llm-linear-attention",
+      "kind": "mentions",
+      "note": "A different way of constraining the score matrix, with a rank story of its own."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://github.com/huggingface/transformers/issues/27044",
+      "source": "github",
+      "signal": "12 comments on huggingface/transformers, opened 2023-10-24, still open",
+      "weight": 12,
+      "note": "'BERT-base has a dimension of 768 for query, key and value and 12 heads' — someone reasoning aloud about the partition and asking whether heads can be removed.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/huggingface/sentence-transformers/issues/595",
+      "source": "github",
+      "signal": "11 comments on huggingface/sentence-transformers, opened 2020-11-30",
+      "weight": 11,
+      "note": "Someone shrinking a model treats the head count as one of the size dials, alongside the embedding width.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/5003",
+      "source": "github",
+      "signal": "10 comments on vllm-project/vllm, opened 2024-05-23, closed",
+      "weight": 10,
+      "note": "Three GPUs and 64 heads: the divisibility constraint is where most people first find out that heads are the unit of the split.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/PeizeSun/SparseR-CNN/issues/68",
+      "source": "github",
+      "signal": "12 comments on PeizeSun/SparseR-CNN, opened 2021-02-22",
+      "weight": 12,
+      "note": "'When set num_heads = 1, doesnt train' — the low-head end of the range failing, discussed without anyone naming the mechanism.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/pytorch/pytorch/issues/83355",
+      "source": "github",
+      "signal": "7 comments on pytorch/pytorch, opened 2022-08-12, closed",
+      "weight": 7,
+      "note": "'Only support when num_heads is even in transformer' — a kernel constraint on a number people believe is free to choose.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/search?q=%22head_dim%22+in%3Atitle+type%3Aissue&type=issues",
+      "source": "github",
+      "signal": "237 issues across GitHub with \"head_dim\" in the title; 220 with \"attention heads\"; 113 with \"num_heads\" (GitHub search API, 2026-08-20)",
+      "weight": 237,
+      "note": "Most of them are kernels refusing a head size, which is the number nobody thought they were choosing.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=45690840",
+      "source": "hackernews",
+      "signal": "432 points, 224 comments",
+      "weight": 45690,
+      "note": "A coauthor of the paper discussed at length; the thread shows how much of the architecture is folklore even among people who use it daily.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://arxiv.org/abs/1706.03762",
+      "source": "docs",
+      "signal": "primary source: Attention Is All You Need (Vaswani et al., 2017)",
+      "note": "Section 3.2.2 gives the parameterisation d_k = d_v = d_model/h = 64, the sentence 'With a single attention head, averaging inhibits this', and the claim that the total computational cost is similar to single-head attention at full dimensionality.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://arxiv.org/abs/2002.07028",
+      "source": "docs",
+      "signal": "primary source: Low-Rank Bottleneck in Multi-head Attention Models (Bhojanapalli, Yun, Rawat et al., 2020)",
+      "note": "Names the rank ceiling this lesson simulates and proposes decoupling head size from d_model by setting it to the sequence length.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://arxiv.org/abs/1905.10650",
+      "source": "docs",
+      "signal": "primary source: Are Sixteen Heads Really Better than One? (Michel, Levy, Neubig, NeurIPS 2019)",
+      "note": "A large fraction of trained heads can be removed at test time, and some layers reduce to a single head — the empirical counterpart of the idle heads in the simulation.",
+      "capturedAt": "2026-08-20"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-20",
+  "review": {
+    "passedAt": "2026-08-20",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "Simulation extracted into Node and replayed along the reader's path through the prose; every quoted figure reproduced. Verified with all four jobs on: mean agreement 0.471, 0.581, 1.000, 1.000, 1.000, 1.000, 0.943, 0.836, 0.745, 0.686 across 1..512 heads — so the 0.471 floor, the exact-1.000 plateau from 4 to 32 heads, and the 0.686 at 512 are right. 'Attend to the previous token' alone: 1.000 through 32 heads, then 0.774 / 0.487 / 0.358 / 0.302 — the quoted 0.774, 0.487 and 0.302 check out. 'Attend to the first token' alone is 1.000 at every head count including 512. 'Attend to tokens with the same identity' alone: 1.000 down to head_dim 8, then 0.858 at rank 4 and 0.444 at rank 1, consistent with it being a rank-6 pattern over the 12 fixed token identities (6 distinct ids). Invariance confirmed exactly: params and projection MACs are 1,048,576 and score+value MACs are 8,388,608 at 8,192 tokens at EVERY head count, since h*head_dim is always 512; at a context of 128 the score work is 131,072 against 1,048,576, the 8-to-1 the prose claims. With head_dim pinned at 128 the hero readout does move: 262,144 / 2,097,152 / 134,217,728 at 1 / 8 / 512 heads. Idle heads at 32 with 4 jobs is 28. Full control-space sweep of all 1,600 configurations (10 head counts x 5 contexts x pinned/unpinned x all 16 job subsets): no throw, no NaN/Infinity/undefined in any rendered string, mean never exceeds 1. PRIMARY SOURCES OPENED: Vaswani et al., Attention Is All You Need, section 3.2.2 via ar5iv — all three quotations are verbatim: 'With a single attention head, averaging inhibits this.', 'Due to the reduced dimension of each head, the total computational cost is similar to that of single-head attention with full dimensionality.', and 'In this work we employ h=8 parallel attention layers, or heads. For each of these we use dk=dv=dmodel/h=64.' Bhojanapalli, Yun, Rawat, Reddi and Kumar, Low-Rank Bottleneck in Multi-head Attention Models — the quoted diagnosis is verbatim from the abstract, and the proposed fix is stated there as 'set the head size of an attention unit to input sequence length, and independent of the number of heads', which is what the lesson paraphrases. Michel, Levy and Neubig, Are Sixteen Heads Really Better than One? — 'a large percentage of attention heads can be removed at test time without significantly impacting performance' and 'some layers can even be reduced to a single head', both verbatim. vllm/model_executor/models/llama.py — 'self.head_dim = head_dim or self.hidden_size // self.total_num_heads' (line 156, preceded by head_dim = getattr(config, \"head_dim\", None)) and 'assert self.total_num_heads % tp_size == 0' (line 142), both quoted exactly. huggingface.co/Qwen/Qwen3-4B config.json — hidden_size 2560, num_attention_heads 32, head_dim 128, confirming the 2560x4096 query projection and that 32*128 is deliberately not hidden_size; Qwen3-8B config.json confirms hidden_size 4096 with head_dim 128, where the two do coincide. CORRECTED: (1) Two control-state carry-overs — figures real, but not true where the prose left the reader. The 'same identity' series (1.00 / 0.858 / 0.444) holds for that job ALONE, but the preceding instruction leaves the reader on 'attend to the first token' alone and the paragraph never said to untick it; with both on the reader sees 1.00 / 0.929 / 0.722. The 0.471 figure needs all four jobs back on and the slider at 1, which was also unstated. Both instructions now name the job state. (2) Accessibility: the bar chart's aria-label and every bar tooltip read '1 heads' at the leftmost position, which is present in every render; pluralised. (3) Accessibility: both attention-pattern grids carried role=\"img\" with no accessible name, so a screen reader announced two unnamed images per head — they now carry aria-labels naming the head, the jobs and the rank limit. (4) The lesson said zeroing a slice of W_O is 'exactly how' Michel et al. pruned heads; their paper switches heads off with a mask variable in front of each head's term, which is equivalent in effect but not their implementation. Reworded to state the equivalence and quote their two findings directly. NOTE ON PROCESS: the lesson file changed under review — the writer fixed a latent bug (a says-string referencing a property absent from the returned object, which rendered 'rank undefined' in an aria-live region at 64 heads and above) while I was reading. I re-extracted and re-verified every number against the final file; the simulation core is byte-identical to what I measured, and that branch now resolves to 8, 4, 2 and 1 at 64, 128, 256 and 512 heads. DELIBERATELY SIMPLIFIED, and the lesson says so itself: the 'achievable' grid is a truncated SVD of the target score matrix, which minimises error before the softmax rather than after, so a better weight choice could score somewhat higher; and a real head's score matrix must also lie in the span of the actual token representations, which the panel ignores. The rank ceiling itself is exact. Agreement scores are a model of the constraint, not accuracy on any task, and the caption states that. The 12-token demo grid is fixed regardless of the context slider, which only feeds the arithmetic readouts — stated in the help text. Key/value heads are deliberately out of scope and left to the grouped-query-attention lesson."
+  }
+}

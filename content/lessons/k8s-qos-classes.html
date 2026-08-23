@@ -1,0 +1,996 @@
+<section>
+  <p class="dc-lede">
+    There is no field called <code>qosClass</code> in a pod spec. You cannot set
+    it, and the API server will not let you try. The class is computed from the
+    requests and limits you already wrote, by a function called
+    <code>ComputePodQOS</code>, and it is written into
+    <code>status.qosClass</code> after the fact. That is the first surprise. The
+    second is that the kubelet's eviction ranking does not read it.
+  </p>
+
+  <p>
+    The Kubernetes documentation states both halves and they read like a
+    contradiction. The QoS page says pods are evicted "BestEffort, Burstable,
+    Guaranteed", in that order. The node-pressure eviction page says "the
+    kubelet does not use the pod's QoS class to determine the eviction order"
+    and that you can use it "to estimate the most likely pod eviction order".
+    Both are correct. The ordering is a <em>consequence</em> of three
+    comparisons that never mention the class, and the interesting question is
+    when the consequence fails to hold.
+  </p>
+
+  <p>
+    Below is one node with 6 GiB of allocatable memory and six pods on it. The
+    ranking is the kubelet's real one, ported from
+    <code>rankMemoryPressure</code>: sort by whether the pod's memory usage
+    exceeds its memory request, then by Pod Priority, then by how far usage sits
+    above the request. The class shown beside each pod is computed from its
+    numbers by the same rules the API server uses. Start by dragging <b>system
+    daemons — memory in use</b> past its 512 MiB reservation until the node
+    crosses its eviction threshold, and watch which pod goes.
+  </p>
+
+  <div class="dc-sim" id="dc-qos">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">your pod — requests.memory<b data-out="rm">1024 Mi</b></span>
+          <input type="range" min="0" max="3072" value="1024" step="64" data-in="rm">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">your pod — limits.memory<b data-out="lm">1024 Mi</b></span>
+          <input type="range" min="0" max="3072" value="1024" step="64" data-in="lm">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">your pod — requests.cpu<b data-out="rc">500m</b></span>
+          <input type="range" min="0" max="2000" value="500" step="50" data-in="rc">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">your pod — limits.cpu<b data-out="lc">500m</b></span>
+          <input type="range" min="0" max="2000" value="500" step="50" data-in="lc">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">your pod — memory in use<b data-out="use">900 Mi</b></span>
+          <input type="range" min="0" max="3072" value="900" step="32" data-in="use">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">your pod — priority<b data-out="prio">0</b></span>
+          <input type="range" min="-1000" max="2000" value="0" step="100" data-in="prio">
+        </label>
+      </div>
+
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">the rest of the node</legend>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">system daemons — memory in use<b data-out="batch">700 Mi</b></span>
+          <input type="range" min="256" max="3072" value="700" step="32" data-in="batch">
+        </label>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="sidecar"> <span>service mesh injects a sidecar with no resources</span></label>
+        </div>
+      </fieldset>
+    </div>
+
+    <p class="dc-help">
+      A 6 GiB node. <code>kube-reserved</code> plus <code>system-reserved</code>
+      set aside 512 MiB, but a reservation is a promise the scheduler keeps and
+      not a limit the kernel enforces, so the daemons can and do go past it —
+      that is the slider. <code>memory.available</code> is 6144 minus what the
+      daemons are actually using minus what the pods are using. The default hard
+      threshold is
+      <code>memory.available&lt;100Mi</code>. When it is crossed the kubelet
+      ranks the pods and evicts <em>one</em>, then re-measures and repeats. Both
+      the class computation and the ranking are ports of the Kubernetes source;
+      the pod roster and the usage numbers are the illustration.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="rank">—</b><span>your pod's place in the queue</span></div>
+      <div class="dc-readout"><b data-out="class">—</b><span>your pod's computed class</span></div>
+      <div class="dc-readout"><b data-out="avail">—</b><span>memory.available</span></div>
+      <div class="dc-readout"><b data-out="evicted">—</b><span>pods evicted</span></div>
+      <div class="dc-readout"><b data-out="over">—</b><span>your usage vs request</span></div>
+      <div class="dc-readout"><b data-out="adj">—</b><span>oom_score_adj</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption data-out="dercap">How your pod's class is computed</figcaption>
+      <div class="dc-derive" data-out="derive" aria-live="polite"></div>
+      <p class="dc-caption">
+        <code>resourceQOS</code> runs once per container per resource, and only
+        CPU and memory count. Any single <span class="dc-swatch dc-swatch--warm"></span>
+        Burstable verdict makes the whole pod Burstable, whatever the other rows
+        say.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption data-out="rankcap">The eviction queue, in the kubelet's order</figcaption>
+      <div class="dc-queue" data-out="queue" role="img" aria-label="pods ranked for eviction"></div>
+      <p class="dc-caption">
+        Ranked by <code>orderedBy(exceedMemoryRequests, priority, memory)</code>.
+        <span class="dc-swatch dc-swatch--hot"></span> evicted ·
+        <span class="dc-swatch dc-swatch--warm"></span> over its request, so first in line if pressure continues ·
+        <span class="dc-swatch dc-swatch--calm"></span> under its request. The
+        class column is displayed, not consulted.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+  <p>
+    Drag the daemons to 1400 MiB. <code>memory.available</code> falls to 34 MiB,
+    the kubelet evicts <code>log-shipper</code>, and the summary ordering holds:
+    the BestEffort pod went first. Now go to 2000 MiB. The second eviction is
+    <code>ingress-nginx</code>, which is Burstable at priority <b>1000</b> — and
+    it goes ahead of <code>batch-import</code>, which is Burstable at priority
+    <b>−100</b>. A pod with a thousand times the priority was chosen first,
+    because <code>ingress-nginx</code> is 524 MiB over its request and
+    <code>batch-import</code> is 448 MiB under its own. The first comparator
+    decided and Priority was never consulted.
+  </p>
+
+  <p>
+    Then the part that breaks the rule outright. Set the daemons to 2600 and
+    <b>your pod's priority</b> to −1000, leaving everything else alone. Your pod
+    is Guaranteed, using 900 MiB of its 1024 MiB request, doing nothing wrong at
+    all. It is the third pod evicted, and <code>batch-import</code> — Burstable,
+    using 1600 MiB — survives.
+  </p>
+
+<style>
+  #dc-qos .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.9rem; }
+  #dc-qos .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  #dc-qos .dc-fieldset .dc-toggles { margin-top: 0.2rem; padding-top: 0.6rem; border-top: 1px solid var(--rule); }
+  #dc-qos .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+
+  #dc-qos .dc-derive { border: 1px solid var(--rule); font: 400 0.75rem/1.5 var(--mono); }
+  #dc-qos .dc-der-row {
+    display: grid;
+    grid-template-columns: minmax(7rem, 10rem) 6rem 6rem minmax(0, 1fr);
+    gap: 0.4rem 1rem;
+    padding: 0.42rem 0.9rem;
+    border-bottom: 1px solid var(--rule);
+  }
+  #dc-qos .dc-der-row:last-child { border-bottom: 0; }
+  #dc-qos .dc-der-row[data-kind="head"] { color: var(--muted); font-size: 0.62rem; letter-spacing: 0.05em; text-transform: uppercase; }
+  #dc-qos .dc-der-row[data-kind="sum"] { border-top: 1px solid var(--ink); }
+  #dc-qos .dc-der-row[data-kind="sum"] span { color: var(--ink); font-weight: 600; }
+  #dc-qos .dc-der-k { color: var(--muted); }
+  #dc-qos .dc-der-v { text-align: right; font-variant-numeric: tabular-nums; }
+  #dc-qos .dc-der-verdict[data-q="Burstable"] { color: var(--warm); font-weight: 600; }
+  #dc-qos .dc-der-verdict[data-q="BestEffort"] { color: var(--hot); font-weight: 600; }
+  #dc-qos .dc-der-verdict[data-q="Guaranteed"] { color: var(--calm); font-weight: 600; }
+
+  #dc-qos .dc-queue { border: 1px solid var(--rule); font: 400 0.74rem/1.5 var(--mono); }
+  #dc-qos .dc-q-row {
+    display: grid;
+    grid-template-columns: 1.8rem minmax(6rem, 9rem) 5.4rem 4.4rem 5.4rem minmax(0, 1fr);
+    gap: 0.4rem 0.9rem;
+    padding: 0.44rem 0.9rem;
+    border-bottom: 1px solid var(--rule);
+    align-items: baseline;
+  }
+  #dc-qos .dc-q-row:last-child { border-bottom: 0; }
+  #dc-qos .dc-q-row[data-kind="head"] { color: var(--muted); font-size: 0.62rem; letter-spacing: 0.05em; text-transform: uppercase; }
+  #dc-qos .dc-q-row[data-kind="gone"] { background: var(--hot-wash); }
+  #dc-qos .dc-q-row[data-kind="gone"] .dc-q-name { color: var(--hot); font-weight: 600; }
+  #dc-qos .dc-q-row[data-kind="over"] .dc-q-name { color: var(--warm); }
+  #dc-qos .dc-q-row[data-mine="1"] .dc-q-name { text-decoration: underline; }
+  #dc-qos .dc-q-n { color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+  #dc-qos .dc-q-note { color: var(--muted); }
+
+  #dc-qos .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.76rem/1.55 var(--mono);
+    max-height: 22rem;
+    overflow-y: auto;
+  }
+  #dc-qos .dc-log-row {
+    display: grid;
+    grid-template-columns: 6.4rem 1fr;
+    gap: 0.8rem;
+    padding: 0.42rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  #dc-qos .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.62rem;
+    padding-top: 0.25rem;
+  }
+  #dc-qos .dc-log-row[data-kind="evict"] .dc-log-tag { color: var(--hot); }
+  #dc-qos .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  #dc-qos .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  #dc-qos .dc-log-row[data-kind="note"] .dc-log-tag { color: var(--muted); }
+  #dc-qos .dc-log b { font-weight: 600; }
+  #dc-qos .dc-log code { background: none; border: 0; padding: 0; }
+
+  @media (max-width: 640px) {
+    #dc-qos .dc-der-row { grid-template-columns: 1fr 5rem 5rem; }
+    #dc-qos .dc-der-row > :nth-child(4) { grid-column: 1 / -1; }
+    #dc-qos .dc-q-row { grid-template-columns: 1.6rem 1fr 5rem; }
+    #dc-qos .dc-q-row > :nth-child(n+4) { grid-column: 2 / -1; }
+    #dc-qos .dc-log-row { grid-template-columns: 1fr; gap: 0.2rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-qos");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var NODE_MIB = 6144;          // memory capacity of the node
+  var RESERVED = 512;           // kube-reserved + system-reserved
+  var THRESHOLD = 100;          // default evictionHard memory.available<100Mi
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  function mi(v) { return Math.round(v) + " Mi"; }
+
+  // --- pkg/apis/core/v1/helper/qos/qos.go, ported -----------------------------
+  // resourceQOS: request and limit both zero is BestEffort, request != limit is
+  // Burstable, equal and non-zero is Guaranteed. requirementsQOS folds CPU and
+  // memory; ComputePodQOS folds the containers. Only CPU and memory count.
+  function resourceQOS(req, lim) {
+    if (req !== lim) return "Burstable";
+    if (req === 0) return "BestEffort";
+    return "Guaranteed";
+  }
+  function containerQOS(c) {
+    if (!c.rc && !c.lc && !c.rm && !c.lm) return "BestEffort";
+    var cpu = resourceQOS(c.rc, c.lc);
+    var mem = resourceQOS(c.rm, c.lm);
+    if (cpu === "Burstable" || mem === "Burstable") return "Burstable";
+    return cpu === mem ? cpu : "Burstable";
+  }
+  function computePodQOS(containers) {
+    var pod = "";
+    for (var i = 0; i < containers.length; i++) {
+      var q = containerQOS(containers[i]);
+      if (q === "Burstable") return "Burstable";
+      if (pod === "") pod = q;
+      else if (pod !== q) return "Burstable";
+    }
+    return pod || "BestEffort";
+  }
+
+  // pkg/kubelet/qos/policy.go
+  function oomScoreAdj(qos, reqMem, nodeMib) {
+    if (qos === "Guaranteed") return -997;
+    if (qos === "BestEffort") return 1000;
+    var adj = 1000 - Math.floor((1000 * reqMem) / nodeMib);
+    if (adj < 3) return 3;
+    if (adj > 999) return 999;
+    return adj;
+  }
+
+  // --- pkg/kubelet/eviction/helpers.go, ported --------------------------------
+  function cmpBool(a, b) {
+    if (a === b) return 0;
+    if (!b) return -1;
+    return 1;
+  }
+  function exceedMemoryRequests(p1, p2) {
+    return cmpBool(p1.usage > p1.reqMem, p2.usage > p2.reqMem);
+  }
+  function priorityCmp(p1, p2) {
+    if (p1.priority === p2.priority) return 0;
+    return p1.priority > p2.priority ? 1 : -1;
+  }
+  function memoryCmp(p1, p2) {
+    return (p2.usage - p2.reqMem) - (p1.usage - p1.reqMem);
+  }
+  // rankMemoryPressure: orderedBy(exceedMemoryRequests, priority, memory)
+  function rankMemoryPressure(pods) {
+    return pods.slice().sort(function (a, b) {
+      return exceedMemoryRequests(a, b) || priorityCmp(a, b) || memoryCmp(a, b) ||
+        (a.name < b.name ? -1 : 1);
+    });
+  }
+
+  function mkPod(name, spec) {
+    var containers = spec.containers;
+    var qos = computePodQOS(containers);
+    var reqMem = containers.reduce(function (s, c) { return s + c.rm; }, 0);
+    return {
+      name: name, containers: containers, qos: qos, reqMem: reqMem,
+      usage: spec.usage, priority: spec.priority, mine: !!spec.mine,
+      adj: oomScoreAdj(qos, reqMem, NODE_MIB)
+    };
+  }
+
+  function config() {
+    return {
+      rm: +input("rm").value, lm: +input("lm").value,
+      rc: +input("rc").value, lc: +input("lc").value,
+      use: +input("use").value, prio: +input("prio").value,
+      system: +input("batch").value, sidecar: input("sidecar").checked
+    };
+  }
+
+  function build(c) {
+    var mineContainers = [{ name: "api", rm: c.rm, lm: c.lm, rc: c.rc, lc: c.lc }];
+    if (c.sidecar) mineContainers.push({ name: "istio-proxy", rm: 0, lm: 0, rc: 0, lc: 0 });
+
+    return [
+      mkPod("api (yours)", { containers: mineContainers, usage: c.use, priority: c.prio, mine: true }),
+      mkPod("ingress-nginx", {
+        containers: [{ name: "nginx", rm: 256, lm: 1024, rc: 100, lc: 1000 }],
+        usage: 780, priority: 1000
+      }),
+      mkPod("log-shipper", {
+        containers: [{ name: "fluentbit", rm: 0, lm: 0, rc: 0, lc: 0 }],
+        usage: 190, priority: 0
+      }),
+      mkPod("batch-import", {
+        containers: [{ name: "worker", rm: 2048, lm: 3072, rc: 500, lc: 2000 }],
+        usage: 1600, priority: -100
+      }),
+      mkPod("redis-cache", {
+        containers: [{ name: "redis", rm: 1024, lm: 1024, rc: 500, lc: 500 }],
+        usage: 940, priority: 1000
+      }),
+      mkPod("metrics-agent", {
+        containers: [{ name: "agent", rm: 512, lm: 1024, rc: 100, lc: 200 }],
+        usage: 300, priority: 500
+      })
+    ];
+  }
+
+  function simulate(c) {
+    var pods = build(c);
+    var live = pods.slice();
+    var evicted = [], steps = [], guard = 0;
+
+    function available() {
+      var used = live.reduce(function (s, p) { return s + p.usage; }, 0);
+      return NODE_MIB - c.system - used;
+    }
+
+    var startAvail = available();
+    // The kubelet evicts at most one pod per interval, then re-measures.
+    while (available() < THRESHOLD && live.length > 1 && guard++ < 8) {
+      var ranked = rankMemoryPressure(live);
+      var victim = ranked[0];
+      var runnerUp = ranked[1];
+      steps.push({
+        avail: available(), victim: victim, runnerUp: runnerUp,
+        reason: why(victim, runnerUp)
+      });
+      evicted.push(victim);
+      live = live.filter(function (p) { return p !== victim; });
+    }
+
+    var finalRank = rankMemoryPressure(live);
+    return {
+      c: c, pods: pods, live: live, evicted: evicted, steps: steps,
+      startAvail: startAvail, endAvail: available(),
+      order: evicted.concat(finalRank),
+      mine: pods.filter(function (p) { return p.mine; })[0]
+    };
+  }
+
+  // Which of the three comparators actually decided this pair.
+  function why(a, b) {
+    if (!b) return { key: "alone", text: "it is the only pod left to evict." };
+    if (exceedMemoryRequests(a, b) !== 0) {
+      return {
+        key: "requests",
+        text: "<b>" + a.name + "</b> is using " + mi(a.usage) + " against a request of " +
+          mi(a.reqMem) + ", so it is over. <b>" + b.name + "</b> is using " + mi(b.usage) +
+          " against " + mi(b.reqMem) + ", so it is not. The first comparator, " +
+          "<code>exceedMemoryRequests</code>, settled it and neither Priority nor the " +
+          "amount of overage was ever compared."
+      };
+    }
+    if (priorityCmp(a, b) !== 0) {
+      return {
+        key: "priority",
+        text: "both pods are on the same side of their requests, so " +
+          "<code>exceedMemoryRequests</code> tied. <b>" + a.name + "</b> has priority <b>" +
+          a.priority + "</b> and <b>" + b.name + "</b> has <b>" + b.priority +
+          "</b>, so the lower one goes. The classes here are " + a.qos + " and " + b.qos +
+          (a.qos === b.qos ? ", which is the same" : ", and the ranking did not look at either") + "."
+      };
+    }
+    return {
+      key: "overage",
+      text: "tied on both requests and Priority, so the third comparator decides: <b>" +
+        a.name + "</b> is " + mi(a.usage - a.reqMem) + " above its request against <b>" +
+        mi(b.usage - b.reqMem) + "</b> for " + b.name + "."
+    };
+  }
+
+  // --- rendering --------------------------------------------------------------
+  function derive(m) {
+    var p = m.mine, rows = [];
+    rows.push('<div class="dc-der-row" data-kind="head"><span>container · resource</span>' +
+      '<span class="dc-der-v">request</span><span class="dc-der-v">limit</span><span>resourceQOS</span></div>');
+    p.containers.forEach(function (cn) {
+      var pairs = [
+        { label: cn.name + " · cpu", req: cn.rc, lim: cn.lc, unit: "m" },
+        { label: cn.name + " · memory", req: cn.rm, lim: cn.lm, unit: " Mi" }
+      ];
+      var none = !cn.rc && !cn.lc && !cn.rm && !cn.lm;
+      pairs.forEach(function (x) {
+        var q = none ? "BestEffort" : resourceQOS(x.req, x.lim);
+        rows.push('<div class="dc-der-row"><span class="dc-der-k">' + x.label + "</span>" +
+          '<span class="dc-der-v">' + (x.req ? x.req + x.unit : "unset") + "</span>" +
+          '<span class="dc-der-v">' + (x.lim ? x.lim + x.unit : "unset") + "</span>" +
+          '<span class="dc-der-verdict" data-q="' + q + '">' + q +
+          (q === "Burstable" && x.req !== x.lim ? " — request ≠ limit" : "") + "</span></div>");
+      });
+      rows.push('<div class="dc-der-row"><span class="dc-der-k">→ container ' + cn.name + "</span>" +
+        '<span class="dc-der-v"></span><span class="dc-der-v"></span>' +
+        '<span class="dc-der-verdict" data-q="' + containerQOS(cn) + '">' + containerQOS(cn) + "</span></div>");
+    });
+    rows.push('<div class="dc-der-row" data-kind="sum"><span>status.qosClass</span>' +
+      '<span class="dc-der-v"></span><span class="dc-der-v"></span>' +
+      '<span class="dc-der-verdict" data-q="' + p.qos + '">' + p.qos + "</span></div>");
+    return rows.join("");
+  }
+
+  function queue(m) {
+    var rows = '<div class="dc-q-row" data-kind="head"><span>#</span><span>pod</span>' +
+      '<span class="dc-q-n">usage</span><span class="dc-q-n">request</span>' +
+      '<span class="dc-q-n">priority</span><span>class · state</span></div>';
+    rows += m.order.map(function (p, i) {
+      var gone = m.evicted.indexOf(p) >= 0;
+      var over = p.usage > p.reqMem;
+      var kind = gone ? "gone" : over ? "over" : "";
+      var state = gone ? "evicted" : over
+        ? "over request by " + mi(p.usage - p.reqMem)
+        : "under request by " + mi(p.reqMem - p.usage);
+      return '<div class="dc-q-row" data-kind="' + kind + '"' + (p.mine ? ' data-mine="1"' : "") + '>' +
+        "<span>" + (i + 1) + "</span>" +
+        '<span class="dc-q-name">' + p.name + "</span>" +
+        '<span class="dc-q-n">' + mi(p.usage) + "</span>" +
+        '<span class="dc-q-n">' + mi(p.reqMem) + "</span>" +
+        '<span class="dc-q-n">' + p.priority + "</span>" +
+        '<span class="dc-q-note">' + p.qos + " · " + state + "</span></div>";
+    }).join("");
+    return rows;
+  }
+
+  function log(m) {
+    var rows = [], p = m.mine, c = m.c;
+
+    if (c.sidecar && p.qos === "Burstable") {
+      rows.push({
+        tag: "sidecar", kind: "warn",
+        text: "the injected <code>istio-proxy</code> container names no requests and no limits, " +
+          "so <code>requirementsQOS</code> returns <b>BestEffort</b> for it. " +
+          "<code>ComputePodQOS</code> iterates every container and returns Burstable the moment " +
+          "two of them disagree. Your <code>api</code> container is still " +
+          containerQOS(p.containers[0]) + "; the <b>pod</b> is Burstable. Nothing in your " +
+          "manifest changed."
+      });
+    } else if (p.qos === "Burstable" && c.rm === c.lm && c.rm > 0 && c.rc !== c.lc) {
+      rows.push({
+        tag: "class", kind: "warn",
+        text: "memory requests equal memory limits, so memory alone would be Guaranteed. " +
+          "CPU is " + (c.rc || "unset") + " against " + (c.lc || "unset") +
+          ", which <code>resourceQOS</code> calls Burstable, and one Burstable resource " +
+          "makes the container Burstable. <b>Guaranteed needs CPU and memory both pinned.</b>"
+      });
+    } else if (p.qos === "Guaranteed") {
+      rows.push({
+        tag: "class", kind: "ok",
+        text: "every container has CPU and memory requests equal to non-zero limits, so " +
+          "<code>ComputePodQOS</code> returns <b>Guaranteed</b> and the kubelet writes " +
+          "<code>oom_score_adj = -997</code> into every process in the pod. That number is " +
+          "for the node's OOM killer. It is not an input to anything below."
+      });
+    } else if (p.qos === "BestEffort") {
+      rows.push({
+        tag: "class", kind: "warn",
+        text: "no container names a CPU or memory request or limit, so the pod is " +
+          "<b>BestEffort</b> and its memory request is 0. Any usage above zero is usage " +
+          "above its request, which is why BestEffort pods are always in the first group " +
+          "of the ranking — not because the ranking knows what BestEffort means."
+      });
+    }
+
+    if (m.steps.length === 0) {
+      rows.push({
+        tag: "no pressure", kind: "ok",
+        text: "<code>memory.available</code> is <b>" + mi(m.startAvail) +
+          "</b>, above the <code>memory.available&lt;100Mi</code> hard threshold. The eviction " +
+          "manager ranks nothing and evicts nothing. The queue below is what <em>would</em> " +
+          "happen, computed with the same comparators."
+      });
+    } else {
+      rows.push({
+        tag: "threshold", kind: "warn",
+        text: "<code>memory.available</code> fell to <b>" + mi(m.startAvail) +
+          "</b>, under the 100 Mi hard threshold. A hard threshold has no grace period: the " +
+          "kubelet terminates the pod immediately, ignoring <code>terminationGracePeriodSeconds</code> " +
+          "and any PodDisruptionBudget."
+      });
+      m.steps.forEach(function (s, i) {
+        rows.push({
+          tag: "evict " + (i + 1), kind: "evict",
+          text: "at <code>memory.available " + mi(s.avail) + "</code> the kubelet evicted <b>" +
+            s.victim.name + "</b> (" + s.victim.qos + ", priority " + s.victim.priority + "). " +
+            "Why it outranked <b>" + (s.runnerUp ? s.runnerUp.name : "nothing") + "</b>: " +
+            s.reason.text
+        });
+      });
+      rows.push({
+        tag: "settled", kind: "ok",
+        text: "<code>memory.available</code> is back to <b>" + mi(m.endAvail) + "</b> after " +
+          m.evicted.length + (m.evicted.length === 1 ? " eviction" : " evictions") +
+          ". The evicted pods are in phase <code>Failed</code> with reason <code>Evicted</code>; " +
+          "their controllers will schedule replacements, usually on another node."
+      });
+    }
+
+    // The summary ordering is violated whenever a pod of a "worse" class sits
+    // behind a pod of a "better" one in the queue the kubelet actually built.
+    var order = { BestEffort: 0, Burstable: 1, Guaranteed: 2 };
+    var idx = m.order.indexOf(p);
+    var behind = m.order.slice(idx + 1).filter(function (x) {
+      return order[x.qos] < order[p.qos];
+    });
+    if (behind.length) {
+      rows.push({
+        tag: "ordering", kind: "evict",
+        text: "the summary ordering says BestEffort first, then Burstable, then Guaranteed. It " +
+          "does not hold here. Your pod is <b>" + p.qos + "</b> and it is " +
+          (m.evicted.indexOf(p) >= 0 ? "already evicted" : "at position " + (idx + 1)) +
+          ", while <b>" +
+          behind.map(function (x) { return x.name + " (" + x.qos + ", priority " + x.priority + ")"; }).join(", ") +
+          "</b> " + (behind.length === 1 ? "sits" : "sit") + " safely behind it. " +
+          "No comparator in <code>rankMemoryPressure</code> reads the class. Every pod in that " +
+          "comparison is under its request, so <code>exceedMemoryRequests</code> tied and " +
+          "Priority decided the rest — yours is " + p.priority + "."
+      });
+    }
+
+    return rows.map(function (r) {
+      return '<div class="dc-log-row" data-kind="' + r.kind + '">' +
+        '<span class="dc-log-tag">' + r.tag + "</span><span>" + r.text + "</span></div>";
+    }).join("");
+  }
+
+  function render() {
+    var c = config();
+    var m = simulate(c);
+    var p = m.mine;
+
+    out.rm.textContent = c.rm ? c.rm + " Mi" : "unset";
+    out.lm.textContent = c.lm ? c.lm + " Mi" : "unset";
+    out.rc.textContent = c.rc ? c.rc + "m" : "unset";
+    out.lc.textContent = c.lc ? c.lc + "m" : "unset";
+    out.use.textContent = c.use + " Mi";
+    out.prio.textContent = c.prio;
+    out.batch.textContent = c.system + " Mi";
+
+    var idx = m.order.indexOf(p);
+    var gone = m.evicted.indexOf(p) >= 0;
+    out.rank.textContent = gone ? "evicted" : "#" + (idx + 1);
+    out.class.textContent = p.qos;
+    out.avail.textContent = mi(m.startAvail);
+    out.evicted.textContent = m.evicted.length;
+    out.over.textContent = (p.usage > p.reqMem ? "+" : "−") + mi(Math.abs(p.usage - p.reqMem));
+    out.adj.textContent = p.adj;
+
+    out.rank.parentNode.dataset.state = gone || idx < 2 ? "warn" : "";
+    out.over.parentNode.dataset.state = p.usage > p.reqMem ? "warn" : "";
+    out.avail.parentNode.dataset.state = m.startAvail < 400 ? "warn" : "";
+    out.evicted.parentNode.dataset.state = m.evicted.length ? "warn" : "";
+
+    out.derive.innerHTML = derive(m);
+    out.dercap.textContent = "ComputePodQOS over " + p.containers.length +
+      (p.containers.length === 1 ? " container" : " containers") + " → " + p.qos;
+
+    out.queue.innerHTML = queue(m);
+    out.rankcap.textContent = m.evicted.length
+      ? m.evicted.length + " evicted, then the queue as it stands"
+      : "Nothing evicted — the queue the kubelet would use if pressure arrived";
+    out.queue.setAttribute("aria-label",
+      "Six pods ranked for eviction. " +
+      (m.evicted.length
+        ? m.evicted.map(function (x) { return x.name; }).join(" and ") + " evicted. "
+        : "None evicted. ") +
+      "Your pod is " + p.qos + ", " + (gone ? "evicted" : "number " + (idx + 1) + " in the queue") +
+      ", using " + mi(p.usage) + " against a request of " + mi(p.reqMem) + ".");
+
+    out.log.innerHTML = log(m);
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>The class is a function, and you can run it in your head</h2>
+
+  <p>
+    <code>ComputePodQOS</code> is three small functions stacked, and the whole
+    thing is worth memorising because it explains every surprising class you
+    will ever see.
+  </p>
+
+  <ul>
+    <li><b><code>resourceQOS(request, limit)</code></b> runs per resource.
+      Request and limit both zero is BestEffort. Request not equal to limit is
+      Burstable. Equal and non-zero is Guaranteed.</li>
+    <li><b><code>requirementsQOS</code></b> runs that for CPU and memory only —
+      the set is literally
+      <code>supportedQoSComputeResources = {cpu, memory}</code> — and returns
+      Burstable if either resource is Burstable or if the two disagree.</li>
+    <li><b><code>ComputePodQOS</code></b> runs that for every init container and
+      every container, and returns Burstable the moment any container is
+      Burstable or any two containers disagree.</li>
+  </ul>
+
+  <p>
+    Four consequences fall out, and each one catches people.
+  </p>
+
+  <p>
+    <b>Guaranteed needs four numbers, not two.</b> Set
+    <code>requests.memory</code> and <code>limits.memory</code> to 1024 and drag
+    <code>limits.cpu</code> to 1000 while the CPU request stays at 500. The
+    derivation panel shows memory Guaranteed, CPU Burstable, container
+    Burstable. Memory being perfectly pinned buys nothing. This is the most
+    common way a pod that was meant to be Guaranteed is not, and
+    <code>kubectl describe</code> reports only the answer, never the reason.
+  </p>
+
+  <p>
+    <b>An injected sidecar decides your class.</b> Tick the mesh box. Your
+    <code>api</code> container is untouched and still Guaranteed on its own, and
+    the pod is Burstable, because <code>istio-proxy</code> arrived with no
+    resources and is therefore BestEffort. A pod whose containers disagree is
+    Burstable by definition. Nothing in your manifest changed and nothing in
+    your CI would catch it. If a mesh, a log sidecar or a secrets agent is
+    injected by a mutating webhook in your cluster, its resource block is part
+    of your QoS class.
+  </p>
+
+  <p>
+    <b>Omitting requests is not the same as omitting everything.</b> Kubernetes
+    defaults a missing request to the limit when only a limit is given, so
+    <code>limits</code> alone with no <code>requests</code> generally arrives at
+    Guaranteed. But a <code>LimitRange</code> in the namespace with a
+    <code>defaultRequest</code> lower than its <code>default</code> limit
+    produces Burstable pods from manifests that specify nothing at all — the
+    class is decided by an object the author of the deployment may never have
+    seen.
+  </p>
+
+  <p>
+    <b>The class is frozen at admission.</b> It is computed once, stored in
+    <code>status.qosClass</code>, and <code>GetPodQOS</code> returns the stored
+    value rather than recomputing. An
+    <a href="/c/k8s-scheduling">in-place resize</a> that would change the class
+    is rejected by admission, so you cannot promote a running Burstable pod to
+    Guaranteed by raising its requests. You replace the pod.
+  </p>
+
+  <p>
+    Check what you actually got, on everything, in one command:
+  </p>
+
+  <pre class="dc-src"><code>kubectl get pods -A -o custom-columns=\
+NS:.metadata.namespace,POD:.metadata.name,QOS:.status.qosClass \
+  | grep -v Guaranteed</code></pre>
+</section>
+
+<section>
+  <h2>What the ranking actually compares</h2>
+
+  <p>
+    <code>rankMemoryPressure</code> in
+    <code>pkg/kubelet/eviction/helpers.go</code> is one line:
+  </p>
+
+  <pre class="dc-src"><code>orderedBy(exceedMemoryRequests(stats), priority, memory(stats)).Sort(pods)</code></pre>
+
+  <p>
+    Three comparators, applied in order, first difference wins. The word
+    <code>QOS</code> does not appear in that file's ranking code at all.
+  </p>
+
+  <ul>
+    <li><b><code>exceedMemoryRequests</code></b> — a boolean per pod: is its
+      working set larger than the sum of its containers' memory requests? Pods
+      where this is true sort ahead of pods where it is false. Nothing else
+      about the amount matters at this stage.</li>
+    <li><b><code>priority</code></b> — the integer from the pod's
+      <code>priorityClassName</code>, defaulting to 0. Lower goes first.</li>
+    <li><b><code>memory</code></b> — usage minus request. The larger overage
+      goes first. This runs only when the first two tied.</li>
+  </ul>
+
+  <p>
+    Now the summary ordering becomes derivable rather than memorised. A
+    BestEffort pod has a memory request of exactly zero, so any usage at all is
+    usage above its request, so it is always in the first group. A Guaranteed
+    pod's usage cannot exceed its request without exceeding its identical limit,
+    at which point it is [[k8s-memory-limits-oomkill|OOMKilled instead]] — so a
+    Guaranteed pod is always in the second group. Burstable pods land in
+    whichever group their current usage puts them in, which is why the class is
+    an estimate and not a rule.
+  </p>
+
+  <p>
+    That is the whole reconciliation, and the part people miss is the middle
+    comparator. With the daemons at 2600 and your pod's priority at −1000, your
+    Guaranteed pod is evicted while <code>metrics-agent</code> (Burstable,
+    priority 500) and <code>batch-import</code> (Burstable, priority −100) both
+    survive. All three are under their requests, so the first comparator tied
+    three ways and Priority decided all of it.
+    <b>Guaranteed pods are evicted last only among pods of equal Priority.</b>
+  </p>
+
+  <p>
+    The reverse also holds and is more useful: a Burstable pod that stays under
+    its request is exactly as safe as a Guaranteed one, at equal Priority.
+    Requesting what you actually use is the whole of the protection. Pinning
+    limits to requests on top of that buys you a class name, exclusive CPUs if
+    you also want [[k8s-cpu-manager-static|the static CPU manager]], and the
+    risk of [[k8s-cpu-limits-throttling|throttling against a CPU limit you did
+    not need]].
+  </p>
+
+  <p>
+    Kubernetes' own tracker has been arguing about this for five years. Issue
+    22531 on the website repository, from 2020, is titled "Docs are not clear if
+    QoS classes impact resource utilization priority or only
+    scheduling/eviction". Pull request 27754, from 2021, is "Clarify use of QoS
+    in eviction ranking". Issue 129759, opened in 2025 and still open with
+    twenty-nine comments, is "Documentation of pod selection for node-pressure
+    eviction is confusing regarding QoS". If you have found this confusing, the
+    documentation is the reason and not you.
+  </p>
+</section>
+
+<section>
+  <h2>Eviction is not the OOM killer, and the difference is where you look</h2>
+
+  <p>
+    Two mechanisms can end a pod for using memory. They share almost nothing.
+  </p>
+
+  <ul>
+    <li><b>The kernel OOM killer</b> runs when a container's own cgroup reaches
+      <code>memory.max</code>. It kills processes, the container exits 137,
+      <code>kubectl describe</code> says <code>Reason: OOMKilled</code>, and the
+      kubelet restarts it <em>in place</em> with a back-off. The node's memory
+      is irrelevant; it can be almost entirely free.</li>
+    <li><b>The kubelet's eviction manager</b> runs when the <em>node's</em>
+      <code>memory.available</code> falls below a threshold. It terminates whole
+      pods, sets the phase to <code>Failed</code> with
+      <code>Reason: Evicted</code>, and a replacement is created by the
+      controller, usually on a different node. Your own limit is irrelevant; you
+      can be well inside it.</li>
+  </ul>
+
+  <p>
+    The QoS class touches both, differently and weakly. For the OOM killer it
+    contributes <code>oom_score_adj</code>: −997 for Guaranteed, 1000 for
+    BestEffort, and
+    <code>1000 − (1000 × memoryRequest) / nodeCapacity</code> for Burstable. For
+    eviction it contributes nothing directly, and only shapes the outcome
+    through the requests it was itself derived from.
+  </p>
+
+  <p>
+    The signal that starts the whole thing is worth one paragraph of scepticism.
+    <code>memory.available</code> is derived from cgroupfs, and the kubelet
+    subtracts <code>inactive_file</code> from usage but not
+    <code>active_file</code>. Page cache that is merely recently touched is
+    counted as memory in use, even though the kernel would drop it under
+    pressure without complaint. Kubernetes issue 43916, "kubelet counts active
+    page cache against memory.available", has 223 reactions and 144 comments and
+    has been open since 2017. On a node running anything that reads files
+    heavily — a log shipper, a build agent, a database with a large working
+    set — evictions can fire against memory that was never really scarce.
+  </p>
+
+  <p>
+    The default hard thresholds are worth knowing exactly, because the first
+    thing people do is change one of them and lose the rest:
+    <code>memory.available&lt;100Mi</code> on Linux,
+    <code>nodefs.available&lt;10%</code>,
+    <code>imagefs.available&lt;15%</code>, and
+    <code>nodefs.inodesFree&lt;5%</code>. Override any single one of them and
+    every other threshold silently drops to zero — the documented behaviour is
+    that the defaults "will only be set if none of the parameters is changed".
+    Set <code>MergeDefaultEvictionSettings: true</code> in the kubelet
+    configuration if you want the others to survive your one change.
+  </p>
+
+  <p>
+    A hard threshold also means no grace. The kubelet uses a zero-second grace
+    period, ignores <code>terminationGracePeriodSeconds</code>, and ignores
+    PodDisruptionBudgets entirely. If you want a warning shot, that is what soft
+    thresholds are: <code>evictionSoft</code> plus
+    <code>evictionSoftGracePeriod</code>, where the signal must stay below the
+    threshold for the whole grace period before anything is terminated.
+  </p>
+</section>
+
+<section>
+  <h2>Where the fixes stop working</h2>
+
+  <p>
+    <b>Make everything Guaranteed.</b> It is the standard advice and it is not
+    wrong, but read what you pay. Every pod now requests its peak rather than
+    its typical usage, and [[k8s-scheduling|the scheduler packs on requests]], so
+    a cluster of Guaranteed pods fits far fewer of them per node while the nodes
+    themselves idle. You have also pinned a CPU limit on every workload, which
+    is a throttling risk on any service with a bursty thread pool. The honest
+    version of the advice is: set the memory request to your real peak, and set
+    the memory limit equal to it if you want the class; be much more careful
+    before doing the same to CPU.
+  </p>
+
+  <p>
+    <b>Raise the priority.</b> With the daemons at 2600, drag your pod's
+    priority to 2000. It moves from position 4 to position 6, behind even
+    <code>redis-cache</code>, and survives all three evictions. This works, and
+    it works so well that it is dangerous: Priority is
+    a cluster-wide ordering, so raising yours lowers everyone else's by
+    comparison, and the same number also drives
+    <em>preemption</em> — a high-priority pending pod can have running pods
+    killed to make room for it, which is a scheduler behaviour with nothing to
+    do with this page. Priority inflation is a real failure mode of large
+    clusters and the ceiling is that everything important ends up at the same
+    number, at which point the comparator ties again and you are back to overage.
+  </p>
+
+  <p>
+    <b>Reserve more for the system.</b> Raising <code>kube-reserved</code> and
+    <code>system-reserved</code> lowers allocatable, so the scheduler places
+    fewer pods and pressure arrives later. It also does nothing at all once the
+    pods that are placed grow beyond their requests, which is the case that
+    causes evictions in the first place. The related trap: the documentation
+    notes that if a system daemon such as the kubelet or journald consumes more
+    than its reservation and the node has only pods that are <em>under</em> their
+    requests left, the kubelet "must choose to evict one of these pods to
+    preserve node stability" — by lowest Priority. There is no configuration in
+    which a Guaranteed pod cannot be evicted.
+  </p>
+
+  <p>
+    <b>Set a PodDisruptionBudget.</b> This does nothing here. Node-pressure
+    eviction does not respect PodDisruptionBudgets; the API-initiated eviction
+    used by <code>kubectl drain</code> does. Two different things share the
+    word.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real cluster</h2>
+
+  <p>
+    An evicted pod leaves a corpse with the reason written on it:
+  </p>
+
+  <pre class="dc-src"><code>kubectl get pods -A --field-selector=status.phase=Failed
+kubectl describe pod api-7d9f -n prod | grep -A3 Status:
+  Status:   Failed
+  Reason:   Evicted
+  Message:  The node was low on resource: memory. Threshold quantity: 100Mi,
+            available: 84Mi. Container api was using 1408Mi, request is 1024Mi.</code></pre>
+
+  <p>
+    That message is the ranking, printed. It gives you the signal, the
+    threshold, the observed value, and — the part that matters — your usage
+    against your request. If the message says you were over your request, you
+    were in the first comparator's group and the fix is the request. If it does
+    not mention exceeding a request, you were in the second group and lost on
+    Priority, and no amount of resource tuning would have saved you.
+  </p>
+
+  <p>
+    Evicted pods are not garbage-collected promptly, which is useful: they
+    accumulate as <code>Failed</code> objects and are a free history of node
+    pressure. The kube-controller-manager's
+    <code>--terminated-pod-gc-threshold</code> defaults to 12,500 terminated
+    pods before it starts pruning.
+  </p>
+
+  <p>
+    On the node itself, three things to look at in order:
+  </p>
+
+  <ul>
+    <li><code>kubectl describe node ip-10-0-1-8</code> → the
+      <code>MemoryPressure</code> condition, and just below it the
+      <code>Allocatable</code> figures and the sum of requests. A node whose
+      requests total 95% of allocatable while its actual usage is 40% is a
+      scheduling problem, not an eviction problem.</li>
+    <li><code>journalctl -u kubelet | grep -i evict</code> → the lines
+      "attempting to reclaim memory", "pods ranked for eviction" and the ranked
+      list itself. That list is the output of the comparators above, in order,
+      which makes it the ground truth for any argument about why a particular
+      pod was chosen.</li>
+    <li>In Prometheus, <code>kubelet_evictions</code> is a counter labelled by
+      <code>eviction_signal</code>, so you can tell a memory eviction from a
+      disk one without reading logs. Graph it beside
+      <code>kube_pod_status_qos_class</code> to see whether your evictions are
+      landing where you assume.</li>
+  </ul>
+
+  <p>
+    The one number worth alerting on is neither of those. It is the gap between
+    request and usage, per pod, over a long window:
+  </p>
+
+  <p><code>max_over_time(container_memory_working_set_bytes[7d]) / on(pod,container) kube_pod_container_resource_requests{resource="memory"}</code></p>
+
+  <p>
+    Above 1, that pod spends time in the first comparator's group and is a
+    candidate on every pressured node it lands on. Well below 1, it is safe from
+    eviction and is holding allocatable memory nobody can use. Both are
+    request-sizing problems, and the QoS class is a label on the answer rather
+    than a lever on it.
+  </p>
+
+  <div class="dc-quiz" id="dc-qos-quiz">
+    <p class="dc-quiz-q">
+      A node is under memory pressure. It holds a Guaranteed pod at priority 0
+      using 900 MiB of its 1 GiB request, and a Burstable pod at priority 1000
+      requesting 2 GiB and using 400 MiB. Which does the kubelet evict, and why?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="burst">The Burstable one — Guaranteed pods are evicted last</button>
+      <button type="button" data-choice="guar" data-correct="1">The Guaranteed one — both are under their requests, so Priority decides and 0 is lower than 1000</button>
+      <button type="button" data-choice="usage">The Guaranteed one — it is using more memory in absolute terms</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: the field that decided this one, and the other two mechanisms that
+    read it — [[k8s-scheduling|placement, preemption and Pod Priority]].
+  </p>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-qos-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    burst: "That is the summary ordering, and it is a description of the usual outcome rather than a rule. It holds only when Priority ties. Here it does not: rankMemoryPressure never reads the class, and its second comparator puts priority 0 ahead of priority 1000.",
+    guar: "Right. exceedMemoryRequests returns the same answer for both — 900 is under 1024 and 400 is under 2048 — so it ties, and the priority comparator runs next. Lower Priority is evicted first. The Burstable pod is safe not because of its class but because it requested four times what it uses and outranks its neighbour.",
+    usage: "The right pod for the wrong reason, which will mislead you next time. Absolute usage is compared nowhere in the ranking. The third comparator uses usage minus request, and it never ran here because Priority had already broken the tie."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>
+
+</section>

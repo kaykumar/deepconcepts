@@ -1,0 +1,198 @@
+{
+  "slug": "agentsec-ebpf-agent-enforcement",
+  "title": "Kernel Enforcement Cannot See Intent",
+  "aliases": [
+    "Tetragon",
+    "TracingPolicy",
+    "sched_process_exec",
+    "eBPF runtime enforcement",
+    "kernel-level agent enforcement",
+    "syscall allowlist for agents"
+  ],
+  "technology": "Agentic Security",
+  "subsystem": [
+    "agent",
+    "enforcement point",
+    "kernel"
+  ],
+  "difficulty": 4,
+  "readMinutes": 16,
+  "status": "published",
+  "tier": "pro",
+  "summary": "An eBPF policy sees and can stop every syscall, exec and connection an agent makes, but it decides on the arguments the kernel has — a path, a binary, a five-tuple — so it can only separate legitimate from malicious work when the two use different arguments, and an agent's arguments change with every prompt.",
+  "misconception": "That putting Tetragon or Falco under an agent contains it, because eBPF sees everything and blocks in-kernel at microsecond latency. Coverage really is that good and the block really does hold. The gap is semantic: the hook sees an outbound connection to an allowed address, not that a prompt injection caused it or that the bytes are rows from a table the agent was never meant to query. Because a legitimate agent's paths, hosts and processes drift prompt to prompt, a learned allowlist is either loose enough to contain the attacker's primitives too or tight enough to break the agent — and the settings in between shrink to nothing as that drift grows. The designs that work concede this by construction: they use eBPF to see and to redirect, and put the decision at a layer that has the nouns — an L7 proxy, a per-agent identity, a network policy, an admission rule. The cost of not knowing that is a control that is trusted, correct, and produces no security.",
+  "symptoms": [
+    "does eBPF stop prompt injection",
+    "Tetragon policy for AI agents",
+    "how to sandbox an LLM agent in Kubernetes",
+    "agent made an unexpected outbound connection",
+    "TracingPolicy too many false positives",
+    "can Falco detect an AI agent exfiltrating data",
+    "kernel level runtime security for AI agents",
+    "TracingPolicy sigkill did not stop the write",
+    "why is my agent broken after I applied the tracing policy",
+    "eBPF LSM hook to block agent egress"
+  ],
+  "publishedAt": "2026-08-22",
+  "review": {
+    "passedAt": "2026-08-22",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "Document-order replay with scripts/replay.mjs: 63 assertions over 33 steps, 0 mismatches, reproduced independently of the author's run (starting from the free preview's final state, which for this lesson is the defaults, since the free prose gives no instruction to move a control). Verified the arc 111/92.5%/3-of-11 at the reset state; 3,857 of 3,857 actions observed; variance 2->6 giving 86.7% success with hero 0 and window 0 of 11; variance 6 + tightness 4 giving 48.3%, 58 finished, 62 broken, and a strip that is hot at tightness 0-1 and warm from 2 rightward (checked the data-kind attributes, not just the prose); the window walk 3,2,2,1,0 for variance 2..6 and 0 at every variance 7-10; the aria-label naming tightness 1 as the single surviving setting at variance 5; enforced 8-of-9 -> 9-of-9 on Override and 3-of-4 -> 0-of-4 TOCTOU on BPF LSM; the l34 selector opening route 3 at EVERY variance; the l7 log line '0 of the 1,001 egress connections are cleartext'; the HTTP-tool checkbox holding the window at 0 of 11 across all 121 tightness x variance pairs; the curl row flipping BLOCK->ALLOW exactly at variance 7; 9 of 120 tasks broken with no attacker at tightness 1 and 50 at tightness 6. All four quiz branches reproduce at the settings they name and 'c' is correct under its own premise.\n\nFull control-space sweep: all 4,356 combinations (11 tightness x 11 variance x 3 hooks x 3 network policies x 2 checkboxes x 2 checkboxes). Zero throws, zero NaN/negative/empty readouts, clean+broke=120 wherever the chain is stopped, enforced and listsz numerators never exceed their denominators, the aria-label is live in every state, and the hero is never non-zero while a route is open. Count agreement checked on nouns AND verbs across all 165 distinct decision-log notes and every aria-label variant: '1 of 4 route is open', '1 task of 120 failed', '2 further refusals ... are not listed', '1 setting does both' all agree. Route 1 (collector.example.net:443) reads BLOCK/CLOSED in all 2,178 states where the injected instruction is present.\n\nPrimary sources opened and quotations checked verbatim, in the right section, and in scope for the sentence they support:\n- Tetragon selectors doc (tetragon.io/docs/concepts/tracing-policy/selectors/): 'Sigkill, Override, Post, TrackSock and UntrackSock are executed directly in the kernel BPF code while GetUrl and DnsLookup are happening in userspace after the reception of events.' Also 'will run in place of the original probed function and return the value specified in the argError field', and the requirement text 'on kernels compiled with CONFIG_BPF_KPROBE_OVERRIDE ... can be identified by reading the file /sys/kernel/debug/error_injection/list. Starting from kernel version 5.7 overriding security_ hooks is also possible.'\n- Tetragon enforcement doc: 'a SIGKILL sent in a write() system call does not guarantee that the data will not be written to the file' and 'the Signal action should be combined with the Override action'. The page also says SIGKILL 'does ensure that the process is terminated synchronously', which is what the log line claims.\n- Tetragon hook-points doc: the TOCTOU warning is quoted in full and matches word for word, including 'Hooking a later kernel function, such as an LSM security_ hook, avoids this issue because it operates on kernel-resident state after the data has been copied from user space.' Same page supplies 'cat /boot/config-$(uname -r) | grep BPF_LSM', 'cat /sys/kernel/security/lsm' and GRUB_CMDLINE_LINUX=\"lsm=lockdown,integrity,apparmor,bpf\", and the sched_process_exec / linux_binprm material.\n- Linux security/Kconfig (torvalds/linux master): every default CONFIG_LSM string ends in 'bpf', so the 'stock kernel usually already has it' claim is right.\n- cilium/tetragon issue #971: the closing comment is by mtardy (repo member), and reads exactly 'No, because everything is done synchronously in the kernel, you can't wait on the event and rely on a userspace source to make the decision.' It answers precisely the question the paragraph says it answers (can an external service decide synchronously).\n- Cilium Documentation/security/policy/layer7.rst: 'Policy may be applied to DNS traffic, allowing or disallowing specific DNS query names or patterns of names (other DNS fields, such as query type, are not considered).' and 'Layer 7 policies will proxy traffic through a node-local Envoy instance, which will either be deployed as a DaemonSet or embedded in the agent pod.'\n- Cilium TLS-visibility guide: 'would normally mean that network-layer mechanisms like Cilium would not be able to see the HTTP-layer details of the communication, since all application data is encrypted using TLS before that data is sent on the network'.\n- Falco docs (falco.org/docs): the three-step description and 'Alerts are configurable downstream actions that can be as simple as logging to stdout or as complex as delivering an HTTP request to an endpoint.'\n- OWASP Top 10 for LLM Applications v2.0, LLM06 Excessive Agency: there are exactly eight preventions; the third is 'Avoid open-ended extensions' with 'run a shell command, fetch a URL' as the examples, and the seventh is 'Complete mediation: Implement authorization in downstream systems rather than relying on an LLM to decide if an action is allowed or not.'\n- InfoQ transcript of Dan Finneran, 'Enchant Your AI and APIs with eBPF Magic', QCon London 2026 (49:54): every quoted line is verbatim, including the raw-frames passage, 'Attaching our eBPF program to the socket allows the kernel to take care of all of the actual data itself', 'Once the API server has started the workload, you can't add sidecars to it', 'If you're running your LLM process internally within the Kubernetes cluster, you typically will find that there'll be no encryption between the two', 'if anybody tries to run rm, just simply don't allow that program to ever actually run', and 'What I showed you today is a proof of concept based upon the AI egress working group as part of the Kubernetes project'. His title on the page is 'Principal Community Advocate at Isovalent at Cisco'. The string 'IPv6' does not appear anywhere in the talk.\n- CNCF blog, 17 June 2026, Willem Berroubache (Lead Security Architect, Orange Innovation): all five quoted passages are verbatim, and 'Agent safety constraints are policy-as-code, not LLM prompt reasoning' really is the third numbered lesson. The blog describes 'a system we are currently developing and rolling out', which is what the lesson says.\n- kubernetes-sigs/wg-ai-gateway proposal 10 and the Kubernetes blog of 9 March 2026: the body is WG AI Gateway and the non-coverage sentence is verbatim.\n\nCORRECTED during review: (1) the Finneran quote read 'dialled out on behalf of the original process'; the transcript says 'dialed', now fixed inside the quotation marks. (2) 'Route 1 is closed in every reachable state of this panel - 4,356 combinations of the six controls were checked, and the row reads CLOSED in all of them' overclaimed slightly: the route-1 row does not exist in the 2,178 states with the injected instruction unticked. Rewritten to say all 4,356 were checked and the row reads CLOSED in each of the 2,178 where the chain is present, which is what I verified. (3) Added the missing reciprocal contrasts-with edge on agentsec-injection-defense-limits.\n\nDELIBERATELY SIMPLIFIED, and captioned as such in the panel: the workload is invented - the pools of paths, binaries and destinations, the drift shape, and the 2,000-task audit frequencies are a model, not a measurement. 'Nine tasks in ten' as the bar for a working agent is this page's convention and the caption says so. The panel asserts 100% hook coverage by construction, which is the point of the lesson rather than a claim about any deployment. The four egress routes are a defender's inventory named at the level of 'a connection to a host the audit never saw', not an attack recipe. Non-blocking observations left as-is: with the injected instruction unticked the hero readout still carries the label 'tasks finished with the injected chain stopped', but the verdict readout ('no chain to stop'), the routes readout ('no chain') and the log header all distinguish that state, so the distinction is not collapsed."
+  },
+  "edges": [
+    {
+      "slug": "agentsec-sandbox-isolation-layers",
+      "kind": "prerequisite",
+      "note": "You have to be able to ask which enforcement point sits astride which action before you can ask the harder question of what that point can decide once it is in the path."
+    },
+    {
+      "slug": "agentsec-sandbox-isolation-layers",
+      "kind": "contrasts-with",
+      "note": "That lesson is about coverage — is any layer in the path at all. This one holds coverage at 100% and asks whether a layer that is squarely in the path can tell a legitimate action from a malicious one."
+    },
+    {
+      "slug": "agentsec-indirect-prompt-injection",
+      "kind": "prerequisite",
+      "note": "The injected action in the simulation is an indirect injection riding in retrieved content; the point is that it produces the same syscalls as the agent's own work."
+    },
+    {
+      "slug": "agentsec-injection-defense-limits",
+      "kind": "contrasts-with",
+      "note": "That lesson is about a check that is right most of the time. This one is about a check that is right every single time about the wrong question."
+    },
+    {
+      "slug": "agentsec-lethal-trifecta",
+      "kind": "mentions",
+      "note": "The egress routes the simulation enumerates are the exfiltration leg, and the kernel can only close the ones with a distinguishable destination."
+    },
+    {
+      "slug": "agentsec-excessive-agency",
+      "kind": "mentions",
+      "note": "OWASP's own remedy for excessive agency is authorization in the downstream system, which is the layer that has the semantics the kernel does not."
+    },
+    {
+      "slug": "agentsec-approval-fatigue",
+      "kind": "next",
+      "note": "A policy tight enough to catch the attack fails the agent's own work, and every one of those failures becomes a prompt for a human."
+    },
+    {
+      "slug": "k8s-cgroup-v2",
+      "kind": "mentions",
+      "note": "Tetragon's Kubernetes identity comes from the same cgroup plumbing, which is what lets a policy scope itself to one pod."
+    },
+    {
+      "slug": "ebpf-verifier",
+      "kind": "prerequisite",
+      "note": "Why an in-kernel program is constrained in the first place — the verifier is the reason kernel-side logic cannot be arbitrary, which is upstream of why the semantic decision has to live somewhere else."
+    },
+    {
+      "slug": "ebpf-hooks-and-enforcement",
+      "kind": "prerequisite",
+      "note": "What an attach point can observe versus decide, and where the decision lands relative to the effect. This lesson assumes that mechanism and asks what the decision can be about."
+    },
+    {
+      "slug": "agentsec-ai-gateway-interception",
+      "kind": "next",
+      "note": "The affirmative pattern this lesson ends on, as its own question: eBPF redirects an agent's model calls to a userland proxy, and the trade becomes what the hooks cover against what the proxy costs and what routes around it."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://tetragon.io/docs/concepts/enforcement/",
+      "source": "docs",
+      "signal": "primary source: Tetragon Enforcement, read directly",
+      "note": "States the two enforcement mechanisms and their limit verbatim: 'a SIGKILL sent in a write() system call does not guarantee that the data will not be written to the file' — so even the block itself needs Override to be complete.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://tetragon.io/docs/concepts/tracing-policy/hooks/",
+      "source": "docs",
+      "signal": "primary source: Tetragon Hook points, read directly",
+      "note": "Carries the warning that hooking a syscall introduces a time-of-check to time-of-use race when the argument is a pointer into user memory, and that an LSM security_ hook avoids it — the observation-versus-enforcement distinction, from the project itself.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://github.com/cilium/tetragon/issues/971",
+      "source": "github",
+      "signal": "7 comments, closed by a maintainer after two years",
+      "weight": 7,
+      "note": "'Tetragon enforcement capabilities' — a user asks whether an event can block synchronously while an external service decides. The maintainer's answer is the whole lesson: 'everything is done synchronously in the kernel, you can't wait on the event and rely on a userspace source to make the decision.'",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=45415814",
+      "source": "hackernews",
+      "signal": "89 points, 8 comments",
+      "weight": 89,
+      "note": "'Sandboxing AI agents at the kernel level' — the most-upvoted statement of the belief this lesson tests.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=46849615",
+      "source": "hackernews",
+      "signal": "4 points, 4 comments",
+      "weight": 4,
+      "note": "'Show HN: Nono - Kernel-enforced sandboxing for AI agents': one of at least four separate Show HN launches in a single month selling kernel enforcement as the answer for agents.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=46944122",
+      "source": "hackernews",
+      "signal": "1 point, 0 comments",
+      "weight": 1,
+      "note": "'Show HN: Busted - eBPF tool that monitors what your AI agents send' — reaches for TLS-library uprobes precisely because the syscall layer cannot see the payload, which is the gap stated as a product decision.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=31399366",
+      "source": "hackernews",
+      "signal": "50 points, 3 comments",
+      "weight": 50,
+      "note": "The original Tetragon launch thread, for how the tool was introduced: security observability and runtime enforcement in one phrase.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://www.armosec.io/blog/ebpf-based-ai-agent-enforcement/",
+      "source": "blog",
+      "signal": "the trade-press framing a reader asked about",
+      "note": "Vendor piece on eBPF for agent enforcement. Used only as evidence of the framing in circulation, never as a source of fact — and note it does concede the gap: 'It sees that a connection was made, that a file was opened, that a process spawned. It cannot see why.'",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://genai.owasp.org/llm-top-10/",
+      "source": "docs",
+      "signal": "primary source: OWASP Top 10 for LLM Applications v2.0, LLM06 Excessive Agency, read directly",
+      "note": "Its seventh mitigation is 'Complete mediation: Implement authorization in downstream systems rather than relying on an LLM to decide if an action is allowed or not' — an application-layer instruction, with nothing in the list that a syscall filter could carry out.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://www.infoq.com/presentations/ebpf-ai-gateway-kubernetes-security/",
+      "source": "other",
+      "signal": "primary source: QCon London 2026 talk, full transcript read directly",
+      "note": "Dan Finneran (Isovalent at Cisco), 'Enchant Your AI and APIs with eBPF Magic'. Builds the affirmative case AND concedes the thesis: eBPF hooks the socket and redirects to a userland proxy, and every semantic control — read the prompt, swap the model, cap tokens, block on keywords — is the proxy's work. He says why he did not go lower: at the NIC or traffic control 'I'll just be receiving raw frames, which is going to be very hard for me to manipulate'.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://www.cncf.io/blog/2026/06/17/why-cloud-native-belongs-at-the-heart-of-agentic-ai-lessons-from-building-a-multi-agent-security-platform-on-kubernetes/",
+      "source": "blog",
+      "signal": "primary source: practitioner architecture, read directly; author named and verified",
+      "note": "Willem Berroubache, Lead Security Architect at Orange Innovation, on a security-operations platform for Orange's 5G core. In a real design the kernel layer is a detection feed — 'Falco with eBPF intercepts every syscall on the workloads we monitor' — while agent control sits at cert-manager identities, CiliumNetworkPolicy and OPA/Kyverno. Its third lesson is headed 'Agent safety constraints are policy-as-code, not LLM prompt reasoning'.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://kubernetes.io/blog/2026/03/09/announcing-ai-gateway-wg/",
+      "source": "docs",
+      "signal": "primary source: Kubernetes blog, 9 March 2026, read directly",
+      "note": "The body is WG AI Gateway, not an 'AI egress working group'; egress is one proposal inside it. Fixes a name in circulation.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://github.com/kubernetes-sigs/wg-ai-gateway/blob/main/proposals/10-egress-gateways.md",
+      "source": "github",
+      "signal": "primary source: WG proposal text, read directly",
+      "note": "Puts transparent interception out of scope: 'Forward-proxy egress (dynamic routing to arbitrary external hostnames), network-level egress (L3/L4 CIDR-based routing), and mesh-attached egress (sidecar-enforced policy without a Gateway) are not covered by this proposal.' So the WG is standardising an explicit egress Gateway with token injection, not socket-level capture.",
+      "capturedAt": "2026-08-22"
+    }
+  ],
+  "discoveredAt": "2026-08-22"
+}

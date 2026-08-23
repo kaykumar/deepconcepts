@@ -1,0 +1,744 @@
+<section>
+  <p class="dc-lede">
+    Almost everything written about the Spark shuffle blames the network. Network
+    bandwidth is rarely what you are waiting for. You are waiting for
+    <em>one task</em> — and a stage ends when its slowest task ends, not when the
+    average one does.
+  </p>
+
+  <p>
+    Below is a stage with 12 map tasks writing into a shuffle, and 8 executor
+    cores reading it back. Nothing about the query changes as you move these
+    controls. Only the <em>distribution of the join key</em> changes.
+  </p>
+
+  <div class="dc-sim" id="dc-shuffle">
+    <div class="dc-controls">
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">Key skew<b data-out="skew">uniform</b></span>
+        <input type="range" min="0" max="100" value="0" step="1" data-in="skew"
+               aria-describedby="dc-skew-help">
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">spark.sql.shuffle.partitions<b data-out="parts">16</b></span>
+        <input type="range" min="4" max="64" value="16" step="4" data-in="parts">
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">Shuffle<b data-out="kind">inner join</b></span>
+        <select data-in="kind" class="dc-select" aria-label="What the shuffle feeds">
+          <option value="inner" selected>inner join (sort-merge)</option>
+          <option value="full">full outer join</option>
+          <option value="agg">groupBy aggregation</option>
+        </select>
+      </label>
+      <div class="dc-toggles">
+        <label class="dc-toggle">
+          <input type="checkbox" data-in="salt"> <span>Salt the hot key</span>
+        </label>
+        <label class="dc-toggle">
+          <input type="checkbox" data-in="aqe"> <span>Enable AQE skew join</span>
+        </label>
+      </div>
+    </div>
+
+    <p class="dc-help" id="dc-skew-help">
+      Skew 0 spreads rows evenly over 240 keys. Skew 100 is a production join key
+      where one value — <code>user_id = 0</code>, <code>country = 'US'</code>,
+      <code>NULL</code> — carries most of the rows. The <b>Shuffle</b> control
+      decides what consumes the partitions, which is what determines whether
+      Spark's adaptive skew handling is allowed to touch them at all. Timings are
+      from a teaching model, not a benchmark.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero">
+        <b data-out="wall">—</b><span>stage wall clock</span>
+      </div>
+      <div class="dc-readout">
+        <b data-out="cpu">—</b><span>total CPU across tasks</span>
+      </div>
+      <div class="dc-readout">
+        <b data-out="ratio">—</b><span>largest ÷ median task</span>
+      </div>
+      <div class="dc-readout">
+        <b data-out="spill">—</b><span>tasks spilling to disk</span>
+      </div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Reduce tasks, by rows read from the shuffle</figcaption>
+      <div class="dc-bars" data-out="bars" role="img" aria-label="Reduce task sizes"></div>
+      <p class="dc-caption" data-out="bars-note"></p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>What the adaptive planner decided about the largest partition</figcaption>
+      <p class="dc-caption dc-decision" data-out="log" aria-live="polite"></p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>What the 8 cores are actually doing</figcaption>
+      <div class="dc-gantt" data-out="gantt"></div>
+      <p class="dc-caption">
+        Each row is one executor core. The stage is not finished until the
+        <span class="dc-swatch dc-swatch--hot"></span> critical task is finished;
+        every idle core after that point is capacity you are paying for and not
+        using.
+      </p>
+    </figure>
+  </div>
+
+  <style>
+    .dc-sim .dc-select {
+      width: 100%;
+      font: 500 0.72rem/1.3 var(--mono);
+      color: var(--ink);
+      background: var(--paper);
+      border: 1px solid var(--rule);
+      border-radius: 2px;
+      padding: 0.35rem 0.4rem;
+    }
+    .dc-sim .dc-decision {
+      border-left: 2px solid var(--rule);
+      padding-left: 0.8rem;
+      margin-top: 0;
+      color: var(--ink);
+    }
+  </style>
+
+  <p>
+    Push skew to 100 and watch the two numbers separate. Total CPU goes from
+    33.1s to 60.8s — under twice the work, and most of that increase is one task
+    spilling to disk. Stage wall clock goes from 4.7s to 46.1s, nearly tenfold,
+    because the work stopped being divisible. At skew 0 the eight cores share
+    33.1s of work and finish in 4.7s. At skew 100, 46.1s of the 60.8s is a
+    single task; the remaining 14.7s spreads over the other seven cores, which
+    are done in about two seconds each and then idle for three quarters of a
+    minute. Look at the timeline: seven empty lanes.
+  </p>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-shuffle");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var KEYS = 240;
+  var TOTAL = 240e6;      // rows entering the shuffle
+  var MAP_TASKS = 12;
+  var SLOTS = 8;          // executor cores
+  var ROWS_PER_SEC = 9e6; // per task, in memory
+  var TASK_OVERHEAD = 0.4;
+  var MEM_ROWS = 26e6;    // rows a task holds before it spills
+  var SPILL_PENALTY = 2.6;
+  var SALT = 4;
+  // spark.sql.adaptive.skewJoin.skewedPartitionFactor defaults to 5.0 and
+  // skewedPartitionThresholdInBytes to 256MB (SQLConf.scala, Spark 4.x).
+  // SKEW_THRESHOLD is that byte floor expressed as a fraction of this shuffle.
+  var SKEW_FACTOR = 5;
+  var SKEW_THRESHOLD = 0.02;
+
+  var el = function (sel) { return root.querySelector(sel); };
+  var inputs = {
+    skew: el('[data-in="skew"]'),
+    parts: el('[data-in="parts"]'),
+    kind: el('[data-in="kind"]'),
+    salt: el('[data-in="salt"]'),
+    aqe: el('[data-in="aqe"]')
+  };
+  var KIND_LABEL = {
+    inner: "inner join",
+    full: "full outer join",
+    agg: "groupBy aggregation"
+  };
+  function plural(n, one, many) { return n + " " + (n === 1 ? one : many); }
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+
+  // Deterministic hash so a key lands in the same place across renders.
+  // FNV-1a followed by a murmur3 finalisation mix. Without the mix the low
+  // bits of FNV barely move across short similar keys, so "k0".."k239" mod 16
+  // lands badly lopsided and the uniform case would not be uniform. Spark's
+  // own HashPartitioner uses Murmur3 for the same reason.
+  function hash(s) {
+    var h = 2166136261;
+    for (var i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    h ^= h >>> 16; h = Math.imul(h, 2246822507) >>> 0;
+    h ^= h >>> 13; h = Math.imul(h, 3266489909) >>> 0;
+    h ^= h >>> 16;
+    return h >>> 0;
+  }
+
+  function keyRows(skew) {
+    var s = (skew / 100) * 2.4;
+    var w = [], sum = 0, i;
+    for (i = 1; i <= KEYS; i++) { var v = 1 / Math.pow(i, s); w.push(v); sum += v; }
+    return w.map(function (v, idx) { return { id: "k" + idx, rows: (v / sum) * TOTAL }; });
+  }
+
+  function fmtRows(n) {
+    if (n >= 1e6) return (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + "M";
+    if (n >= 1e3) return Math.round(n / 1e3) + "k";
+    return Math.round(n) + "";
+  }
+
+  function fmtTime(s) {
+    if (s < 90) return s.toFixed(1) + "s";
+    var m = Math.floor(s / 60);
+    return m + "m " + Math.round(s - m * 60) + "s";
+  }
+
+  function taskTime(rows) {
+    var t = rows / ROWS_PER_SEC + TASK_OVERHEAD;
+    if (rows > MEM_ROWS) {
+      var over = rows - MEM_ROWS;
+      t += (over / ROWS_PER_SEC) * (SPILL_PENALTY - 1);
+    }
+    return t;
+  }
+
+  function model() {
+    var skew = +inputs.skew.value;
+    var parts = +inputs.parts.value;
+    var kind = inputs.kind.value;
+    var salted = inputs.salt.checked;
+    var aqe = inputs.aqe.checked;
+
+    var keys = keyRows(skew);
+    var saltedKeys = 0;
+
+    // Salting splits the heaviest keys into SALT sub-keys that hash apart.
+    if (salted) {
+      var even = TOTAL / parts;
+      var expanded = [];
+      keys.forEach(function (k) {
+        if (k.rows > even * 1.5) {
+          saltedKeys++;
+          for (var j = 0; j < SALT; j++) {
+            expanded.push({ id: k.id + "#" + j, rows: k.rows / SALT });
+          }
+        } else expanded.push(k);
+      });
+      keys = expanded;
+    }
+
+    // hash(key) % numPartitions. A key is atomic here: every row of one key
+    // lands in exactly one partition, whatever numPartitions is.
+    var buckets = [];
+    for (var i = 0; i < parts; i++) buckets.push({ rows: 0, keys: [] });
+    keys.forEach(function (k) {
+      var b = buckets[hash(k.id) % parts];
+      b.rows += k.rows;
+      b.keys.push(k.rows);
+    });
+
+    var tasks = buckets.map(function (b) {
+      return { rows: b.rows, keys: b.keys.slice(), split: false };
+    });
+
+    // AQE's OptimizeSkewedJoin reads map output statistics and, for a
+    // partition above BOTH thresholds, divides it into map-block ranges and
+    // REPLICATES the matching partition on the other side of the join. That
+    // replication is what lets it split a partition holding a single key —
+    // and it is also why the rule only exists for joins, and why neither side
+    // of a full outer join can be split (there is no side safe to replicate).
+    var decision = "";
+    var replicas = 0;
+    if (aqe) {
+      var sortedR = tasks.map(function (t) { return t.rows; }).sort(function (a, b) { return a - b; });
+      var median = sortedR[Math.floor(sortedR.length / 2)] || 1;
+      var target = TOTAL / parts;                 // advisoryPartitionSizeInBytes analogue
+      var biggest = tasks.reduce(function (m, t) { return t.rows > m.rows ? t : m; }, tasks[0]);
+      var qualifies = biggest.rows > median * SKEW_FACTOR && biggest.rows > TOTAL * SKEW_THRESHOLD;
+      var next = [];
+      tasks.forEach(function (t) {
+        var over = t.rows > median * SKEW_FACTOR && t.rows > TOTAL * SKEW_THRESHOLD;
+        if (!over || kind === "agg" || kind === "full") { next.push(t); return; }
+        // At most MAP_TASKS ranges: you cannot cut a partition into more
+        // pieces than there are map-side blocks feeding it.
+        var n = Math.max(2, Math.min(MAP_TASKS, Math.round(t.rows / target)));
+        replicas += n - 1;
+        for (var j = 0; j < n; j++) {
+          next.push({ rows: t.rows / n, keys: [t.rows / n], split: true });
+        }
+      });
+      tasks = next;
+
+      var sizeTxt = fmtRows(biggest.rows) + " rows, " +
+        (biggest.rows / median).toFixed(1) + "x the median";
+      if (!qualifies) {
+        decision = "Largest partition (" + sizeTxt + ") is below skewedPartitionFactor " +
+          SKEW_FACTOR + " or below skewedPartitionThresholdInBytes. Not skewed by " +
+          "Spark's definition, so no split. Nothing to do.";
+      } else if (kind === "agg") {
+        decision = "Largest partition (" + sizeTxt + ") qualifies as skewed, but this " +
+          "shuffle feeds a groupBy aggregation. OptimizeSkewedJoin is a join rule: there " +
+          "is no other side to replicate, so every row of that key must reach one reducer. " +
+          "No split. The single task stands.";
+      } else if (kind === "full") {
+        decision = "Largest partition (" + sizeTxt + ") qualifies as skewed, but this is a " +
+          "full outer join. Splitting one side requires replicating the other, and in a " +
+          "full outer join neither side may be replicated without duplicating unmatched " +
+          "rows. No split. The single task stands.";
+      } else {
+        var nSplit = Math.max(2, Math.min(MAP_TASKS, Math.round(biggest.rows / target)));
+        decision = "Largest partition (" + sizeTxt + ") qualifies as skewed. Split into " +
+          plural(nSplit, "map-block range", "map-block ranges") +
+          "; the matching partition on the other side is replicated to each of them. " +
+          "That replication is what makes a single-key partition divisible" +
+          (nSplit === MAP_TASKS
+            ? ", and " + MAP_TASKS + " is the ceiling: there are only " + MAP_TASKS +
+              " map-side blocks to cut."
+            : ".");
+      }
+    } else {
+      var sortedN = tasks.map(function (t) { return t.rows; }).sort(function (a, b) { return a - b; });
+      var medN = sortedN[Math.floor(sortedN.length / 2)] || 1;
+      var maxN = sortedN[sortedN.length - 1] || 0;
+      decision = "Adaptive skew join is off. Largest partition is " + fmtRows(maxN) +
+        " rows, " + (maxN / medN).toFixed(1) + "x the median, and runs as one task.";
+    }
+
+    tasks.forEach(function (t) {
+      t.time = taskTime(t.rows);
+      t.spilled = t.rows > MEM_ROWS;
+    });
+
+    // List scheduling onto SLOTS cores, longest task first, which is what a
+    // healthy scheduler approximates.
+    var lanes = [];
+    for (var s = 0; s < SLOTS; s++) lanes.push({ end: 0, slices: [] });
+    var order = tasks.slice().sort(function (a, b) { return b.time - a.time; });
+    order.forEach(function (t) {
+      var lane = lanes.reduce(function (m, l) { return l.end < m.end ? l : m; }, lanes[0]);
+      lane.slices.push({ start: lane.end, time: t.time, task: t });
+      lane.end += t.time;
+    });
+
+    var wall = lanes.reduce(function (m, l) { return Math.max(m, l.end); }, 0);
+    var cpu = tasks.reduce(function (a, t) { return a + t.time; }, 0);
+    var rowsSorted = tasks.map(function (t) { return t.rows; }).sort(function (a, b) { return a - b; });
+    var median2 = rowsSorted[Math.floor(rowsSorted.length / 2)] || 1;
+    var max = rowsSorted[rowsSorted.length - 1] || 0;
+
+    return {
+      tasks: tasks, lanes: lanes, wall: wall, cpu: cpu,
+      ratio: max / median2, max: max,
+      spilled: tasks.filter(function (t) { return t.spilled; }).length,
+      parts: parts, skew: skew, salted: salted, aqe: aqe,
+      kind: kind, decision: decision, saltedKeys: saltedKeys, replicas: replicas
+    };
+  }
+
+  function render() {
+    var m = model();
+
+    out.skew.textContent =
+      m.skew === 0 ? "uniform" : m.skew >= 90 ? "one dominant key" : m.skew + "%";
+    out.parts.textContent = m.parts;
+    out.kind.textContent = KIND_LABEL[m.kind];
+    out.log.textContent = m.decision;
+
+    out.wall.textContent = fmtTime(m.wall);
+    out.cpu.textContent = fmtTime(m.cpu);
+    out.ratio.textContent = m.ratio.toFixed(1) + "x";
+    out.ratio.parentNode.dataset.state = m.ratio > 4 ? "warn" : "";
+    out.spill.textContent = m.spilled === 0 ? "none" : m.spilled + " of " + m.tasks.length;
+    out.spill.parentNode.dataset.state = m.spilled ? "warn" : "";
+
+    // bars
+    var maxRows = Math.max.apply(null, m.tasks.map(function (t) { return t.rows; }));
+    var bars = m.tasks.map(function (t) {
+      var kind = t.rows === maxRows ? "max" : t.spilled ? "spill" : t.split ? "split" : "";
+      return '<div class="dc-bar" data-kind="' + kind + '" style="height:' +
+        Math.max(1, (t.rows / maxRows) * 100) + '%" title="' + fmtRows(t.rows) +
+        ' rows, ' + fmtTime(t.time) + '"></div>';
+    }).join("");
+    out.bars.innerHTML = bars;
+    out.bars.setAttribute(
+      "aria-label",
+      plural(m.tasks.length, "reduce task", "reduce tasks") + ". Largest reads " +
+      fmtRows(m.max) + " rows, " + m.ratio.toFixed(1) + " times the median. " +
+      plural(m.spilled, "task spills", "tasks spill") + " to disk."
+    );
+
+    var note;
+    if (m.ratio < 2.05) {
+      note = "Even distribution: the largest task reads " + m.ratio.toFixed(1) +
+        "x the median. Every core finishes at roughly the same time, which is the " +
+        "only state where adding cores helps.";
+    } else {
+      note = "One task reads " + fmtRows(m.max) + " rows, " + m.ratio.toFixed(1) +
+        "x the median. The stage cannot finish before it does.";
+      if (m.salted) {
+        note = (m.saltedKeys === 0
+          ? "Salting is on, but no key is heavy enough to be worth splitting here, so nothing was rewritten. "
+          : plural(m.saltedKeys, "key was", "keys were") + " split into " + SALT +
+            " salted sub-keys each, which hash apart. ") + note;
+      }
+    }
+    out["bars-note"].textContent = note;
+
+    // gantt
+    out.gantt.innerHTML = m.lanes.map(function (l) {
+      var slices = l.slices.map(function (s) {
+        var kind = s.task.rows === maxRows ? "max" : s.task.spilled ? "spill" : "";
+        return '<div class="dc-slice" data-kind="' + kind + '" style="left:' +
+          (s.start / m.wall) * 100 + "%;width:" + Math.max(0.4, (s.time / m.wall) * 100) +
+          '%"></div>';
+      }).join("");
+      return '<div class="dc-lane">' + slices + "</div>";
+    }).join("");
+  }
+
+  Object.keys(inputs).forEach(function (k) {
+    inputs[k].addEventListener("input", render);
+    inputs[k].addEventListener("change", render);
+  });
+  render();
+})();
+
+(function () {
+  var root = document.getElementById("dc-blocks");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var m = root.querySelector('[data-in="m"]');
+  var r = root.querySelector('[data-in="r"]');
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var TOTAL_BYTES = 400e9; // a 400 GB shuffle
+
+  function commas(n) { return n.toLocaleString("en-US"); }
+
+  function render() {
+    var M = +m.value, R = +r.value;
+    var blocks = M * R;
+    var avg = TOTAL_BYTES / blocks;
+    out.m.textContent = commas(M);
+    out.r.textContent = commas(R);
+    out.blocks.textContent = commas(blocks);
+    out.avg.textContent =
+      avg >= 1e9 ? (avg / 1e9).toFixed(1) + " GB"
+      : avg > 1e6 ? (avg / 1e6).toFixed(1) + " MB"
+      : Math.round(avg / 1e3) + " KB";
+    var tiny = avg < 200e3;
+    out.verdict.textContent = tiny ? "random reads" : "sequential";
+    out.verdict.parentNode.dataset.state = tiny ? "warn" : "";
+
+    // A 30 x 10 sample of the block matrix, shaded by how small the blocks are.
+    var cols = 30, rows = 10, cells = "";
+    for (var i = 0; i < cols * rows; i++) {
+      cells += '<div class="dc-cell" data-kind="' + (tiny ? "tiny" : "") + '"></div>';
+    }
+    out.grid.style.gridTemplateColumns = "repeat(" + cols + ", 1fr)";
+    out.grid.innerHTML = cells;
+  }
+
+  m.addEventListener("input", render);
+  r.addEventListener("input", render);
+  render();
+})();
+
+(function () {
+  var root = document.getElementById("dc-shuffle-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    half: "Doubling cores halves nothing here — the 38-minute task is one task, and it can only run on one core. The median task was never the problem.",
+    same: "Right. The stage clock is the critical task, and that task is indivisible until you change the key distribution. Extra cores just idle sooner.",
+    faster: "Close in spirit — extra executors add scheduling and shuffle-fetch overhead — but the dominant term is unchanged: one 38-minute task still gates the stage."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) {
+        o.dataset.state = "";
+      });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Why more partitions stops helping</h2>
+
+  <p>
+    The instinctive fix is to raise <code>spark.sql.shuffle.partitions</code>
+    (default 200; the simulation uses a smaller range so you can see individual
+    tasks). Set skew to 0 and walk the partition slider up: 15.4s at 4, 6.8s at
+    8, 4.7s at 16 — then it reverses, 5.0s at 32 and 6.5s at 64. Past the point
+    where every core has work, each extra partition is another task to launch,
+    track and fetch.
+  </p>
+
+  <p>
+    Now set skew to 100 and walk the same slider. 46.5s at 4, 46.1s at 16,
+    46.0s at 64. Sixteen times the partitions, half a second of difference.
+  </p>
+
+  <p>
+    Partitioning is <code>hash(key) % numPartitions</code>. Adding partitions
+    divides the <em>keys</em> into more buckets, but a single key is atomic: it
+    hashes to exactly one partition no matter how many there are. If one key
+    holds 40% of the rows, then one partition holds 40% of the rows at 16
+    partitions and at 16,000. This is the single most important fact about
+    shuffle skew, and it is why <code>repartition(2000)</code> is not a fix —
+    see [[spark-partitioning|how Spark decides which row goes where]].
+  </p>
+
+  <p>
+    Meanwhile the cost of more partitions is real, and it is not mainly network.
+    Every map task writes one block per reduce partition, so the number of
+    blocks is the product of the two. The simulation below spreads a 400 GB
+    shuffle over that product:
+  </p>
+
+  <div class="dc-sim" id="dc-blocks">
+    <div class="dc-controls dc-controls--tight">
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">Map tasks<b data-out="m">200</b></span>
+        <input type="range" min="20" max="2000" value="200" step="20" data-in="m">
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">Reduce partitions<b data-out="r">200</b></span>
+        <input type="range" min="20" max="2000" value="200" step="20" data-in="r">
+      </label>
+    </div>
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="blocks">40,000</b><span>shuffle blocks</span></div>
+      <div class="dc-readout"><b data-out="avg">—</b><span>average block size</span></div>
+      <div class="dc-readout"><b data-out="verdict">—</b><span>fetch pattern</span></div>
+    </div>
+    <div class="dc-grid" data-out="grid" aria-hidden="true"></div>
+    <p class="dc-caption">
+      400 GB of shuffle output divided by map tasks &times; reduce partitions.
+      The grid is a fixed 30 &times; 10 sample of that block matrix, shaded amber
+      once the average block drops below 200 KB.
+    </p>
+  </div>
+
+  <p>
+    At 200 &times; 200 the average block is 10.0 MB and a reducer fetching it gets
+    a sequential read. At 2,000 &times; 2,000 it is four million blocks averaging
+    100 KB — still not tiny, but each one is a separate entry in the map output
+    tracker and a separate seek on the reader's side, and four million of them is
+    four million round trips through the shuffle service. Push either slider
+    further in a real job and the metadata starts to outweigh the data. This is
+    the other end of the same trade-off: too few partitions and each task spills,
+    too many and you drown in bookkeeping.
+  </p>
+</section>
+
+<section>
+  <h2>Spill is not a failure mode, it is a budget</h2>
+
+  <p>
+    Put the partition slider back to <b>16</b> and walk skew up from 0. The spill
+    readout says <em>none</em> through skew 20 and lights amber at skew 30, at
+    <em>1 of 16</em>. A reduce task builds its output in memory; when it exceeds
+    what the executor gives it, it sorts what it has, writes it to local disk,
+    and carries on. The task still succeeds — it just got several times slower,
+    and the slowdown is invisible in anything except task-level metrics.
+  </p>
+
+  <p>
+    Watch wall clock as you keep going. Skew 30 costs 4.9s with the largest task
+    reading 31M rows. Skew 40 costs 9.3s with the largest reading 47M. Rows in
+    that task rose by half; wall clock nearly doubled. The extra factor is the
+    spill: at 47M rows the task is 21M rows past what it can hold, and those
+    rows get sorted, written to local disk and read back. The curve is not
+    smooth, and the discontinuity is not in the data — it is in a threshold.
+  </p>
+
+  <p>
+    This is why a skewed stage often shows up first as a mysterious 10× runtime
+    regression rather than an error. Nothing failed. One task crossed a memory
+    threshold and started paying disk prices, and because the stage clock is a
+    maximum, that one task became the whole stage. Only when spill exhausts disk,
+    or the task's memory request exceeds the executor's total, do you get the
+    familiar <code>ExecutorLostFailure</code> and
+    <code>Container killed by YARN for exceeding memory limits</code> — the
+    errors people then try to fix by
+    [[spark-executor-memory|raising executor memory]], which buys headroom
+    without touching the cause.
+  </p>
+</section>
+
+<section>
+  <h2>Salting: make the atom smaller</h2>
+
+  <p>
+    Since the problem is that a key is indivisible, the fix is to make the key
+    divisible. Put the partition slider back to <b>16</b>, set skew to 100, and
+    tick <b>Salt the hot key</b>. Wall clock drops from 46.1s to 10.7s.
+  </p>
+
+  <p>
+    Salting appends a random suffix to the hot key on one side of the join and
+    explodes the other side to match, turning <code>user_id = 0</code> into
+    <code>0#0 … 0#3</code>. Four keys instead of one, so four hash values, so up
+    to four partitions and four tasks. Nothing about the mechanism changed — the
+    partitioner still sends every row of a key to exactly one reducer. You
+    changed what counts as a key.
+  </p>
+
+  <p>
+    The usual warning about salting is that it costs CPU, and this simulation
+    disagrees with it. Total CPU goes <em>down</em>, from 60.8s to 47.4s. The
+    reason is the spill readout: the 174M-row task was 148M rows over the
+    in-memory budget and paying disk prices for all of them, while four 44M-row
+    tasks each spill far less. When your straggler is over the spill threshold,
+    salting is a throughput win as well as a latency win.
+  </p>
+
+  <p>
+    The cost the warning is really about is one this model does not track: it
+    follows the skewed side of the join only. In a real salted join the other
+    side must be exploded by the salt factor for the salted keys, so you pay an
+    extra <em>n</em> copies of the matching rows. If the other side is a small
+    dimension table that is nothing; if it is a second fact table it is the
+    dominant term. Measure it before assuming either.
+  </p>
+</section>
+
+<section>
+  <h2>What AQE fixes, and where it gives up</h2>
+
+  <p>
+    Leave skew at 100 and partitions at 16, untick salt, and tick <b>Enable AQE
+    skew join</b>. Wall clock goes from 46.1s to 5.1s and the spill readout goes
+    to none. Adaptive query execution — AQE, Spark's re-planning of a query
+    against the statistics it measures while running it — did automatically what
+    you just did by hand, on a partition holding <em>one</em> key.
+  </p>
+
+  <p>
+    That last part is the thing most write-ups get wrong, including an earlier
+    version of this lesson. The usual explanation is that AQE splits a partition
+    by slicing the map-side blocks that feed it, so a partition containing a
+    single key has nothing to slice, because every row of a key must reach the
+    same reducer. The first half is right and the conclusion does not follow.
+    Spark's rule is
+    <a href="https://github.com/apache/spark/blob/master/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeSkewedJoin.scala"><code>OptimizeSkewedJoin</code></a>,
+    and its own description of what it does is: "divide each skew partition into
+    smaller partitions and replicate its matching partition on the other side of
+    the join so that they can run in parallel tasks."
+  </p>
+
+  <p>
+    The replication is the whole trick. Sub-task 3 of 12 gets a slice of the hot
+    key's rows and a <em>full copy</em> of the other side's matching partition,
+    so it can join its slice correctly on its own. Which is, to a first
+    approximation, salting — done by the planner, from measured statistics,
+    without you touching the query. That is why the decision log under the chart
+    says the split succeeded: this model does the same thing.
+  </p>
+
+  <p>
+    So where does it actually give up? Move the <b>Shuffle</b> control and watch
+    the log.
+  </p>
+
+  <ul>
+    <li>
+      <b>groupBy aggregation.</b> Wall clock goes straight back to 46.1s.
+      <code>OptimizeSkewedJoin</code> is a join rule: it lives in the adaptive
+      optimiser's join handling and there is no "other side" to replicate. A
+      single hot key in a <code>groupBy</code>, <code>reduceByKey</code> or
+      window shuffle is genuinely indivisible, and salting (with a two-stage
+      partial aggregation) is the only fix.
+    </li>
+    <li>
+      <b>Full outer join.</b> Also 46.1s. The rule can split the left side of an
+      inner, cross, left semi, left anti or left outer join, and the right side
+      of an inner, cross or right outer join. A full outer join appears in
+      neither list, because replicating either side would duplicate the
+      unmatched rows that side is there to contribute.
+    </li>
+    <li>
+      <b>Below the thresholds.</b> Set skew to 0 with AQE on and the log reads
+      "not skewed by Spark's definition". A partition qualifies only if it is
+      both larger than <code>skewedPartitionFactor</code> × the median partition
+      <em>and</em> larger than <code>skewedPartitionThresholdInBytes</code> —
+      5.0 and 256 MB by default in Spark 4.x. A 900 MB partition next to a
+      400 MB median fails the factor test; a 40 MB partition next to a 1 MB
+      median fails the byte test. This is why teams turn skew join on, see no
+      change, and conclude it is broken.
+    </li>
+    <li>
+      <b>Both sides skewed on the same key.</b> Not in this simulation, and the
+      reason is structural: the rule splits one side and replicates the other,
+      and if the other side is also enormous for that key you have multiplied it
+      by the split factor.
+    </li>
+  </ul>
+
+  <p>
+    One more ceiling. Set <b>Shuffle</b> back to <b>inner join</b> and skew back
+    to <b>100</b>: the split in the log reads "12
+    map-block ranges", and 12 is the number of map tasks in this stage. You
+    cannot cut a partition into more pieces than there are map-side blocks
+    feeding it. A hot key arriving from a small number of large map tasks has a
+    hard floor on how far it can be divided.
+  </p>
+
+  <p>
+    AQE and skew join are both on by default —
+    <code>spark.sql.adaptive.enabled</code> and
+    <code>spark.sql.adaptive.skewJoin.enabled</code> default to <code>true</code>
+    (Spark 3.2 and later; verified against <code>SQLConf.scala</code> on
+    <code>master</code>, 2026-08-21). If your skewed join is still slow, the
+    question is not "should I enable it" but which of the four rows above you are
+    standing in. The lesson on [[spark-aqe|AQE]] walks through the thresholds
+    directly.
+  </p>
+</section>
+
+<section>
+  <h2>Reading a real stage</h2>
+
+  <p>
+    In the Spark UI, open the stage and sort tasks by duration. Look at the
+    summary metrics table, specifically the <b>max</b> versus <b>75th
+    percentile</b> row for <em>Shuffle Read Size / Records</em>. A max that is
+    ten times the 75th percentile is skew, full stop — you do not need to guess.
+    Then check <em>Spill (disk)</em> on that same row: if the long task spilled
+    and the others did not, you have located both the cause and the multiplier.
+  </p>
+
+  <div class="dc-quiz" id="dc-shuffle-quiz">
+    <p class="dc-quiz-q">
+      A stage takes 40 minutes. Task metrics: median 12s, 75th percentile 15s,
+      max 38m. You double the cluster size. What happens to the stage?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="half">It takes about 20 minutes</button>
+      <button type="button" data-choice="same" data-correct="1">It still takes about 38 minutes</button>
+      <button type="button" data-choice="faster">It takes slightly longer than 38 minutes</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Related mechanisms worth having in your head before you tune anything:
+    [[spark-broadcast-join|broadcast joins]] avoid the shuffle entirely when one
+    side is small enough, and
+    [[kafka-consumer-rebalancing|consumer group rebalancing]] is the same
+    "one slow member stalls the group" shape in a completely different system.
+  </p>
+</section>
+
+
+

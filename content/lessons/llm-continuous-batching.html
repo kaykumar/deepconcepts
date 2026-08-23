@@ -1,0 +1,985 @@
+<section>
+  <p class="dc-lede">
+    A serving engine does not fill a batch and then run it. Before every single
+    forward pass it decides again who is in the batch — retiring whoever just
+    finished, admitting whoever fits, and sometimes throwing a running sequence
+    out to make room. The batch is not a container you size. It is a decision
+    the scheduler makes thousands of times a second, and the setting you think
+    controls it is usually not the thing that binds.
+  </p>
+
+  <p>
+    Three terms, because everything below is built from them. A <b>forward
+    pass</b> is one trip through the model's weights; the GPU runs exactly one
+    at a time. <b>Prefill</b> is the pass that reads a whole prompt and produces
+    a first output token. <b>Decode</b> is a pass that produces one further
+    token for each sequence in it. Every sequence in a batch carries a
+    [[llm-kv-cache|KV cache]] — the keys and values, one pair per token per
+    layer, that [[llm-attention|attention]] needs in order not to re-read the whole context — and
+    that cache is what a sequence occupies while it is resident on the card.
+  </p>
+
+  <p>
+    <b>Static batching</b> is the mental model most people bring: collect
+    <i>n</i> requests, run them together, return them together, collect the next
+    <i>n</i>. It is what <code>model.generate()</code> on a padded tensor does.
+    The problem is that requests in one batch do not finish together. In the
+    workload below, a request that wants 50 tokens sits in the batch next to one
+    that wants 781, and its slot is dead weight for 731 passes. <b>Continuous batching</b> — Orca's
+    paper calls it <i>iteration-level scheduling</i>, and NVIDIA's TensorRT-LLM
+    calls it <i>in-flight batching</i> — moves the unit of scheduling from the
+    request to the pass, so that slot is refilled the moment it comes free.
+  </p>
+
+  <p>
+    Below is a scheduler serving 256 queued requests to exhaustion. It is
+    already set the way you would run it: membership decided per pass, cache
+    blocks allocated as they are needed, and <code>--max-num-seqs</code> at 256
+    so nothing is artificially held back. Read the second readout before you
+    touch anything, then take <code>--max-num-seqs</code> <i>down</i>.
+  </p>
+
+  <div class="dc-sim" id="dc-cb">
+    <div class="dc-controls">
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">Unit of scheduling</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-cb-level" value="request"> <span>the request — fill a batch, run it to completion</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-cb-level" value="iteration" checked> <span>the pass — re-decide membership before each one</span></label>
+      </fieldset>
+
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">KV cache allocation</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-cb-alloc" value="reserve"> <span>reserve the declared max_tokens up front (Orca)</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-cb-alloc" value="ondemand" checked> <span>allocate blocks as tokens appear (vLLM)</span></label>
+      </fieldset>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">--max-num-seqs<b data-out="mns">256</b></span>
+          <input type="range" min="0" max="9" value="8" step="1" data-in="mns" aria-label="max-num-seqs, the slot cap">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">KV cache pool<b data-out="pool">16 GiB</b></span>
+          <input type="range" min="1" max="6" value="4" step="1" data-in="pool" aria-label="KV cache pool size in gibibytes">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">output-length spread<b data-out="spread">16×</b></span>
+          <input type="range" min="0" max="6" value="4" step="1" data-in="spread" aria-label="ratio between longest and shortest output">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">declared max_tokens<b data-out="decl">4× used</b></span>
+          <input type="range" min="1" max="8" value="4" step="1" data-in="decl" aria-label="declared max_tokens as a multiple of tokens actually generated">
+        </label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      The workload is fixed: 256 requests, all queued at time zero, 350,309
+      tokens of prompt and 65,536 output tokens between them. <b>Output-length
+      spread</b> redistributes those output tokens — at 1× every request
+      generates exactly 256, at 64× the longest generates about sixty times the
+      shortest — but never changes how many there are in total (rounding moves
+      it by a handful), so throughput comparisons across it are fair.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="tput">—</b><span>output tokens / second</span></div>
+      <div class="dc-readout"><b data-out="cap">—</b><span>what capped the batch</span></div>
+      <div class="dc-readout"><b data-out="maxb">—</b><span>largest batch reached</span></div>
+      <div class="dc-readout"><b data-out="meanb">—</b><span>mean sequences per pass</span></div>
+      <div class="dc-readout"><b data-out="preempt">—</b><span>preemptions</span></div>
+      <div class="dc-readout"><b data-out="recomp">—</b><span>prompt tokens recomputed</span></div>
+      <div class="dc-readout"><b data-out="live">—</b><span>held cache that holds a token</span></div>
+      <div class="dc-readout"><b data-out="secs">—</b><span>time to drain the queue</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Sequences resident on the card, pass by pass</figcaption>
+      <div class="dc-bars" data-out="bars" role="img" aria-label="Batch occupancy over time"></div>
+      <p class="dc-caption">
+        One bar per slice of the run, height = how many sequences were in the
+        batch. <span class="dc-swatch dc-swatch--calm"></span> the scheduler
+        admitted everything it was allowed to — the batch is at
+        <code>--max-num-seqs</code>, or nothing is waiting.
+        <span class="dc-swatch dc-swatch--warm"></span> it wanted to admit more
+        and the KV cache had no room: memory is the cap, not your config.
+        <span class="dc-swatch dc-swatch--hot"></span> work was lost — either a
+        slot sat empty with a request queued behind it, or a running sequence
+        was evicted and will have to be prefilled again.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Twenty of the 256 requests, from arrival to last token</figcaption>
+      <div class="dc-lanes" data-out="lanes" role="img" aria-label="Per-request lifetimes"></div>
+      <p class="dc-caption">
+        Grey is waiting in the queue; the bar is the request resident on the
+        card. Magenta means it was evicted at least once and lost its prefill.
+        All 256 arrive at time zero, so every grey stretch is queueing.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      Qwen3-8B on one H100 80GB, shapes from its published
+      <code>config.json</code>, NVIDIA's published bandwidth and dense bfloat16
+      figures. Each pass is costed from its own counts of bytes moved and floating-point operations — the
+      weight set, every resident sequence's cache, the new keys and values
+      written — at 80% of peak bandwidth and 75% of peak tensor-core rate,
+      taking whichever is larger. The per-pass token budget is fixed at 8,192,
+      vLLM's server default on this card. Kernel launch overhead, sampling and
+      the scheduler's own Python are ignored. The ratios are the lesson; the
+      absolute seconds are a sketch.
+    </p>
+  </div>
+
+  <p>
+    At the settings it loads with, the readout that matters is the second one.
+    <code>--max-num-seqs</code> says 256. The largest batch the scheduler ever
+    assembled was <b>83</b>. The other 173 slots were never contended for,
+    because the KV cache ran out first — and reaching for them cost 38
+    preemptions and 49,535 prompt tokens that had to be computed a second time.
+  </p>
+
+  <p>
+    Now drag <code>--max-num-seqs</code> down to <b>64</b>. Throughput goes
+    <i>up</i>, from 2,911 to 3,036 tokens per second, preemptions go to zero,
+    and the bars turn from amber to teal. You made the configured batch smaller
+    and the machine got faster. That is not a rounding error and it is not a
+    quirk of this simulation: it is what happens when a scheduler is allowed to
+    admit more sequences than its cache can carry.
+  </p>
+
+  <p>
+    Then put <code>--max-num-seqs</code> back at 64 and switch the unit of
+    scheduling to <b>the request</b>, with allocation on <b>reserve up
+    front</b> — static batching, the thing the mental model describes. 3,036
+    becomes <b>1,579</b>. Same GPU, same model, same 256 requests, same slot
+    cap. The lanes tell you where it went: requests that arrived at time zero
+    are still sitting grey thirty seconds later, waiting for a batch they were
+    not selected into to finish draining.
+  </p>
+<style>
+  .dc-code {
+    font: 400 0.78rem/1.6 var(--mono);
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.7rem 0.9rem;
+    margin: 1.2rem 0;
+    overflow-x: auto;
+  }
+  .dc-code code { font: inherit; background: none; padding: 0; }
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+
+  .dc-lanes { display: flex; flex-direction: column; gap: 0.28rem; }
+  .dc-lanes-row { display: grid; grid-template-columns: 9.5rem 1fr; gap: 0.7rem; align-items: center; }
+  .dc-lanes-name { font: 500 0.66rem/1.3 var(--mono); color: var(--muted); }
+  .dc-lanes-axis {
+    display: grid;
+    grid-template-columns: 9.5rem 1fr;
+    gap: 0.7rem;
+    font: 500 0.64rem/1.3 var(--mono);
+    color: var(--muted);
+    margin-top: 0.3rem;
+  }
+  .dc-lanes-axis-inner { display: flex; justify-content: space-between; }
+
+  .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 7rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="blocked"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="info"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+
+  @media (max-width: 640px) {
+    .dc-lanes-row, .dc-lanes-axis { grid-template-columns: 5.5rem 1fr; }
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-cb");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var GiB = 1073741824;
+  // Qwen3-8B, from its published config.json.
+  var Mo = { L: 36, hidden: 4096, hd: 128, q: 32, kv: 8, ffn: 12288, vocab: 151936 };
+  var QD = Mo.q * Mo.hd, KVD = Mo.kv * Mo.hd;
+  var PER_LAYER = Mo.hidden * (QD + 2 * KVD) + QD * Mo.hidden + 3 * Mo.hidden * Mo.ffn;
+  var PARAMS = Mo.L * PER_LAYER + 2 * Mo.vocab * Mo.hidden;
+  var WEIGHTS = PARAMS * 2;                          // BF16
+  var KV_TOK = 2 * Mo.L * Mo.kv * Mo.hd * 2;         // KV cache bytes per token
+  var ACT = 2 * (Mo.hidden * 4 + Mo.ffn * 2) * Mo.L; // activation traffic per token
+  var BLOCK = 16, BLOCK_BYTES = BLOCK * KV_TOK;
+  var BW = 3.35e12, FL = 989e12, BW_EFF = 0.80, MM_EFF = 0.75;  // H100 80GB SXM
+  var BUDGET = 8192;      // max_num_batched_tokens, vLLM's H100 server default
+  var NREQ = 256, TOTAL_OUT = 256 * NREQ, GUARD = 300000;
+
+  function blocksFor(t) { return Math.ceil(t / BLOCK); }
+  function num(n) { return Math.round(n).toLocaleString("en-US"); }
+  function secs(s) { return s >= 100 ? Math.round(s) + " s" : s.toFixed(1) + " s"; }
+  function bytes(b) { return (b / GiB).toFixed(2) + " GiB"; }
+
+  // One fixed workload. The total number of output tokens is held constant so
+  // that changing the spread redistributes work instead of creating more.
+  function workload(spread) {
+    var s = 20260813 >>> 0;
+    var rnd = function () { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+    var reqs = [], raw = [], i, sum = 0;
+    for (i = 0; i < NREQ; i++) {
+      reqs.push({ id: i, prompt: Math.round(Math.exp(Math.log(256) + rnd() * (Math.log(4096) - Math.log(256)))) });
+      raw.push(Math.exp(rnd() * Math.log(spread)));
+      sum += raw[i];
+    }
+    for (i = 0; i < NREQ; i++) reqs[i].out = Math.max(1, Math.round(raw[i] * TOTAL_OUT / sum));
+    return reqs;
+  }
+
+  // Cost of one forward pass, from its own byte and FLOP counts.
+  function passTime(nDec, ctxSum, pTok, pPrefix, pQuad) {
+    var tok = nDec + pTok;
+    if (!tok) return 0;
+    var b = WEIGHTS + ctxSum * KV_TOK + pPrefix * KV_TOK + tok * KV_TOK + tok * ACT;
+    var f = 2 * PARAMS * tok + 4 * Mo.L * Mo.q * Mo.hd * (ctxSum + pQuad);
+    return Math.max(b / (BW * BW_EFF), f / (FL * MM_EFF));
+  }
+
+  function simulate(level, alloc, maxSeqs, poolGiB, spread, declMult) {
+    var reqs = workload(spread);
+    var totalBlocks = Math.floor(poolGiB * GiB / BLOCK_BYTES);
+    var st = [], i;
+    for (i = 0; i < NREQ; i++) {
+      st.push({ id: reqs[i].id, prompt: reqs[i].prompt, out: reqs[i].out,
+        declared: Math.max(reqs[i].out, Math.round(reqs[i].out * declMult)),
+        computed: 0, blocks: 0, t0: null, tEnd: null, preempts: 0 });
+    }
+    var totalOut = 0, totalPrompt = 0;
+    for (i = 0; i < NREQ; i++) { totalOut += st[i].out; totalPrompt += st[i].prompt; }
+
+    var waiting = st.slice(), running = [], free = totalBlocks;
+    var t = 0, steps = 0, preemptions = 0, recomputed = 0, batchSum = 0;
+    var done = 0, guard = 0, peakUsed = 0, heldSum = 0, liveSum = 0;
+    var locked = false, maxBatch = 0;
+    var cap = { slots: 0, kv: 0, queue: 0, preempt: 0, budget: 0, idle: 0 };
+    var occ = [];
+
+    while (done < NREQ && guard++ < GUARD) {
+      var preempted = false, budget = BUDGET;
+      var nDec = 0, ctxSum = 0, pTok = 0, pPrefix = 0, pQuad = 0, sched = 0;
+      var q, n, need, want, stuck, v;
+
+      // Phase 1 — the sequences already running, in arrival order.
+      i = 0;
+      while (i < running.length && budget > 0) {
+        q = running[i];
+        want = q.computed < q.prompt ? q.prompt - q.computed : 1;
+        n = Math.min(want, budget);
+        if (alloc === "ondemand") {
+          need = blocksFor(q.computed + n) - q.blocks;
+          stuck = false;
+          while (need > free) {
+            v = running[running.length - 1];
+            if (v === q) { stuck = true; break; }   // nobody left to evict
+            running.pop();
+            free += v.blocks; v.blocks = 0;
+            recomputed += v.computed; v.computed = 0;
+            v.preempts++; preemptions++; waiting.unshift(v); preempted = true;
+          }
+          if (stuck) break;
+          free -= need; q.blocks += need;
+        }
+        if (q.computed < q.prompt) {
+          pTok += n; pPrefix += q.computed * n; pQuad += n * q.computed + n * (n + 1) / 2;
+        } else { nDec++; ctxSum += q.computed; }
+        q.computed += n; budget -= n; sched++; i++;
+      }
+
+      // Phase 2 — admit from the waiting queue. vLLM skips this entirely on any
+      // pass that preempted something.
+      var reason = "";
+      if (preempted) reason = "preempt";
+      else if (level === "request" && locked) {
+        reason = (running.length < maxSeqs && waiting.length) ? "idle" : "slots";
+      } else {
+        while (waiting.length) {
+          if (running.length >= maxSeqs) { reason = "slots"; break; }
+          if (budget <= 0) { reason = "budget"; break; }
+          q = waiting[0];
+          need = alloc === "ondemand"
+            ? blocksFor(Math.min(q.prompt, budget)) - q.blocks
+            : blocksFor(q.prompt + q.declared) - q.blocks;
+          if (need > free) { reason = "kv"; break; }
+          waiting.shift(); free -= need; q.blocks += need;
+          if (q.t0 === null) q.t0 = t;
+          running.push(q);
+          n = Math.min(q.prompt, budget);
+          pTok += n; pQuad += n * (n + 1) / 2;
+          q.computed += n; budget -= n; sched++;
+        }
+        if (!reason) reason = "queue";
+        if (level === "request" && reason !== "budget") locked = true;
+      }
+
+      if (!sched) break;
+      t += passTime(nDec, ctxSum, pTok, pPrefix, pQuad);
+      steps++; batchSum += running.length;
+      if (running.length > maxBatch) maxBatch = running.length;
+      var used = totalBlocks - free;
+      if (used > peakUsed) peakUsed = used;
+      heldSum += used;
+      for (i = 0; i < running.length; i++) liveSum += blocksFor(running[i].computed);
+      cap[reason]++;
+      occ.push({ n: running.length, r: reason });
+
+      var keep = [];
+      for (i = 0; i < running.length; i++) {
+        q = running[i];
+        if (q.computed > q.prompt && q.computed - q.prompt >= q.out) {
+          q.tEnd = t; done++; free += q.blocks; q.blocks = 0; continue;
+        }
+        keep.push(q);
+      }
+      running = keep;
+      if (!running.length) locked = false;
+    }
+
+    var worst = Math.max(cap.preempt, cap.kv, cap.idle, cap.slots);
+    var capName = "queue empty";
+    if (worst > 0) {
+      if (cap.preempt === worst) capName = "preemption";
+      else if (cap.kv === worst) capName = "KV cache";
+      else if (cap.idle === worst) capName = "the drain";
+      else capName = "--max-num-seqs";
+    }
+
+    return { level: level, alloc: alloc, maxSeqs: maxSeqs, poolGiB: poolGiB,
+      spread: spread, declMult: declMult, totalBlocks: totalBlocks,
+      totalOut: totalOut, totalPrompt: totalPrompt, seconds: t, steps: steps,
+      tput: t > 0 ? totalOut / t : 0, meanBatch: batchSum / Math.max(steps, 1),
+      maxBatch: maxBatch, preemptions: preemptions, recomputed: recomputed,
+      cap: cap, capName: capName, live: liveSum / Math.max(heldSum, 1),
+      peakPct: 100 * peakUsed / Math.max(totalBlocks, 1), done: done,
+      truncated: guard >= GUARD, occ: occ, st: st };
+  }
+
+  // --- rendering ------------------------------------------------------------
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  var radio = function (name, fallback) {
+    var r = root.querySelector('input[name="dc-cb-' + name + '"]:checked');
+    return r ? r.value : fallback;
+  };
+
+  var BAR_KIND = { preempt: "max", idle: "max", kv: "spill", slots: "", queue: "", budget: "" };
+
+  function bars(s) {
+    var N = 56, html = "", i, j;
+    var span = Math.max(1, Math.ceil(s.occ.length / N));
+    var scale = Math.max(s.maxBatch, s.maxSeqs, 1);
+    for (i = 0; i < s.occ.length; i += span) {
+      var sum = 0, count = 0, tally = {};
+      for (j = i; j < Math.min(i + span, s.occ.length); j++) {
+        sum += s.occ[j].n; count++;
+        tally[s.occ[j].r] = (tally[s.occ[j].r] || 0) + 1;
+      }
+      var kind = "", best = 0;
+      for (var k in tally) {
+        var rank = (k === "preempt" || k === "idle") ? tally[k] * 3 : (k === "kv" ? tally[k] * 2 : tally[k]);
+        if (rank > best) { best = rank; kind = BAR_KIND[k] || ""; }
+      }
+      var h = Math.max(1, 100 * (sum / count) / scale);
+      html += '<div class="dc-bar" data-kind="' + kind + '" style="height:' + h.toFixed(1) + '%"></div>';
+    }
+    return html;
+  }
+
+  function lanes(s) {
+    var span = s.seconds || 1, html = "", i;
+    var step = Math.max(1, Math.floor(NREQ / 20));
+    for (i = 0; i < NREQ; i += step) {
+      var q = s.st[i];
+      var from = q.t0 === null ? span : q.t0;
+      var to = q.tEnd === null ? span : q.tEnd;
+      var slice = "";
+      if (q.t0 !== null) {
+        slice = '<span class="dc-slice" data-kind="' + (q.preempts ? "max" : "") + '" style="left:' +
+          (100 * from / span).toFixed(2) + "%;width:" +
+          Math.max(0.4, 100 * (to - from) / span).toFixed(2) + '%"></span>';
+      }
+      html += '<div class="dc-lanes-row"><span class="dc-lanes-name">#' + q.id +
+        " · " + num(q.out) + ' out</span><span class="dc-lane" style="position:relative">' +
+        slice + "</span></div>";
+    }
+    return html + '<div class="dc-lanes-axis"><span></span><span class="dc-lanes-axis-inner">' +
+      "<span>0 s</span><span>" + secs(s.seconds) + "</span></span></div>";
+  }
+
+  function log(s, other) {
+    var rows = [];
+    var perSeq = blocksFor(Math.round(s.totalPrompt / NREQ) + Math.round(s.totalOut / NREQ));
+    var fits = Math.floor(s.totalBlocks / Math.max(perSeq, 1));
+
+    if (s.truncated) {
+      rows.push({ kind: "warn", tag: "truncated", text:
+        "this configuration needs more than " + num(GUARD) + " forward passes to drain the queue, " +
+        "which is past what the model runs. The readouts cover the passes it did run." });
+    }
+
+    rows.push({ kind: "info", tag: "the pool", text:
+      "a " + s.poolGiB + " GiB cache is <b>" + num(s.totalBlocks) + " blocks</b> of " + BLOCK +
+      " tokens, " + num(s.totalBlocks * BLOCK) + " tokens in all, because one token of context costs " +
+      num(KV_TOK) + " bytes on this model. The average request here ends up holding <b>" + perSeq +
+      " blocks</b>, so the pool holds about <b>" + fits + "</b> of them at full length. " +
+      "The weight set is a further " + bytes(WEIGHTS) + " that is not in this pool." });
+
+    if (s.level === "request") {
+      rows.push({ kind: "blocked", tag: "the drain", text:
+        "the batch is chosen once and cannot change until the last of its members finishes, so " +
+        num(s.cap.idle) + " of " + num(s.steps) + " passes ran with an empty slot and a request " +
+        "queued behind it. The largest batch was " + s.maxBatch + " and the mean was " +
+        s.meanBatch.toFixed(1) + " — the gap between those two numbers <em>is</em> the waste." });
+    } else if (s.cap.slots >= Math.max(s.cap.kv, s.cap.preempt)) {
+      rows.push({ kind: "ok", tag: "the cap", text:
+        "admission stopped at <code>--max-num-seqs</code> on " + num(s.cap.slots) + " of " +
+        num(s.steps) + " passes and never once ran out of cache. <b>This is the case where raising " +
+        "the setting helps</b>, and you can check it: push it up one notch." });
+    } else {
+      rows.push({ kind: "warn", tag: "the cap", text:
+        "admission stopped because the cache had no free block on " + num(s.cap.kv) + " of " +
+        num(s.steps) + " passes, against " + num(s.cap.slots) + " where the slot cap was reached. " +
+        "The batch peaked at <b>" + s.maxBatch + "</b> with <code>--max-num-seqs</code> at " +
+        s.maxSeqs + ", so " + Math.max(0, s.maxSeqs - s.maxBatch) + " of those slots were never " +
+        "contended for. Raising the number cannot help; it is not the binding constraint." });
+    }
+
+    if (s.alloc === "reserve") {
+      rows.push({ kind: s.live < 0.6 ? "warn" : "info", tag: "reserved", text:
+        "every admitted request reserved prompt + declared <code>max_tokens</code> up front, so it can " +
+        "never be evicted — but only <b>" + (100 * s.live).toFixed(0) + "%</b> of the cache the batch " +
+        "held was holding a real token. " + (s.live < 0.6
+          ? "The rest is reserved against tokens that are never generated, and it is why the batch " +
+            "stops at " + s.maxBatch + " instead of what the tokens themselves would allow."
+          : "Clients declaring close to what they use is what makes reservation cheap.") });
+    }
+
+    if (s.preemptions > 0) {
+      rows.push({ kind: "blocked", tag: "preempted", text:
+        "<b>" + num(s.preemptions) + " preemptions</b>. Each one freed the newest running sequence's " +
+        "blocks and set its <code>num_computed_tokens</code> back to 0, so <b>" + num(s.recomputed) +
+        " prompt tokens</b> had to be prefilled a second time — " +
+        (100 * s.recomputed / Math.max(s.totalPrompt, 1)).toFixed(0) + "% on top of the " +
+        num(s.totalPrompt) + " tokens of prompt this workload contains. And a pass that preempts " +
+        "admits nobody, so the queue behind it stopped moving " + num(s.cap.preempt) + " times." });
+    } else if (s.alloc === "ondemand") {
+      rows.push({ kind: "ok", tag: "preempted", text:
+        "no preemptions: every sequence that was admitted kept its cache until it finished. " +
+        "On-demand allocation only has to evict when the scheduler has admitted more than the pool " +
+        "can carry, which at these settings it never did." });
+    }
+
+    rows.push({ kind: "info", tag: "the other", text:
+      "the same workload with the unit of scheduling set to <b>" +
+      (s.level === "request" ? "the pass" : "the request") + "</b> and everything else unchanged: <b>" +
+      num(other.tput) + " tokens/s</b> against " + num(s.tput) + ", a <b>" +
+      (Math.max(s.tput, other.tput) / Math.max(Math.min(s.tput, other.tput), 1e-9)).toFixed(2) +
+      "×</b> difference. That ratio is set by your output-length distribution, not by the engine: " +
+      "drag <b>output-length spread</b> to 1× and watch it collapse." });
+
+    return rows;
+  }
+
+  function render() {
+    var level = radio("level", "iteration");
+    var alloc = radio("alloc", "ondemand");
+    var maxSeqs = Math.pow(2, +input("mns").value);
+    var poolGiB = Math.pow(2, +input("pool").value);
+    var spread = Math.pow(2, +input("spread").value);
+    var decl = +input("decl").value;
+
+    out.mns.textContent = num(maxSeqs);
+    out.pool.textContent = poolGiB + " GiB";
+    out.spread.textContent = spread + "×";
+    out.decl.textContent = decl + "× used";
+
+    var s = simulate(level, alloc, maxSeqs, poolGiB, spread, decl);
+    var other = simulate(level === "request" ? "iteration" : "request",
+      alloc, maxSeqs, poolGiB, spread, decl);
+
+    out.tput.textContent = num(s.tput);
+    out.cap.textContent = s.capName;
+    out.cap.parentNode.dataset.state =
+      (s.capName === "KV cache" || s.capName === "preemption" || s.capName === "the drain") ? "warn" : "";
+    out.maxb.textContent = num(s.maxBatch) + " / " + num(s.maxSeqs);
+    out.meanb.textContent = s.meanBatch.toFixed(1);
+    out.preempt.textContent = num(s.preemptions);
+    out.preempt.parentNode.dataset.state = s.preemptions > 0 ? "warn" : "";
+    out.recomp.textContent = num(s.recomputed);
+    out.live.textContent = (100 * s.live).toFixed(0) + "%";
+    out.live.parentNode.dataset.state = s.live < 0.6 ? "warn" : "";
+    out.secs.textContent = secs(s.seconds);
+
+    out.bars.innerHTML = bars(s);
+    out.bars.setAttribute("aria-label",
+      "Batch occupancy across " + num(s.steps) + " forward passes. The largest batch was " +
+      s.maxBatch + " sequences against a slot cap of " + s.maxSeqs + ", the mean was " +
+      s.meanBatch.toFixed(1) + ", and admission was limited by " + s.capName + ".");
+
+    out.lanes.innerHTML = lanes(s);
+    out.lanes.setAttribute("aria-label",
+      "Twenty requests over " + secs(s.seconds) + ". " + num(s.preemptions) +
+      " preemptions happened in this run.");
+
+    out.log.innerHTML = log(s, other).map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>What the scheduler does on one step</h2>
+
+  <p>
+    vLLM's V1 scheduler makes the whole decision in one function,
+    <code>schedule()</code>, and it runs once per forward pass. It has two
+    phases and the order matters more than anything else in this lesson.
+  </p>
+
+  <p>
+    <b>Phase one is the requests already running.</b> It walks them in arrival
+    order and asks each how many tokens it wants next. A sequence that is
+    decoding wants one. A sequence still working through its prompt wants the
+    rest of it, capped by the per-pass token budget — that is
+    [[llm-chunked-prefill|chunked prefill]], and it is why there is no separate
+    "prefill phase" in the scheduler at all. The source says so directly:
+  </p>
+
+  <pre class="dc-code"><code># NOTE(woosuk) on the scheduling algorithm:
+# There's no "decoding phase" nor "prefill phase" in the scheduler.
+# Each request just has the num_computed_tokens and num_tokens_with_spec.
+# At each step, the scheduler tries to assign tokens to the requests
+# so that each request's num_computed_tokens can catch up its
+# num_tokens_with_spec.</code></pre>
+
+  <p>
+    For each request it then tries to allocate the cache blocks those tokens
+    will need. If the allocation fails, it does not queue, wait or shrink the
+    batch gracefully. It evicts somebody:
+  </p>
+
+  <pre class="dc-code"><code>while True:
+    new_blocks = self.kv_cache_manager.allocate_slots(request, num_new_tokens, ...)
+    if new_blocks is not None:
+        break                      # the request can be scheduled
+    # The request cannot be scheduled.
+    # Preempt the lowest-priority request.
+    preempted_req = self.running.pop()</code></pre>
+
+  <p>
+    <code>self.running.pop()</code> takes the <i>last</i> element, and under the
+    default first-come-first-served policy the running list is in arrival order.
+    So the victim is the most recently admitted sequence — newest out first,
+    which is what keeps the oldest requests from starving. The
+    [[llm-paged-attention|PagedAttention]] paper states the rule in words: the
+    earliest arrival is served first and the latest preempted first.
+  </p>
+
+  <p>
+    What eviction costs is the part people meet as a surprise. The preempted
+    request's blocks are freed, and then:
+  </p>
+
+  <pre class="dc-code"><code>request.status = RequestStatus.PREEMPTED
+request.num_computed_tokens = 0
+...
+self.waiting.prepend_request(request)</code></pre>
+
+  <p>
+    <code>num_computed_tokens = 0</code>. Not "resume from where you were" —
+    every token of prefill this request had already done is discarded, and when
+    it is readmitted it prefills from the beginning. That is where the
+    "prompt tokens recomputed" readout comes from. At the default settings it is
+    49,535 tokens on a workload whose prompts total 350,309, so preemption added
+    14% more prefill work to a run that was already prefill-heavy. (It is
+    partly refundable: if [[llm-prefix-caching|prefix caching]] is on and the
+    freed blocks have not been evicted from the cache by the time the request
+    comes back, the recompute is a cache hit instead. That is a race, not a
+    guarantee.)
+  </p>
+
+  <p>
+    <b>Phase two is the waiting queue</b>, and it is guarded by one line that
+    explains a symptom people find baffling:
+  </p>
+
+  <pre class="dc-code"><code>if not preempted_reqs and self._pause_state == PauseState.UNPAUSED:
+    while (self.waiting or self.skipped_waiting) and token_budget &gt; 0:
+        ...
+        if num_running &gt;= self.max_num_running_reqs:
+            break</code></pre>
+
+  <p>
+    A pass that preempted anything admits nobody. So under memory pressure the
+    server does not degrade smoothly; it alternates between steps that evict and
+    steps that refill, and the queue behind it stops moving during the evicting
+    ones. And <code>max_num_running_reqs</code> — which is exactly
+    <code>--max-num-seqs</code> — is read in only one place in the whole
+    scheduling decision: here, as a <code>break</code> in the admission loop. It is a ceiling on admission. It is not a target, not a
+    reservation, and nothing in the engine tries to reach it.
+  </p>
+</section>
+
+<section>
+  <h2>Where the batch size actually comes from</h2>
+
+  <p>
+    The number of sequences that fit is arithmetic, and you can do it before you
+    launch anything. Each token of context costs
+    <code>2 × layers × kv_heads × head_dim × bytes</code> of cache. For Qwen3-8B
+    that is 2 × 36 × 8 × 128 × 2 = <b>147,456 bytes</b>, or 144 KiB per token —
+    the 8 rather than 32 is [[llm-grouped-query-attention|grouped-query
+    attention]] already having cut it by four. A 16 GiB pool is therefore
+    116,496 tokens of cache, or 7,281 blocks of 16 tokens each. A request whose
+    prompt is 1,368 tokens and which generates 256 ends up holding 102 blocks.
+    Divide: about <b>71</b> sequences at their final size, and more than that
+    early on when their caches are still short.
+  </p>
+
+  <p>
+    That is the whole story of the second readout. The scheduler reached 83 and
+    then started evicting, because 83 sequences at their <i>current</i> lengths
+    fit and 83 sequences at their <i>eventual</i> lengths do not. The cap is not
+    a number you set. It is <code>floor(pool ÷ bytes per resident sequence)</code>,
+    and it moves during the run.
+  </p>
+
+  <p>
+    <b>Where a bigger batch stops helping.</b> The reason batching helps at all
+    is [[llm-arithmetic-intensity|arithmetic intensity]]: a decode pass reads
+    the entire 15.26 GiB weight set whether one sequence is in it or two
+    hundred, so each extra sequence rides along on a memory transfer that was
+    already happening. That is a strong effect and it saturates. Walk
+    <code>--max-num-seqs</code> up from 1 with the pool at 16 GiB:
+  </p>
+
+  <ul>
+    <li><b>1</b> — 158 tokens/s. One sequence pays for the whole weight read.</li>
+    <li><b>8</b> — 1,020 tokens/s. Six and a half times the work for eight times the sequences.</li>
+    <li><b>32</b> — 2,403 tokens/s. Still climbing, now clearly sublinear.</li>
+    <li><b>64</b> — 3,036 tokens/s, and every pass is at the slot cap. This is the best this pool can do.</li>
+    <li><b>128</b> — 2,911 tokens/s, batch peaking at 83, 38 preemptions. Worse.</li>
+    <li><b>256, 512</b> — 2,911 tokens/s. Identical, to the token. The scheduler never gets past 83, so the number in the config has stopped being read.</li>
+  </ul>
+
+  <p>
+    Two things are worth staring at there. The first is that the mean batch size
+    at 128 is <i>higher</i> than at 64 — 47.5 against 44.3 — and throughput is
+    lower. A bigger average batch bought less output, because the extra
+    residents were paid for in re-prefilled prompts. The second is that 256 and
+    512 are not merely similar, they are bit-identical: past the memory wall the
+    setting is inert, and any tuning experiment you run on it will report no
+    change and no reason.
+  </p>
+
+  <p>
+    Now drag the <b>KV cache pool</b> instead, with <code>--max-num-seqs</code>
+    at 256. 2 GiB gives 987 tokens/s and 68 preemptions; 8 GiB gives 2,300;
+    16 GiB gives 2,911; 32 GiB gives 3,465; 64 GiB gives 3,529 with zero
+    preemptions and all 256 requests resident at once. Every one of those is a
+    different answer to "what is my batch size?" and none of them involved
+    changing the batch size setting.
+  </p>
+</section>
+
+<section>
+  <h2>The allocator is the other half, and it is invisible in the config</h2>
+
+  <p>
+    Two engines can both do iteration-level scheduling and still reach very
+    different batch sizes, because they answer "how much cache does this request
+    need?" differently at admission time.
+  </p>
+
+  <p>
+    Orca, the paper that introduced the technique, reserves. Its scheduling
+    algorithm keeps a running count <code>n_rsrv</code> of reserved token slots
+    and admits a new request only if <code>n_rsrv + req.max_tokens ≤
+    n_slots</code>, releasing the reservation when the request finishes. The
+    consequence is stated as a feature, and it is one: a request that is
+    admitted can never run out of memory, so Orca has no preemption path at all.
+    The cost is that <code>max_tokens</code> is whatever the client sent, and
+    clients send round numbers. The vLLM paper measured this on real systems and
+    found that the fraction of KV cache memory actually holding a live token was
+    between 20.4% and 38.2%.
+  </p>
+
+  <p>
+    Switch <b>KV cache allocation</b> to <b>reserve up front</b> and watch two
+    readouts move together. At the default 4× declared <code>max_tokens</code>,
+    the largest batch drops from 83 to 55, throughput from 2,911 to 2,521, and
+    "held cache that holds a token" falls from 100% to 53%. Nearly half the pool
+    is reserved against tokens that will never be generated. Now drag
+    <b>declared max_tokens</b>:
+  </p>
+
+  <ul>
+    <li><b>1×</b> — clients declare exactly what they use. 2,962 tokens/s, batch 71, 89% live. Reservation is nearly free, and slightly beats on-demand because it never preempts.</li>
+    <li><b>2×</b> — 2,828 tokens/s, batch 65, 73% live.</li>
+    <li><b>4×</b> — 2,521 tokens/s, batch 55, 53% live.</li>
+    <li><b>8×</b> — 2,084 tokens/s, batch 42, 35% live. Two thirds of the cache is holding nothing.</li>
+  </ul>
+
+  <p>
+    Drag the same control with allocation on <b>on demand</b> and the throughput
+    readout does not move at all: 2,911 at every setting. vLLM never looks at
+    <code>max_tokens</code> when deciding whether to admit, which is why a
+    client that asks for <code>max_tokens: 4096</code> and stops at 200 costs
+    you nothing there and costs you half your batch on an engine that reserves.
+    That is the entire practical difference between the two designs, and neither
+    engine's configuration file mentions it.
+  </p>
+
+  <p>
+    The trade is real in both directions. Reservation buys a guarantee — no
+    preemption, no recompute, a predictable tail — at the price of a batch sized
+    by what clients <i>claim</i>. On-demand buys the batch back and pays for it
+    with a failure mode that only appears under load. Paging is what makes the
+    second one tolerable: allocating in fixed 16-token blocks is what keeps the
+    unused remainder of a sequence's last block down to a few tokens instead of
+    a few thousand.
+  </p>
+</section>
+
+<section>
+  <h2>The boundary: when this is worth nothing</h2>
+
+  <p>
+    Continuous batching is not a throughput technique. It is a technique for
+    removing idle slots, and if your slots are not idle it does nothing.
+  </p>
+
+  <p>
+    Set <b>output-length spread</b> to <b>1×</b>, so all 256 requests generate
+    exactly 256 tokens each, with <code>--max-num-seqs</code> at <b>64</b> and
+    the pool at 16 GiB — settings where nothing preempts, so the only thing
+    being measured is idle slots. Hold the allocator fixed and flip only the
+    unit of scheduling. Reserving up front: 2,854 tokens/s per-request against
+    2,902 per-pass. On demand: 3,301 against 3,356. Both comparisons are a
+    <b>1.7%</b> improvement. The famous multiple has
+    evaporated, and the residue is only the few passes it takes to fill the
+    first batch.
+  </p>
+
+  <p>
+    Now put allocation back on <b>reserve up front</b>, leave the unit of
+    scheduling on <b>the request</b>, and walk the spread up. At 1× it manages
+    2,854 tokens/s; at 16× the same total work takes 1,579. Static batching did not get slower because there was more to
+    do — the output-token count is held constant — it got slower because the
+    tail of the distribution decides when a batch is allowed to end. The gain
+    from continuous batching is not a property of continuous batching. It is a
+    property of your output-length distribution, and you can measure that
+    without deploying anything.
+  </p>
+
+  <p>
+    This is the reason published speedups scatter so widely. Orca reports 36.9×
+    over FasterTransformer, and that number is real and specific: a 175B model
+    across multiple inter-layer partitions, compared at a matched median
+    normalised latency of 190 ms, where FasterTransformer sustained 0.185
+    requests per second and Orca sustained 6.81. It is a chat workload with
+    heavily varying lengths on a pipeline-parallel deployment where a stalled
+    micro-batch idles several GPUs at once. Run a batch job where every request
+    summarises to exactly 128 tokens and you will measure 1.02×, and both
+    numbers are honest.
+  </p>
+
+  <p>
+    There is a second boundary in the simulation, and it is the one that costs
+    people production incidents. Take the pool to 2 GiB and
+    <code>--max-num-seqs</code> to 512. Throughput 987 tokens/s, 68 preemptions,
+    99,981 prompt tokens recomputed — against 350,309 tokens of prompt in the
+    whole workload, so 29% of all prefill work was done twice. The lanes turn
+    magenta. Nothing in that configuration is an error; every knob is within its
+    documented range, and the engine will start and serve. It is simply admitting
+    more sequences than it can carry, and paying for the difference in repeated
+    work.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    vLLM tells you the memory-bound batch size at startup, in a line most people
+    scroll past. It is emitted once, from
+    <code>update_kv_cache_capacity</code>, and reads:
+  </p>
+
+  <pre class="dc-code"><code>INFO ... GPU KV cache size: 434,657 tokens, Maximum concurrency for 8,192 tokens per request: 53.06x</code></pre>
+
+  <p>
+    <b>Maximum concurrency</b> is the answer to this entire lesson. It is the
+    pool divided by <code>max_model_len</code> tokens of cache — the number of
+    requests that fit if every one of them runs to the context limit. The
+    &ldquo;tokens per request&rdquo; in that line is <code>max_model_len</code>,
+    the context limit, not the per-pass token budget that happens to carry the
+    same default on this card. If it says
+    53 and you are running with the default <code>--max-num-seqs</code>, you
+    have 971 slots that the scheduler will never reach at full context length.
+    Raising the setting cannot help; the two numbers you can actually move are
+    <code>--gpu-memory-utilization</code> (0.92 by default, and worth pushing to
+    0.95 if you know what else is on the card) and <code>--max-model-len</code>,
+    which divides straight into that concurrency figure.
+  </p>
+
+  <p>
+    Know what the default is before you decide it is too low. vLLM's
+    <code>get_batch_defaults()</code> gives the OpenAI-compatible server
+    <code>max_num_seqs = 1024</code> on any GPU with at least 70 GiB that is not
+    an A100, and 256 otherwise. On an H100 the shipped slot cap is already about
+    twenty times the concurrency most deployments can afford. Almost nobody who
+    "increases the batch size" is doing anything.
+  </p>
+
+  <p>
+    In the steady-state log line, one field is conditional and that is what
+    makes it useful:
+  </p>
+
+  <pre class="dc-code"><code>Avg prompt throughput: 0.0 tokens/s, Avg generation throughput: 812.4 tokens/s,
+Running: 83 reqs, Waiting: 41 reqs, Preemptions: 38,
+GPU KV cache usage: 99.8%, Prefix cache hit rate: 12.3%</code></pre>
+
+  <p>
+    <code>Preemptions</code> is printed only when the count is greater than
+    zero, so its <i>presence</i> is the alert. The Prometheus counter behind it
+    is <code>vllm:num_preemptions</code>, documented as "cumulative number of
+    preemption from the engine"; alert on any non-zero rate, not on a threshold.
+    Read the three fields together, because they diagnose different problems:
+  </p>
+
+  <ul>
+    <li><code>Running</code> well below <code>--max-num-seqs</code> with
+      <code>Waiting</code> non-zero and <b>KV cache usage near 100%</b> — memory
+      is your cap. Lower <code>--max-model-len</code>, raise
+      <code>--gpu-memory-utilization</code>, quantize the cache, or shard it
+      with [[llm-tensor-parallelism|tensor parallelism]]. Do not touch
+      <code>--max-num-seqs</code>.</li>
+    <li><code>Running</code> pinned <i>at</i> <code>--max-num-seqs</code> with
+      <code>Waiting</code> non-zero and <b>KV cache usage well under 90%</b> —
+      the slot cap really is binding and raising it really will help. This is
+      the rare case, and it is the only one where the obvious fix is the right
+      one.</li>
+    <li><code>Preemptions</code> climbing at all — you are already past the
+      wall. Every preemption is a discarded prefill, and the throughput you lose
+      is roughly the preempted prompt tokens divided by your prefill rate.</li>
+  </ul>
+
+  <p>
+    One measurement to take before any of this, because it decides whether the
+    subject is worth your time at all: pull the <code>completion_tokens</code>
+    field off a day of responses and compute the median (p50) and the 99th
+    percentile (p99). If p99 ÷ p50 is close to 1 — a classification service, a fixed-format extractor — iteration-level
+    scheduling is buying you a couple of percent and your throughput problem is
+    somewhere else entirely, most likely in
+    [[llm-arithmetic-intensity|how memory-bound your decode is]]. If it is 10 or
+    more, which is what open-ended chat looks like, the scheduler is the largest
+    single lever you have and the settings above are worth an afternoon.
+  </p>
+
+  <p>
+    A last structural note. This same shape — a scheduling unit so coarse that
+    changing anything stops the whole assignment — is why Kafka spent years
+    replacing its stop-the-world rebalance protocol; the fix there was likewise
+    to make the unit smaller rather than to make the assignment bigger. If you
+    have read [[kafka-consumer-rebalancing|consumer rebalancing]], you have
+    already met the argument in another accent.
+  </p>
+
+  <div class="dc-quiz" id="dc-cb-quiz">
+    <p class="dc-quiz-q">
+      Your vLLM server logs <code>Running: 61 reqs, Waiting: 140 reqs,
+      Preemptions: 4,102, GPU KV cache usage: 99.9%</code>. You are on an H100
+      and never set <code>--max-num-seqs</code>, so it is 1024. What should you
+      change?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="raise">Raise <code>--max-num-seqs</code> — only 61 of 1024 slots are in use</button>
+      <button type="button" data-choice="lower" data-correct="1">Lower <code>--max-num-seqs</code> to about 64, and separately give the cache more room</button>
+      <button type="button" data-choice="budget">Raise <code>--max-num-batched-tokens</code> so more work fits in each pass</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: the memory this whole argument is about,
+    [[llm-kv-cache|the KV cache]]; the allocator that makes on-demand admission
+    survivable, [[llm-paged-attention|PagedAttention]]; what a prefill does to
+    the decodes sharing its pass, [[llm-chunked-prefill|chunked prefill]]; and
+    the other way to get more tokens out of one forward pass,
+    [[llm-speculative-decoding|speculative decoding]].
+  </p>
+</section>
+
+
+<script>
+(function () {
+  var root = document.getElementById("dc-cb-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    raise: "The 963 unused slots are the symptom, not the problem. KV cache usage is 99.9% and there are 4,102 preemptions, which together say the scheduler already admitted more than the pool can carry; it reached 61 and started evicting. Raising the ceiling on a loop that is breaking on memory changes nothing at all.",
+    lower: "Right. Cap admission near the number the cache can actually hold so the engine stops thrashing — every preemption is a discarded prefill that has to be redone — and then attack the real constraint: a lower --max-model-len, a higher --gpu-memory-utilization, a quantized KV cache, or more tensor-parallel shards to spread it over. Check the 'Maximum concurrency' line at startup to see what you are working with.",
+    budget: "That is the per-pass token budget, which decides how much prefill work rides along with the decodes in one forward pass. It does not change how many sequences may be resident, so it will not move either number here — and raising it lets larger prefills in, which under 99.9% cache usage tends to make preemption worse."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

@@ -1,0 +1,786 @@
+<section>
+  <p class="dc-lede">
+    Spark chooses a join strategy before it has read a single row. It chooses by
+    comparing one number — <code>sizeInBytes</code>, the estimated size of each
+    side of the join — against a threshold. That number is almost never the size
+    of your data, and understanding the three rules that produce it explains most
+    of the plans that look insane.
+  </p>
+
+  <p>
+    The three rules, all from
+    <code>SizeInBytesOnlyStatsPlanVisitor</code>, the estimator Spark uses when
+    the cost-based optimizer is off — which is the default:
+  </p>
+
+  <ul>
+    <li>A file-backed table's size is the <b>compressed bytes on disk</b>,
+      multiplied by <code>spark.sql.sources.fileCompressionFactor</code>, which
+      defaults to <code>1.0</code>.</li>
+    <li>A <code>Filter</code> assumes it removes <b>no rows at all</b>. Its
+      estimated size equals its child's.</li>
+    <li>A <code>Join</code>'s estimated size is the <b>product</b> of its two
+      children's sizes.</li>
+  </ul>
+
+  <p>
+    Below is that estimator running on a two-table join. Move the controls and
+    watch the estimate and the truth diverge, then watch the join strategy follow
+    the estimate. The one that matters most is <b>ANALYZE TABLE</b> — because on
+    its own it changes nothing.
+  </p>
+
+  <div class="dc-sim" id="dc-stats-plan">
+    <p class="dc-help dc-query"><code>SELECT f.*, d.name FROM fact f JOIN dim d ON f.dim_id = d.id WHERE d.country = 'US'</code><br>
+      <code>fact</code> is 40 GB on disk and is never a broadcast candidate. Everything below is about <code>dim</code>.</p>
+
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">dim: Parquet bytes on disk<b data-out="disk">180 MiB</b></span>
+          <input type="range" min="4" max="400" value="180" step="4" data-in="disk" aria-label="dim table size on disk in megabytes">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">expansion when decompressed<b data-out="exp">5.0×</b></span>
+          <input type="range" min="10" max="120" value="50" step="5" data-in="exp" aria-label="expansion factor from compressed Parquet to rows in memory">
+        </label>
+      </div>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">distinct countries in dim<b data-out="ndv">120</b></span>
+          <input type="range" min="2" max="200" value="120" step="1" data-in="ndv" aria-label="number of distinct values in the country column">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">autoBroadcastJoinThreshold<b data-out="thr">10 MiB</b></span>
+          <input type="range" min="0" max="512" value="10" step="2" data-in="thr" aria-label="spark.sql.autoBroadcastJoinThreshold in megabytes">
+        </label>
+      </div>
+      <div class="dc-toggles">
+        <label class="dc-toggle"><input type="checkbox" data-in="analyze"> <span>ANALYZE TABLE dim COMPUTE STATISTICS</span></label>
+        <label class="dc-toggle"><input type="checkbox" data-in="cbo"> <span>… FOR COLUMNS + spark.sql.cbo.enabled</span></label>
+        <label class="dc-toggle"><input type="checkbox" data-in="skew"> <span>'US' is really 40% of dim, not 1/ndv</span></label>
+        <label class="dc-toggle"><input type="checkbox" data-in="aqe"> <span>spark.sql.adaptive.enabled</span></label>
+      </div>
+    </div>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="join">—</b><span>join Spark plans</span></div>
+      <div class="dc-readout"><b data-out="est">—</b><span>dim side estimated</span></div>
+      <div class="dc-readout"><b data-out="act">—</b><span>dim side in memory</span></div>
+      <div class="dc-readout"><b data-out="err">—</b><span>estimate ÷ truth</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>The plan, bottom-up — what the optimizer believes vs what is there</figcaption>
+      <div class="dc-plan" data-out="plan" role="img" aria-label="estimated and actual size at each plan node"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> estimate ·
+        <span class="dc-swatch dc-swatch--warm"></span> truth ·
+        <span class="dc-swatch dc-swatch--hot"></span> estimate wrong by more than 10×
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+    <p class="dc-help">
+      Sizes are illustrative. Units are binary and named the way Spark prints
+      them: the config string <code>10MB</code> is parsed as 10 MiB, and
+      <code>EXPLAIN COST</code> reports MiB, GiB and EiB. The estimation rules,
+      the config defaults and the <code>sizeInBytes ≤ threshold</code> test are
+      Spark 3.5's, from
+      <code>SizeInBytesOnlyStatsPlanVisitor.scala</code>,
+      <code>FilterEstimation.scala</code> and <code>joins.scala</code>.
+    </p>
+  </div>
+
+  <p>
+    Start at the defaults. <code>dim</code> is 180 MB of Parquet, the filter
+    leaves 7.5 MiB of it, and the threshold is 10 MiB — so a broadcast is
+    obviously right, and Spark plans a sort-merge join anyway. Now tick <b>ANALYZE
+    TABLE</b>: still a sort-merge join, because a row count on its own does not
+    reach the filter. Tick <b>FOR COLUMNS + cbo.enabled</b> and the estimate
+    finally moves. Two settings, in that order, and neither is on by default.
+  </p>
+
+<style>
+  .dc-query { margin: 0 0 1.3rem; max-width: none; }
+  .dc-query code { font-size: 0.78rem; }
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-code {
+    border-left: 2px solid var(--rule);
+    padding: 0.15rem 0 0.15rem 0.9rem;
+    overflow-x: auto;
+    font: 400 0.78rem/1.7 var(--mono);
+  }
+  .dc-plan { display: flex; flex-direction: column-reverse; gap: 1px; }
+  .dc-plan-row {
+    display: grid;
+    grid-template-columns: minmax(9rem, 15rem) 1fr;
+    gap: 0.9rem;
+    align-items: center;
+    padding: 0.5rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-plan-name { font: 500 0.72rem/1.4 var(--mono); }
+  .dc-plan-name i { color: var(--muted); font-style: normal; }
+  .dc-plan-track { display: flex; flex-direction: column; gap: 3px; }
+  .dc-plan-pair { display: flex; align-items: center; gap: 0.6rem; }
+  .dc-plan-fill { height: 9px; background: var(--calm); min-width: 1px; }
+  .dc-plan-fill[data-kind="actual"] { background: var(--warm); }
+  .dc-plan-fill[data-kind="bad"] { background: var(--hot); }
+  .dc-plan-num {
+    font: 500 0.68rem/1 var(--mono);
+    color: var(--muted);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .dc-log {
+    margin-top: 1.25rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="good"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="cost"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="bad"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="plain"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+  @media (max-width: 560px) {
+    .dc-log-row, .dc-plan-row { grid-template-columns: 1fr; gap: 0.15rem; }
+  }
+</style><script>
+(function () {
+  var root = document.getElementById("dc-stats-plan");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  var MB = 1024 * 1024;
+  var FACT_DISK = 40 * 1024 * MB;
+  var LONG_MAX = 9223372036854775807;
+  var DRIVER_BUDGET = 1024 * MB; // illustrative
+
+  function sz(b) {
+    var u = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"], i = 0;
+    while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+    return (i <= 1 || b >= 100 ? Math.round(b) : b.toFixed(1)) + " " + u[i];
+  }
+
+  function compute() {
+    var disk = +input("disk").value * MB;
+    var expansion = +input("exp").value / 10;
+    var ndv = +input("ndv").value;
+    var threshold = +input("thr").value * MB;
+    var analyzed = input("analyze").checked;
+    var cbo = input("cbo").checked;
+    var skewed = input("skew").checked;
+    var aqe = input("aqe").checked;
+
+    // The truth.
+    var dimActual = disk * expansion;
+    var trueSelectivity = skewed ? 0.4 : 1 / ndv;
+    var filteredActual = dimActual * trueSelectivity;
+
+    var log = [];
+    var rows = [];
+
+    // Node 1: the scan.
+    var scanEst = disk; // x spark.sql.sources.fileCompressionFactor, default 1.0
+    rows.push({ name: "Relation dim", detail: "parquet", est: scanEst, act: dimActual });
+    log.push({
+      kind: "plain", tag: "relation",
+      text: "sizeInBytes for a file table is the listed bytes on disk × " +
+        "spark.sql.sources.fileCompressionFactor (default <b>1.0</b>) = <b>" + sz(scanEst) +
+        "</b>. Those bytes are dictionary-encoded and compressed; the same rows occupy <b>" +
+        sz(dimActual) + "</b> once materialised as a hash relation. Spark does not know that."
+    });
+
+    // Node 2: the filter.
+    var filterEst, cboWorks = analyzed && cbo;
+    if (cboWorks) {
+      filterEst = scanEst / ndv;
+      log.push({
+        kind: "good", tag: "filter",
+        text: "cbo.enabled is on and dim has a rowCount, so FilterEstimation runs. For " +
+          "<code>country = 'US'</code> with no histogram it returns selectivity <b>1 / " + ndv +
+          "</b> = " + (100 / ndv).toFixed(2) + "%. Estimate drops to <b>" + sz(filterEst) + "</b>." +
+          (skewed
+            ? " The real share of 'US' is <b>40%</b>, so this estimate is now wrong in the dangerous direction."
+            : "")
+      });
+    } else {
+      filterEst = scanEst;
+      log.push({
+        kind: "cost", tag: "filter",
+        text: "visitFilter delegates to visitUnaryNode, which assumes the filter removes <b>no rows</b>. " +
+          "The estimate above the filter is the estimate below it: <b>" + sz(filterEst) +
+          "</b>, against a truth of " + sz(filteredActual) + ". " +
+          (analyzed && !cbo
+            ? "ANALYZE ran, but spark.sql.cbo.enabled is false, so the row count is never consulted."
+            : !analyzed && cbo
+              ? "cbo.enabled is on, but FilterEstimation returns None when rowCount is empty — run ANALYZE TABLE."
+              : "Neither ANALYZE TABLE nor cbo.enabled is set.")
+      });
+    }
+    rows.push({ name: "Filter", detail: "country = 'US'", est: filterEst, act: filteredActual });
+
+    rows.push({ name: "Relation fact", detail: "parquet", est: FACT_DISK, act: FACT_DISK * expansion });
+
+    // The join decision.
+    var canBroadcast = filterEst <= threshold && threshold > 0;
+    var strategy = canBroadcast ? "BroadcastHashJoin" : "SortMergeJoin";
+    var runtimeSwitch = false;
+
+    if (threshold === 0) {
+      log.push({
+        kind: "plain", tag: "join",
+        text: "the threshold is at its lowest stop, standing for the <code>-1</code> that disables " +
+          "broadcast selection entirely in Spark. Every join is a SortMergeJoin."
+      });
+    } else {
+      log.push({
+        kind: canBroadcast ? "good" : "cost", tag: "join",
+        text: "canBroadcastBySize compares the <b>estimate</b>, not the data: " + sz(filterEst) +
+          (canBroadcast ? " ≤ " : " &gt; ") + sz(threshold) + " → <b>" + strategy + "</b>."
+      });
+    }
+
+    if (!canBroadcast && aqe && threshold > 0) {
+      // AQE re-checks with runtime statistics after the shuffle write.
+      if (filteredActual <= threshold) {
+        runtimeSwitch = true;
+        strategy = "BroadcastHashJoin";
+        log.push({
+          kind: "good", tag: "aqe",
+          text: "after the shuffle write, adaptive query execution reads the true size of the dim side — <b>" +
+            sz(filteredActual) + "</b> — and converts the join to a broadcast. The shuffle write was " +
+            "already paid for; only the read side is saved."
+        });
+      } else {
+        log.push({
+          kind: "plain", tag: "aqe",
+          text: "adaptive query execution re-checked after the shuffle write: the true dim side is <b>" +
+            sz(filteredActual) + "</b>, still over " + sz(threshold) + ". SortMergeJoin stands."
+        });
+      }
+    }
+
+    // The consequence.
+    if (strategy === "BroadcastHashJoin") {
+      if (filteredActual > DRIVER_BUDGET) {
+        log.push({
+          kind: "bad", tag: "outcome",
+          text: "the driver collects <b>" + sz(filteredActual) + "</b> to broadcast it, against an " +
+            "illustrative 1 GB driver budget. This is where you get OutOfMemoryError on the driver, or " +
+            "<code>Could not execute broadcast in 300 secs</code>. The estimate was <b>" +
+            (filteredActual / Math.max(1, filterEst)).toFixed(1) + "× too low</b>."
+        });
+      } else {
+        log.push({
+          kind: "good", tag: "outcome",
+          text: "the driver collects <b>" + sz(filteredActual) + "</b> and ships a copy to every " +
+            "executor. No shuffle of the 40 GB fact table at all." +
+            (runtimeSwitch ? " Reached at runtime rather than at plan time." : "")
+        });
+      }
+    } else {
+      log.push({
+        kind: filteredActual < threshold ? "bad" : "plain", tag: "outcome",
+        text: filteredActual < threshold
+          ? "both sides are shuffled by the join key and sorted. You are moving <b>40 GB</b> of fact " +
+            "table across the network to avoid copying " + sz(filteredActual) +
+            ". Nothing fails; the job is just slow forever."
+          : "both sides are shuffled by the join key and sorted. The dim side really is " +
+            sz(filteredActual) + ", so this is the right plan."
+      });
+    }
+
+    // The product rule, for the node above the join.
+    var joinEst = Math.min(LONG_MAX, filterEst * FACT_DISK);
+    rows.push({
+      name: "Join Inner", detail: "product of children",
+      est: joinEst, act: FACT_DISK * expansion * trueSelectivity
+    });
+    log.push({
+      kind: "plain", tag: "above",
+      text: "the node above the join estimates the <b>product</b> of its children: " + sz(filterEst) +
+        " × " + sz(FACT_DISK) + " = <b>" + sz(joinEst) + "</b>. Judging the dim table itself is " +
+        "unaffected by this, but any later join that would want to broadcast <i>this join's result</i> " +
+        "compares that number, so it never will."
+    });
+
+    return {
+      rows: rows, log: log, strategy: strategy, est: filterEst, act: filteredActual,
+      err: filterEst / Math.max(1, filteredActual)
+    };
+  }
+
+  function render() {
+    var m = compute();
+    out.disk.textContent = input("disk").value + " MiB";
+    out.exp.textContent = (+input("exp").value / 10).toFixed(1) + "×";
+    out.ndv.textContent = input("ndv").value;
+    out.thr.textContent = +input("thr").value === 0 ? "disabled" : input("thr").value + " MiB";
+
+    out.join.textContent = m.strategy === "BroadcastHashJoin" ? "broadcast" : "sort-merge";
+    out.est.textContent = sz(m.est);
+    out.act.textContent = sz(m.act);
+    out.err.textContent = m.err >= 1 ? m.err.toFixed(1) + "× high" : (1 / m.err).toFixed(1) + "× low";
+    out.err.parentNode.dataset.state = (m.err > 10 || m.err < 0.1) ? "warn" : "";
+
+    var scale = Math.max.apply(null, m.rows.map(function (r) { return Math.max(r.est, r.act); }));
+    out.plan.innerHTML = m.rows.map(function (r) {
+      var off = r.est / Math.max(1, r.act);
+      var bad = off > 10 || off < 0.1;
+      return '<div class="dc-plan-row">' +
+        '<span class="dc-plan-name">' + r.name + ' <i>' + r.detail + '</i></span>' +
+        '<span class="dc-plan-track">' +
+          '<span class="dc-plan-pair"><span class="dc-plan-fill" data-kind="' + (bad ? "bad" : "est") +
+            '" style="width:' + pct(r.est, scale) + '%"></span>' +
+            '<span class="dc-plan-num">est ' + sz(r.est) + '</span></span>' +
+          '<span class="dc-plan-pair"><span class="dc-plan-fill" data-kind="actual" style="width:' +
+            pct(r.act, scale) + '%"></span>' +
+            '<span class="dc-plan-num">real ' + sz(r.act) + '</span></span>' +
+        '</span></div>';
+    }).join("");
+    out.plan.setAttribute(
+      "aria-label",
+      "dim side estimated at " + sz(m.est) + " against a true size of " + sz(m.act) +
+        "; Spark plans a " + m.strategy
+    );
+
+    out.log.innerHTML = m.log.map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  // Log scale, so an 8 EiB bar and a 3 MB bar are both visible.
+  function pct(v, scale) {
+    if (v <= 0) return 0.5;
+    return Math.max(1.5, Math.min(100, (Math.log(v) / Math.log(scale)) * 100));
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Why a WHERE clause changes nothing</h2>
+
+  <p>
+    This is the surprising one, so here it is as code. With the cost-based
+    optimizer off, Spark estimates a <code>Filter</code> like this:
+  </p>
+
+  <pre class="dc-code"><code>override def visitFilter(p: Filter): Statistics = visitUnaryNode(p)
+
+private def visitUnaryNode(p: UnaryNode): Statistics = {
+  val childRowSize  = EstimationUtils.getSizePerRow(p.child.output)
+  val outputRowSize = EstimationUtils.getSizePerRow(p.output)
+  // Assume there will be the same number of rows as child has.
+  var sizeInBytes = (p.child.stats.sizeInBytes * outputRowSize) / childRowSize
+  ...</code></pre>
+
+  <p>
+    The comment says it outright: <em>assume there will be the same number of
+    rows as child has</em>. The only thing that shrinks the estimate is a
+    narrower row — dropping columns. <code>WHERE country = 'US'</code> keeps
+    every column, so <code>outputRowSize</code> equals
+    <code>childRowSize</code>, and the estimate above the filter is exactly the
+    estimate below it. A predicate that eliminates 99.9% of your rows moves this
+    number by zero bytes.
+  </p>
+
+  <p>
+    That is not laziness. Without a row count and a distinct-value count for
+    <code>country</code>, there is no defensible way to guess how many rows
+    survive, and guessing low would make Spark broadcast things that are not
+    small. Assuming a filter does nothing is the conservative direction: it
+    produces slow plans rather than failed ones.
+  </p>
+
+  <p>
+    There is exactly one filter that does shrink the estimate, and it is not
+    really a filter. If the table is partitioned by <code>dt</code> and you write
+    <code>WHERE dt = '2026-08-07'</code>, the matching directories are chosen
+    before the relation is even constructed, so <code>sizeInBytes</code> is the
+    listed bytes of those directories only. That is
+    [[spark-partitioning|partition pruning]], and it is why a query filtered on a
+    partition column can get a broadcast join while the identical query filtered
+    on a normal column does not.
+  </p>
+</section>
+
+<section>
+  <h2>What ANALYZE TABLE actually gives you, in two steps</h2>
+
+  <p>
+    <code>ANALYZE TABLE</code> has three forms and they collect different things.
+    Only the third one reaches a <code>WHERE</code> clause.
+  </p>
+
+  <ul>
+    <li><code>ANALYZE TABLE dim COMPUTE STATISTICS NOSCAN</code> — records
+      <code>sizeInBytes</code> from the file listing. For a Parquet table this is
+      roughly what Spark already had.</li>
+    <li><code>ANALYZE TABLE dim COMPUTE STATISTICS</code> — scans the table and
+      records <code>sizeInBytes</code> <em>and</em> <code>rowCount</code>.</li>
+    <li><code>ANALYZE TABLE dim COMPUTE STATISTICS FOR COLUMNS country, id</code>
+      — records, per column, the number of distinct values (usually written NDV,
+      for number of distinct values), the minimum, the maximum, the null count
+      and the average length.</li>
+  </ul>
+
+  <p>
+    The column statistics are the ones the filter estimator needs, and it needs
+    <code>spark.sql.cbo.enabled = true</code> to be consulted at all — that
+    setting defaults to <code>false</code>. Then, for <code>col = literal</code>
+    with no histogram, <code>FilterEstimation</code> returns a selectivity of
+    <code>1 / distinctCount</code>. Drag <b>distinct countries</b> in the panel
+    with both boxes ticked: the estimate is the table size divided by that
+    number, exactly.
+  </p>
+
+  <p>
+    Two traps sit in the first line of the estimator:
+    <code>if (childStats.rowCount.isEmpty) return None</code>. Column statistics
+    without a row count are useless, so <code>FOR COLUMNS</code> alone does not
+    work — you need the row count too. And on some partitioned-table paths the
+    row count comes back empty even after an <code>ANALYZE</code>, which is why
+    people report the optimizer ignoring statistics they can see in
+    <code>DESCRIBE EXTENDED</code>.
+  </p>
+
+  <p>
+    The third trap is time. <code>spark.sql.statistics.size.autoUpdate.enabled</code>
+    defaults to <code>false</code>, so writing to a table does not refresh its
+    statistics. An <code>ANALYZE</code> run once, six months ago, on a table that
+    has since grown 30×, is worse than no statistics at all: the conservative
+    direction is gone and Spark will confidently broadcast something enormous.
+    Tick <b>'US' is really 40% of dim</b> to see the same failure from a
+    different cause — the uniformity assumption behind
+    <code>1 / distinctCount</code> breaking on skewed values.
+  </p>
+</section>
+
+<section>
+  <h2>The product rule, and the 8 EiB you see in EXPLAIN COST</h2>
+
+  <p>
+    For a node with two children and no usable statistics, the default estimate
+    is the product of the children:
+  </p>
+
+  <pre class="dc-code"><code>Statistics(sizeInBytes = p.children.map(_.stats.sizeInBytes).filter(_ > 0L).product)</code></pre>
+
+  <p>
+    A 180 MB table joined to a 40 GB table estimates
+    1.9 × 10<sup>8</sup> × 4.3 × 10<sup>10</sup> ≈ 8.1 × 10<sup>18</sup> bytes,
+    which is about 7 exbibytes. That is not a bug in your query; it is what the
+    rule computes. It is also why <code>EXPLAIN COST</code> so often prints
+    <code>sizeInBytes=8.0 EiB</code> partway up a plan: the number has saturated
+    at the largest value a 64-bit signed integer can hold.
+  </p>
+
+  <p>
+    The consequence is specific, so be precise about what it does and does not
+    break. Joining a fact table to four dimensions one after another is fine:
+    each dimension is judged on its own <code>sizeInBytes</code>, so each can be
+    broadcast individually no matter how large the running estimate gets. What
+    breaks is broadcasting the <em>result</em> of a join. Build a small lookup by
+    joining three 40 MB reference tables in a common table expression, join that
+    lookup to your fact table, and the planner compares the lookup's estimate —
+    a product — against the threshold. The lookup is 120 MB in reality; on paper
+    it is 40 MiB × 40 MiB × 40 MiB, which saturates at 8 EiB. So it is shuffled,
+    and the 40 GB fact table is shuffled with it.
+  </p>
+
+  <p>
+    There is one escape, added to the size-only estimator for equi-joins: if
+    either side's join keys are known to be unique — <code>distinctKeys</code>,
+    which Spark derives from an <code>Aggregate</code> or a
+    <code>DISTINCT</code>, not from any declared primary key — the estimate
+    becomes the <b>sum</b> of the children instead of the product. That is
+    correct, because a join to a unique key cannot produce more rows than the
+    other side has. The panel below is that branch.
+  </p>
+
+  <div class="dc-sim" id="dc-stats-chain">
+    <p class="dc-help dc-query"><code>WITH lookup AS (SELECT * FROM ref1 JOIN ref2 USING (k) JOIN ref3 USING (k))<br>SELECT * FROM fact JOIN lookup USING (k)</code><br>
+      The question is whether <code>lookup</code> gets broadcast into the 40 GB fact join.</p>
+
+    <div class="dc-controls dc-controls--tight">
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">reference tables in the lookup<b data-out="nj">3</b></span>
+        <input type="range" min="1" max="8" value="3" step="1" data-in="nj" aria-label="number of reference tables joined together to form the lookup">
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">each reference table is<b data-out="dsz">40 MiB</b></span>
+        <input type="range" min="2" max="200" value="40" step="2" data-in="dsz" aria-label="size of each reference table in megabytes">
+      </label>
+      <div class="dc-toggles">
+        <label class="dc-toggle"><input type="checkbox" data-in="distinct"> <span>each reference table is a SELECT DISTINCT on k</span></label>
+      </div>
+    </div>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="top">—</b><span>lookup estimated at</span></div>
+      <div class="dc-readout"><b data-out="real">—</b><span>lookup actually</span></div>
+      <div class="dc-readout"><b data-out="bcast">—</b><span>broadcast into the fact join?</span></div>
+    </div>
+
+    <div class="dc-log" data-out="chainlog" aria-live="polite"></div>
+  </div>
+
+  <p>
+Set the count to <b>2</b> and each table to <b>4 MB</b>. Unticked, two
+    4 MiB tables multiply to a 16 TiB estimate and the lookup is shuffled, along
+    with 40 GiB of fact table, to avoid broadcasting 8 MiB. Tick the box and the
+    estimate becomes the sum, 8 MiB, which is under the threshold — the broadcast
+    comes back and the fact table stays where it is. This is the mechanical
+    reason adding a <code>SELECT DISTINCT</code> or a <code>groupBy</code> inside
+    a subquery sometimes makes a whole query dramatically faster for no visible
+    reason.
+  </p>
+<script>
+(function () {
+  var root = document.getElementById("dc-stats-chain");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  var MB = 1024 * 1024;
+  var FACT = 40 * 1024 * MB;
+  var LONG_MAX = 9223372036854775807;
+  var THRESHOLD = 10 * MB;
+
+  function sz(b) {
+    var u = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"], i = 0;
+    while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+    return (i <= 1 || b >= 100 ? Math.round(b) : b.toFixed(1)) + " " + u[i];
+  }
+
+  function render() {
+    var n = +input("nj").value;
+    var dim = +input("dsz").value * MB;
+    var unique = input("distinct").checked;
+    out.nj.textContent = n;
+    out.dsz.textContent = +input("dsz").value + " MiB";
+
+    // The lookup subtree: ref1 joined to ref2 joined to ref3, all on the same key.
+    // Joining on a shared key does not multiply rows, so the truth is roughly the
+    // sum; the size-only estimator does not know that unless the keys are unique.
+    var est = dim, actual = dim, log = [];
+    log.push({
+      kind: "plain", tag: "ref1",
+      text: "the first reference table is a plain relation: sizeInBytes is its <b>" + sz(dim) +
+        "</b> on disk, and that is also roughly what it is."
+    });
+    for (var i = 2; i <= n; i++) {
+      var before = est;
+      est = unique ? before + dim : Math.min(LONG_MAX, before * dim);
+      actual += dim;
+      log.push({
+        kind: unique ? "good" : est >= LONG_MAX ? "bad" : "cost",
+        tag: "join ref" + i,
+        text: unique
+          ? "ref" + i + " is deduplicated on <code>k</code>, so its distinctKeys cover the join " +
+            "keys and visitJoin returns the <b>sum</b>: " + sz(before) + " + " + sz(dim) +
+            " = <b>" + sz(est) + "</b>. Real size: " + sz(actual) + "."
+          : "neither side has known-unique keys, so the estimate is the <b>product</b>: " +
+            sz(before) + " × " + sz(dim) + " = <b>" + sz(est) + "</b>" +
+            (est >= LONG_MAX ? ", saturated at Long.MaxValue, which prints as 8.0 EiB in EXPLAIN COST" : "") +
+            ". Real size: " + sz(actual) + "."
+      });
+    }
+
+    var canBroadcast = est <= THRESHOLD;
+    log.push({
+      kind: canBroadcast ? "good" : "bad",
+      tag: "fact join",
+      text: "canBroadcastBySize compares the lookup's estimate, <b>" + sz(est) + "</b>, against the " +
+        "10 MiB threshold → <b>" + (canBroadcast ? "BroadcastHashJoin" : "SortMergeJoin") + "</b>. " +
+        (canBroadcast
+          ? "The 40 GiB fact table is never shuffled."
+          : "The lookup is really " + sz(actual) + ", but the estimate decides, so both the lookup " +
+            "and all 40 GiB of fact are shuffled by <code>k</code>.")
+    });
+
+    out.top.textContent = sz(est);
+    out.real.textContent = sz(actual);
+    out.bcast.textContent = canBroadcast ? "yes" : "no";
+    out.bcast.parentNode.dataset.state = canBroadcast ? "" : "warn";
+    out.top.parentNode.dataset.state = est > THRESHOLD ? "warn" : "";
+
+    out.chainlog.innerHTML = log.map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+
+<section>
+  <h2>Both ways of being wrong, and what each one costs</h2>
+
+  <p>
+    <b>Overestimate</b> — the estimate says 180 MB, the truth is 3 MB. Spark
+    plans a [[spark-sort-merge-join|sort-merge join]]: both sides are shuffled by
+    the join key, sorted, and merged. You move 40 GB of fact table across the
+    network to avoid copying 3 MB. The job is slow and nothing fails, which is
+    why this one survives in production for years.
+  </p>
+
+  <p>
+    <b>Underestimate</b> — the estimate says 8 MB because that is the Parquet
+    file size, and the same rows are 400 MB once decompressed into a hash table.
+    Spark plans a
+    [[spark-broadcast-join|broadcast hash join]]: the driver collects the whole
+    small side, then ships a copy to every executor. Now the driver is holding
+    400 MB it did not budget for, and you get either
+    <code>OutOfMemoryError</code> on the driver or
+    <code>Could not execute broadcast in 300 secs</code>. To reach it in the first
+    panel: tick both ANALYZE boxes, set <b>bytes on disk</b> to 400 MB,
+    <b>distinct countries</b> to 2, <b>expansion</b> to 12× and the
+    <b>threshold</b> to 256 MB. The estimate lands at 200 MiB, the truth at
+    2.3 GiB, and turning the cost-based optimizer on is what walked you into it.
+  </p>
+
+  <p>
+    The expansion factor is real and worth a number. Parquet stores columns
+    dictionary-encoded and compressed; the broadcast side is materialised as
+    rows in a hash relation. A 3–10× ratio is ordinary and a 30× ratio happens
+    with heavily repeated string columns. Spark's own configuration
+    documentation for <code>spark.sql.sources.fileCompressionFactor</code> says
+    the default of <code>1.0</code> can "lead to a heavily underestimated
+    result". Raising it to a measured value for your data is the single most
+    effective statistics change most teams never make.
+  </p>
+
+  <p>
+    [[spark-aqe|Adaptive query execution]] fixes the overestimate case and only
+    that case. After a shuffle write completes, it knows the true byte size of
+    what was written, and it will convert a sort-merge join into a broadcast join
+    if a side turned out small. It does not help the underestimate: the broadcast
+    is planned before anything runs, so the driver is already collecting 400 MB
+    before there is any runtime measurement to react to. Tick
+    <b>adaptive.enabled</b> in the first panel with the defaults and watch it
+    rescue the first case; then set up the underestimate and watch it not rescue
+    the second.
+  </p>
+</section>
+
+<section>
+  <h2>Reading the numbers in your own cluster</h2>
+
+  <p>
+    Four commands, in the order you should run them when a join picked the wrong
+    strategy.
+  </p>
+
+  <ul>
+    <li><code>df.explain("cost")</code> prints <code>Statistics(sizeInBytes=…,
+      rowCount=…)</code> on every logical node. This is the ground truth for what
+      the optimizer believes. If <code>rowCount</code> is absent, the cost-based
+      optimizer is inert no matter what you have analyzed. If you see
+      <code>8.0 EiB</code>, you have found a product-rule saturation.</li>
+    <li><code>DESCRIBE EXTENDED dim</code> shows the table-level
+      <code>Statistics</code> line; <code>DESCRIBE EXTENDED dim country</code>
+      shows that column's distinct count, min, max and null count. Missing means
+      never analyzed; present but stale is worse.</li>
+    <li>In the Spark UI's SQL tab, the physical plan node is labelled
+      <code>BroadcastHashJoin</code> or <code>SortMergeJoin</code>, and the
+      <code>BroadcastExchange</code> node carries a <b>data size</b> metric. That
+      metric is the truth. Compare it to what <code>explain("cost")</code>
+      predicted, and the ratio is your table's real expansion factor.</li>
+    <li>To confirm a diagnosis in one step, set
+      <code>spark.sql.autoBroadcastJoinThreshold</code> to <code>-1</code>, which
+      disables broadcast selection entirely. If the job stops failing, the
+      estimate was too low. If it gets dramatically slower, the estimate was fine
+      and something else is wrong.</li>
+  </ul>
+
+  <div class="dc-quiz" id="dc-stats-quiz">
+    <p class="dc-quiz-q">
+      A dimension table is 300 MB of Parquet. You add
+      <code>WHERE region = 'EMEA'</code>, which keeps 4% of the rows — about
+      12 MB. <code>ANALYZE TABLE dim COMPUTE STATISTICS</code> has been run and
+      is current. <code>spark.sql.cbo.enabled</code> is left at its default and
+      the threshold is 10 MB. What does Spark estimate for the filtered side?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="twelve">12 MB — the row count lets it scale the size by the selectivity</button>
+      <button type="button" data-choice="three">300 MB — the filter does not change the estimate</button>
+      <button type="button" data-choice="stat" data-correct="1">300 MB, and it would still be 300 MB with FOR COLUMNS run as well</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: the decision this number drives, in
+    [[spark-broadcast-join|the broadcast join lesson]]; what happens when the
+    estimate loses and you get a shuffle, in [[spark-shuffle|the shuffle]]; and
+    where the 400 MB you did not budget for has to fit, in
+    [[spark-executor-memory|executor and driver memory]].
+  </p>
+<script>
+(function () {
+  var root = document.getElementById("dc-stats-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    twelve: "A row count alone never reaches the filter. FilterEstimation is only called when spark.sql.cbo.enabled is true, and it also needs per-column statistics to compute a selectivity.",
+    three: "Right about the number, but incomplete: FOR COLUMNS would not fix it either, because cbo.enabled is still false. Both are required.",
+    stat: "Right. cbo.enabled defaults to false, so FilterEstimation is never consulted at all and visitFilter passes the child's size straight through. You need ANALYZE ... FOR COLUMNS and spark.sql.cbo.enabled=true together — or adaptive query execution, which measures instead of estimating."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>
+</section>
+
+
+
+

@@ -1,0 +1,148 @@
+{
+  "slug": "sec-oidc-nonce",
+  "title": "A nonce Is Not a Second state Parameter",
+  "aliases": [
+    "OIDC nonce",
+    "nonce claim",
+    "ID Token nonce",
+    "nonce mismatch",
+    "IDX21323",
+    "RequireNonce",
+    "authorization code injection",
+    "ID Token replay",
+    "transaction-specific nonce"
+  ],
+  "technology": "Security",
+  "subsystem": [
+    "security",
+    "authentication",
+    "oidc"
+  ],
+  "difficulty": 5,
+  "readMinutes": 15,
+  "status": "published",
+  "tier": "pro",
+  "summary": "The nonce is a value the client mints, binds to one user-agent transaction, and compares against the nonce claim of the ID Token that comes back from the token endpoint — so it is checked at a different moment, against a different artifact, than state, and where the client stores it decides both which attacks it catches and how many honest logins it breaks.",
+  "misconception": "That nonce is a second, redundant anti-CSRF token: state already proves the callback belongs to this browser, so the nonce is decoration you can leave unverified in the authorization code flow. state is checked at the redirect, against the browser session. nonce is checked after the token exchange, against a claim inside the ID Token. In an authorization code injection attack the attacker starts their own flow and swaps in a stolen code, so their own state comes back and matches by construction — the state check passes, and the only thing that says the ID Token describes someone else is the nonce claim the client was told it could skip.",
+  "symptoms": [
+    "unexpected ID Token \"nonce\" claim value",
+    "IDX21323: RequireNonce is 'true'",
+    "Could not authenticate you from Apple because \"Nonce mismatch\"",
+    "nonce mismatch when the user opens two tabs",
+    "do I need nonce if I already send state",
+    "is nonce required for the authorization code flow",
+    "OpenIdConnectProtocolValidator RequireNonce false",
+    "nonce cookie is set but never verified",
+    "Nonces mismatch signInWithIdToken",
+    "login fails after the page has been idle, nonce error",
+    "does PKCE make the nonce redundant",
+    "our backend accepts a Google ID token directly, do we need a nonce",
+    "intermittent nonce errors on login, retry works"
+  ],
+  "edges": [
+    {
+      "slug": "sec-oauth-pkce-state",
+      "kind": "prerequisite",
+      "note": "state and PKCE are the other two bindings in this family; nonce only makes sense once you know what those two already cover."
+    },
+    {
+      "slug": "sec-jwt-validation",
+      "kind": "next",
+      "note": "The nonce claim is one line of ID Token validation; the rest of that pipeline has its own missing checks."
+    },
+    {
+      "slug": "sec-csrf-samesite-cookies",
+      "kind": "contrasts-with",
+      "note": "The nonce store is usually a cookie, and every cookie attribute that breaks state on a cross-site redirect breaks the nonce the same way."
+    },
+    {
+      "slug": "sec-session-fixation",
+      "kind": "contrasts-with",
+      "note": "Code injection ends with the attacker's session holding the victim's identity, which is fixation reached through the identity provider instead of through a session id."
+    },
+    {
+      "slug": "sec-token-revocation",
+      "kind": "mentions",
+      "note": "Single-use nonces are a replay control with the same freshness limits as every other one."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://github.com/aspnet/AspNetKatana/issues/451",
+      "source": "github",
+      "signal": "17 comments on aspnet/AspNetKatana, opened 2022-04-05, now closed",
+      "weight": 17,
+      "note": "Titled 'No nonce verification for code flow?' — the reporter observes the nonce cookie being set and never used, and cannot tell whether that is a bug or the design.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/react-native-google-signin/google-signin/issues/1176",
+      "source": "github",
+      "signal": "39 comments on react-native-google-signin/google-signin, opened 2023-07-05",
+      "weight": 39,
+      "note": "'Nonces mismatch' when posting a Google ID Token to a backend — the pattern where an ID Token is presented directly and the nonce is the only replay control there is.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/dotnet/blazor-samples/issues/173",
+      "source": "github",
+      "signal": "21 comments on dotnet/blazor-samples, opened 2024-01-23",
+      "weight": 21,
+      "note": "'IDX21323: RequireNonce is False' on an official sample, where the discussion is entirely about whether turning the check off is an acceptable fix.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/p2-inc/keycloak-magic-link/issues/33",
+      "source": "github",
+      "signal": "14 comments on p2-inc/keycloak-magic-link",
+      "weight": 14,
+      "note": "A nonce mismatch that is a storage-lifetime problem rather than an attack, diagnosed over fourteen comments.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/nextauthjs/next-auth/issues/7313",
+      "source": "github",
+      "signal": "12 comments on nextauthjs/next-auth, opened 2023-04-19, still open",
+      "weight": 12,
+      "note": "'unexpected ID Token \"nonce\" claim value' against Cognito — the error users meet first, with no model of what the client was comparing.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/nhosoya/omniauth-apple/issues/76",
+      "source": "github",
+      "signal": "10 comments on nhosoya/omniauth-apple, opened 2021-09-30",
+      "weight": 10,
+      "note": "'Nonce mismatch' that turns out to hinge on the SameSite attribute of the cookie the nonce was stored in.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/search?q=%22nonce+mismatch%22+in%3Atitle+type%3Aissue&type=issues",
+      "source": "github",
+      "signal": "580 issues across GitHub with \"nonce mismatch\" in the title (GitHub search API, 2026-08-20)",
+      "weight": 580,
+      "note": "The failure has its own error-message population, most of it honest users rather than attackers.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://openid.net/specs/openid-connect-core-1_0.html",
+      "source": "docs",
+      "signal": "primary source: OpenID Connect Core 1.0",
+      "note": "Section 2 (the nonce claim and the client's MUST to verify it), 3.1.2.1 (OPTIONAL in the code flow), 3.1.3.7 step 11 (check it, and SHOULD check for replay), and 15.5.2 (the hash-of-session-cookie construction) are what this lesson simulates.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://www.rfc-editor.org/rfc/rfc9700.txt",
+      "source": "docs",
+      "signal": "primary source: OAuth 2.0 Security Best Current Practice",
+      "note": "Section 4.5 is the authorization code injection attack the simulation runs, 4.5.3.2 states the two clauses a nonce-protected client MUST satisfy, and 2.1.1 requires the nonce to be transaction-specific.",
+      "capturedAt": "2026-08-20"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-21",
+  "review": {
+    "passedAt": "2026-08-21",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "CORRECTED (four defects, three of them control-state carry-over found only by document-order replay; the first pass of the replay failed 2 of 4 steps). (1) THE SERIOUS ONE. The free preview ends by telling the reader to untick 'Compares the nonce claim', and nothing ever tells them to tick it back. The next section then says 'set the threat to authorization code injection ... and read the trace' and spends four paragraphs arguing that the nonce catches the injection — but with the box still unticked the panel reads 'logged in as the user', stopped at 'nothing'. The instrument asserted the exact opposite of the section's thesis at the state the prose puts the reader in. This is the unticked-checkbox variant: invisible in a way a stale slider is not. Added an explicit re-tick paragraph, and the injection section now names the expected readout ('rejected', stopped at the 'nonce check') and tells the reader what it means if they see anything else. (2) The same paragraph claimed unticking the check 'does indeed give you 3 logins and 0 rejections' while the reader was standing at 4 tabs, where the panel reads 4 / 4. The prose now returns the slider to 3 before unticking. (3) The 'validating after you have already acted' paragraph tells the reader to tick the deferred-validation box and claims the outcome still says 'logged in as the user' — but the previous paragraph had left Confidential unticked and PKCE ticked, a combination in which the deferred-validation box has no effect at all and the run is stopped at the token endpoint. The prose now restores Confidential and unticks PKCE first. (4) 'The attack is RFC 9700 section 4.5.1, and it has five steps' — section 4.5.1 numbers it in six. Corrected to six; the lesson's own narrative already had six stages. Also corrected a plural defect in the hero readout itself: the verdict string was built as broken + ' logins broken', so a single rejected login read '1 logins broken' in the hero and in the decision log's aria-label. Reachable at 2 tabs against the single-slot store, which is on the reader's path as they drag the slider from 1 to 3.\n\nAfter the corrections, document-order replay passes 32 of 32 assertions across 16 cumulative steps, covering the tab-concurrency figures (1/3 and 2 rejected at three tabs, 3 rejected at four), all four stores under the injection and both replay threats, the public-client and PKCE branches, and the deferred-validation branch. Instrument-vs-thesis sweep over all 1,024 reachable control combinations: the 'attack stopped at' readout never once says 'state', which is the lesson's central claim made falsifiable; and against a confidential client with the comparison on and no PKCE or deferred validation, every transaction-bound store stops the injection in every case. No plural defects remain in any readout or aria-label. This simulation has no role=\"img\" elements; the decision log and the store-comparison strip are aria-live regions and both get an aria-label rewritten with the current outcome.\n\nQUIZ verified against the instrument at its own stated premise (confidential client, one nonce per request, compared correctly, session created from UserInfo before ID Token validation, under code injection): the panel reads 'logged in as the user', so the marked-correct option (b) is correct and the option (a) feedback -- which tells the reader to 'run the panel with the last checkbox ticked' and see that readout -- is reproducible at exactly that setting. Option (c) is correctly wrong: the decision log shows the state row passing, not failing. Option (d) is correctly wrong and its feedback states the actual direction.\n\nSOURCES OPENED. RFC 9700 (Best Current Practice, January 2025) fetched as text and read. Every quotation is verbatim and correctly located: 4.5.3.2 'an attacker cannot get hold of the user agent state on the victim's device'; 4.5.3.2 clause 2 'MUST ensure that, unless and until that check succeeds, all tokens (ID Tokens and the access token) are disregarded and not used for any other purpose'; 4.5.3.2 'nonce does not protect authorization codes of public clients, as an attacker does not need to execute an authorization code injection attack'; 2.1.1 'MUST be transaction-specific and securely bound to the client and the user agent in which the transaction was started', together with 'Public clients MUST use PKCE' and the 'With additional precautions' carve-out for confidential OpenID Connect clients. The lesson's summary of 4.5.4 matches the text, including that the attack requires the victim's session to begin after the attacker's and 'requires a close interaction'. The hybrid-flow clause the lesson says the panel does not model is 4.5.3.2 clause 1, and it is described accurately. OpenID Connect Core 1.0 (the page served is 'incorporating errata set 2'; the final dates to 2014, which is what the lesson's '2014 implementation note' and 'eleven years later' refer to) fetched and searched. Verbatim and correctly located: section 2 'If present in the ID Token, Clients MUST verify that the nonce Claim Value is equal to the value of the nonce parameter sent in the Authentication Request', the matching server-side 'Authorization Servers MUST include a nonce Claim in the ID Token', and 'Authorization Servers SHOULD perform no other processing on nonce values used'; 3.1.2.1 does list nonce as OPTIONAL (3.2.2.1 lists it REQUIRED for the implicit flow, which is the contrast the lesson draws); 3.1.3.7 'limiting the amount of time that nonces need to be stored' and 'The Client SHOULD check the nonce value for replay attacks. The precise method for detecting replay attacks is Client specific'; 15.5.2 'the nonce in the returned ID Token is compared to the hash of the session cookie to detect ID Token replay by third parties'; 12.2 'it SHOULD NOT have a nonce Claim, even when the ID Token issued at the time of the original authentication contained nonce'. The lesson's observation that 15.5.2 says 'by third parties' and therefore does not cover same-session replay is the spec's own wording and is reproduced by the panel.\n\nLIBRARY CLAIMS VERIFIED FROM SOURCE, not from documentation. Spring Security OidcAuthorizationCodeAuthenticationProvider: validateNonce exists, its first statement really is 'if (requestNonce == null) { return; }' (no stored nonce, no check, no error), the error is 'new OAuth2Error(INVALID_NONCE_ERROR_CODE)' where that constant is the string \"invalid_nonce\", and createHash is MessageDigest.getInstance(\"SHA-256\") base64url-encoded without padding -- so the lesson's claim that the raw value never leaves the server is right. HttpSessionOAuth2AuthorizationRequestRepository stores one OAuth2AuthorizationRequest under a single session attribute, not a map, and loadAuthorizationRequest returns it only when 'stateParameter.equals(authorizationRequest.getState())' -- which confirms the lesson's subtle point that the second tab fails on the lookup and surfaces as \"authorization_request_not_found\" (the constant is in OAuth2AuthorizationCodeGrantFilter) rather than as invalid_nonce. ASP.NET Core: IDX21323 is verbatim 'IDX21323: RequireNonce is '{0}'. ... If you don't need to check the nonce, set OpenIdConnectProtocolValidator.RequireNonce to 'false'.', which names the exact switch the lesson names.\n\nDELIBERATELY SIMPLIFIED. Every nonce, code and cookie in the panel is a short placeholder (n-1, code-1, H(c-user)); the lesson's own comment says so and nothing here is a real token. The panel models one relying party's bookkeeping, not a protocol implementation: it always keeps state per request so that the nonce store is the only variable, and the figure caption says so explicitly and points at the last section for what happens when a real library keeps both in one slot -- which is exactly the Spring Security case verified above. The three 'threats' are scenarios, not measured attack rates.\n\nFree preview verified by anonymous curl of http://localhost:3000/c/sec-oidc-nonce: the complete simulation is above the gate (getElementById(\"dc-nonce\"), all four threat radios, all four stores, the tab slider and every readout) along with the corrected re-tick instruction, and all paywalled prose and the quiz are absent. content:check 0 errors; the one warning in the tree belongs to databricks-dynamic-file-pruning, not to this lesson."
+  }
+}

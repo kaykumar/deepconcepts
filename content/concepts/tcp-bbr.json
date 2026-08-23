@@ -1,0 +1,175 @@
+{
+  "slug": "tcp-bbr",
+  "title": "BBR's two estimates are never measured together, and the one that empties the queue is the one it lets go stale",
+  "aliases": [
+    "BBR",
+    "BBRv1",
+    "BBRv2",
+    "BBRv3",
+    "tcp_bbr",
+    "BtlBw",
+    "RTprop",
+    "PROBE_RTT",
+    "PROBE_BW",
+    "bbr_min_rtt_win_sec",
+    "bbr_cwnd_gain",
+    "bbr_high_gain",
+    "bbr_probe_rtt_mode_ms",
+    "pacing_gain",
+    "delivery rate estimation",
+    "model-based congestion control",
+    "loss-based versus rate-based"
+  ],
+  "technology": "Networking",
+  "subsystem": [
+    "transport",
+    "tcp",
+    "congestion control"
+  ],
+  "difficulty": 4,
+  "readMinutes": 18,
+  "status": "queued",
+  "tier": "pro",
+  "summary": "BBR sets pacing_rate = pacing_gain * windowed_max(delivery rate, 10 round trips) and cwnd = cwnd_gain * that bandwidth * windowed_min(RTT, 10 seconds); both filters are one-sided, so the bandwidth estimate can only be raised by a sample taken while a queue exists and the round-trip estimate can only be lowered by a sample taken while one does not — which is why PROBE_RTT exists, and why on mainline Linux, which ships BBRv1, it cuts in-flight data to four packets for 200 milliseconds.",
+  "misconception": "That BBR measures the bottleneck bandwidth and the round-trip propagation time and paces at exactly their product, so it fills the pipe without filling the queue, and that switching to it is a free upgrade over CUBIC. The two quantities cannot be sampled in the same state: a delivery-rate sample that shows the true bottleneck rate requires enough in flight to keep the bottleneck busy, and an RTT sample that shows the true propagation delay requires the queue to be empty. BBR resolves that by taking a windowed max of one and a windowed min of the other, which biases both toward keeping in-flight data high. If the queue never empties inside net.ipv4's 10-second min-RTT window, BBR's min_rtt is the propagation delay plus a standing queue, its bandwidth-delay product estimate is correspondingly too large, and it holds that queue open indefinitely. PROBE_RTT is the correction and it is not free: mainline Linux ships BBRv1, where bbr_cwnd_min_target is 4 packets and bbr_probe_rtt_mode_ms is 200, so a long-lived flow periodically drops to four packets in flight for at least 200 milliseconds. BBRv3, which is what most of the writing about BBR now describes, replaced that with a ProbeRTT cwnd gain of 0.5 — half the estimated bandwidth-delay product rather than four packets — and it is not in mainline.",
+  "edges": [
+    {
+      "slug": "tcp-bandwidth-delay-product",
+      "kind": "prerequisite",
+      "note": "BBR's whole model is one bandwidth-delay product, computed from a max filter and a min filter that never see the same instant."
+    },
+    {
+      "slug": "tcp-bufferbloat",
+      "kind": "prerequisite",
+      "note": "The failure BBR was built to avoid. Understanding why a loss-based sender fills a deep buffer is what makes BBR's design legible, and what makes its own standing queue surprising."
+    },
+    {
+      "slug": "tcp-congestion-control",
+      "kind": "contrasts-with",
+      "note": "AIMD infers capacity from loss and needs a full buffer to learn anything; BBR estimates capacity directly and treats loss as noise. Both are wrong in the other's favourite scenario."
+    },
+    {
+      "slug": "tcp-slow-start",
+      "kind": "contrasts-with",
+      "note": "BBR's STARTUP also doubles per round trip — bbr_high_gain is 2/ln(2) precisely so that it matches slow start's growth — but it leaves on three rounds without a 25% delivery-rate gain rather than on loss."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://news.ycombinator.com/item?id=14813723",
+      "source": "hackernews",
+      "signal": "192 points, 54 comments (HN Algolia, retrieved 2026-08-21)",
+      "weight": 192,
+      "note": "'TCP BBR congestion control comes to GCP' — the announcement that turned BBR into a thing people enable, and 54 comments of enthusiasm with almost no discussion of what it does when the min-RTT estimate is wrong.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=24213941",
+      "source": "hackernews",
+      "signal": "73 points, 24 comments (HN Algolia, retrieved 2026-08-21)",
+      "weight": 73,
+      "note": "'Evaluating TCP BBRv2 on the Dropbox edge network' — a production operator measuring v1 against v2 and finding the differences that motivated v2, which is the best evidence that v1's behaviour was not what its adopters assumed.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=23574589",
+      "source": "hackernews",
+      "signal": "63 points, 5 comments (HN Algolia, retrieved 2026-08-21)",
+      "weight": 63,
+      "note": "'BBR v2: Model-based Congestion Control Performance Optimizations' — the authors' own list of what v1 got wrong, which is the list most BBR advice has never read.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=37020930",
+      "source": "hackernews",
+      "signal": "42 points, 8 comments (HN Algolia, retrieved 2026-08-21)",
+      "weight": 42,
+      "note": "'BBRv3: Algorithm Bug Fixes and Public Internet Deployment' — the word 'bug fixes' in the title of a talk about the algorithm people were told to switch to seven years earlier.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=15085918",
+      "source": "hackernews",
+      "signal": "25 points, 4 comments (HN Algolia, retrieved 2026-08-21)",
+      "weight": 25,
+      "note": "\"Google's BBR fixes TCP's dirty little secret\" — the misconception stated as a headline: BBR as a fix rather than as a different set of trade-offs.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/OutlineFoundation/outline-server/issues/15",
+      "source": "github",
+      "signal": "11 comments, closed (GitHub API, retrieved 2026-08-21)",
+      "note": "'Use Google BBR as the default TCP congestion control' — the cargo-cult form: a proposal to change a default for every user of a shipped product, argued on general reputation rather than on a measurement of the paths involved.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/raspberrypi/linux/issues/1784",
+      "source": "github",
+      "signal": "14 comments, closed (GitHub API, retrieved 2026-08-21)",
+      "note": "'kernel 4.9: please enable TCP: BBR congestion control algorithm' — a request to compile it in, on a device whose usual bottleneck is a home uplink with a shallow buffer, which is BBRv1's worst case.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/quic-go/quic-go/issues/341",
+      "source": "github",
+      "signal": "13 comments, closed (GitHub API, retrieved 2026-08-21)",
+      "note": "'implement BBR congestion control' in a widely used QUIC stack — the same algorithm being reimplemented in userspace, where the min-RTT window and the ProbeRTT cost have to be re-decided from scratch.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/haproxy/haproxy/issues/2516",
+      "source": "github",
+      "signal": "12 comments, closed (GitHub API, retrieved 2026-08-21)",
+      "note": "'Add BBR to QUIC Congestion Control Algorithm' — a load balancer being asked for it by name, which is how an algorithm becomes a checkbox.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/scylladb/scylladb/issues/25732",
+      "source": "github",
+      "signal": "10 comments, open (GitHub API, retrieved 2026-08-21)",
+      "note": "'TCP BBR congestion algorithm' in a database — a datacentre path with a round-trip time in the hundreds of microseconds, where a 200 ms ProbeRTT is a thousand round trips of four packets.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/openwrt/openwrt/issues/7733",
+      "source": "github",
+      "signal": "0 comments, open (GitHub API, retrieved 2026-08-21)",
+      "note": "'tcp_bbr: suffering poor performance with samba4-server' — BBR enabled on a router and making a local transfer worse. No discussion at all, which is itself the point: the failure is unexplained and gets filed and forgotten.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/ipv4/tcp_bbr.c",
+      "source": "docs",
+      "signal": "primary source, and it is BBRv1",
+      "note": "The header comment states the algorithm in four lines: bottleneck_bandwidth = windowed_max(delivered / elapsed, 10 round trips); min_rtt = windowed_min(rtt, 10 seconds); pacing_rate = pacing_gain * bottleneck_bandwidth; cwnd = max(cwnd_gain * bottleneck_bandwidth * min_rtt, 4). Constants: bbr_high_gain = 2885/1000 + 1 quantum (2/ln 2), bbr_drain_gain = 1000/2885, bbr_cwnd_gain = 2, bbr_pacing_gain[] = {5/4, 3/4, 1, 1, 1, 1, 1, 1}, bbr_bw_rtts = CYCLE_LEN + 2 = 10, bbr_min_rtt_win_sec = 10, bbr_probe_rtt_mode_ms = 200, bbr_cwnd_min_target = 4, bbr_full_bw_thresh = 5/4, bbr_full_bw_cnt = 3, bbr_pacing_margin_percent = 1.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://www.ietf.org/archive/id/draft-cardwell-iccrg-bbr-congestion-control-02.txt",
+      "source": "docs",
+      "signal": "primary source for how far BBRv3 has moved from what mainline ships",
+      "note": "Section 4.3.4: BBRProbeRTTCwndGain is 0.5, 'meaning that ProbeRTT attempts to reduce in-flight data to 50% of the estimated BDP', against BBRv1's cap of four packets; ProbeRTTDuration is still 200 ms. Section 2.11: MaxBwFilterLen is 2 ProbeBW cycles, against BBRv1's 10 round trips. Section 4.5.3.2: MinRTTFilterLen is 10 seconds in both.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://queue.acm.org/detail.cfm?id=3022184",
+      "source": "docs",
+      "signal": "the original 2016 ACM Queue paper, cited by tcp_bbr.c itself",
+      "note": "Cited in the kernel source as the description of the algorithm: 'BBR: Congestion-Based Congestion Control', Cardwell, Cheng, Gunn, Yeganeh and Jacobson, ACM Queue volume 14 number 5. Referenced here for provenance only; every constant and rule stated in this lesson is taken from the kernel source rather than from the paper.",
+      "capturedAt": "2026-08-21"
+    }
+  ],
+  "symptoms": [
+    "enabled BBR and latency got worse",
+    "BBR throughput drops every 10 seconds",
+    "why does my transfer stall for 200ms periodically",
+    "BBR versus CUBIC which is better",
+    "should I switch to BBR",
+    "BBR causes packet loss on my uplink",
+    "BBR unfair to other flows",
+    "bbr makes samba slow",
+    "high retransmit rate after enabling bbr",
+    "is the BBR in my kernel v1 or v3"
+  ],
+  "discoveredAt": "2026-08-13"
+}

@@ -1,0 +1,752 @@
+<section>
+  <p class="dc-lede">
+    Liquid clustering is sold as the replacement for partitioning and for
+    Z-ordering, and both halves of that sentence are true. But the thing that
+    actually changed is not how the data gets sorted. It is which files the next
+    <code>OPTIMIZE</code> is allowed to touch. Everything surprising about
+    clustering — including the two ways it silently stops working — falls out of
+    that one rule.
+  </p>
+
+  <p>
+    A quick vocabulary check, because three similar-sounding things are about to
+    be compared. <b>Partition columns</b> put rows into directories named
+    <code>event_date=2026-08-13/</code>; the value is in the path, so the engine
+    can skip a whole directory without opening anything. <b>Z-ordering</b> is a
+    command, <code>OPTIMIZE … ZORDER BY (c)</code>, that rewrites files so each
+    one holds a narrow range of <code>c</code>; nothing is renamed, and the
+    engine skips files using the per-file minimum and maximum values recorded in
+    the log. <b>Clustering keys</b>, set with <code>CLUSTER BY (c)</code>, are a
+    property of the table that makes every future <code>OPTIMIZE</code> do the
+    Z-ordering job automatically, and that can be changed later.
+  </p>
+
+  <p>
+    Below is a table that receives the same amount of new data every day for two
+    months. You want queries filtering on <code>customer_id</code> — a
+    high-cardinality column, millions of distinct values — to read few files.
+    Pick a maintenance strategy and drag the day slider. Watch the top-left
+    number: gigabytes rewritten per gigabyte ingested.
+  </p>
+
+  <div class="dc-sim" id="dc-liquid">
+    <div class="dc-controls">
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">Nightly maintenance</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-lc-strat" value="zfull"> <span>PARTITIONED BY (event_date) + OPTIMIZE … ZORDER BY (customer_id)</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-lc-strat" value="zwin"> <span>… same, but WHERE event_date &gt;= today − 3</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-lc-strat" value="liquid" checked> <span>CLUSTER BY (customer_id) + OPTIMIZE</span></label>
+      </fieldset>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">day<b data-out="daylbl">30</b></span>
+          <input type="range" min="1" max="60" value="30" step="1" data-in="day">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">new data per day<b data-out="ingestlbl">40 GB</b></span>
+          <input type="range" min="10" max="200" value="40" step="10" data-in="ingest">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">minimum ZCube size<b data-out="cubelbl">100 GB</b></span>
+          <input type="range" min="25" max="400" value="100" step="25" data-in="mincube">
+        </label>
+      </div>
+
+      <div class="dc-toggles">
+        <label class="dc-toggle"><input type="checkbox" data-in="rekey"> <span>change clustering keys on day 30</span></label>
+        <label class="dc-toggle"><input type="checkbox" data-in="full"> <span>… and run OPTIMIZE FULL that day</span></label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      A <b>ZCube</b> is the unit of clustered output: one group of files written
+      together by one clustering run, tagged with a shared identifier. Once a
+      ZCube reaches the minimum size it is sealed, and later runs stop
+      considering its files. That single exclusion is the whole of
+      "incremental".
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="amp">—</b><span>GB rewritten per GB ingested</span></div>
+      <div class="dc-readout"><b data-out="today">—</b><span>rewritten by tonight's run</span></div>
+      <div class="dc-readout"><b data-out="cum">—</b><span>rewritten since day 1</span></div>
+      <div class="dc-readout"><b data-out="size">—</b><span>table size</span></div>
+      <div class="dc-readout"><b data-out="probe">—</b><span>files a customer_id lookup opens</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Gigabytes rewritten by each night's OPTIMIZE, day 1 to today</figcaption>
+      <div class="dc-bars" data-out="bars" role="img" aria-label="rewrite cost per day"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> rewrote no more than the day's ingest ·
+        <span class="dc-swatch dc-swatch--warm"></span> rewrote more than the day's ingest ·
+        <span class="dc-swatch dc-swatch--hot"></span> the most expensive night so far
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption data-out="maplbl">Layout units on storage</figcaption>
+      <div class="dc-cubes" data-out="cubes" role="img" aria-label="layout map"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> sealed — no future OPTIMIZE will read it ·
+        <span class="dc-swatch dc-swatch--warm"></span> still open, will be rewritten again ·
+        <span class="dc-swatch dc-swatch--hot"></span> clustered by keys you no longer use
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+  <p>
+    Push the day slider to 60 and compare the top two options against the third.
+    Whole-table Z-ordering rewrites the entire 2.3 TB table every night — 71 TB
+    of writes to maintain 2.3 TB of data — and a point lookup still opens 60
+    files. Adding <code>WHERE event_date &gt;= today − 3</code> cuts the nightly
+    write from 2.3 TB to 120 GB, and the lookup opens <em>exactly the same 60
+    files</em>. The expensive version was buying nothing. Clustering writes the
+    same 120 GB a night and the lookup opens 20 files, because the 60 daily
+    partitions have been replaced by 20 ZCubes that each cover the whole key
+    range once.
+  </p>
+
+<style>
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.45rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-cubes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 0.4rem;
+  }
+  .dc-cube {
+    flex: 0 0 auto;
+    min-width: 76px;
+    padding: 0.4rem 0.5rem 0.45rem;
+    border: 1px solid var(--rule);
+    border-left-width: 3px;
+    border-left-color: var(--calm);
+    background: var(--calm-wash);
+    font: 500 0.62rem/1.35 var(--mono);
+    color: var(--muted);
+  }
+  .dc-cube b { display: block; color: var(--ink); font-size: 0.74rem; font-weight: 600; }
+  .dc-cube[data-kind="open"] { border-left-color: var(--warm); background: var(--warm-wash); }
+  .dc-cube[data-kind="stale"] { border-left-color: var(--hot); background: var(--hot-wash); }
+  .dc-cube[data-kind="more"] { background: transparent; border-left-color: var(--rule); }
+  .dc-cube[data-touched="1"] { outline: 1px dashed var(--ink); outline-offset: 1px; }
+  .dc-log {
+    margin-top: 1.25rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 7rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+    color: var(--muted);
+  }
+  .dc-log-row[data-kind="pass"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="fail"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log b { font-weight: 600; }
+  .dc-readout[data-state="ok"] b { color: var(--calm); }
+  .dc-readout[data-state="bad"] b { color: var(--hot); }
+  @media (max-width: 620px) {
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+  }
+</style><script>
+(function () {
+  var root = document.getElementById("dc-liquid");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var REKEY_DAY = 30;
+  var FILE_GB = 1;      // OSS optimize.maxFileSize default is 1 GiB
+  var WINDOW = 3;       // days covered by the WHERE clause in the "zwin" strategy
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var inp = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  var strategy = function () {
+    var r = root.querySelector('input[name="dc-lc-strat"]:checked');
+    return r ? r.value : "liquid";
+  };
+  var sum = function (a, b) { return a + b; };
+  var gb = function (v) {
+    if (v >= 1024) return (v / 1024).toFixed(v >= 10240 ? 0 : 1) + " TB";
+    return Math.round(v) + " GB";
+  };
+
+  // ---- the model -------------------------------------------------------
+  // Replays the table day by day. Every day: new data lands unclustered, then
+  // one OPTIMIZE runs and decides which files are candidates. The rules are the
+  // ones in ClusteringStrategy.applyMinZCube and ZCube.filterOutLargeZCubes.
+  function run(cfg) {
+    var maxBin = Math.round(cfg.minCube * 1.5); // target cube size is 1.5x the minimum
+    var cubes = [];          // { id, gb, keys, day }
+    var unclustered = 0;     // GB of files with no clusteringProvider
+    var keys = "customer_id";
+    var perDay = [];
+    var cum = 0, ingested = 0, nextId = 1;
+    var log = [];
+
+    for (var d = 1; d <= cfg.days; d++) {
+      log = [];
+      if (cfg.rekey && d === REKEY_DAY && cfg.strat === "liquid") {
+        keys = "region, customer_id";
+        log.push({ kind: "warn", tag: "alter", text:
+          "<code>ALTER TABLE t CLUSTER BY (region, customer_id)</code> — one <code>domainMetadata</code> commit. No data file moved." });
+      }
+      unclustered += cfg.ingest;
+      ingested += cfg.ingest;
+      var rewritten = 0;
+
+      if (cfg.strat === "liquid") {
+        var isFull = cfg.full && cfg.rekey && d === REKEY_DAY;
+        var matching = [], stale = [];
+        cubes.forEach(function (c) { (c.keys === keys ? matching : stale).push(c); });
+        var open = [], sealed = [];
+        matching.forEach(function (c) { (c.gb < cfg.minCube ? open : sealed).push(c); });
+
+        var poolCubes = isFull ? cubes.slice() : open;
+        var poolGB = unclustered + poolCubes.map(function (c) { return c.gb; }).reduce(sum, 0);
+
+        if (stale.length) {
+          log.push({ kind: isFull ? "pass" : "fail", tag: "filter 1", text:
+            "<b>" + stale.length + "</b> ZCube" + (stale.length === 1 ? "" : "s") +
+            " (" + gb(stale.map(function (c) { return c.gb; }).reduce(sum, 0)) +
+            ") were clustered by <code>customer_id</code>, current keys are <code>region, customer_id</code> — " +
+            (isFull ? "<b>included</b>, because OPTIMIZE FULL was requested." :
+              "<b>skipped</b>. Plain OPTIMIZE will never read them again.") });
+        }
+        if (sealed.length && !isFull) {
+          log.push({ kind: "pass", tag: "filter 2", text:
+            "<b>" + sealed.length + "</b> sealed ZCube" + (sealed.length === 1 ? "" : "s") +
+            " (" + gb(sealed.map(function (c) { return c.gb; }).reduce(sum, 0)) +
+            ") are at or above the " + cfg.minCube + " GB minimum — skipped." });
+        }
+        if (!isFull && unclustered === 0 && poolCubes.length === 1) {
+          log.push({ kind: "pass", tag: "filter 3", text:
+            "everything left is a single ZCube. Merging a cube with itself changes nothing — skipped." });
+          poolGB = 0; poolCubes = [];
+        }
+
+        if (poolGB > 0) {
+          rewritten = poolGB;
+          log.push({ kind: "warn", tag: "candidates", text:
+            gb(unclustered) + " unclustered + " + poolCubes.length + " partial ZCube" +
+            (poolCubes.length === 1 ? "" : "s") + " = <b>" + gb(poolGB) +
+            "</b> read and written back, Hilbert-sorted on <code>" + keys + "</code>." });
+          poolCubes.forEach(function (c) {
+            var i = cubes.indexOf(c);
+            if (i >= 0) cubes.splice(i, 1);
+          });
+          var nBins = Math.max(1, Math.ceil(poolGB / maxBin));
+          var each = poolGB / nBins;
+          for (var b = 0; b < nBins; b++) {
+            cubes.push({ id: nextId++, gb: each, keys: keys, day: d });
+          }
+          unclustered = 0;
+          log.push({ kind: each >= cfg.minCube ? "pass" : "warn", tag: "output", text:
+            "wrote <b>" + nBins + "</b> new ZCube" + (nBins === 1 ? "" : "s") + " of " + gb(each) + " — " +
+            (each >= cfg.minCube ? "at or above the minimum, so <b>sealed</b>." :
+              "below the " + cfg.minCube + " GB minimum, so it stays a candidate tomorrow.") });
+        } else {
+          log.push({ kind: "pass", tag: "verdict", text: "no candidate files. OPTIMIZE writes nothing." });
+        }
+      } else {
+        // Both ZORDER variants: one z-cube per partition, and a partition is a
+        // day. maxBinSize is Long.MaxValue, so a touched partition is fully
+        // rewritten; the WHERE clause is the only thing that limits which.
+        var partsTouched = cfg.strat === "zfull" ? d : Math.min(WINDOW, d);
+        rewritten = partsTouched * cfg.ingest;
+        unclustered = 0;
+        log.push({ kind: "warn", tag: "candidates", text:
+          "<code>isMultiDimClustering</code> is true, so the small-file filter is skipped and <b>every</b> file in scope is a candidate." });
+        log.push({ kind: cfg.strat === "zfull" ? "fail" : "warn", tag: "bins", text:
+          "<code>maxBinSize = Long.MaxValue</code> gives one bin per partition. " +
+          (cfg.strat === "zfull"
+            ? "No WHERE clause, so all <b>" + d + "</b> daily partitions are in scope: <b>" + gb(rewritten) + "</b> rewritten."
+            : "The WHERE clause limits scope to <b>" + partsTouched + "</b> partitions: <b>" + gb(rewritten) + "</b> rewritten.") });
+        log.push({ kind: "fail", tag: "no memory", text:
+          "nothing records that these files were already sorted together. Tomorrow they are candidates again." });
+      }
+
+      cum += rewritten;
+      perDay.push(rewritten);
+    }
+
+    // Files a point lookup on customer_id must open. Each independently sorted
+    // unit covers the whole key range once, so it contributes one file; files
+    // that are unsorted for the current keys each cover the whole range.
+    var probe, units, unitLabel;
+    if (cfg.strat === "liquid") {
+      var live = cubes.filter(function (c) { return c.keys === keys; });
+      var deadGB = cubes.filter(function (c) { return c.keys !== keys; })
+        .map(function (c) { return c.gb; }).reduce(sum, 0);
+      probe = live.length + Math.round((deadGB + unclustered) / FILE_GB);
+      units = cubes.length;
+      unitLabel = "ZCubes";
+    } else {
+      probe = cfg.days;
+      units = cfg.days;
+      unitLabel = "daily partitions";
+    }
+
+    return {
+      perDay: perDay, cum: cum, ingested: ingested, cubes: cubes,
+      unclustered: unclustered, keys: keys, probe: probe,
+      units: units, unitLabel: unitLabel, log: log, minCube: cfg.minCube
+    };
+  }
+
+  function render() {
+    var cfg = {
+      strat: strategy(),
+      days: +inp("day").value,
+      ingest: +inp("ingest").value,
+      minCube: +inp("mincube").value,
+      rekey: inp("rekey").checked,
+      full: inp("full").checked
+    };
+    inp("full").disabled = !cfg.rekey || cfg.strat !== "liquid";
+    inp("mincube").disabled = cfg.strat !== "liquid";
+
+    var m = run(cfg);
+
+    out.daylbl.textContent = cfg.days;
+    out.ingestlbl.textContent = cfg.ingest + " GB";
+    out.cubelbl.textContent = cfg.strat === "liquid" ? cfg.minCube + " GB" : "n/a";
+
+    var amp = m.ingested ? m.cum / m.ingested : 0;
+    out.amp.textContent = amp.toFixed(1) + "×";
+    out.amp.parentNode.dataset.state = amp <= 1.2 ? "ok" : "";
+    out.today.textContent = gb(m.perDay[m.perDay.length - 1] || 0);
+    out.cum.textContent = gb(m.cum);
+    out.size.textContent = gb(m.ingested);
+    out.probe.textContent = m.probe;
+    out.probe.parentNode.dataset.state = m.probe > cfg.days ? "bad" : "";
+
+    // --- per-day cost chart ---
+    var peak = Math.max.apply(null, m.perDay.concat([1]));
+    out.bars.innerHTML = m.perDay.map(function (v, i) {
+      var kind = "";
+      if (v === peak) kind = "max";
+      else if (v > cfg.ingest) kind = "spill";
+      var h = Math.max(1, Math.round((v / peak) * 100));
+      return '<div class="dc-bar"' + (kind ? ' data-kind="' + kind + '"' : "") +
+        ' style="height:' + h + '%" title="day ' + (i + 1) + ": " + Math.round(v) + ' GB"></div>';
+    }).join("");
+    out.bars.setAttribute("aria-label",
+      "Rewrite cost per day. Peak " + gb(peak) + " on one night; " + gb(m.cum) +
+      " rewritten in total to ingest " + gb(m.ingested) + ".");
+
+    // --- layout map ---
+    out.maplbl.textContent = cfg.strat === "liquid"
+      ? "ZCubes on storage — " + m.units + " cubes, " + gb(m.unclustered) + " unclustered"
+      : m.units + " daily partitions, each independently Z-ordered";
+
+    var boxes = [];
+    if (cfg.strat === "liquid") {
+      var shown = m.cubes.slice(-24);
+      shown.forEach(function (c) {
+        var kind = c.keys !== m.keys ? "stale" : (c.gb < m.minCube ? "open" : "sealed");
+        boxes.push('<div class="dc-cube" data-kind="' + kind + '"' +
+          (c.day === cfg.days ? ' data-touched="1"' : "") +
+          "><b>z" + c.id + "</b>" + gb(c.gb) + "</div>");
+      });
+      if (m.cubes.length > shown.length) {
+        boxes.push('<div class="dc-cube" data-kind="more"><b>+' +
+          (m.cubes.length - shown.length) + "</b>older</div>");
+      }
+      if (m.unclustered > 0) {
+        boxes.push('<div class="dc-cube" data-kind="stale"><b>none</b>' +
+          gb(m.unclustered) + " unclustered</div>");
+      }
+      if (!boxes.length) boxes.push('<div class="dc-cube" data-kind="more"><b>—</b>no cubes yet</div>');
+    } else {
+      var n = Math.min(cfg.days, 24);
+      for (var i = cfg.days - n + 1; i <= cfg.days; i++) {
+        var touched = cfg.strat === "zfull" || i > cfg.days - WINDOW;
+        boxes.push('<div class="dc-cube" data-kind="open"' + (touched ? ' data-touched="1"' : "") +
+          "><b>day " + i + "</b>" + gb(cfg.ingest) + "</div>");
+      }
+      if (cfg.days > n) {
+        boxes.push('<div class="dc-cube" data-kind="more"><b>+' + (cfg.days - n) + "</b>older</div>");
+      }
+    }
+    out.cubes.innerHTML = boxes.join("");
+    out.cubes.setAttribute("aria-label",
+      "Layout map: " + m.units + " " + m.unitLabel + ". A point lookup on customer_id opens " +
+      m.probe + " files.");
+
+    out.log.innerHTML = m.log.map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '"><span class="dc-log-tag">' +
+        l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Where the clustering keys actually live</h2>
+
+  <p>
+    A clustered table has no directories. The keys are stored once, in a
+    <code>domainMetadata</code> action in
+    [[databricks-transaction-log|the transaction log]] under the domain
+    <code>delta.clustering</code>:
+  </p>
+
+  <pre><code>{"domainMetadata":{
+   "domain":"delta.clustering",
+   "configuration":"{\"clusteringColumns\":[\"customer_id\"]}",
+   "removed":false}}</code></pre>
+
+  <p>
+    That is the entire on-disk representation of "this table is clustered by
+    <code>customer_id</code>." Nothing about a data file's path depends on it.
+    Three consequences follow immediately, and they are the differences from
+    partitioning that matter in practice.
+  </p>
+
+  <p>
+    <b>Changing the keys is a metadata write.</b> <code>ALTER TABLE t CLUSTER BY
+    (region, customer_id)</code> appends one commit and returns. Changing
+    partition columns is not possible at all: you rewrite the table into a new
+    one. This is the headline benefit, and it is also the trap, because a command
+    that returns in 200 milliseconds having moved no data is easy to mistake for
+    a command that reorganised your table.
+  </p>
+
+  <p>
+    <b>Cardinality stops being dangerous.</b> A partition column with a million
+    distinct values creates a million directories and a million-way file listing;
+    this is the classic over-partitioning failure. A clustering key with a
+    million distinct values creates nothing. The keys only have to be columns
+    that carry statistics — by default Delta records minimum and maximum values
+    for the first 32 columns of the schema, controlled by
+    <code>delta.dataSkippingNumIndexedCols</code> — because
+    [[databricks-zorder-data-skipping|file skipping reads those statistics]], and
+    that is the only channel through which clustering helps a query.
+  </p>
+
+  <p>
+    <b>You cannot have both.</b> The protocol states it flatly: writers must not
+    define a clustered and a partitioned table at the same time. In practice you
+    meet this as <code>DELTA_CLUSTER_BY_WITH_PARTITIONED_BY</code> — "Clustering
+    and partitioning cannot both be specified" — or, on an existing table, as
+    <code>ALTER TABLE CLUSTER BY cannot be applied to a partitioned table</code>.
+    That exclusivity is not an oversight. It is what keeps clustered tables
+    eligible for row-level conflict detection, which
+    [[databricks-delta-concurrency|Delta's optimistic concurrency control]]
+    switches off permanently on any partitioned table.
+  </p>
+
+  <p>
+    A clustered table is limited to <b>four clustering keys</b>
+    (<code>DELTA_CLUSTER_BY_INVALID_NUM_COLUMNS</code>), and Databricks notes
+    that on tables under 10 TB, filtering on one column of a four-key table
+    performs worse than filtering on one column of a two-key table. More keys
+    means each individual key gets less of the ordering.
+  </p>
+</section>
+
+<section>
+  <h2>Why ZORDER could not be incremental</h2>
+
+  <p>
+    Run <code>OPTIMIZE t ZORDER BY (customer_id)</code> twice in a row with no
+    writes in between and the second run rewrites the whole table again. This is
+    not a missing optimisation; it is a direct consequence of two lines in
+    Delta's optimize planner.
+  </p>
+
+  <p>
+    First, candidate selection. Plain bin-packing <code>OPTIMIZE</code> keeps
+    only files smaller than the target size, which is how it fixes
+    [[databricks-delta-small-files|the small-file problem]]. For any
+    multi-dimensional clustering — Z-order or liquid — that filter is skipped
+    entirely:
+  </p>
+
+  <pre><code>// Select all files in case of multi-dimensional clustering
+if (isMultiDimClustering) return files</code></pre>
+
+  <p>
+    Second, bin packing. A bin is one group of input files that becomes one group
+    of output files. <code>ZOrderStrategy</code> sets
+    <code>maxBinSize = Long.MaxValue</code>, with the comment that this gives a
+    single bin per partition. Every file in a partition goes into one bin, so
+    every file in that partition is read and written. There is no bookkeeping
+    anywhere that records "these files were already sorted together," so there is
+    nothing a second run could skip.
+  </p>
+
+  <p>
+    <code>ClusteringStrategy</code> adds exactly that bookkeeping. When a
+    clustering run writes files, it stamps each one with
+    <code>clusteringProvider: "liquid"</code> in its <code>add</code> action and
+    a shared ZCube identifier in the file's tags. The next run sorts candidate
+    files by ZCube identifier and applies three filters, in this order:
+  </p>
+
+  <ul>
+    <li>
+      Files whose ZCube was built from <b>different clustering columns</b> are
+      dropped — unless <code>OPTIMIZE FULL</code> was requested. This is the rule
+      behind the key-change trap below.
+    </li>
+    <li>
+      Files in a ZCube whose <b>total size is at or above the minimum cube
+      size</b> are dropped. In open-source Delta that minimum defaults to 100
+      times the target file size, so 100 GB with the default 1 GB files, and new
+      cubes are packed up to 1.5 times that. Sealed means sealed: those bytes are
+      never read by <code>OPTIMIZE</code> again.
+    </li>
+    <li>
+      If everything left belongs to a <b>single ZCube</b>, drop it too. Merging a
+      cube with itself would rewrite bytes and change nothing.
+    </li>
+  </ul>
+
+  <p>
+    That is the entire difference. Not a better sort — the sort is a Hilbert
+    curve instead of a Z-order curve, which is a real but second-order
+    improvement, and for a single clustering key the code falls back to Z-order
+    anyway. The difference is a rule about which files are candidates.
+  </p>
+
+  <p>
+    One consequence is worth stating on its own: <code>OPTIMIZE</code> on a
+    clustered table refuses a <code>WHERE</code> clause, because the whole point
+    is that it now decides for itself which files need work. You get
+    <code>DELTA_CLUSTERING_WITH_PARTITION_PREDICATE</code>: "OPTIMIZE command for
+    Delta table with clustering doesn't support partition predicates." The
+    windowed-Z-order habit does not carry over, and it does not need to.
+  </p>
+</section>
+
+<section>
+  <h2>The cost you did not expect: small batches</h2>
+
+  <p>
+    Incremental does not mean cheap. Set the panel to clustering, leave the
+    minimum ZCube size at 100 GB, and set the daily ingest to 10 GB. Write
+    amplification climbs to 5.5×. Now raise the minimum to 400 GB with the same
+    10 GB per day and it reaches 17.2× by day 60.
+  </p>
+
+  <p>
+    The mechanism is visible in the decision log. An open ZCube is a candidate
+    until it seals, so each night's run reads the whole open cube plus the new
+    data and writes it all back out. With 10 GB of new data and a 100 GB
+    minimum, the cube grows 10, 20, 30 … 100, and the run costs 10, 20, 30 … 100.
+    That is 550 GB written to absorb 100 GB. Sealing happens once; the walk up to
+    it is paid every night.
+  </p>
+
+  <p>
+    So the advice to run <code>OPTIMIZE</code> hourly on a busy table has a
+    condition attached that the docs do not spell out: it is cheap when each run
+    brings enough new data relative to the cube size that cubes seal quickly.
+    The ratio you care about is <em>new bytes per run divided by minimum cube
+    size</em>. Below about one, you are re-writing the same open cube repeatedly.
+  </p>
+
+  <p>
+    You cannot fix that by shrinking cubes, because the minimum cube size is a
+    trade, not a tuning knob with a good side. Drag the ingest slider to 200 GB
+    and the minimum to 25 GB: amplification falls to <b>1.0×</b> — every run's
+    output seals immediately and is never read again — and the lookup readout
+    jumps from 20 files to <b>360</b>. Small cubes are cheap to write and useless
+    to read, because each cube independently covers the whole key range and a
+    query has to open one file from every single one. Large cubes skip well and
+    cost a long climb to seal. The default of 100 times the target file size sits
+    deliberately near the expensive end.
+  </p>
+
+  <p>
+    Databricks reduces this in ways the open-source planner does not: some writes
+    cluster their own output before committing, above published size thresholds —
+    64 MB of new data for a one-key Unity Catalog managed table, rising to 1 GB
+    for four keys, and four times those figures for other Delta tables. Data
+    below the threshold arrives unclustered and waits for <code>OPTIMIZE</code>.
+    The simulation models the open-source planner, so treat its absolute numbers
+    as illustrative of the mechanism rather than as a forecast for a managed
+    table.
+  </p>
+</section>
+
+<section>
+  <h2>The boundary: changing the keys</h2>
+
+  <p>
+    Tick <b>change clustering keys on day 30</b> with clustering selected and
+    watch the last readout. Every ZCube built before day 30 turns hot, the
+    lookup cost goes from 20 files to 1,171, and the nightly rewrite volume
+    <em>falls</em>, from 120 GB to 40 GB. Nothing failed. Nothing was logged as
+    a warning. <code>OPTIMIZE</code> ran and reported success every night.
+  </p>
+
+  <p>
+    The first filter did this: files whose ZCube was built from different
+    clustering columns are not candidates. Those bytes are now permanently
+    excluded from the incremental path. They are still clustered — by the old
+    keys, which nobody queries by any more. The table quietly splits into a
+    growing well-clustered region and a frozen badly-clustered one, and the only
+    external symptom is that queries got slower.
+  </p>
+
+  <p>
+    Now tick <b>run OPTIMIZE FULL that day</b>. One night's bar goes off the
+    scale — it rewrites everything written so far — and from the next day the
+    incremental cycle resumes on the new keys. That is the intended workflow, and
+    it is why Databricks documents <code>OPTIMIZE FULL</code> as the thing to run
+    "when you enable clustering for the first time or change clustering keys."
+    Available from Databricks Runtime 16.4 LTS; before that, changing keys meant
+    rewriting the table yourself.
+  </p>
+
+  <p>
+    The same trap catches the more common case of enabling clustering on an
+    existing table. <code>ALTER TABLE t CLUSTER BY (customer_id)</code> on a
+    table with a terabyte of history commits instantly and marks none of that
+    history. Those files have no <code>clusteringProvider</code> at all, so they
+    <em>are</em> candidates — but they are candidates for the ordinary
+    incremental path, which packs them into cubes a few at a time alongside new
+    data. If the table is large and the daily ingest is small, that takes months.
+    <code>OPTIMIZE FULL</code> is what compresses it into one deliberate,
+    expensive run you can schedule.
+  </p>
+
+  <p>
+    Two smaller boundaries worth knowing. <code>ALTER TABLE t CLUSTER BY
+    NONE</code> stops future runs from clustering but does not un-cluster
+    anything. And enabling clustering moves the table to writer version 7 and
+    reader version 3, turning on
+    [[databricks-deletion-vectors|deletion vectors]] and row tracking by default;
+    clients that do not implement those features stop being able to read the
+    table, and the protocol version cannot be lowered again.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it yourself</h2>
+
+  <p>
+    <code>DESCRIBE DETAIL my_table</code> returns a
+    <code>clusteringColumns</code> array. Empty array plus a non-empty
+    <code>partitionColumns</code> array means you are on the old path. A
+    populated <code>clusteringColumns</code> tells you the keys are set — it does
+    <em>not</em> tell you any data is clustered by them.
+  </p>
+
+  <p>
+    For that, read <code>operationMetrics</code> on the last
+    <code>OPTIMIZE</code> row of <code>DESCRIBE HISTORY my_table</code>. A
+    clustered table reports a <code>clusteringStats</code> structure whose fields
+    are the candidate rule made visible:
+    <code>inputZCubeFiles</code> are the files that came from cubes matching your
+    current keys, <code>inputOtherFiles</code> are files in no cube or in a cube
+    built from different keys, <code>inputNumZCubes</code> is how many distinct
+    cubes were read, and <code>numOutputZCubes</code> is how many were written.
+    A run that reports <code>numFilesAdded: 0</code> on a table you believe needs
+    work is telling you every candidate was filtered out — check whether
+    <code>inputOtherFiles</code> is large, which means stale keys, or whether
+    everything is already sealed.
+  </p>
+
+  <p>
+    At the file level, dump a commit from <code>_delta_log</code> and look at an
+    <code>add</code> action. A clustered file carries
+    <code>"clusteringProvider": "liquid"</code>. A file without that field has
+    never been through a clustering run, whatever the table properties say.
+  </p>
+
+  <p>
+    Finally, <code>SHOW TBLPROPERTIES my_table</code> exposes
+    <code>clusterByAuto</code>. When it is <code>true</code> the keys were chosen
+    for you: on Unity Catalog managed tables from Databricks Runtime 15.4 LTS,
+    <code>CLUSTER BY AUTO</code> lets predictive optimization pick and change
+    keys based on the table's own query history, and it only changes them when
+    the predicted skipping gain outweighs the reclustering cost. If that is on,
+    the <code>clusteringColumns</code> you see today are not necessarily the ones
+    you set.
+  </p>
+
+  <div class="dc-quiz" id="dc-liquid-quiz">
+    <p class="dc-quiz-q">
+      A 4 TB table has been clustered by <code>(order_id)</code> for a year and
+      queries are fast. The team adds a new dashboard that filters on
+      <code>region</code>, so they run <code>ALTER TABLE t CLUSTER BY (region,
+      order_id)</code>. Two weeks later the dashboard is still slow, nightly
+      <code>OPTIMIZE</code> takes the same six minutes it always did, and
+      <code>DESCRIBE DETAIL</code> confirms both clustering columns. What is
+      happening?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="stats">Statistics are not collected for <code>region</code>, so clustering cannot use it</button>
+      <button type="button" data-choice="stale" data-correct="1">The year of existing ZCubes was built from different keys, so OPTIMIZE excludes it</button>
+      <button type="button" data-choice="two">Two clustering keys is one too many for a 4 TB table</button>
+      <button type="button" data-choice="vacuum">VACUUM has not run, so the old layout is still being read</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Read next: [[databricks-zorder-data-skipping|the per-file statistics that
+    clustering exists to sharpen]], because clustering with no skipping is just
+    an expensive sort; and
+    [[databricks-delta-concurrency|why staying unpartitioned changes how
+    concurrent writers conflict]]. The word "partition" in all of this means
+    directories on object storage, not
+    [[spark-partitioning|Spark's in-memory partitions]].
+  </p>
+<script>
+(function () {
+  var root = document.getElementById("dc-liquid-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    stats: "Worth checking, but it would have failed loudly: clustering on a column without statistics raises DELTA_CLUSTERING_COLUMN_MISSING_STATS at ALTER TABLE time, not two weeks later. The ALTER succeeded.",
+    stale: "Right. Every ZCube from the previous year carries the old clustering columns, so the first candidate filter drops it. Nightly OPTIMIZE keeps taking six minutes because it is only ever looking at the last day or two of new data. OPTIMIZE FULL is the only command that re-admits those files.",
+    two: "Two keys is within the limit of four, and the documented cost of extra keys is a gradual loss of single-column selectivity, not a two-week regression. It also would not explain why OPTIMIZE runtime never changed.",
+    vacuum: "VACUUM deletes files that are already out of the table's current version. It has no effect on which files a query reads, and no effect on what OPTIMIZE considers."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>
+</section>
+
+
+
+

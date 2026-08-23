@@ -1,0 +1,957 @@
+<section>
+  <p class="dc-lede">
+    Plain <code>VACUUM</code> does not give disk back to the operating system.
+    It finds dead row versions and marks their space reusable <em>inside the
+    file the table already occupies</em>. The file does not shrink. And if one
+    transaction anywhere in the database is old enough, <code>VACUUM</code> will
+    not even remove the dead rows — it will run, on schedule, report success,
+    and free nothing.
+  </p>
+
+  <p>
+    Postgres never overwrites a row. An <code>UPDATE</code> writes a whole new
+    version of the row and stamps the old one with the updating transaction's
+    id in its <code>xmax</code>; a <code>DELETE</code> just does the stamping.
+    Both versions stay in the heap. The old one is dead only in the sense that
+    new transactions will ignore it, and it can be removed only once
+    <em>no snapshot that could still see it exists</em>.
+  </p>
+
+  <p>
+    <code>VACUUM</code> reduces that question to a single number, computed once
+    when it starts: the oldest transaction id that any running transaction might
+    still need. Postgres 15 and later print it in
+    <code>VACUUM VERBOSE</code> as the <b>removable cutoff</b>; 14 and earlier
+    called it <code>oldest xmin</code>. Every dead version whose
+    <code>xmax</code> is newer than that number is skipped. Not deferred, not
+    queued — skipped, and counted in the line
+    <code>N are dead but not yet removable</code>.
+  </p>
+
+  <p>
+    The panel runs ten minutes of an update-heavy workload against a 5,000-row
+    table and shows what each autovacuum round decided and why. The slider that
+    carries the lesson is <b>oldest transaction held open</b>. It starts at
+    600&nbsp;s: one session opened a
+    [[postgres-transaction-isolation-levels|REPEATABLE READ]] transaction before
+    the workload began and never committed it.
+  </p>
+
+  <div class="dc-sim" id="dc-vacuum">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">updates per second<b data-out="rate">60</b></span>
+          <input type="range" min="10" max="200" value="60" step="10" data-in="rate">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">oldest transaction held open<b data-out="hold">600 s</b></span>
+          <input type="range" min="0" max="600" value="600" step="30" data-in="hold">
+        </label>
+        <button type="button" class="dc-act" data-in="release">Commit the open transaction</button>
+      </div>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">autovacuum_vacuum_scale_factor<b data-out="scale">0.20</b></span>
+          <input type="range" min="2" max="40" value="20" step="2" data-in="scale">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">autovacuum_vacuum_threshold<b data-out="base">50</b></span>
+          <input type="range" min="50" max="5000" value="50" step="50" data-in="base">
+        </label>
+      </div>
+      <div class="dc-toggles">
+        <label class="dc-toggle"><input type="checkbox" data-in="autov" checked> <span>autovacuum enabled</span></label>
+        <label class="dc-toggle"><input type="checkbox" data-in="hot" checked> <span>UPDATE leaves indexed columns alone (HOT possible)</span></label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      Rows are about 1&nbsp;kB, so eight row versions fit in an 8&nbsp;kB page.
+      Autovacuum wakes every 60&nbsp;s, the <code>autovacuum_naptime</code>
+      default.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="disk">—</b><span>heap on disk</span></div>
+      <div class="dc-readout"><b data-out="livesize">—</b><span>live rows are worth</span></div>
+      <div class="dc-readout"><b data-out="stuck">—</b><span>dead, not yet removable</span></div>
+      <div class="dc-readout"><b data-out="runs">—</b><span>autovacuum runs</span></div>
+      <div class="dc-readout"><b data-out="removed">—</b><span>tuples removed</span></div>
+      <div class="dc-readout"><b data-out="idx">—</b><span>index on disk</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Heap size over ten minutes of workload</figcaption>
+      <div class="dc-bars" data-out="bars" role="img" aria-label="heap size over time"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--hot"></span> the old transaction is still open ·
+        <span class="dc-swatch dc-swatch--calm"></span> the cutoff is current
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Heap pages at the end of the run — 48 pages sampled evenly, one column per page</figcaption>
+      <div class="dc-grid dc-grid--pages" data-out="pagemap" role="img" aria-label="page contents"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> live ·
+        <span class="dc-swatch dc-swatch--warm"></span> dead, below the cutoff, waiting for the next round ·
+        <span class="dc-swatch dc-swatch--hot"></span> dead, above the cutoff, unremovable ·
+        <span class="dc-swatch dc-swatch--free"></span> free space inside the file
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      Sizes are a model, not a benchmark. One line pointer is charged a full
+      1&nbsp;kB row, where real Postgres keeps a 4-byte redirect for the root of
+      a HOT chain, and index density is fixed at 250 entries per page. The model
+      also prunes conservatively: it reclaims only versions superseded by a HOT
+      update on the same page, whereas real pruning also frees the body of a
+      non-HOT dead tuple and leaves a dead line pointer behind — so a packed
+      table gets its first HOT-usable space sooner in Postgres than it does
+      here. The visibility rule, the trigger arithmetic and the truncation rule
+      are the real ones, and every default quoted in this lesson is
+      PostgreSQL&nbsp;18's.
+    </p>
+  </div>
+
+  <p>
+    At the default settings autovacuum fires at every single round, and the
+    decision log says the same thing at the first one and at the tenth: the
+    cutoff is stuck at xid 1,000, every dead version has an <code>xmax</code> in
+    the tens of thousands, nothing qualifies. The heap climbs from 4.9&nbsp;MB to
+    roughly eight times that while <code>last_autovacuum</code> keeps ticking
+    forward.
+  </p>
+
+  <p>
+    Every control re-runs the whole ten minutes, so move one and read the result
+    as a fresh run. Drag <b>oldest transaction held open</b> to 300&nbsp;s: the
+    session now commits half way through, the round at 360&nbsp;s removes almost
+    every dead version at once, and <b>dead, not yet removable</b> falls to 0 —
+    while <b>heap on disk</b> stays at 26.0&nbsp;MB against 4.9&nbsp;MB of live
+    rows. That is the whole lesson in one drag. Nothing leaked, vacuum did
+    exactly what it promises, and the file is still five times the size of its
+    contents.
+  </p>
+
+<style>
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-act {
+    font: 500 0.7rem/1.2 var(--mono);
+    letter-spacing: 0.04em;
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    color: var(--ink);
+    padding: 0.5rem 0.7rem;
+    border-radius: 2px;
+    cursor: pointer;
+    text-align: left;
+    align-self: flex-start;
+  }
+  .dc-act:hover { border-color: var(--ink); }
+  .dc-grid--pages {
+    aspect-ratio: auto;
+    max-height: none;
+    height: 140px;
+    grid-template-rows: repeat(8, 1fr);
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+  }
+  .dc-cell[data-kind="dead"] { background: var(--hot); opacity: 1; }
+  .dc-cell[data-kind="stale"] { background: var(--warm); opacity: 1; }
+  .dc-cell[data-kind="free"] { background: var(--surface); opacity: 1; }
+  .dc-swatch--free { background: var(--surface); box-shadow: inset 0 0 0 1px var(--rule); }
+  .dc-log {
+    margin-top: 1.25rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 7.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="reclaim"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="blocked"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="fire"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="skip"] .dc-log-tag { color: var(--muted); }
+  .dc-log-row[data-kind="off"] .dc-log-tag { color: var(--muted); }
+  .dc-log-row[data-kind="space"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="prune"] .dc-log-tag { color: var(--muted); }
+  .dc-log-row[data-kind="index"] .dc-log-tag { color: var(--muted); }
+  .dc-log-row[data-kind="full"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+  .dc-code {
+    border: 1px solid var(--rule);
+    background: var(--surface);
+    border-radius: 2px;
+    padding: 0.85rem 0.95rem;
+    overflow-x: auto;
+    font-size: 0.78rem;
+    line-height: 1.6;
+  }
+  .dc-code code {
+    background: none;
+    border: 0;
+    padding: 0;
+    font-size: 1em;
+    white-space: pre;
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-vacuum");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var SLOTS = 8;            // ~1 kB rows, so eight row versions per 8 kB page
+  var PAGE = 8192;
+  var ROW = PAGE / SLOTS;
+  var DURATION = 600;       // seconds of simulated workload
+  var NAPTIME = 60;         // autovacuum_naptime default
+  var IDX_PER_PAGE = 250;   // index tuples per 8 kB btree page
+  var START_LIVE = 5000;
+  var START_XID = 1000;
+  var MAX_THRESHOLD = 100000000; // autovacuum_vacuum_max_threshold, PG 18 default
+  var SHOWN_PAGES = 48;
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  function seeded(s) {
+    var x = s || 1;
+    return function () { x = (x * 1103515245 + 12345) % 2147483648; return x / 2147483648; };
+  }
+
+  function plural(n, one, many) { return num(n) + " " + (n === 1 ? one : many); }
+
+  function num(v) {
+    return Math.round(v).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  }
+
+  function size(bytes) {
+    if (bytes >= 1048576) return (bytes / 1048576).toFixed(1) + " MB";
+    return Math.round(bytes / 1024) + " kB";
+  }
+
+  // A heap of 8-slot pages. Every UPDATE kills one version and writes another;
+  // vacuum can only free a dead version whose xmax is older than the cutoff.
+  function simulate(cfg) {
+    var pages = Math.ceil(START_LIVE / SLOTS);
+    var state = [], xmax = [], hotSup = [], pageFree = [], live = [];
+    var i, p;
+    for (p = 0; p < pages; p++) pageFree.push(0);
+    for (i = 0; i < pages * SLOTS; i++) {
+      state.push(i < START_LIVE ? 1 : 0);
+      xmax.push(0);
+      hotSup.push(0);
+      if (i < START_LIVE) live.push(i);
+      else pageFree[(i / SLOTS) | 0]++;
+    }
+
+    var freePages = [];
+    var xid = START_XID;
+    var dead = 0, pruned = 0, removedTotal = 0, runs = 0, truncTotal = 0;
+    var idxEntries = START_LIVE, idxPeak = START_LIVE, idxRemoved = 0;
+    var samples = [{ pages: pages, pinned: cfg.hold > 0 }];
+    var firstRun = null, releaseRun = null, lastRun = null;
+    var firstFire = -1, skipped = 0, maxDead = 0, lastThr = 0;
+    var rnd = seeded(7919);
+
+    function addPage() {
+      var np = pages++;
+      for (var k = 0; k < SLOTS; k++) { state.push(0); xmax.push(0); hotSup.push(0); }
+      pageFree.push(SLOTS);
+      freePages.push(np);
+      return np;
+    }
+
+    function takeOn(pg) {
+      var base = pg * SLOTS;
+      for (var k = 0; k < SLOTS; k++) {
+        if (state[base + k] === 0) { pageFree[pg]--; return base + k; }
+      }
+      return -1;
+    }
+
+    function allocAny() {
+      while (freePages.length) {
+        var pg = freePages[freePages.length - 1];
+        if (pg < pages && pageFree[pg] > 0) return takeOn(pg);
+        freePages.pop();
+      }
+      return takeOn(addPage());
+    }
+
+    // Opportunistic page pruning: happens on ordinary page access, touches no
+    // index, and obeys the same cutoff vacuum does.
+    function prunePage(pg, hz) {
+      var base = pg * SLOTS;
+      for (var k = 0; k < SLOTS; k++) {
+        var s = base + k;
+        if (state[s] === 2 && hotSup[s] === 1 && xmax[s] < hz) {
+          state[s] = 0; pageFree[pg]++; dead--; pruned++;
+        }
+      }
+    }
+
+    function pinnedAt(t) { return cfg.hold > 0 && t <= cfg.hold; }
+    // With nothing older still running the horizon is the next XID to be
+    // assigned, so a version killed by the newest committed XID is removable.
+    function cutoffAt(t) { return pinnedAt(t) ? START_XID : xid + 1; }
+
+    function vacuumRound(t) {
+      var nLive = live.length;
+      var thr = Math.min(MAX_THRESHOLD, cfg.base + cfg.scale * nLive);
+      lastThr = thr;
+      if (dead > maxDead) maxDead = dead;
+      if (dead <= thr) { skipped++; return; }
+      if (firstFire < 0) firstFire = t;
+      runs++;
+
+      var hz = cutoffAt(t);
+      var nDead = dead;
+      var before = pages;
+      var removed = 0, notYet = 0, idxDel = 0;
+      for (var s = 0; s < state.length; s++) {
+        if (state[s] !== 2) continue;
+        if (xmax[s] < hz) {
+          state[s] = 0;
+          pageFree[(s / SLOTS) | 0]++;
+          removed++;
+          if (hotSup[s] === 0) idxDel++;
+        } else notYet++;
+      }
+      dead = notYet;
+      removedTotal += removed;
+      idxEntries -= idxDel;
+      idxRemoved += idxDel;
+
+      if (removed > 0) {
+        freePages.length = 0;
+        for (var q = 0; q < pages; q++) if (pageFree[q] > 0) freePages.push(q);
+      }
+
+      // VACUUM TRUNCATE: only a wholly empty tail of the file goes back.
+      var trunc = 0;
+      while (pages > 1 && pageFree[pages - 1] === SLOTS) {
+        pages--;
+        pageFree.pop();
+        state.length = pages * SLOTS;
+        xmax.length = pages * SLOTS;
+        hotSup.length = pages * SLOTS;
+        trunc++;
+      }
+      truncTotal += trunc;
+
+      var rec = {
+        t: t, thr: thr, nLive: nLive, nDead: nDead, hz: hz, xidNow: xid,
+        removed: removed, notYet: notYet, before: before, after: pages,
+        trunc: trunc, pinned: pinnedAt(t)
+      };
+      if (!firstRun) firstRun = rec;
+      else if (!releaseRun && removed > 0 && firstRun.removed === 0) releaseRun = rec;
+      lastRun = rec;
+    }
+
+    for (var t = 1; t <= DURATION; t++) {
+      var hz = cutoffAt(t);
+      for (var u = 0; u < cfg.rate; u++) {
+        xid++;
+        var k = (rnd() * live.length) | 0;
+        var victim = live[k];
+        live[k] = live[live.length - 1];
+        live.pop();
+        state[victim] = 2;
+        xmax[victim] = xid;
+        dead++;
+
+        var vp = (victim / SLOTS) | 0;
+        if (cfg.hot) prunePage(vp, hz);
+        var doHot = cfg.hot && pageFree[vp] > 0;
+        var slot;
+        if (doHot) {
+          hotSup[victim] = 1;
+          slot = takeOn(vp);
+        } else {
+          slot = allocAny();
+          idxEntries++;
+          if (idxEntries > idxPeak) idxPeak = idxEntries;
+        }
+        state[slot] = 1;
+        xmax[slot] = 0;
+        hotSup[slot] = 0;
+        live.push(slot);
+      }
+      if (cfg.autov && t % NAPTIME === 0) vacuumRound(t);
+      if (t % 10 === 0) samples.push({ pages: pages, pinned: pinnedAt(t) });
+    }
+
+    var freeSlots = 0;
+    for (p = 0; p < pages; p++) freeSlots += pageFree[p];
+
+    // Split the dead tuples the way VACUUM VERBOSE does: the ones a round could
+    // remove, and the ones it must refuse because they are above the cutoff.
+    var endCutoff = cutoffAt(DURATION);
+    var deadStuck = 0, deadWaiting = 0;
+    for (i = 0; i < state.length; i++) {
+      if (state[i] !== 2) continue;
+      if (xmax[i] < endCutoff) deadWaiting++;
+      else deadStuck++;
+    }
+
+    return {
+      deadStuck: deadStuck, deadWaiting: deadWaiting,
+      pages: pages, state: state, xmax: xmax, pageFree: pageFree,
+      live: live.length, dead: dead, pruned: pruned, runs: runs,
+      removedTotal: removedTotal, truncTotal: truncTotal, freeSlots: freeSlots,
+      idxEntries: idxEntries, idxPeak: idxPeak, idxRemoved: idxRemoved,
+      samples: samples, firstRun: firstRun, releaseRun: releaseRun,
+      lastRun: lastRun, firstFire: firstFire, skipped: skipped,
+      maxDead: maxDead, lastThr: lastThr, cutoff: cutoffAt(DURATION)
+    };
+  }
+
+  function runRow(r, label, cfg) {
+    var why = r.pinned
+      ? "pinned at xid " + num(r.hz) + " by the transaction opened before the workload started, <b>" +
+        num(r.xidNow - r.hz) + " XIDs in the past</b>"
+      : "xid " + num(r.hz) + ", the next XID to be assigned — nothing older is still running";
+    return {
+      kind: r.removed === 0 ? "blocked" : "reclaim",
+      tag: label,
+      text: "t=" + r.t + "s. Removable cutoff " + why + ". Of <b>" + num(r.nDead) +
+        (r.nDead === 1 ? "</b> dead version, <b>" : "</b> dead versions, <b>") + num(r.removed) +
+        "</b> had an xmax older than the cutoff and " + (r.removed === 1 ? "was" : "were") +
+        " removed; <b>" + num(r.notYet) + "</b> did not and " +
+        (r.notYet === 1 ? "was" : "were") + " left exactly where they were. Heap " +
+        num(r.before) + " to " + num(r.after) + " pages (" + size(r.after * PAGE) + ")" +
+        (r.trunc
+          ? ", and " + plural(r.trunc, "wholly empty trailing page", "wholly empty trailing pages") +
+            (r.trunc === 1 ? " was" : " were") + " truncated back to the OS."
+          : "; no trailing page was entirely empty, so nothing went back to the OS.")
+    };
+  }
+
+  function buildLog(m, cfg) {
+    var log = [];
+    if (!cfg.autov) {
+      log.push({
+        kind: "off", tag: "autovacuum",
+        text: "disabled for this table. No round ever runs, so every dead version stays exactly where the UPDATE left it."
+      });
+    } else if (m.firstFire < 0) {
+      log.push({
+        kind: "skip", tag: "trigger",
+        text: "no round reached the threshold. Peak n_dead_tup was <b>" + num(m.maxDead) +
+          "</b> against " + num(cfg.base) + " + " + cfg.scale.toFixed(2) + " x " + num(m.live) +
+          " live = <b>" + num(m.lastThr) + "</b>. Autovacuum never took the table."
+      });
+    } else {
+      log.push({
+        kind: "fire", tag: "trigger",
+        text: "first qualifying round at <b>t=" + m.firstFire + "s</b>: n_dead_tup " + num(m.firstRun.nDead) +
+          " beats the threshold " + num(cfg.base) + " + " + cfg.scale.toFixed(2) + " x " +
+          num(m.firstRun.nLive) + " live = <b>" + num(m.firstRun.thr) + "</b>." +
+          (m.skipped
+            ? " " + plural(m.skipped, "other round", "other rounds") + " across the run " +
+              (m.skipped === 1 ? "was" : "were") + " under it and did nothing."
+            : "") +
+          " " + plural(m.runs, "round", "rounds") + " ran in total."
+      });
+      log.push(runRow(m.firstRun, "first run", cfg));
+      if (m.releaseRun) log.push(runRow(m.releaseRun, "cutoff freed", cfg));
+      if (m.lastRun !== m.firstRun && m.lastRun !== m.releaseRun) {
+        log.push(runRow(m.lastRun, "last run", cfg));
+      }
+    }
+
+    var heapBytes = m.pages * PAGE;
+    var liveBytes = Math.ceil(m.live / SLOTS) * PAGE;
+    var idxPages = Math.ceil(m.idxPeak / IDX_PER_PAGE);
+    var idxBytes = idxPages * PAGE;
+    var idxLiveBytes = Math.ceil(m.idxEntries / IDX_PER_PAGE) * PAGE;
+
+    log.push({
+      kind: "space", tag: "free space",
+      text: "the file is <b>" + size(heapBytes) + "</b>; the live rows in it are worth <b>" +
+        size(liveBytes) + "</b>. " + plural(m.freeSlots, "reusable slot", "reusable slots") +
+        " (" + size(m.freeSlots * ROW) + ") " + (m.freeSlots === 1 ? "sits" : "sit") +
+        " inside the file, tracked in the free space map and handed to the next row version rather than to the OS. Truncation returned " +
+        size(m.truncTotal * PAGE) + " across the whole run. n_dead_tup ends at " + num(m.dead) +
+        ": " + num(m.deadWaiting) + " below the cutoff and merely waiting for the next round, <b>" +
+        num(m.deadStuck) + "</b> above it and unremovable at any frequency."
+    });
+
+    log.push({
+      kind: "prune", tag: "page pruning",
+      text: cfg.hot
+        ? (m.pruned > 0
+          ? "pruning during ordinary UPDATEs removed <b>" + num(m.pruned) +
+            "</b> superseded HOT versions with no vacuum and no index work."
+          : "pruning ran on every page touch and freed <b>nothing</b>: every superseded version is newer than the cutoff, and the pages have no room for a HOT update in the first place.")
+        : "no HOT updates — the UPDATE modifies an indexed column, so every new version needs its own index entry and can land on any page with room."
+    });
+
+    log.push({
+      kind: "index", tag: "index",
+      text: "peaked at " + plural(m.idxPeak, "entry", "entries") + " in " +
+        plural(idxPages, "page", "pages") + " (<b>" +
+        size(idxBytes) + "</b>) and now holds " + plural(m.idxEntries, "live entry", "live entries") +
+        ", worth " + size(idxLiveBytes) + ". Index vacuuming deleted " +
+        plural(m.idxRemoved, "entry", "entries") +
+        " and marked those pages reusable; the file itself never shrinks. Only REINDEX does that."
+    });
+
+    log.push({
+      kind: "full", tag: "vacuum full",
+      text: "would rewrite heap and index into " + size(liveBytes + idxLiveBytes) + ", returning " +
+        size(Math.max(0, heapBytes + idxBytes - liveBytes - idxLiveBytes)) +
+        " to the OS — under an ACCESS EXCLUSIVE lock, and needing that much free disk again while the new copy is built."
+    });
+
+    return log;
+  }
+
+  function render() {
+    var cfg = {
+      rate: +input("rate").value,
+      hold: +input("hold").value,
+      scale: +input("scale").value / 100,
+      base: +input("base").value,
+      autov: input("autov").checked,
+      hot: input("hot").checked
+    };
+
+    out.rate.textContent = cfg.rate;
+    out.hold.textContent = cfg.hold === 0 ? "none" : cfg.hold + " s";
+    out.scale.textContent = cfg.scale.toFixed(2);
+    out.base.textContent = cfg.base;
+
+    var m = simulate(cfg);
+    var heapBytes = m.pages * PAGE;
+    var liveBytes = Math.ceil(m.live / SLOTS) * PAGE;
+    var idxBytes = Math.ceil(m.idxPeak / IDX_PER_PAGE) * PAGE;
+
+    out.disk.textContent = size(heapBytes);
+    out.livesize.textContent = size(liveBytes);
+    out.stuck.textContent = num(m.deadStuck);
+    out.stuck.parentNode.dataset.state = m.deadStuck > 0 ? "warn" : "";
+    out.runs.textContent = num(m.runs);
+    out.removed.textContent = num(m.removedTotal);
+    out.removed.parentNode.dataset.state = m.runs > 0 && m.removedTotal === 0 ? "warn" : "";
+    out.idx.textContent = size(idxBytes);
+
+    var maxPages = 1;
+    m.samples.forEach(function (s) { if (s.pages > maxPages) maxPages = s.pages; });
+    out.bars.innerHTML = m.samples.map(function (s) {
+      return '<div class="dc-bar" data-kind="' + (s.pinned ? "max" : "") +
+        '" style="height:' + Math.max(1, (s.pages / maxPages) * 100) + '%"></div>';
+    }).join("");
+    out.bars.setAttribute(
+      "aria-label",
+      "Heap grows from " + size(m.samples[0].pages * PAGE) + " to " + size(heapBytes) +
+      " over ten minutes; the live rows are worth " + size(liveBytes) + "."
+    );
+
+    var cells = [], counts = { live: 0, stale: 0, dead: 0, free: 0 };
+    for (var c = 0; c < SHOWN_PAGES; c++) {
+      var pg = m.pages <= SHOWN_PAGES
+        ? Math.min(c, m.pages - 1)
+        : Math.floor(c * (m.pages - 1) / (SHOWN_PAGES - 1));
+      for (var k = 0; k < SLOTS; k++) {
+        var s = pg * SLOTS + k;
+        var kind;
+        if (m.state[s] === 1) { kind = ""; counts.live++; }
+        else if (m.state[s] === 2 && m.xmax[s] < m.cutoff) { kind = "stale"; counts.stale++; }
+        else if (m.state[s] === 2) { kind = "dead"; counts.dead++; }
+        else { kind = "free"; counts.free++; }
+        cells.push('<i class="dc-cell" data-kind="' + kind + '"></i>');
+      }
+    }
+    out.pagemap.innerHTML = cells.join("");
+    out.pagemap.setAttribute(
+      "aria-label",
+      "Of " + (SHOWN_PAGES * SLOTS) + " sampled slots: " + counts.live + " live, " +
+      counts.dead + " dead and unremovable, " + counts.stale +
+      " dead and removable at the next round, " + counts.free + " free."
+    );
+
+    out.log.innerHTML = buildLog(m, cfg).map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  var queued = false;
+  function schedule() {
+    if (queued) return;
+    queued = true;
+    window.requestAnimationFrame(function () { queued = false; render(); });
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", schedule);
+    n.addEventListener("change", schedule);
+  });
+  input("release").addEventListener("click", function () {
+    input("hold").value = "0";
+    render();
+  });
+
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Why running it more often changes nothing</h2>
+
+  <p>
+    Set the hold back to 600&nbsp;s and drag
+    <code>autovacuum_vacuum_scale_factor</code> from 0.20 down to 0.02. The
+    trigger threshold drops from about 1,050 dead tuples to about 150, so every
+    round qualifies immediately — and the final heap size does not move at all.
+    Frequency is not the variable. The cutoff is.
+  </p>
+
+  <p>
+    The trigger is arithmetic on statistics, and it is worth knowing exactly:
+    autovacuum takes a table when the tuples obsoleted since the last run exceed
+    <code>autovacuum_vacuum_threshold</code> (default 50) plus
+    <code>autovacuum_vacuum_scale_factor</code> (default 0.2) times
+    <code>pg_class.reltuples</code>. On a 500-million-row table that is
+    100&nbsp;million dead tuples before a round even qualifies, which is why the
+    scale factor is the setting people override per-table first. PostgreSQL 18
+    added <code>autovacuum_vacuum_max_threshold</code>, default 100,000,000, as
+    a ceiling on that whole sum. Every one of those knobs decides <em>when</em> a
+    round starts. None of them decides what it is allowed to remove.
+  </p>
+
+  <p>
+    The cutoff is not per-table and not per-vacuum-run. It is a property of the
+    whole set of transactions Postgres considers running, computed fresh each
+    time a vacuum starts. For an ordinary table it is the oldest of:
+  </p>
+
+  <ul>
+    <li>the <code>xmin</code> of every snapshot held by a session
+      <b>in the same database</b>, and</li>
+    <li>the transaction id of every session that has written anything and not
+      yet committed, whether or not it currently holds a snapshot, and</li>
+    <li>the <code>xmin</code> of every [[postgres-replication-slots|replication slot]],
+      and the feedback xmin sent by any standby running with
+      <code>hot_standby_feedback = on</code> — these two hold the cutoff back
+      <b>regardless of database</b>, and</li>
+    <li>the transaction id of every entry in <code>pg_prepared_xacts</code> in
+      that database — a two-phase commit nobody ever resolved, which survives
+      restarts.</li>
+  </ul>
+
+  <p>
+    That second bullet is the one that turns a harmless-looking session into a
+    disaster. Under <code>READ COMMITTED</code>, a session that is idle in
+    transaction and has only read releases its snapshot at the end of each
+    statement, so it stops holding the cutoff. Under
+    <code>REPEATABLE READ</code> or <code>SERIALIZABLE</code>, the first
+    snapshot is registered for the life of the transaction and never released.
+    And any session that has performed a single write owns a transaction id,
+    which pins the cutoff for as long as the transaction is open no matter what
+    the isolation level is. "Idle in transaction is fine, it isn't doing
+    anything" is true only for the read-only <code>READ COMMITTED</code> case.
+  </p>
+
+  <p>
+    The blast radius is the whole database, not the table the long transaction
+    touched. A reporting query held open against one table stops vacuum from
+    removing a single dead row in every other table in that database. Sessions
+    connected to a <em>different</em> database in the same cluster are ignored
+    for ordinary tables — but not for shared catalogs, and not when the holder
+    is a replication slot or standby feedback.
+  </p>
+</section>
+
+<section>
+  <h2>Where the space actually goes</h2>
+
+  <p>
+    Set the hold to 300&nbsp;s. The rounds at 60, 120, 180, 240 and 300&nbsp;s
+    remove nothing, and by the time the fifth one finishes the heap is
+    22.5&nbsp;MB. At 360&nbsp;s the transaction is gone, and that single round
+    removes almost every dead version at once — the unremovable readout drops to
+    zero. The heap on disk is 26.0&nbsp;MB when the run ends, and stays there,
+    with 21&nbsp;MB of free slots inside it.
+  </p>
+
+  <p>
+    That is not a failure. It is the documented contract. Plain
+    <code>VACUUM</code> "reclaims space and makes it available for re-use", and
+    the extra space "is not returned to the operating system (in most cases);
+    it's just kept available for re-use within the same table". The freed slots
+    go into [[postgres-free-space-map|the free space map]], and the next
+    <code>INSERT</code> or new row version lands in them instead of extending
+    the file. Look at the page map with the hold at 0: pages are a mix of live
+    rows and free slots, and the file has stopped growing at 8.4&nbsp;MB against
+    4.9&nbsp;MB of live rows. That steady state — minimum size, plus whatever
+    churn happens between two vacuum runs — is what routine vacuuming is
+    <em>for</em>.
+  </p>
+
+  <p>
+    What sets the steady state is the <em>longest</em> gap before a round
+    qualifies, not the average. With the hold at 0, push
+    <code>autovacuum_vacuum_threshold</code> to 5,000 and
+    <code>autovacuum_vacuum_scale_factor</code> to 0.40 and the first qualifying
+    round arrives late: the heap reaches 11.9&nbsp;MB before anything is
+    reclaimed, and then sits at 11.9&nbsp;MB for the rest of the run while
+    reusing its own free space perfectly well. A file that has grown
+    once does not un-grow. This is why a single unmonitored batch job can leave
+    a table permanently larger, and why the bloat you are looking at today is
+    usually a record of the worst hour this table ever had.
+  </p>
+
+  <p>
+    The "in most cases" is the one exception, and the simulation implements it:
+    at the end of a run, <code>VACUUM</code> truncates pages off the end of the
+    file if — and only if — a contiguous tail of pages is <em>entirely</em>
+    empty and it can grab a brief <code>ACCESS EXCLUSIVE</code> lock. With rows
+    dying at random positions, that tail almost never forms. Watch the last
+    line of each run in the decision log: "no trailing page was entirely empty".
+    Bulk-deleting the newest rows can produce a real truncation; an
+    update-heavy workload essentially never does.
+  </p>
+
+  <p>
+    <code>VACUUM FULL</code> is the thing that actually returns space, and the
+    log spells out its price: it writes a complete new copy of the heap and
+    every index, so it needs as much free disk again as the live data occupies,
+    and it holds <code>ACCESS EXCLUSIVE</code> for the duration — no reads, no
+    writes, not even an <code>EXPLAIN</code>. <code>CLUSTER</code> and the
+    table-rewriting forms of <code>ALTER TABLE</code> have the same cost and the
+    same lock. Autovacuum will never issue <code>VACUUM FULL</code> on your
+    behalf. If you need the space back without the outage, that is what
+    [[postgres-vacuum-full-alternatives|pg_repack]] exists for.
+  </p>
+</section>
+
+<section>
+  <h2>The parts that stay broken after you fix the transaction</h2>
+
+  <p>
+    With the hold at 0 and everything else at its default, toggle HOT off and on
+    and watch the decision log rather than the readouts. With
+    [[postgres-hot-updates|HOT updates]] allowed, page
+    pruning removes 24,212 superseded versions during ordinary
+    <code>UPDATE</code> statements — no vacuum, no index work — autovacuum
+    qualifies at seven rounds instead of ten, and index vacuuming deletes 4,729
+    entries instead of 36,000. HOT is doing two thirds of the cleanup before
+    vacuum is even asked.
+  </p>
+
+  <p>
+    And the heap ends at 8.4&nbsp;MB either way. HOT needs free space
+    <em>on the page the old version already occupies</em>, and a freshly packed
+    table at the default <code>fillfactor</code> of 100 has none, so the first
+    update to land on any given page cannot be HOT and extends the file instead.
+    The whole 4.9&nbsp;MB&nbsp;→&nbsp;8.4&nbsp;MB climb happens inside the first
+    minute, before a single vacuum round has run. Real pruning blunts that a
+    little — it can free a non-HOT dead tuple's space too — but the shape holds:
+    the high-water mark is set early, largely before HOT can apply. That is the
+    entire argument for lowering <code>fillfactor</code> on an update-heavy
+    table: you are not saving space, you are buying the room that keeps updates
+    HOT.
+  </p>
+
+  <p>
+    Now do it with the hold at 600&nbsp;s. HOT saves you nothing. Pruning obeys
+    exactly the same cutoff as vacuum, so it frees nothing; and a HOT update
+    needs free space on the page, which is precisely what the cutoff is
+    preventing anyone from creating. The decision log says so directly. This is
+    the general shape of the failure: every space-recovery mechanism in Postgres
+    is downstream of the same visibility test, so one stuck cutoff disables all
+    of them at once.
+  </p>
+
+  <p>
+    Index files have their own version of the problem. Index vacuuming removes
+    the entries that point at removed heap tuples and marks those index pages
+    reusable, but a B-tree never gives pages back to the operating system, never
+    merges partly-full pages, and deletes a page only once it has become
+    entirely empty. Even then the page is not reusable immediately: it is
+    stamped with an XID and recycled only when that XID is old enough to be
+    visible to everyone, which is the same horizon test again. The log reports
+    the index's high-water mark separately from its live size for that reason.
+    Run the 300&nbsp;s hold and read that line: the index peaked at 856&nbsp;kB and now
+    holds 160&nbsp;kB of live entries. After a bloat episode the heap
+    re-densifies on its own; the index does not.
+    <code>REINDEX CONCURRENTLY</code> is the fix, and it is a separate decision
+    from anything vacuum does — see [[postgres-index-bloat|index bloat]].
+  </p>
+
+  <p>
+    Two more boundaries the simulation does not model. First, a vacuum that is
+    slowed to a crawl by <code>autovacuum_vacuum_cost_limit</code> can fall
+    permanently behind a hot table even with a perfectly healthy cutoff; that is
+    a throughput problem, not a visibility problem, and it is fixed with
+    [[postgres-autovacuum-tuning|per-table autovacuum tuning]] rather than by
+    hunting for old transactions. Second, if the cutoff stays pinned long
+    enough, the dead tuples stop being the emergency: unfrozen transaction ids
+    age toward [[postgres-transaction-id-wraparound|transaction ID wraparound]],
+    Postgres starts launching anti-wraparound vacuums that also cannot advance,
+    and eventually it refuses new write transactions entirely. The bloat is the
+    early symptom of that, not a separate problem.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    The diagnostic is three queries, in this order. First, confirm that vacuum
+    is running and still not winning — high <code>n_dead_tup</code> together
+    with a <em>recent</em> <code>last_autovacuum</code> is the signature this
+    lesson is about, and it is the case a dashboard showing "autovacuum: OK"
+    will hide from you:
+  </p>
+
+  <pre class="dc-code"><code>SELECT relname, n_live_tup, n_dead_tup, last_autovacuum, autovacuum_count
+FROM pg_stat_user_tables
+ORDER BY n_dead_tup DESC
+LIMIT 10;</code></pre>
+
+  <p>
+    Note that after a vacuum that could not remove anything, Postgres reports
+    the still-unremovable tuples back into <code>n_dead_tup</code> rather than
+    zeroing it — so the counter genuinely stays high across successful runs
+    rather than resetting and re-climbing.
+  </p>
+
+  <p>
+    Second, find who holds the cutoff. This is the query that ends the incident:
+  </p>
+
+  <pre class="dc-code"><code>SELECT pid, datname, state, backend_xid, backend_xmin,
+       age(coalesce(backend_xmin, backend_xid)) AS held_age,
+       now() - xact_start AS open_for,
+       left(query, 60) AS query
+FROM pg_stat_activity
+WHERE backend_xmin IS NOT NULL OR backend_xid IS NOT NULL
+ORDER BY age(coalesce(backend_xmin, backend_xid)) DESC;
+
+SELECT slot_name, active, xmin, catalog_xmin, age(xmin) FROM pg_replication_slots;
+SELECT gid, prepared, age(transaction) AS xid_age FROM pg_prepared_xacts;</code></pre>
+
+  <p>
+    Both columns matter, and filtering on <code>backend_xmin</code> alone is the
+    common mistake. A session that has written and then gone idle in transaction
+    under <code>READ COMMITTED</code> has released its snapshot, so its
+    <code>backend_xmin</code> is null — but its <code>backend_xid</code> is
+    still assigned and still holds the horizon. That is exactly the session the
+    previous section warned about, and a query that only looks at
+    <code>backend_xmin</code> will report that nobody is blocking you.
+  </p>
+
+  <p>
+    A backend whose <code>held_age</code> is in the millions is your answer;
+    <code>pg_terminate_backend(pid)</code> ends it. An inactive replication slot
+    with an old <code>xmin</code> is the version of this that survives restarts
+    and outlives the engineer who created it. The documentation for that column
+    is explicit: a slot's <code>xmin</code> is "the oldest transaction that this
+    slot needs the database to retain. VACUUM cannot remove tuples deleted by
+    any later transaction."
+  </p>
+
+  <p>
+    Third, get the arithmetic from vacuum itself rather than inferring it.
+    <code>VACUUM (VERBOSE) mytable;</code> prints, on Postgres 15 and later:
+  </p>
+
+  <pre class="dc-code"><code>tuples: 0 removed, 5000 remain, 36000 are dead but not yet removable
+removable cutoff: 1000, which was 36000 XIDs old when operation ended</code></pre>
+
+  <p>
+    Those two lines together are conclusive. A large third number with a cutoff
+    that is tens of thousands of XIDs old is not a tuning problem and no amount
+    of extra vacuuming will touch it. On Postgres 14 and earlier the same
+    information arrives as one line ending in <code>oldest xmin: 1000</code>.
+    A large third number with a cutoff only a few hundred XIDs old is the
+    opposite diagnosis: vacuum is fine and simply has not caught up yet.
+  </p>
+
+  <p>
+    One preventative setting is worth more than all the monitoring:
+    <code>idle_in_transaction_session_timeout</code>, set to something like
+    <code>5min</code> globally and raised only for the roles that genuinely need
+    it. It ends the idle-in-transaction case and nothing else, which is the
+    point — but note what it does not cover: a session actually running a
+    six-hour analytics query is not idle and survives it. That one needs
+    <code>statement_timeout</code>, or <code>transaction_timeout</code>, which
+    PostgreSQL 17 added to bound an entire transaction whether it is working or
+    waiting. Pair whichever you set with an alert on
+    <code>max(age(coalesce(backend_xmin, backend_xid)))</code> rather than on
+    dead tuple counts, because the tuple count is the symptom and the xmin age
+    is the cause.
+  </p>
+
+  <div class="dc-quiz" id="dc-vacuum-quiz">
+    <p class="dc-quiz-q">
+      A 40&nbsp;GB table has 30&nbsp;GB of bloat. You find and kill the analytics
+      session that had been open for six hours, then run
+      <code>VACUUM (VERBOSE) t;</code>. It reports 210 million tuples removed
+      and no errors. What does <code>pg_total_relation_size('t')</code> report
+      afterwards?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="shrink">About 10&nbsp;GB — the dead tuples are gone</button>
+      <button type="button" data-choice="same" data-correct="1">About 40&nbsp;GB — the space is reusable, not returned</button>
+      <button type="button" data-choice="grow">More than 40&nbsp;GB — vacuum writes new pages</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next, the two mechanisms this one sits between: the map that lets vacuum
+    skip pages and lets the planner skip the heap,
+    [[postgres-index-only-scans|the visibility map]], and the deadline that
+    turns unvacuumable bloat into an outage,
+    [[postgres-transaction-id-wraparound|transaction ID wraparound]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-vacuum-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    shrink: "The dead tuples are gone, but plain VACUUM does not hand pages back. Their space is now free inside the same 40 GB file and will absorb the next 30 GB of new row versions instead of extending it.",
+    same: "Right. The 30 GB is now reusable within the file, not returned. It shrinks only if a wholly empty tail of pages let VACUUM truncate, or if you pay for VACUUM FULL, CLUSTER or pg_repack.",
+    grow: "Plain VACUUM writes no new copy of the table — that is VACUUM FULL. The file stays the size it was; the freed space is reused in place."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

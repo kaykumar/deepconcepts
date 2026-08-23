@@ -1,0 +1,981 @@
+<section>
+  <p class="dc-lede">
+    You set <code>chunk_size = 1000</code>. Three different pieces of software
+    now hold three different opinions about what that number counts, and the one
+    that decides whether your text ends up in a vector is the one you never
+    configured. On a document of log lines, a 1,000-character chunk arrives at
+    the encoder as 456 word pieces, the encoder reads the first 254, and the
+    remaining 580 characters are discarded without an error, a warning, or a
+    field in the response.
+  </p>
+
+  <p>
+    The text is not lost. It is still in the vector store, still returned
+    verbatim the moment that chunk is retrieved, still visible in every
+    debugging session you will run. It simply had no influence on the vector
+    that decides whether the chunk is ever retrieved at all.
+  </p>
+
+  <p>
+    This is a different failure from
+    [[rag-chunking-boundaries|cutting an answer across a chunk boundary]]. There
+    the answer is split between two chunks and neither contains it. Here one
+    chunk contains the whole answer, prints the whole answer, and is not
+    findable, because the half of it holding the answer was never read by the
+    model that produced its vector.
+  </p>
+
+  <h2>Three rulers</h2>
+
+  <p>
+    A chunk passes through three measurements on its way into an index, and each
+    one is taken with a different instrument.
+  </p>
+
+  <p>
+    <b>The splitter measures first.</b> LangChain's <code>TextSplitter</code>
+    base class — the one <code>RecursiveCharacterTextSplitter</code> inherits
+    from — declares its constructor as
+    <code>chunk_size: int = 4000, chunk_overlap: int = 200,
+    length_function: Callable[[str], int] = len</code>. The default
+    <code>length_function</code> is Python's <code>len</code>, so
+    <code>chunk_size</code> counts <b>characters</b>, and the docstring for the
+    next argument says so out loud: "Overlap in characters between chunks."
+    LlamaIndex's <code>SentenceSplitter</code> makes the opposite choice. Its
+    <code>chunk_size</code> field is documented as "The token chunk size for
+    each chunk", it defaults to <code>DEFAULT_CHUNK_SIZE = 1024  # tokens</code>,
+    and the tokens it counts come from <code>tiktoken</code> under
+    <code>encoding_for_model("gpt-3.5-turbo")</code>, which resolves to the
+    <code>cl100k_base</code> encoding and its 100,277-entry vocabulary.
+  </p>
+
+  <p>
+    <b>The encoder measures second, and it is the only measurement that
+    binds.</b> A sentence-transformers model carries a file called
+    <code>sentence_bert_config.json</code>. For
+    <code>all-MiniLM-L6-v2</code> that file contains exactly two keys, one of
+    which is <code>"max_seq_length": 256</code>. The model card states the
+    consequence in a single sentence: "By default, input text longer than 256
+    word pieces is truncated." Not rejected. Truncated. The sentence-transformers
+    documentation says the same thing from the other side — "Longer texts will
+    be truncated to the first <code>model.max_seq_length</code> tokens."
+  </p>
+
+  <p>
+    Those word pieces are not <code>cl100k</code> tokens. They come from
+    <code>BertTokenizer</code> running WordPiece over a 30,522-entry vocabulary,
+    a third of the size of <code>cl100k_base</code>'s. And the budget is 254,
+    not 256, because <code>[CLS]</code> and <code>[SEP]</code> are prepended and
+    appended and count against the limit.
+  </p>
+
+  <p>
+    Below is a real splitter feeding a real encoder budget. The three documents
+    are written for this page, but every token count in the simulation was
+    produced offline by <code>tiktoken</code>'s <code>cl100k_base</code> and by
+    BERT's own WordPiece algorithm over
+    <code>all-MiniLM-L6-v2</code>'s shipped 30,522-piece vocabulary, then
+    shipped here as a per-piece offset table. Start with the defaults —
+    runbook prose, 1,000 characters — and read the top-left readout. Everything
+    is fine. Then drag <code>chunk_size</code> to 1,500.
+  </p>
+
+  <div class="dc-sim" id="dc-tokenunits">
+    <div class="dc-controls">
+      <div class="dc-tk-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">chunk_size<b data-out="size">1000</b></span>
+          <input type="range" min="200" max="2400" value="1000" step="20" data-in="size" aria-describedby="dc-tk-help">
+        </label>
+        <fieldset class="dc-tk-fieldset">
+          <legend class="dc-ctl-label">what chunk_size counts</legend>
+          <label class="dc-toggle"><input type="radio" name="dc-tk-unit" value="chars" checked> <span>characters — LangChain, <code>length_function=len</code></span></label>
+          <label class="dc-toggle"><input type="radio" name="dc-tk-unit" value="tokens"> <span>cl100k tokens — LlamaIndex <code>SentenceSplitter</code></span></label>
+        </fieldset>
+      </div>
+
+      <div class="dc-tk-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">the document being indexed</span>
+          <select data-in="corpus" class="dc-tk-select">
+            <option value="prose" selected>runbook prose — 2,862 chars, 4.95 chars per word piece</option>
+            <option value="apiref">config reference — 2,618 chars, 3.81 chars per word piece</option>
+            <option value="logs">incident log — 2,109 chars, 2.85 chars per word piece</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">the encoder</span>
+          <select data-in="enc" class="dc-tk-select">
+            <option value="minilm" selected>all-MiniLM-L6-v2 — max_seq_length 256, truncates</option>
+            <option value="mpnet">all-mpnet-base-v2 — max_seq_length 384, truncates</option>
+            <option value="oai">text-embedding-3-small — 8,191 cl100k tokens, errors</option>
+          </select>
+        </label>
+      </div>
+    </div>
+
+    <p class="dc-help" id="dc-tk-help">
+      The splitter is a plain fixed window with no overlap, so that the only
+      thing moving is the unit. Every piece count below is a real one: character
+      offsets were aligned to <code>cl100k_base</code> tokens and to WordPiece
+      pieces offline, and the simulation looks them up rather than estimating
+      them.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="verdict">—</b><span>is the answer inside its chunk's vector?</span></div>
+      <div class="dc-readout"><b data-out="lost">—</b><span>text stored but not embedded</span></div>
+      <div class="dc-readout"><b data-out="over">—</b><span>chunks over the encoder's budget</span></div>
+      <div class="dc-readout"><b data-out="biggest">—</b><span>largest chunk, in encoder units</span></div>
+      <div class="dc-readout"><b data-out="budget">—</b><span>the encoder's budget</span></div>
+      <div class="dc-readout"><b data-out="ratio">—</b><span>this document's chars per encoder unit</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Each chunk, measured in the encoder's own units</figcaption>
+      <div class="dc-tk-barwrap">
+        <div class="dc-bars" data-out="bars" role="img" aria-label="Chunk sizes in encoder units"></div>
+        <div class="dc-tk-budgetline" data-out="line"><span data-out="linelabel"></span></div>
+      </div>
+      <p class="dc-caption">
+        One bar per chunk. The horizontal rule is the encoder's budget.
+        <span class="dc-swatch dc-swatch--calm"></span> the whole chunk is read ·
+        <span class="dc-swatch dc-swatch--hot"></span> everything above the rule
+        is discarded before the vector is computed. The bar keeps its full height
+        so you can see how much was thrown away.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>The document, with the boundaries and the truncation drawn in</figcaption>
+      <div class="dc-tk-doc" data-out="doc"></div>
+      <p class="dc-caption">
+        Vertical rules are chunk boundaries. Text on a
+        <span class="dc-swatch dc-swatch--hot"></span> wash is inside a chunk but
+        past the encoder's cut: it is in your vector store and absent from that
+        chunk's vector. The underlined span is the text that answers the current
+        question.
+      </p>
+    </figure>
+
+    <div class="dc-tk-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      <b>The three documents are written for this page; the tokenization is
+      not.</b> The <code>cl100k_base</code> counts come from
+      <code>tiktoken.get_encoding("cl100k_base")</code>. The word-piece counts
+      come from BERT's greedy longest-match-first WordPiece run over the
+      <code>vocab.txt</code> shipped with <code>all-MiniLM-L6-v2</code>, after
+      the same lowercasing, accent-stripping and punctuation splitting
+      <code>BertTokenizer</code> performs. The budgets are
+      <code>max_seq_length</code> minus two, for the pair of special tokens each
+      tokenizer wraps every input in. <code>all-mpnet-base-v2</code> is included
+      with the same piece counts because its 30,527-entry vocabulary produces
+      piece-for-piece identical output to MiniLM’s 30,522 on all three of these
+      documents; the only thing that changes when you select it is the budget. No timing is claimed or implied anywhere on this page.
+    </p>
+  </div>
+
+  <p>
+    At 1,000 characters of runbook prose, the largest chunk is <b>206</b> word
+    pieces against a budget of 254 and nothing is lost. At 1,500 the largest is
+    <b>305</b>, both chunks are over, <b>342</b> characters — 12% of the
+    document — are in the store and not in any vector, and the answer to the
+    question is one of them. Nothing about that transition is announced. The
+    ingestion job's log line still reads two chunks written.
+  </p>
+
+  <p>
+    Now change the document to the <b>incident log</b> and leave
+    <code>chunk_size</code> at 1,000. Same splitter, same number, same encoder.
+    The largest chunk is <b>456</b> word pieces, and <b>580</b> characters —
+    28% of the document — never reach the encoder. The reason is in the last
+    readout: this document spends <b>2.85</b> characters per word piece where
+    the prose spent <b>4.95</b>. A UUID like
+    <code>8f3c9a21-4bd7-4f1e-9c30-2ab77e5d1108</code> is one glance to a human
+    and <b>32</b> word pieces to the tokenizer. Push it to 2,000 characters and
+    75% of the incident log is outside its own vectors.
+  </p>
+
+  <p>
+    That ratio is not a property of your splitter or of your embedding model. It
+    is a property of your text, and it is the reason
+    <code>chunk_size = 1000</code> can be correct in the documentation corpus and
+    catastrophic in the log corpus sitting in the same index.
+  </p>
+
+<style>
+  .dc-tk-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-tk-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-tk-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-sim .dc-tk-select {
+    width: 100%;
+    font: 500 0.72rem/1.3 var(--mono);
+    color: var(--ink);
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.35rem 0.4rem;
+  }
+
+  .dc-tk-barwrap { position: relative; }
+  .dc-tk-budgetline {
+    position: absolute;
+    left: 0; right: 0;
+    border-top: 1px dashed var(--ink);
+    pointer-events: none;
+  }
+  .dc-tk-budgetline span {
+    position: absolute;
+    right: 0;
+    top: -1.15rem;
+    font: 500 0.6rem/1 var(--mono);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+    background: var(--surface);
+    padding: 0 0.25rem;
+  }
+  .dc-tk-budgetline[data-off="1"] { border-top-color: transparent; }
+  .dc-tk-budgetline[data-off="1"] span { top: -1.15rem; }
+
+  .dc-tk-doc {
+    font: 400 0.76rem/1.75 var(--mono);
+    white-space: pre-wrap;
+    word-break: break-word;
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    padding: 0.9rem 1rem;
+    max-height: 21rem;
+    overflow-y: auto;
+  }
+  .dc-tk-seg { color: var(--ink); }
+  .dc-tk-seg[data-dead="1"] {
+    background: var(--hot-wash);
+    color: var(--muted);
+    text-decoration: line-through;
+    text-decoration-color: var(--hot);
+    text-decoration-thickness: 1px;
+  }
+  .dc-tk-seg[data-ans="1"] {
+    border-bottom: 2px solid var(--calm);
+  }
+  .dc-tk-seg[data-ans="1"][data-dead="1"] { border-bottom-color: var(--hot); }
+  .dc-tk-rule {
+    display: inline-block;
+    width: 0;
+    border-left: 2px solid var(--hot);
+    height: 1.1em;
+    vertical-align: text-bottom;
+    margin: 0 1px;
+  }
+
+  .dc-tk-log {
+    margin-top: 1.25rem;
+    font: 400 0.74rem/1.7 var(--mono);
+    border-top: 1px solid var(--rule);
+    padding-top: 0.9rem;
+  }
+  .dc-tk-log p { margin: 0 0 0.3rem; color: var(--muted); }
+  .dc-tk-log p b { color: var(--ink); font-weight: 600; }
+  .dc-tk-log p[data-kind="max"] b { color: var(--hot); }
+  .dc-tk-log p[data-kind="verdict"] {
+    margin-top: 0.7rem;
+    color: var(--ink);
+    border-left: 2px solid var(--rule);
+    padding-left: 0.7rem;
+  }
+  .dc-tk-log p[data-kind="verdict"][data-bad="1"] { border-left-color: var(--hot); }
+
+  .dc-tk-pre {
+    font: 400 0.76rem/1.6 var(--mono);
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-left: 2px solid var(--hot);
+    padding: 0.8rem 0.9rem;
+    overflow-x: auto;
+    white-space: pre-wrap;
+  }
+  .dc-tk-pre code { background: none; border: 0; padding: 0; }
+
+  .dc-tk-sweep { display: flex; flex-direction: column; gap: 4px; }
+  .dc-tk-row { display: grid; grid-template-columns: 10.5rem 1fr; align-items: center; gap: 0.7rem; }
+  .dc-tk-rowlabel {
+    font: 500 0.64rem/1.2 var(--mono);
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--muted);
+    text-align: right;
+  }
+  .dc-tk-cells { display: flex; gap: 2px; }
+  .dc-tk-cell {
+    flex: 1 1 0;
+    height: 24px;
+    background: var(--calm);
+    opacity: 0.85;
+  }
+  .dc-tk-cell[data-kind="spill"] { background: var(--warm); }
+  .dc-tk-cell[data-kind="max"] { background: var(--hot); }
+  .dc-tk-cell:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
+  .dc-tk-axis {
+    display: grid;
+    grid-template-columns: 10.5rem 1fr;
+    gap: 0.7rem;
+    margin-top: 0.35rem;
+  }
+  .dc-tk-axis div:last-child {
+    display: flex;
+    justify-content: space-between;
+    font: 500 0.6rem/1 var(--mono);
+    color: var(--muted);
+  }
+</style><script>
+(function () {
+  var root = document.getElementById("dc-tokenunits");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var CORPORA = [
+{"k": "prose", "label": "runbook prose", "q": "how long is an interactive session token valid?", "text": "Session tokens in the gateway are minted by the auth service and carried in the Authorization header. A token is opaque to every service except the auth service itself, which is the only component holding the signing key. Downstream services do not parse tokens. They call the introspection endpoint, which returns a small JSON body describing the subject, the scopes and the remaining lifetime.\n\nThe introspection result is cached in the gateway for a short period so that a burst of requests from one client does not turn into a burst of calls to the auth service. That cache is keyed on the token itself and holds negative results as well as positive ones, which means a token revoked in the middle of its lifetime can continue to be accepted for as long as the cached entry survives. Operators who need immediate revocation should not rely on the token lifetime at all; they should flush the introspection cache, which is a separate operation with its own runbook.\n\nWhen a request arrives without a token, the gateway does not reject it immediately. It first checks whether the route is marked public in the route table. Public routes are served without any identity attached, and the audit log records them with an empty subject. This is deliberate, and it is the reason the audit log contains entries that appear to have no actor. An empty subject is not an error and does not need to be investigated.\n\nTokens issued to interactive users are valid for twelve hours from the moment of issue, and tokens issued to service accounts are valid for thirty days. Both figures are wall-clock lifetimes measured against the issuing service's own clock, not sliding windows, so using a token does not extend it. A user who signs in at nine in the morning is signed out at nine in the evening regardless of how continuously they were working, and there is no refresh path that avoids a second interactive sign-in.\n\nClock skew between the gateway and the auth service is the most common cause of tokens that appear to expire early. The gateway compares the expiry timestamp in the introspection response against its own clock, and a gateway running two minutes ahead will reject tokens two minutes before the auth service considers them expired. The monitoring stack alerts on skew above thirty seconds, but the alert is a warning rather than a page, and it is routinely acknowledged and forgotten.\n\nRotation of the signing key is a separate concern from token lifetime. Rotating the key does not invalidate outstanding tokens, because validation happens through introspection rather than through a signature check performed by each service. The auth service keeps the previous key so that it can continue to answer introspection calls for tokens minted before the rotation, and it discards that previous key once the longest possible outstanding lifetime has elapsed.", "a0": 1409, "a1": 1495, "cl": "7734845234584834e7126373687458716345a84841569346715547791682655b4814744a93377737348426735263954754552636345815636346746983539516626834734949339435347691a45a477453469341576477616329a54444342888261485473c1367846377346617747849914464855368153b1433474649857353613683436454533d3673c64647654736147738946475158456469848824614881362654731254633534837435348b34d55814633855727c533558484458345763757376148947a34779844614288486577487458a5814b6735678144632875251433ad4a38348432985691454454bc718b88777582a6a3581458649435349377764752749143545945489c9481", "wp": "743348443343284834e71263736874328716345a84841b934334315545545416826325b48144344a9155547343348426735263954754552636343281563333467469835395166268347349493394353443691a45a6574534693415764554616329a54453162888261485473c1367846377346617747849914464855368153b1433474649857353613683436454533d15373c64647654736144373894647515845155598488114614881362654731254633534837435348b34d558146335355727c512173284844328345763435734361489432243334554984461428848657434874328a5814b643332678144632875251433ad4a1a3484329856919445465c4318b885547582a6a3581432864943534937554644343749143545945489c943321"},
+{"k": "apiref", "label": "config reference", "q": "what happens if the previous signing key is discarded too early?", "text": "auth_token_ttl_interactive (duration, default 12h) sets the wall-clock lifetime of tokens minted for interactive sign-ins. auth_token_ttl_service (duration, default 720h) sets the lifetime for service-account tokens. Both are read once at process start; SIGHUP does not reload them and a restart is required.\n\nintrospection_cache_size (integer, default 65536) bounds the number of introspection results held in the gateway. introspection_cache_ttl (duration, default 30s) bounds how long each result is held. gw_introspection_cache_negative_ttl (duration, default 5s) applies to results describing an invalid or revoked token, and is deliberately shorter than the positive TTL.\n\nroute_table_reload_interval (duration, default 15s) controls how often the gateway re-reads /etc/gw/routes.yaml. Routes carry a public boolean; a route with public: true is served with no identity and the audit record carries subject: \"\". The metric gw_requests_total{identity=\"none\"} counts these and is expected to be non-zero.\n\nclock_skew_warn_threshold (duration, default 30s) is compared against the difference between the gateway clock and the timestamp in the introspection response. Exceeding it increments gw_clock_skew_warnings_total and emits a WARN line tagged skew_exceeded. There is no corresponding hard failure; the gateway trusts its own clock unconditionally when evaluating exp.\n\nsigning_key_id (string, no default) names the key currently used for minting. signing_key_previous_id (string, optional) names the key retained for introspection of already-minted tokens. auth_key_retention (duration, default 720h) is how long the previous key is kept, and it must be greater than or equal to auth_token_ttl_service or introspection of outstanding service tokens will begin failing with error code AUTH_KEY_NOT_FOUND (HTTP 401, body {\"error\":\"unknown_kid\",\"kid\":\"<signing_key_previous_id>\"}).\n\ngw_upstream_timeout_ms (integer, default 2500) applies per upstream attempt. gw_upstream_retry_max (integer, default 2) bounds retries. The two multiply: an upstream that hangs consumes up to gw_upstream_timeout_ms * (1 + gw_upstream_retry_max) = 7500 ms of the client's budget before any response is produced, which exceeds the default client-side deadline of 5000 ms configured in sdk_default_deadline_ms.\n\naudit_sink_url (string, no default) receives one JSON object per request. Fields: ts, trace_id, subject, route_id, status, latency_ms, identity_source. identity_source takes the values token, mtls, none. A record with identity_source: none and status: 200 is a successful request to a public route and is not an anomaly.", "a0": 1714, "a1": 1811, "cl": "46466281812115456937524c5415648281813115494887154553861232547542839367652718132174737785348177642818121174557351343769428181111838b38386143d8549435679281812119464835123217517627812657153753944678814473961824276439334535325a281812113984b848644a3477913433b3632964625575361633e5814874463d5b434343261381644a545318493261916449477382327154462818131134549435143538536356483773c875685655446241315353722333143493124236832718131184981336642718111781449139569333368322123366412131334727749391684875931313b348543355426138194574817131631816317183197197647613215127597154711332b83276434381", "wp": "22151211b2818311545159343434c51313215121172818321549481743154553861435443542839165415142718312174735548534815541512128183117455735121145415181212818211838b38386143d854931171513318281831194648315231111612217627531265715375394467881211472118151811411764393341417122141928183113984b8486444333455491a344321151221815433255732181633e58148744654345b31191312261381644a545318131812261916449455438133431321319281832134549435143538536332151211735543c843568565321313152441521511171311131111713181211111311814312271851849812118123132718217531445413956543321181431222122118123131232334711774939168487149353b3311718121714121261381943274817131612181612171531219161916647613215127591615471432b83276434381"},
+{"k": "logs", "label": "incident log", "q": "why did the checkout upstream see three times the load?", "text": "2026-03-04T09:14:02.117Z WARN gw-7c4f9a2b node=gw-prod-04 trace=8f3c9a21-4bd7-4f1e-9c30-2ab77e5d1108 skew_exceeded delta_ms=41200 peer=auth-prod-02\n2026-03-04T09:14:02.118Z INFO gw-7c4f9a2b node=gw-prod-04 trace=8f3c9a21-4bd7-4f1e-9c30-2ab77e5d1108 introspect ok subject=u_01HQ8ZK3MJ scopes=read:orders,write:orders exp=2026-03-04T21:02:00Z\n2026-03-04T09:14:02.402Z ERROR gw-7c4f9a2b node=gw-prod-04 trace=1c9e40d7-77aa-4a02-b0f2-90e6b1c4d55a upstream_timeout route=r_checkout attempt=3 elapsed_ms=7501 budget_ms=5000\n2026-03-04T09:14:02.403Z INFO sdk-client-2.11.0 trace=1c9e40d7-77aa-4a02-b0f2-90e6b1c4d55a deadline_exceeded after_ms=5000 retries_observed=0\n\nThe incident began when gw-prod-04 was restarted onto a host whose NTP client had not yet converged. The gateway read its own clock at start, found it forty-one seconds ahead of auth-prod-02, and emitted skew_exceeded once per affected request. Because clock_skew_warn_threshold produces a warning and never a failure, nothing paged, and the warnings were absorbed into a dashboard nobody was watching that morning.\n\nThe user-visible symptom was not authentication failure. It was that interactive sessions ended forty-one seconds early, which nobody reported because forty-one seconds inside a twelve-hour lifetime is invisible. The real damage came from the second log line above: gw_upstream_timeout_ms is 2500 and gw_upstream_retry_max is 2, so the gateway spent 7501 ms on route r_checkout while the client SDK had already given up at 5000 ms. Every one of those retries was work performed for a caller that was no longer listening, and the checkout upstream saw its load triple during the window.\n\nRemediation was to set gw_upstream_timeout_ms to 1500 on the gateway so that 1500 * 3 = 4500 ms fits inside the SDK deadline of 5000 ms, and to promote clock_skew_warn_threshold to a paging alert at 5000 ms of skew. The token lifetime configuration was not changed; auth_token_ttl_interactive remains 12h and auth_token_ttl_service remains 720h. Trace 1c9e40d7-77aa-4a02-b0f2-90e6b1c4d55a is retained in the audit sink as the canonical example.", "a0": 1410, "a1": 1508, "cl": "3112121212121315311111111152141126111111121121111111112112211131536631325144112131121212121213153111111111521411261111111211211111111121122111317438212211112751615164131121212121211311212121212131631111111115214112611111211122111221111211111112198629811831317313113112121212121315471112116111112111221112211112111111121936631318451123965341124a5256227444a14854463616364863541121485365498186325a9284628182414495952a749583358844f81345c96648616798648727593a1457554745613368331314336643111348613133629647448633131316436845a4275437a14499445774733264343368331313483513121121313574493131314386325a327631313351469e44815646681214564881311611111211122111221111211111112139346534a81", "wp": "221211121121212252111111111151111221261111211111111111111121111211112113218612123512212212321211121121212252111111111151111221261111211111111111111121111211112114433811111112111143141615163112212121212121321211121121212262111111111151111221261111211112211211111111121111211914361114481133212122712143212111211212122531161112116111121111221121111111112111121191861214531811596521122124a52563174445514854463616361386332122121483218549818612214199284628183314495952a749581551733244f81345c96613861679861387271493a1457554745612118143123542118123133213486323362144647314863353164365345a4275437a1445494457747163443421181431235348355222323574319353143861221419324363533321469e448132151211b83143215121178321621121111221121111111112111121139346534a81"}
+];
+
+  var HEX = "0123456789abcdef";
+  function decodeOffsets(s) {
+    var out = [], acc = 0;
+    for (var i = 0; i < s.length; i++) { acc += HEX.indexOf(s.charAt(i)); out.push(acc); }
+    return out;
+  }
+  var BY = {};
+  CORPORA.forEach(function (c) {
+    c._cl = decodeOffsets(c.cl);
+    c._wp = decodeOffsets(c.wp);
+    BY[c.k] = c;
+  });
+
+  // max_seq_length comes from each model's sentence_bert_config.json; the budget
+  // is that minus the two special tokens the tokenizer adds around every input.
+  var ENC = {
+    minilm: { name: "all-MiniLM-L6-v2", tok: "wp", raw: 256, budget: 254, unit: "word pieces", short: "pcs" },
+    mpnet: { name: "all-mpnet-base-v2", tok: "wp", raw: 384, budget: 382, unit: "word pieces", short: "pcs" },
+    oai: { name: "text-embedding-3-small", tok: "cl", raw: 8191, budget: 8191, unit: "cl100k tokens", short: "tok" }
+  };
+
+  function offsetsFor(c, tok) { return tok === "wp" ? c._wp : c._cl; }
+
+  // index of the first offset strictly greater than x
+  function upperBound(offs, x) {
+    var lo = 0, hi = offs.length;
+    while (lo < hi) { var mid = (lo + hi) >> 1; if (offs[mid] > x) hi = mid; else lo = mid + 1; }
+    return lo;
+  }
+  function piecesIn(offs, a, b) { return upperBound(offs, b) - upperBound(offs, a); }
+  function cutAt(offs, a, b, budget) {
+    var lo = upperBound(offs, a), idx = lo + budget - 1;
+    if (idx >= upperBound(offs, b)) return b;
+    return offs[idx];
+  }
+  function splitChars(len, S) {
+    var out = [];
+    for (var i = 0; i < len; i += S) out.push([i, Math.min(i + S, len)]);
+    return out;
+  }
+  function splitTokens(offs, S) {
+    var out = [], prev = 0;
+    for (var i = 0; i < offs.length; i += S) {
+      var end = offs[Math.min(i + S, offs.length) - 1];
+      out.push([prev, end]);
+      prev = end;
+    }
+    return out;
+  }
+
+  // The whole mechanism: split by one ruler, measure and truncate by another.
+  function run(c, encKey, unit, size) {
+    var e = ENC[encKey], offs = offsetsFor(c, e.tok);
+    var spans = unit === "chars" ? splitChars(c.text.length, size) : splitTokens(c._cl, size);
+    var rows = spans.map(function (s, i) {
+      var p = piecesIn(offs, s[0], s[1]);
+      var cut = cutAt(offs, s[0], s[1], e.budget);
+      return { i: i, a: s[0], b: s[1], pieces: p, cut: cut, over: p > e.budget, lost: s[1] - cut };
+    });
+    var lost = 0, over = 0, maxP = 0;
+    rows.forEach(function (r) {
+      lost += r.lost;
+      if (r.over) over++;
+      if (r.pieces > maxP) maxP = r.pieces;
+    });
+    var host = null;
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].a <= c.a0 && c.a1 <= rows[i].b) { host = rows[i]; break; }
+    }
+    var verdict = host ? (c.a1 <= host.cut ? "in" : "out") : "cut";
+    return { rows: rows, lost: lost, over: over, maxPieces: maxP, host: host, verdict: verdict, enc: e };
+  }
+
+  // Largest size, on a fine grid, at which nothing anywhere is truncated.
+  function largestSafe(c, encKey, unit) {
+    var lo = unit === "chars" ? 100 : 20;
+    var hi = unit === "chars" ? 3000 : 800;
+    var step = unit === "chars" ? 10 : 1;
+    var best = 0;
+    for (var S = lo; S <= hi; S += step) {
+      if (run(c, encKey, unit, S).over === 0) best = S;
+    }
+    return { value: best, capped: best >= hi };
+  }
+
+  function esc(s) {
+    return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+  function num(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ","); }
+  function pct(x, n) { return Math.round(100 * x / n); }
+
+  // ---- simulation one -----------------------------------------------------
+  var sizeIn = root.querySelector('[data-in="size"]');
+  var corpusIn = root.querySelector('[data-in="corpus"]');
+  var encIn = root.querySelector('[data-in="enc"]');
+  var unitIns = root.querySelectorAll('input[name="dc-tk-unit"]');
+  var out = {};
+  root.querySelectorAll("[data-out]").forEach(function (el) { out[el.getAttribute("data-out")] = el; });
+
+  var RANGE = {
+    chars: { min: 200, max: 2400, step: 20, value: 1000 },
+    tokens: { min: 40, max: 700, step: 4, value: 256 }
+  };
+  var remembered = { chars: 1000, tokens: 256 };
+
+  function currentUnit() {
+    for (var i = 0; i < unitIns.length; i++) if (unitIns[i].checked) return unitIns[i].value;
+    return "chars";
+  }
+
+  function applyRange(unit) {
+    var r = RANGE[unit];
+    sizeIn.min = r.min; sizeIn.max = r.max; sizeIn.step = r.step;
+    sizeIn.value = remembered[unit];
+  }
+
+  function unitWord(unit) { return unit === "chars" ? "characters" : "cl100k tokens"; }
+
+  function render1() {
+    var unit = currentUnit();
+    var size = parseInt(sizeIn.value, 10);
+    remembered[unit] = size;
+    var c = BY[corpusIn.value];
+    var encKey = encIn.value;
+    var r = run(c, encKey, unit, size);
+    var e = r.enc;
+    var offs = offsetsFor(c, e.tok);
+
+    out.size.textContent = num(size) + (unit === "chars" ? " chars" : " tok");
+
+    var verdictText = r.verdict === "in" ? "YES" : r.verdict === "out" ? "NO" : "CUT IN TWO";
+    out.verdict.textContent = verdictText;
+    out.lost.textContent = num(r.lost) + " ch · " + pct(r.lost, c.text.length) + "%";
+    out.lost.parentNode.setAttribute("data-state", r.lost > 0 ? "warn" : "");
+    out.over.textContent = r.over + " of " + r.rows.length;
+    out.biggest.textContent = num(r.maxPieces) + " " + e.short;
+    out.budget.textContent = num(e.budget) + " " + e.short;
+    out.ratio.textContent = (c.text.length / offs.length).toFixed(2) + " ch";
+
+    // bars
+    var scale = r.maxPieces * 1.12;
+    var lineOff = e.budget > r.maxPieces * 1.5;
+    if (!lineOff) scale = Math.max(scale, e.budget * 1.12);
+    var bars = r.rows.map(function (row) {
+      var h = Math.max(2, Math.round(132 * row.pieces / scale));
+      return '<div class="dc-bar" data-kind="' + (row.over ? "max" : "calm") +
+        '" style="height:' + h + 'px"></div>';
+    }).join("");
+    out.bars.innerHTML = bars;
+    out.bars.setAttribute(
+      "aria-label",
+      r.rows.length + " chunks, largest " + r.maxPieces + " " + e.unit +
+      ", encoder budget " + e.budget + ", " + r.over + " over budget"
+    );
+    out.line.setAttribute("data-off", lineOff ? "1" : "0");
+    out.line.style.bottom = lineOff ? "132px" : (Math.round(132 * e.budget / scale) + "px");
+    out.linelabel.textContent = lineOff
+      ? "budget " + num(e.budget) + " " + e.short + " — above the top of this chart"
+      : "budget " + num(e.budget) + " " + e.short;
+
+    // the document, with boundaries and truncation drawn in
+    var pts = {}, len = c.text.length;
+    pts[0] = 1; pts[len] = 1; pts[c.a0] = 1; pts[c.a1] = 1;
+    r.rows.forEach(function (row) { pts[row.a] = 1; pts[row.b] = 1; pts[row.cut] = 1; });
+    var keys = Object.keys(pts).map(Number).sort(function (x, y) { return x - y; });
+    var starts = {};
+    r.rows.forEach(function (row) { if (row.i > 0) starts[row.a] = 1; });
+    var html = "";
+    for (var i = 0; i < keys.length - 1; i++) {
+      var s = keys[i], t = keys[i + 1];
+      if (t <= s) continue;
+      if (starts[s]) html += '<i class="dc-tk-rule"></i>';
+      var dead = 0;
+      for (var j = 0; j < r.rows.length; j++) {
+        var row = r.rows[j];
+        if (row.a <= s && t <= row.b && s >= row.cut) { dead = 1; break; }
+      }
+      var ans = s >= c.a0 && t <= c.a1 ? 1 : 0;
+      html += '<span class="dc-tk-seg" data-dead="' + dead + '" data-ans="' + ans + '">' +
+        esc(c.text.slice(s, t)) + "</span>";
+    }
+    out.doc.innerHTML = html;
+
+    // decision log
+    var log = "";
+    r.rows.forEach(function (row) {
+      var chars = row.b - row.a;
+      var head = "chunk " + (row.i + 1) + " — chars " + num(row.a) + "–" + num(row.b) +
+        " (" + num(chars) + ") → <b>" + num(row.pieces) + "</b> " + e.unit + " → budget " + num(e.budget);
+      if (!row.over) {
+        log += '<p data-kind="ok">' + head + " → read in full.</p>";
+      } else {
+        log += '<p data-kind="max">' + head + " → the encoder stops at char " + num(row.cut) +
+          "; <b>" + num(row.lost) + "</b> characters (" + pct(row.lost, chars) +
+          "% of this chunk) are in the store and absent from its vector.</p>";
+      }
+    });
+    var q = '"' + c.q + '"';
+    if (r.verdict === "cut") {
+      log += '<p data-kind="verdict" data-bad="1">The span answering ' + q +
+        " runs from char " + num(c.a0) + " to " + num(c.a1) +
+        ", and a chunk boundary passes through it, so no single chunk contains it. That is a boundary failure, not a truncation one.</p>";
+    } else if (r.verdict === "in") {
+      log += '<p data-kind="verdict">The span answering ' + q + " sits at chars " +
+        num(c.a0) + "–" + num(c.a1) + ", inside chunk " + (r.host.i + 1) +
+        ", which the encoder reads to char " + num(r.host.cut) + ". The vector saw it.</p>";
+    } else {
+      log += '<p data-kind="verdict" data-bad="1">The span answering ' + q + " sits at chars " +
+        num(c.a0) + "–" + num(c.a1) + ", inside chunk " + (r.host.i + 1) +
+        " — but the encoder stopped reading chunk " + (r.host.i + 1) + " at char " + num(r.host.cut) +
+        ". The text is in your store. It is not in the vector that decides whether it is retrieved.</p>";
+    }
+    out.log.innerHTML = log;
+  }
+
+  sizeIn.addEventListener("input", render1);
+  corpusIn.addEventListener("change", render1);
+  encIn.addEventListener("change", render1);
+  unitIns.forEach(function (el) {
+    el.addEventListener("change", function () { applyRange(currentUnit()); render1(); });
+  });
+  applyRange("chars");
+  render1();
+
+  // The gated half of this lesson bootstraps separately, because a
+  // non-subscriber is served the free section alone and this script with it.
+  window.dcTokenKit = { CORPORA: CORPORA, ENC: ENC, run: run, largestSafe: largestSafe, esc: esc, num: num, pct: pct, unitWord: unitWord };
+})();
+</script>
+</section>
+<!--PAYWALL-->
+<section>
+  <h2>The token-aware fix does not fix it</h2>
+
+  <p>
+    The obvious response is to stop counting characters. Use a splitter that
+    counts tokens, set the count to the encoder's limit, and the mismatch
+    disappears. It does not.
+  </p>
+
+  <p>
+    Switch the unit to <b>cl100k tokens</b> and set <code>chunk_size</code> to
+    exactly <b>256</b>, the number <code>max_seq_length</code> advertises. Then
+    read the largest-chunk figure on each of the three documents. Runbook prose:
+    <b>278</b> word pieces. Incident log: <b>292</b>. Config reference:
+    <b>313</b>. The budget is 254. All three overflow, and the config reference
+    overflows it by 23%.
+  </p>
+
+  <p>
+    The reason is that <code>cl100k_base</code> and WordPiece are different
+    algorithms over different vocabularies, and neither is a scaled version of
+    the other. <code>cl100k_base</code> is byte-pair encoding over 100,277
+    entries. <code>all-MiniLM-L6-v2</code> tokenizes with WordPiece over
+    30,522. A vocabulary a third of the size has to spell more words out of
+    fragments, so it emits more pieces for the same string — but how many more
+    depends entirely on which strings.
+  </p>
+
+  <p>
+    The word <code>certificate</code> is one token in both. The word
+    <code>Kubernetes</code> is two <code>cl100k</code> tokens
+    (<code>K</code> + <code>ubernetes</code>) and four word pieces
+    (<code>ku</code> + <code>##ber</code> + <code>##net</code> +
+    <code>##es</code>). The configuration key
+    <code>autovacuum_vacuum_scale_factor</code> is nine <code>cl100k</code>
+    tokens and ten word pieces. Aggregate that over a whole document and the
+    ratio lands wherever the document's vocabulary puts it: <b>1.07</b> pieces
+    per token on the runbook prose, <b>1.10</b> on the incident log, and
+    <b>1.19</b> on the config reference. There is no constant to multiply by.
+  </p>
+
+  <p>
+    So a token-counting splitter set to the encoder's own advertised limit still
+    overflows it, by an amount your corpus decides. The splitter is counting
+    honestly. It is counting the wrong thing honestly.
+  </p>
+
+  <h2>The number you want does not exist as a number</h2>
+
+  <p>
+    Below, the same machinery sweeps <code>chunk_size</code> across its whole
+    range for all three documents at once and marks, for each size, how much of
+    that document ends up outside its own vectors. There is a largest safe size
+    for each document. There is no largest safe size for the index.
+  </p>
+
+  <div class="dc-sim" id="dc-tokensweep">
+    <div class="dc-controls dc-controls--tight">
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">the encoder</span>
+        <select data-in="enc" class="dc-tk-select">
+          <option value="minilm" selected>all-MiniLM-L6-v2 — 256 word pieces</option>
+          <option value="mpnet">all-mpnet-base-v2 — 384 word pieces</option>
+          <option value="oai">text-embedding-3-small — 8,191 cl100k tokens</option>
+        </select>
+      </label>
+      <fieldset class="dc-tk-fieldset">
+        <legend class="dc-ctl-label">what chunk_size counts</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-sw-unit" value="chars" checked> <span>characters</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-sw-unit" value="tokens"> <span>cl100k tokens</span></label>
+      </fieldset>
+    </div>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="spread">—</b><span>spread between the safest and least safe document</span></div>
+      <div class="dc-readout"><b data-out="s0">—</b><span>largest safe chunk_size — runbook prose</span></div>
+      <div class="dc-readout"><b data-out="s1">—</b><span>largest safe chunk_size — config reference</span></div>
+      <div class="dc-readout"><b data-out="s2">—</b><span>largest safe chunk_size — incident log</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Fraction of each document left out of its own vectors, by chunk_size</figcaption>
+      <div class="dc-tk-sweep" data-out="sweep" role="img" aria-label="Truncation loss by chunk size for three documents"></div>
+      <p class="dc-caption">
+        Each row is one document; each cell is one value of
+        <code>chunk_size</code>. <span class="dc-swatch dc-swatch--calm"></span>
+        nothing is truncated · <span class="dc-swatch dc-swatch--warm"></span>
+        up to a fifth of the document is outside its vectors ·
+        <span class="dc-swatch dc-swatch--hot"></span> more than that. Hover or
+        focus a cell for its exact figure.
+      </p>
+    </figure>
+
+    <p class="dc-caption">
+      Same splitter, same encoder, same index. The only variable is which
+      document the text came from.
+    </p>
+  </div>
+
+  <p>
+    With <code>all-MiniLM-L6-v2</code> and a character-counting splitter, the
+    largest size that truncates nothing is <b>1,240</b> characters for the
+    runbook prose, <b>950</b> for the config reference and <b>420</b> for the
+    incident log — a spread of <b>2.95×</b> across three documents that would
+    sit in the same collection. Switch to <code>all-mpnet-base-v2</code>, whose
+    limit is 50% higher, and the safe sizes become 1,870, 1,520 and 690: every
+    one of them larger, and the spread still <b>2.71×</b>. A bigger encoder
+    budget buys headroom. It does not buy a single number that is right for the
+    whole corpus, because it does not change the thing that varies.
+  </p>
+
+  <p>
+    Switch the unit to cl100k tokens and the safe sizes are 236, 205 and 226.
+    They are closer together, which is the real and modest benefit of a
+    token-aware splitter, and all three are still below the 254 the encoder will
+    actually read.
+  </p>
+
+  <h2>Two failure modes, and you have only ever seen one</h2>
+
+  <p>
+    An engineer whose entire RAG — retrieval-augmented generation, where
+    retrieved text is placed in a model's prompt before it answers — experience
+    is on a hosted embedding API has never seen this failure, because hosted
+    APIs do not truncate. They refuse. OpenAI's own cookbook sets
+    <code>EMBEDDING_CTX_LENGTH = 8191</code> for
+    <code>text-embedding-3-small</code>, sends an over-length string, and commits
+    the response into the notebook:
+  </p>
+
+  <pre class="dc-tk-pre"><code>Error code: 400 - {'error': {'message': "This model's maximum context
+length is 8192 tokens, however you requested 10001 tokens (10001 in your
+prompt; 0 for the completion). Please reduce your prompt; or completion
+length.", 'type': 'invalid_request_error', ...}}</code></pre>
+
+  <p>
+    That error is a gift. It stops the ingestion job, names the limit, names the
+    overage, and cannot be ignored. Select the OpenAI encoder in either
+    simulation above and the loss goes to zero at every chunk size, because
+    8,191 tokens is about 43,600 characters at this prose’s measured rate of
+    5.32 characters per <code>cl100k</code> token, and
+    the largest chunk anything on this page produces is 671. The limit exists; you will simply never reach it with anything
+    a splitter produced.
+  </p>
+
+  <p>
+    Then the team moves to a self-hosted encoder to cut cost or to keep text
+    inside the network. <code>all-MiniLM-L6-v2</code> is the obvious first
+    choice: 384 dimensions, small enough to run on a CPU, and the model every
+    tutorial reaches for. Its budget is not 8,191 tokens. It is 254 word pieces,
+    and a word piece covers fewer characters than a <code>cl100k</code> token
+    does, so the drop is larger than the ratio of the two numbers. In characters,
+    on the runbook prose above: <b>1,258</b> against <b>43,574</b>, which is
+    <b>35 times less text</b> — and <b>38 times</b> less on the config
+    reference, whose word pieces are shorter still. The failure it produces is not an error
+    but a silence. The job completes. The chunk count is right. The
+    text reads back correctly. Retrieval quality drops and the ticket that gets
+    filed says the new embedding model is worse.
+  </p>
+
+  <p>
+    It is worth being precise about what "worse" means here, because the
+    diagnosis is often mis-assigned to
+    [[rag-cosine-similarity-relevance|the encoder's notion of similarity]]. The
+    encoder is behaving exactly as documented. The chunk that lost its tail is
+    not scored badly; it is scored accurately, as a representation of the text
+    the encoder was given, which is the first 254 pieces. Everything downstream
+    inherits that. A [[rag-reranking|cross-encoder reranker]] cannot fix it,
+    because the reranker only reorders a candidate list the truncated vector
+    failed to get into. [[rag-hybrid-retrieval-fusion|Fusing in BM25]] can
+    genuinely help, and it is the one mitigation on this list that does,
+    precisely because BM25 indexes the literal tokens of the whole chunk and has
+    no sequence limit at all — but it hides the bug rather than removing it, and
+    it only helps the queries that share a rare literal term with the lost text.
+  </p>
+
+  <h2>What the loss is not</h2>
+
+  <p>
+    Two honest caveats, because this topic attracts more folklore than any other
+    in retrieval and the folklore is mostly claims nobody measured.
+  </p>
+
+  <p>
+    <b>Truncation is not the same as a bad chunking strategy, and fixing it is
+    not the same as adopting one.</b> Semantic chunking — splitting where the
+    embedding similarity between consecutive sentences dips, rather than at a
+    fixed size — is the most-recommended remedy in the blog literature. When it
+    was evaluated properly across document retrieval, evidence retrieval and
+    answer generation, the authors of "Is Semantic Chunking Worth the
+    Computational Cost?" concluded that "the computational costs associated with
+    semantic chunking are not justified by consistent performance gains". It
+    costs an embedding pass over every sentence in your corpus. It does not
+    reliably beat a fixed window. It also does nothing at all about the problem
+    on this page, because a semantic boundary is still a boundary measured in
+    characters, and the encoder's limit is still counted in word pieces.
+  </p>
+
+  <p>
+    <b>Not all lost text costs you a retrieval.</b> The tail of a chunk is often
+    boilerplate, and a document whose last 12% is a footer loses nothing by
+    dropping it. The measurement that matters is not the truncated percentage.
+    It is whether the spans that answer real questions are on the wrong side of
+    the cut — which is why the hero readout in the first simulation tracks one
+    specific answer span rather than the loss figure, and why those two readouts
+    routinely disagree. At 1,200 characters on the incident log, <b>37%</b> of the
+    document is outside its own vectors and the answer is still findable. At
+    1,500 characters on the runbook prose only <b>12%</b> is lost, and the answer
+    is one of the casualties. The percentage is a symptom; the span is the
+    outcome.
+  </p>
+
+  <h2>Checking it on your own system</h2>
+
+  <p>
+    This takes about ten minutes and does not require an evaluation set.
+  </p>
+
+  <ol>
+    <li>
+      <b>Print the limit you are actually running under.</b>
+      <code>print(model.max_seq_length)</code> on a
+      <code>SentenceTransformer</code>. Do not read it off the model card for
+      the architecture — read it off the object, because the value comes from
+      <code>sentence_bert_config.json</code> in the specific snapshot you
+      downloaded, and it is frequently lower than the transformer supports.
+      <code>all-MiniLM-L6-v2</code>'s tokenizer config declares
+      <code>model_max_length: 512</code> while its
+      <code>sentence_bert_config.json</code> declares
+      <code>max_seq_length: 256</code>. The 256 wins. Subtract two for
+      <code>[CLS]</code> and <code>[SEP]</code>.
+    </li>
+    <li>
+      <b>Measure your corpus, not a rule of thumb.</b> Run
+      <code>len(model.tokenizer(text)["input_ids"])</code> over a few hundred
+      real chunks and divide the character count by it. The widely repeated
+      "about four characters per token" is a statement about English prose. The
+      three documents on this page measure 4.95, 3.81 and 2.85 characters per
+      word piece, and the rule of thumb is wrong about all three.
+    </li>
+    <li>
+      <b>Count the overflow directly.</b> This is the number that belongs on the
+      same dashboard as [[rag-evaluation-recall-at-k|recall@k]], because no
+      retrieval metric can see it — a chunk that was never fully embedded is
+      simply absent from the results being scored. One line:
+      <code>sum(len(model.tokenizer(c)["input_ids"]) &gt; model.max_seq_length
+      for c in chunks)</code>. If that is not zero, you have a number for how
+      many of your chunks are partially indexed. Nothing in your pipeline is
+      producing this number for you today.
+    </li>
+    <li>
+      <b>Find the questions it costs you.</b> For each over-length chunk,
+      truncate the text yourself with
+      <code>model.tokenizer.decode(model.tokenizer(c)["input_ids"][1:max_len-1])</code>
+      and diff it against the chunk. That diff is the text your index cannot
+      see. Grep it for the identifiers, error codes and version numbers your
+      users search by; those are the rare literal tokens that carry the most
+      retrieval signal per character, and they cluster in the tails of log and
+      reference documents rather than in the openings.
+    </li>
+    <li>
+      <b>Then set the size from the measurement.</b> Safe
+      <code>chunk_size</code> in characters is roughly
+      <code>(max_seq_length − 2) × chars_per_piece</code> from step 2, computed
+      per document type rather than once for the corpus. If two document types
+      in one collection disagree by a factor of three — as the runbook and the
+      log do here — that is a signal to split them into two ingestion
+      configurations, not to average the two numbers.
+    </li>
+  </ol>
+
+  <p>
+    One thing not to do: raising <code>model.max_seq_length</code> past what the
+    checkpoint was trained on. The sentence-transformers documentation permits
+    the assignment and warns about it in the same breath — "You cannot increase
+    the length higher than what is maximally supported by the respective
+    transformer model", and models trained on short texts do not produce good
+    representations of long ones. Raising a MiniLM from 256 to 512 stops the
+    truncation and gives you vectors for a length distribution the model never
+    saw. Choose an encoder with the budget you need, or make the chunks fit the
+    one you have.
+  </p>
+
+  <div class="dc-quiz" id="dc-tk-quiz">
+    <p class="dc-quiz-q">
+      Your ingestion job writes 40,000 chunks with no errors. Retrieval recall
+      is poor on your log archive and fine on your handbook, and both were
+      indexed with <code>chunk_size=1200</code> characters and
+      <code>all-MiniLM-L6-v2</code>. What is the first thing to check?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="model">Whether the encoder is strong enough for log-structured text</button>
+      <button type="button" data-choice="count" data-correct="1">How many log chunks exceed 254 word pieces, and what text sits past the cut</button>
+      <button type="button" data-choice="overlap">Whether <code>chunk_overlap</code> is high enough to bridge the log lines</button>
+      <button type="button" data-choice="topk">Whether <code>top_k</code> is large enough to reach the log chunks</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Once the text is genuinely inside its own vector, the next thing that
+    decides whether it is findable is how many numbers that vector gets to use —
+    which is [[rag-embedding-dimensions|its own quiet trade]] — and then what
+    [[rag-vector-retrieval|averaging those numbers together]] does to a rare
+    token that carried all the meaning. Truncation is the failure that comes
+    before both, and it is the only one of the three that is a bug rather than a
+    trade-off.
+  </p>
+</section>
+<script>
+(function () {
+  var kit = window.dcTokenKit;
+  if (!kit) return;
+  var CORPORA = kit.CORPORA, ENC = kit.ENC, run = kit.run, largestSafe = kit.largestSafe, esc = kit.esc, num = kit.num, pct = kit.pct, unitWord = kit.unitWord;
+
+  // ---- simulation two -----------------------------------------------------
+  var sweepRoot = document.getElementById("dc-tokensweep");
+  if (sweepRoot && !sweepRoot.dataset.ready) {
+    sweepRoot.dataset.ready = "1";
+    var sEnc = sweepRoot.querySelector('[data-in="enc"]');
+    var sUnits = sweepRoot.querySelectorAll('input[name="dc-sw-unit"]');
+    var sOut = {};
+    sweepRoot.querySelectorAll("[data-out]").forEach(function (el) {
+      sOut[el.getAttribute("data-out")] = el;
+    });
+
+    function sweepUnit() {
+      for (var i = 0; i < sUnits.length; i++) if (sUnits[i].checked) return sUnits[i].value;
+      return "chars";
+    }
+
+    function render2() {
+      var unit = sweepUnit(), encKey = sEnc.value;
+      var lo = unit === "chars" ? 200 : 40;
+      var hi = unit === "chars" ? 2400 : 700;
+      var step = unit === "chars" ? 50 : 15;
+      var html = "";
+      var safes = [];
+      CORPORA.forEach(function (c) {
+        var cells = "";
+        for (var S = lo; S <= hi; S += step) {
+          var r = run(c, encKey, unit, S);
+          var f = r.lost / c.text.length;
+          var kind = f === 0 ? "calm" : f <= 0.2 ? "spill" : "max";
+          cells += '<span class="dc-tk-cell" tabindex="0" data-kind="' + kind + '" title="' +
+            "chunk_size " + num(S) + " " + unitWord(unit) + ": " +
+            (f === 0 ? "nothing truncated" : pct(r.lost, c.text.length) + "% of the document outside its vectors") +
+            '" aria-label="chunk size ' + num(S) + ': ' +
+            (f === 0 ? "nothing truncated" : pct(r.lost, c.text.length) + " percent truncated") + '"></span>';
+        }
+        var safe = largestSafe(c, encKey, unit);
+        safes.push(safe);
+        html += '<div class="dc-tk-row"><div class="dc-tk-rowlabel">' + esc(c.label) +
+          '</div><div class="dc-tk-cells">' + cells + "</div></div>";
+      });
+      html += '<div class="dc-tk-axis"><div></div><div><span>' + num(lo) + "</span><span>chunk_size, in " +
+        unitWord(unit) + "</span><span>" + num(hi) + "</span></div></div>";
+      sOut.sweep.innerHTML = html;
+      sOut.sweep.setAttribute(
+        "aria-label",
+        "Truncation loss by chunk size for three documents under " + ENC[encKey].name
+      );
+
+      var labels = ["s0", "s1", "s2"];
+      var anyCapped = false;
+      safes.forEach(function (s, i) {
+        sOut[labels[i]].textContent = s.capped
+          ? "no limit in range"
+          : num(s.value) + (unit === "chars" ? " ch" : " tok");
+        if (s.capped) anyCapped = true;
+      });
+      if (anyCapped) {
+        sOut.spread.textContent = "never reached";
+      } else {
+        var vals = safes.map(function (s) { return s.value; });
+        var mx = Math.max.apply(null, vals), mn = Math.min.apply(null, vals);
+        sOut.spread.textContent = (Math.round(100 * mx / mn) / 100).toFixed(2) + "×";
+      }
+    }
+
+    sEnc.addEventListener("change", render2);
+    sUnits.forEach(function (el) { el.addEventListener("change", render2); });
+    render2();
+  }
+
+  // ---- self-check ---------------------------------------------------------
+  var quiz = document.getElementById("dc-tk-quiz");
+  if (quiz && !quiz.dataset.ready) {
+    quiz.dataset.ready = "1";
+    var fb = quiz.querySelector('[data-out="feedback"]');
+    var WHY = {
+      count: "Right. The handbook and the log went through the same splitter with the same number, and the log spends far fewer characters per word piece, so its chunks arrive at the encoder much longer in the only unit the encoder counts. Nothing logged an error.",
+      model: "The encoder is not failing on log text; it is not reading most of it. Measure the piece counts before concluding anything about model quality.",
+      overlap: "Overlap changes where chunks start and stop. It does not change how much of a chunk the encoder reads, and raising it makes each chunk longer, which makes truncation worse.",
+      topk: "A larger top_k cannot retrieve a chunk whose vector was built without the text you are searching for. Recall was decided at indexing time."
+    };
+    quiz.querySelectorAll("[data-choice]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var right = btn.hasAttribute("data-correct");
+        quiz.querySelectorAll("[data-choice]").forEach(function (b) { b.removeAttribute("data-state"); });
+        btn.setAttribute("data-state", right ? "right" : "wrong");
+        fb.textContent = WHY[btn.getAttribute("data-choice")] || "";
+      });
+    });
+  }
+})();
+</script>

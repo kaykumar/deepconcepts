@@ -1,0 +1,829 @@
+<section>
+  <p class="dc-lede">
+    An H100 can perform 295 floating-point operations in the time it takes to
+    fetch one byte from its own memory. A transformer generating a token for one
+    user performs about 1.2. The tensor cores you paid for are idle 99.7% of the
+    time, and no amount of extra arithmetic capability changes that number.
+  </p>
+
+  <p>
+    <b>Arithmetic intensity</b> is the ratio you get by dividing the
+    floating-point operations a piece of work performs by the bytes it has to
+    move out of memory to perform them. It is measured in FLOPs per byte. Every
+    processor has its own version of the same ratio — peak FLOP/s divided by
+    peak memory bandwidth — and comparing the two tells you which resource the
+    work is waiting on. That comparison is the <b>roofline model</b>, from
+    Williams, Waterman and Patterson in 2009, and it says something almost
+    embarrassingly simple:
+  </p>
+
+  <p class="dc-formula">
+    attainable FLOP/s = min( peak FLOP/s , peak bandwidth × arithmetic intensity )
+  </p>
+
+  <p>
+    The intensity where those two terms are equal is the <b>ridge point</b>.
+    Below it you are memory-bound and the tensor cores wait; above it you are
+    compute-bound and the memory system waits. An A100's ridge point is
+    312 TFLOP/s ÷ 2.04 TB/s = 153 FLOPs per byte. An H100's is
+    989 ÷ 3.35 = 295.
+  </p>
+
+  <p>
+    Here is one layer of Qwen3-8B, kernel by kernel, with every FLOP and every
+    byte counted. The control that carries this lesson is
+    <b>tokens in this forward pass</b>. Start at 1 and drag it right.
+  </p>
+
+  <div class="dc-sim" id="dc-roofline">
+    <div class="dc-controls">
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">Phase</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-rl-phase" value="decode" checked> <span>decode — each token is a different user's next token</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-rl-phase" value="prefill"> <span>prefill — the tokens are one prompt, arriving together</span></label>
+      </fieldset>
+
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">GPU</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-rl-gpu" value="a100"> <span>A100 80GB — ridge point 153</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-rl-gpu" value="h100" checked> <span>H100 80GB — ridge point 295</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-rl-gpu" value="h200"> <span>H200 141GB — ridge point 206</span></label>
+      </fieldset>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">tokens in this forward pass<b data-out="tok">1</b></span>
+          <input type="range" min="0" max="13" value="0" step="1" data-in="tok">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">context per sequence<b data-out="ctx">8,192</b></span>
+          <input type="range" min="9" max="15" value="13" step="1" data-in="ctx">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">weight dtype</span>
+          <select data-in="wb" class="dc-select">
+            <option value="2" selected>BF16 — 2 bytes</option>
+            <option value="1">FP8 — 1 byte</option>
+            <option value="0.5">INT4 — half a byte</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">kv cache dtype</span>
+          <select data-in="kb" class="dc-select">
+            <option value="2" selected>BF16 — 2 bytes</option>
+            <option value="1">FP8 — 1 byte</option>
+          </select>
+        </label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      Both phases run the same matrix multiplies over the same weights; the only
+      structural difference is where the tokens came from and what attention has
+      to read. That is why one slider serves both — a batch of 64 decodes and a
+      64-token prefill chunk put the same 64 rows through every weight matrix.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="mfu">—</b><span>% of peak flop/s reached</span></div>
+      <div class="dc-readout"><b data-out="ai">—</b><span>flops per byte, whole pass</span></div>
+      <div class="dc-readout"><b data-out="tput">—</b><span>tokens / sec</span></div>
+      <div class="dc-readout"><b data-out="step">—</b><span>time for the pass</span></div>
+      <div class="dc-readout"><b data-out="ridge">—</b><span>ridge point of this gpu</span></div>
+      <div class="dc-readout"><b data-out="worst">—</b><span>where the time goes</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>The roofline, with every kernel of the pass placed on it</figcaption>
+      <div class="dc-rl-chart" data-out="chart" role="img" aria-label="Roofline"></div>
+      <p class="dc-caption">
+        The sloped part of the roof is the memory system: nothing there can go
+        faster than bandwidth × intensity. The flat part is the tensor cores.
+        Each dot is one kernel, placed at its intensity; the dot's size is its
+        share of the pass, and
+        <span class="dc-swatch dc-swatch--hot"></span> marks the kernel taking
+        the most time. A dot sitting on the roof is at its ceiling, not
+        necessarily at its measured speed.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Kernel ledger — counted, not estimated</figcaption>
+      <div class="dc-klist" data-out="klist"></div>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      Qwen3-8B's shape is from its published <code>config.json</code>: 36
+      layers, hidden size 4096, 32 query heads and 8 kv heads of 128, MLP width
+      12,288, vocabulary 151,936. FLOP and byte counts are exact arithmetic for
+      those shapes — weight bytes, activation bytes, cache bytes, all of it.
+      Times apply 80% of quoted bandwidth and 75% of quoted dense BF16
+      tensor-core rate, and add the kernels up as if they run one after another
+      with no overlap, so treat them as a well-shaped estimate rather than a
+      benchmark. The roofline itself uses the unadjusted hardware peaks, which
+      is what a roofline is for. Prefill attention is modelled as a tiled kernel
+      that reads K and V once, which slightly understates its traffic.
+    </p>
+  </div>
+
+  <p>
+    At one token the whole pass runs at <b>1.22 FLOPs per byte</b> and reaches
+    0.3% of what the H100 can do — 164 tokens per second, and 15.2 GiB moved to
+    produce 20 GFLOP of arithmetic. Drag to 64 tokens and the weight matmuls
+    climb to 62 FLOPs per byte, still short of the ridge point but sixty times
+    better, and throughput goes from 164 to 1,840 tokens per second. That is the
+    entire economic argument for batching, and it is a statement about intensity
+    rather than about parallelism.
+  </p>
+
+  <p>
+    Then drag to 256 and watch it stop working. Four times the batch buys 14%
+    more throughput.
+  </p>
+
+<style>
+  .dc-formula {
+    font: 500 0.86rem/1.6 var(--mono);
+    background: var(--surface);
+    border-left: 2px solid var(--calm);
+    padding: 0.7rem 0.9rem;
+    margin: 1.2rem 0;
+  }
+  .dc-code {
+    font: 400 0.78rem/1.6 var(--mono);
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.7rem 0.9rem;
+    margin: 1.2rem 0;
+    overflow-x: auto;
+  }
+  .dc-code code { font: inherit; background: none; padding: 0; }
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-sim .dc-select {
+    width: 100%;
+    font: 500 0.76rem/1.3 var(--mono);
+    color: var(--ink);
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.35rem 0.4rem;
+  }
+  .dc-sim input[type="range"]:disabled { opacity: 0.35; cursor: not-allowed; }
+
+  .dc-rl-chart svg { width: 100%; height: auto; display: block; }
+  .dc-rl-roof { fill: none; stroke: var(--ink); stroke-width: 1.5; }
+  .dc-rl-grid { stroke: var(--rule); stroke-width: 1; }
+  .dc-rl-ridge { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; }
+  .dc-rl-axis { stroke: var(--ink); stroke-width: 1; }
+  .dc-rl-tick { font: 500 9px var(--mono); fill: var(--muted); }
+  .dc-rl-title { font: 600 9px var(--mono); fill: var(--muted); letter-spacing: 0.08em; }
+  .dc-rl-dot { fill: var(--calm); fill-opacity: 0.55; stroke: var(--calm); stroke-width: 1; }
+  .dc-rl-dot[data-kind="max"] { fill: var(--hot); fill-opacity: 0.75; stroke: var(--hot); }
+  .dc-rl-band { fill: var(--rule); fill-opacity: 0.35; }
+
+  .dc-klist { font: 400 0.74rem/1.5 var(--mono); overflow-x: auto; }
+  .dc-klist-table { border-collapse: collapse; width: 100%; min-width: 44rem; }
+  .dc-klist-table th {
+    font: 600 0.6rem/1.2 var(--mono);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+    text-align: right;
+    padding: 0.3rem 0.5rem;
+    border-bottom: 1px solid var(--ink);
+    white-space: nowrap;
+  }
+  .dc-klist-table th:first-child, .dc-klist-table td:first-child { text-align: left; }
+  .dc-klist-table th:last-child, .dc-klist-table td:last-child { text-align: left; }
+  .dc-klist-table td {
+    padding: 0.3rem 0.5rem;
+    text-align: right;
+    border-bottom: 1px solid var(--rule);
+    font-variant-numeric: tabular-nums;
+  }
+  .dc-klist-table tr[data-kind="max"] td { color: var(--hot); }
+  .dc-klist-bar {
+    display: inline-block;
+    height: 8px;
+    background: var(--calm);
+    opacity: 0.6;
+    vertical-align: middle;
+  }
+  .dc-klist-table tr[data-kind="max"] .dc-klist-bar { background: var(--hot); opacity: 1; }
+
+  .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="blocked"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="info"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+
+  @media (max-width: 640px) {
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-roofline");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var GiB = 1073741824, MiB = 1048576;
+
+  // Qwen3-8B, from its published config.json.
+  var M = { L: 36, hidden: 4096, hd: 128, q: 32, kv: 8, ffn: 12288, vocab: 151936 };
+
+  var GPUS = {
+    a100: { name: "A100 80GB", bw: 2.039e12, fl: 312e12, cap: 80 * GiB },
+    h100: { name: "H100 80GB", bw: 3.35e12, fl: 989e12, cap: 80 * GiB },
+    h200: { name: "H200 141GB", bw: 4.8e12, fl: 989e12, cap: 140 * GiB }
+  };
+  var BW_EFF = 0.80, MM_EFF = 0.75;
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  var radio = function (name, fallback) {
+    var r = root.querySelector('input[name="dc-rl-' + name + '"]:checked');
+    return r ? r.value : fallback;
+  };
+
+  function bytes(b) {
+    if (b >= GiB) return (b / GiB).toFixed(b >= 10 * GiB ? 1 : 2) + " GiB";
+    if (b >= MiB) return (b / MiB).toFixed(b >= 100 * MiB ? 0 : 1) + " MiB";
+    return (b / 1024).toFixed(0) + " KiB";
+  }
+  function num(n) { return Math.round(n).toLocaleString("en-US"); }
+  function ms(s) {
+    var v = s * 1000;
+    if (v >= 1000) return (v / 1000).toFixed(2) + " s";
+    if (v >= 1) return (v >= 100 ? Math.round(v) : v.toFixed(2)) + " ms";
+    return (v * 1000).toFixed(0) + " µs";
+  }
+  function ratio(x) { return x >= 10 ? x.toFixed(0) : x.toFixed(1); }
+  function fl(f) {
+    if (f >= 1e12) return (f / 1e12).toFixed(1) + " TFLOP";
+    return (f / 1e9).toFixed(2) + " GFLOP";
+  }
+
+  function build(tokens, ctx, phase, wb, kb) {
+    var h = M.hidden, hd = M.hd, q = M.q, kv = M.kv, ffn = M.ffn, L = M.L;
+    var qd = q * hd, kvd = kv * hd;
+    var ks = [];
+
+    function mm(name, params, actIn, actOut, count, why) {
+      ks.push({
+        name: name, count: count,
+        flops: 2 * params * tokens,
+        bytes: params * wb + tokens * (actIn + actOut) * 2,
+        why: why
+      });
+    }
+
+    mm("qkv_proj", h * (qd + 2 * kvd), h, qd + 2 * kvd, L,
+      "one weight read serves every token in the pass");
+    if (phase === "decode") {
+      ks.push({
+        name: "attention over cache", count: L,
+        flops: 4 * q * hd * ctx * tokens,
+        bytes: tokens * 2 * kv * hd * ctx * kb + tokens * 2 * qd * 2,
+        why: "each sequence reads only its own cache, so batching adds bytes and FLOPs together"
+      });
+    } else {
+      var pairs = tokens * (tokens + 1) / 2;
+      ks.push({
+        name: "attention (causal)", count: L,
+        flops: 4 * pairs * hd * q,
+        bytes: (2 * tokens * qd + 2 * tokens * kvd) * 2 + tokens * 2 * kvd * kb,
+        why: "every token attends over every earlier token in the same pass — quadratic FLOPs, linear bytes"
+      });
+    }
+    mm("o_proj", qd * h, qd, h, L, "one weight read serves every token in the pass");
+    mm("mlp gate+up", 2 * h * ffn, h, 2 * ffn, L, "the widest weights in the model");
+    mm("mlp down", ffn * h, ffn, h, L, "one weight read serves every token in the pass");
+    ks.push({
+      name: "norms, SiLU, residuals", count: L,
+      flops: tokens * (10 * h + 4 * ffn),
+      bytes: tokens * (8 * h + 4 * ffn) * 2,
+      why: "touches every activation and does almost nothing to it — permanently memory-bound"
+    });
+    var lmTokens = phase === "decode" ? tokens : 1;
+    ks.push({
+      name: "lm_head", count: 1,
+      flops: 2 * M.vocab * h * lmTokens,
+      bytes: M.vocab * h * wb + lmTokens * (h * 2 + M.vocab * 4),
+      why: phase === "decode"
+        ? "622M parameters read once per pass to produce one logit vector per sequence"
+        : "a prefill only needs logits for the last token, so this runs once no matter how long the prompt is"
+    });
+    return ks;
+  }
+
+  function compute() {
+    var phase = radio("phase", "decode");
+    var gpu = GPUS[radio("gpu", "h100")];
+    var tokens = Math.pow(2, +input("tok").value);
+    var ctx = Math.pow(2, +input("ctx").value);
+    var wb = +input("wb").value;
+    var kb = +input("kb").value;
+
+    var ks = build(tokens, ctx, phase, wb, kb).map(function (k) {
+      var f = k.flops * k.count, b = k.bytes * k.count;
+      var tBw = b / (gpu.bw * BW_EFF), tFl = f / (gpu.fl * MM_EFF);
+      var t = Math.max(tBw, tFl);
+      return {
+        name: k.name, why: k.why, flops: f, bytes: b, ai: f / b, t: t,
+        bound: tBw >= tFl ? "memory" : "compute", tBw: tBw, tFl: tFl,
+        roof: Math.min(gpu.fl, (f / b) * gpu.bw)
+      };
+    });
+
+    var totF = 0, totB = 0, totT = 0;
+    ks.forEach(function (k) { totF += k.flops; totB += k.bytes; totT += k.t; });
+    ks.forEach(function (k) { k.share = k.t / totT; });
+    var worst = ks.reduce(function (a, k) { return k.t > a.t ? k : a; }, ks[0]);
+
+    // How much cache this batch implies, which is a different constraint from
+    // the one this lesson is about, and worth saying out loud.
+    var cacheBytes = phase === "decode"
+      ? tokens * 2 * M.L * M.kv * M.hd * kb * ctx : 0;
+
+    return {
+      phase: phase, gpu: gpu, tokens: tokens, ctx: ctx, wb: wb, kb: kb, ks: ks,
+      totF: totF, totB: totB, totT: totT, ai: totF / totB, worst: worst,
+      ridge: gpu.fl / gpu.bw, achieved: totF / totT, tput: tokens / totT,
+      cacheBytes: cacheBytes
+    };
+  }
+
+  // --- chart ---------------------------------------------------------------
+  var W = 720, H = 340, ML = 58, MR = 14, MT = 14, MB = 34;
+  var PW = W - ML - MR, PH = H - MT - MB;
+  var X0 = -1, X1 = 4;      // log10 FLOPs per byte
+  var Y0 = -1, Y1 = 3.2;    // log10 TFLOP/s
+
+  function px(ai) { return ML + (Math.log(Math.max(ai, 1e-6)) / Math.LN10 - X0) / (X1 - X0) * PW; }
+  function py(tf) { return MT + PH - (Math.log(Math.max(tf, 1e-6)) / Math.LN10 - Y0) / (Y1 - Y0) * PH; }
+
+  function chart(s) {
+    var peakT = s.gpu.fl / 1e12;
+    var ridge = s.ridge;
+    var svg = '<svg viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="xMidYMid meet">';
+
+    for (var gx = X0; gx <= X1; gx++) {
+      svg += '<line class="dc-rl-grid" x1="' + px(Math.pow(10, gx)) + '" y1="' + MT +
+        '" x2="' + px(Math.pow(10, gx)) + '" y2="' + (MT + PH) + '"/>';
+      svg += '<text class="dc-rl-tick" x="' + px(Math.pow(10, gx)) + '" y="' + (MT + PH + 14) +
+        '" text-anchor="middle">' + (gx < 0 ? "0.1" : num(Math.pow(10, gx))) + "</text>";
+    }
+    for (var gy = Y0; gy <= Y1; gy++) {
+      svg += '<line class="dc-rl-grid" x1="' + ML + '" y1="' + py(Math.pow(10, gy)) +
+        '" x2="' + (ML + PW) + '" y2="' + py(Math.pow(10, gy)) + '"/>';
+      svg += '<text class="dc-rl-tick" x="' + (ML - 6) + '" y="' + (py(Math.pow(10, gy)) + 3) +
+        '" text-anchor="end">' + (gy < 0 ? "0.1" : num(Math.pow(10, gy))) + "</text>";
+    }
+
+    // The roof: bandwidth-limited slope up to the ridge, then the FLOP ceiling.
+    var aiLo = Math.pow(10, X0);
+    svg += '<polyline class="dc-rl-roof" points="' +
+      px(aiLo) + "," + py(aiLo * s.gpu.bw / 1e12) + " " +
+      px(ridge) + "," + py(peakT) + " " +
+      px(Math.pow(10, X1)) + "," + py(peakT) + '"/>';
+
+    svg += '<line class="dc-rl-ridge" x1="' + px(ridge) + '" y1="' + MT + '" x2="' +
+      px(ridge) + '" y2="' + (MT + PH) + '"/>';
+    svg += '<text class="dc-rl-tick" x="' + (px(ridge) + 4) + '" y="' + (MT + 10) +
+      '">ridge ' + ridge.toFixed(0) + "</text>";
+    svg += '<text class="dc-rl-tick" x="' + (ML + 4) + '" y="' + (py(peakT) - 5) +
+      '">peak ' + num(peakT) + " TFLOP/s</text>";
+
+    s.ks.forEach(function (k) {
+      var r = 3 + 15 * Math.sqrt(k.share);
+      svg += '<circle class="dc-rl-dot" data-kind="' + (k === s.worst ? "max" : "") +
+        '" cx="' + px(k.ai).toFixed(1) + '" cy="' + py(k.roof / 1e12).toFixed(1) +
+        '" r="' + r.toFixed(1) + '"><title>' + k.name + ": " + k.ai.toFixed(1) +
+        " FLOPs per byte, " + (100 * k.share).toFixed(0) + "% of the pass</title></circle>";
+    });
+
+    svg += '<text class="dc-rl-title" x="' + (ML + PW / 2) + '" y="' + (H - 2) +
+      '" text-anchor="middle">ARITHMETIC INTENSITY — FLOPS PER BYTE</text>';
+    svg += '<text class="dc-rl-title" transform="translate(11,' + (MT + PH / 2) +
+      ') rotate(-90)" text-anchor="middle">ATTAINABLE TFLOP/S</text>';
+    return svg + "</svg>";
+  }
+
+  function klist(s) {
+    var html = '<table class="dc-klist-table"><thead><tr><th>kernel</th><th>FLOPs</th>' +
+      "<th>bytes moved</th><th>FLOP/byte</th><th>time</th><th>share</th><th>waiting on</th>" +
+      "</tr></thead><tbody>";
+    s.ks.forEach(function (k) {
+      html += '<tr data-kind="' + (k === s.worst ? "max" : "") + '">' +
+        "<td>" + k.name + "</td>" +
+        "<td>" + fl(k.flops) + "</td>" +
+        "<td>" + bytes(k.bytes) + "</td>" +
+        "<td>" + (k.ai >= 100 ? num(k.ai) : k.ai.toFixed(2)) + "</td>" +
+        "<td>" + ms(k.t) + "</td>" +
+        '<td><span class="dc-klist-bar" style="width:' + (k.share * 60).toFixed(1) +
+        'px"></span> ' + (100 * k.share).toFixed(1) + "%</td>" +
+        "<td>" + k.bound + "</td></tr>";
+    });
+    return html + "</tbody></table>";
+  }
+
+  function log(s) {
+    var rows = [];
+    var gemm = s.ks[0];  // qkv_proj stands in for every weight matmul
+    var attn = s.ks[1];
+
+    rows.push({
+      kind: "info", tag: "the pass",
+      text: num(s.tokens) + " token" + (s.tokens > 1 ? "s" : "") + " through 36 layers " +
+        (s.phase === "decode"
+          ? "as " + num(s.tokens) + " separate sequence" + (s.tokens > 1 ? "s each holding " : " holding ") +
+            num(s.ctx) + " tokens of context"
+          : "as one prompt of " + num(s.tokens) + " tokens") +
+        ": <b>" + fl(s.totF) + "</b> against <b>" + bytes(s.totB) + "</b> moved, " +
+        "<b>" + s.ai.toFixed(2) + " FLOPs per byte</b>. This GPU's ridge point is " +
+        s.ridge.toFixed(0) + ", so the pass as a whole sits " +
+        (s.ai >= s.ridge
+          ? "<b>above it</b> — arithmetic is now the binding resource."
+          : "<b>" + ratio(s.ridge / s.ai) + "× below it</b>" +
+            (s.ridge / s.ai >= 4
+              ? " — the tensor cores cannot be the problem."
+              : " — close enough that the two resources are nearly balanced, and " +
+                "which one binds varies kernel by kernel."))
+    });
+
+    rows.push({
+      kind: gemm.bound === "memory" ? "warn" : "ok", tag: "weights",
+      text: "every weight matmul reads its parameters once and applies them to all " +
+        num(s.tokens) + " token" + (s.tokens > 1 ? "s" : "") + ", so its intensity is <b>" +
+        (gemm.ai >= 100 ? num(gemm.ai) : gemm.ai.toFixed(1)) +
+        "</b> — just under <em>2 × tokens ÷ bytes per weight</em>, which is " +
+        (2 * s.tokens / s.wb).toFixed(0) + " here, because two FLOPs are done per " +
+        "weight fetched and the weight fetch is nearly all of the traffic. " +
+        (gemm.bound === "memory"
+          ? "Below the ridge point, so these kernels are fetching weights, not multiplying. " +
+            "Every token you add to the pass is nearly free."
+          : "Above the ridge point: these kernels are finally doing arithmetic, and " +
+            "adding tokens now costs real time.")
+    });
+
+    if (s.phase === "decode") {
+      rows.push({
+        kind: "blocked", tag: "attention",
+        text: "attention over the cache sits at <b>" + attn.ai.toFixed(2) +
+          " FLOPs per byte and stays there</b>: 2 × " + M.q + " query heads ÷ (" + M.kv +
+          " kv heads × " + s.kb + " byte" + (s.kb === 2 ? "s" : "") +
+          "). Batching cannot move it: sequence 200's query only ever reads " +
+          "sequence 200's cache, so bytes and FLOPs grow together. It is <b>" +
+          (100 * attn.share).toFixed(0) + "% of this pass</b>."
+      });
+    } else {
+      rows.push({
+        kind: attn.bound === "memory" ? "warn" : "ok", tag: "attention",
+        text: "attention here is <b>" + (attn.ai >= 100 ? num(attn.ai) : attn.ai.toFixed(1)) +
+          " FLOPs per byte</b>, because all " + num(s.tokens) +
+          " tokens attend over each other inside one pass: FLOPs grow with the square " +
+          "of the prompt while the bytes grow linearly. Doubling the prompt doubles " +
+          "this kernel's intensity, which is why long prefills are the one part of " +
+          "serving that is genuinely compute-bound."
+      });
+    }
+
+    rows.push({
+      kind: s.worst.bound === "memory" ? "warn" : "ok", tag: "dominant",
+      text: "<b>" + s.worst.name + "</b> takes " + (100 * s.worst.share).toFixed(0) +
+        "% of the pass, waiting on " + (s.worst.bound === "memory" ? "memory" : "the tensor cores") +
+        ": " + bytes(s.worst.bytes) + " at " + (s.gpu.bw / 1e12).toFixed(2) + " TB/s is " +
+        ms(s.worst.tBw) + ", " + fl(s.worst.flops) + " at " + num(s.gpu.fl / 1e12) +
+        " TFLOP/s is " + ms(s.worst.tFl) + ". " + s.worst.why + "."
+    });
+
+    rows.push({
+      kind: s.achieved / s.gpu.fl < 0.1 ? "warn" : "ok", tag: "result",
+      text: "the pass takes " + ms(s.totT) + " and performs " + fl(s.totF) + ", which is <b>" +
+        (s.achieved / 1e12).toFixed(1) + " TFLOP/s</b> — " +
+        (100 * s.achieved / s.gpu.fl).toFixed(1) + "% of this GPU's peak. " +
+        (s.phase === "decode"
+          ? num(s.tput) + " tokens per second across " + num(s.tokens) + " user" +
+            (s.tokens > 1 ? "s" : "") + "."
+          : num(s.tput) + " prompt tokens per second, so a " + num(s.tokens) +
+            "-token prompt takes " + ms(s.totT) + " before the first output token appears.")
+    });
+
+    if (s.phase === "decode" && s.cacheBytes > 0) {
+      rows.push({
+        kind: s.cacheBytes > s.gpu.cap * 0.7 ? "blocked" : "info", tag: "footnote",
+        text: "holding " + num(s.tokens) + (s.tokens > 1 ? " sequences" : " sequence") +
+          " at " + num(s.ctx) + " tokens needs <b>" + bytes(s.cacheBytes) + "</b> of KV cache" +
+          (s.cacheBytes > s.gpu.cap * 0.7
+            ? ", which does not fit on this card alongside the weights. The roofline " +
+              "argument is unchanged — this batch would need several GPUs to exist at all."
+            : ", which fits here alongside the weights.")
+      });
+    }
+
+    return rows;
+  }
+
+  function render() {
+    var s = compute();
+    var ctxCtl = input("ctx");
+    ctxCtl.disabled = s.phase !== "decode";
+
+    out.tok.textContent = num(s.tokens);
+    out.ctx.textContent = s.phase === "decode" ? num(s.ctx) : "n/a in prefill";
+
+    out.mfu.textContent = (100 * s.achieved / s.gpu.fl).toFixed(1) + "%";
+    out.ai.textContent = s.ai.toFixed(2);
+    out.ai.parentNode.dataset.state = s.ai < s.ridge ? "warn" : "";
+    out.tput.textContent = num(s.tput);
+    out.step.textContent = ms(s.totT);
+    out.ridge.textContent = s.ridge.toFixed(0);
+    out.worst.textContent = s.worst.name;
+    out.worst.parentNode.dataset.state = s.worst.bound === "memory" ? "warn" : "";
+
+    out.chart.innerHTML = chart(s);
+    out.chart.setAttribute("aria-label",
+      "Roofline for the " + s.gpu.name + ", ridge point " + s.ridge.toFixed(0) +
+      " FLOPs per byte. This pass averages " + s.ai.toFixed(2) +
+      ". The kernel taking the most time is " + s.worst.name + " at " +
+      s.worst.ai.toFixed(2) + " FLOPs per byte, " + (100 * s.worst.share).toFixed(0) +
+      "% of the pass, waiting on " + s.worst.bound + ".");
+
+    out.klist.innerHTML = klist(s);
+
+    out.log.innerHTML = log(s).map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Batching walks you up the slope, and then stops</h2>
+
+  <p>
+    Set the pass to 64 tokens with 8k of context and read the ledger. The weight
+    matmuls are at 62 FLOPs per byte and take 15% of the time between them.
+    Attention takes 83%. Now go to 256 tokens: the matmuls climb to 232 FLOPs
+    per byte — nearly at the ridge point — and attention takes 94.5% of the
+    pass. Throughput went from 1,840 tokens per second to 2,096. You quadrupled
+    the batch and bought 14%.
+  </p>
+
+  <p>
+    The reason is one number that never moves. A weight matrix is shared: read
+    it once, use it for every token in the pass, and its intensity rises exactly
+    in proportion to how many tokens rode along. A KV cache is private: sequence
+    200's query reads sequence 200's keys and nothing else. Adding a sequence
+    adds both its FLOPs and its bytes, in the same ratio, forever. That ratio is
+  </p>
+
+  <p class="dc-formula">
+    attention FLOPs per cache byte = 2 × query heads ÷ ( kv heads × bytes per element )
+  </p>
+
+  <p>
+    which for Qwen3-8B at BF16 is 2 × 32 ÷ (8 × 2) = 4.00, and the ledger will
+    show you 4.00 at every batch size and every context length you can select.
+    Four, against a ridge point of 295. The attention kernel of a decode step is
+    seventy times too memory-hungry for the machine it runs on, and it is the
+    only kernel in the model that cannot be fixed by scheduling.
+  </p>
+
+  <p>
+    Two things do move it, and both are architectural rather than operational.
+    Switch <b>kv cache dtype</b> to FP8 and the intensity doubles to 8.00,
+    because the same arithmetic now reads half the bytes. And the ratio's first
+    term is exactly what
+    [[llm-grouped-query-attention|grouped-query attention]] is: multi-head
+    attention would put it at 1.00 and multi-query at 32.00. That is the same
+    fact the [[llm-kv-cache|KV cache]] lesson states in bytes, restated in
+    FLOPs per byte, and it is why the two levers people reach for — more batch,
+    faster GPU — both fail on this one kernel.
+  </p>
+
+  <p>
+    The escape is to make the context shorter, not the batch bigger. Set context
+    to 512 and batch to 256: attention's share drops to 52%, and throughput goes
+    from 2,096 tokens per second to 18,319. Nothing about the hardware changed.
+    The same batch over a shorter context is a different point on the roofline.
+  </p>
+</section>
+
+<section>
+  <h2>The ridge point is moving away from you</h2>
+
+  <p>
+    Compare the A100 and the H100 at one token of decode. The H100 has 3.17× the
+    tensor-core throughput and 1.64× the bandwidth. Single-stream generation
+    goes from 100 tokens per second to 164 — 1.64×, the bandwidth ratio, to the
+    digit. Every one of those extra FLOP/s went unused.
+  </p>
+
+  <p>
+    This is not an accident of one generation. Peak arithmetic has grown faster
+    than memory bandwidth for twenty years, so the ridge point rises with every
+    product: 153 FLOPs per byte on an A100, 295 on an H100. The H200 is the
+    interesting case, and it is in the control set — same compute as the H100,
+    1.43× the bandwidth, so its ridge point falls to 206. It is the only one of
+    the three that moves the boundary in the direction inference wants.
+  </p>
+
+  <p>
+    The practical consequence is that a kernel which was comfortably
+    compute-bound on one generation can be memory-bound on the next without a
+    line of code changing. Set the pass to 128 tokens of prefill on an A100: the
+    matmuls sit at 122 FLOPs per byte, below that GPU's ridge of 153, and the
+    whole prefill is memory-bound — which is why a short prompt costs almost the
+    same as an empty one. The crossover for prefill on an H100 is around 300
+    tokens. Prefill is compute-bound at the prompt lengths people actually
+    serve, but it is not compute-bound by definition, and the boundary is a
+    number you can compute rather than a property you can assume.
+  </p>
+
+  <p>
+    <b>Quantization is an intensity trick, and this is how to predict what it
+    will do for you.</b> Switch <b>weight dtype</b> to FP8 at one token: 164
+    tokens per second becomes 305. INT4: 536. Nothing about the arithmetic
+    changed — the FLOPs are identical, the model runs the same multiplies — but
+    the bytes halved and halved again, so the intensity doubled and doubled and
+    the bandwidth-bound kernels finished proportionally sooner. Now set the pass
+    to 1,024 tokens with 512 of context, where the matmuls are already
+    compute-bound, and switch dtype again. The throughput readout does not move
+    at all — 19,609 tokens per second at BF16, at FP8 and at INT4 — because you
+    are shrinking a resource that stopped being the constraint. In a real
+    system it is slightly worse than "no faster": an INT4 kernel has to unpack
+    its weights before multiplying, which is arithmetic this model does not
+    charge for and which lands squarely on the side that is already busy. That
+    is the
+    whole reason [[llm-quantization|weight-only quantization]] is celebrated for
+    single-stream latency and quietly disappointing in high-throughput serving,
+    and the roofline predicts it before you install anything.
+  </p>
+
+  <p>
+    The kernels nobody thinks about tell the same story from the other end.
+    Look at the row for norms, SiLU and residual adds: 0.55 FLOPs per byte,
+    always memory-bound, and at a 4,096-token prefill it is 9.7% of the pass —
+    more than the attention it sits next to. It is doing almost no arithmetic;
+    it is just touching every activation. This is the reason kernel fusion
+    exists, and it is invisible to anyone reasoning about FLOPs alone.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    Do the arithmetic first, because it takes one minute and usually ends the
+    investigation. For decode with a batch of B, the bytes are the whole weight
+    set plus the resident cache, and the FLOPs are twice the parameter count per
+    token:
+  </p>
+
+  <pre class="dc-code"><code>bytes  = params × bytes_per_weight + B × ctx × 2 × layers × kv_heads × head_dim × kv_bytes
+FLOPs  = 2 × params × B + 4 × layers × q_heads × head_dim × ctx × B
+intensity = FLOPs / bytes</code></pre>
+
+  <p>
+    Compare that against your GPU's peak FLOP/s divided by its bandwidth. If
+    your intensity is below the ridge point, your ceiling is
+    <code>bytes ÷ bandwidth</code> seconds per step and nothing on the compute
+    side can help. For an 8B model at BF16 with a small batch, the ceiling is
+    roughly <code>16 GB ÷ 3.35 TB/s</code> ≈ 4.8 ms per token, about 200 tokens
+    per second, and that is the number to compare your measurement against
+    before concluding anything is wrong.
+  </p>
+
+  <p>
+    Then measure two counters, not one.
+    <code>nvidia-smi</code>'s "GPU-Util" is the fraction of time at least one
+    kernel was resident. It says 100% for a kernel that is doing nothing but
+    waiting on memory, which is why it is the single most misleading number in
+    this stack. Use DCGM instead:
+  </p>
+
+  <pre class="dc-code"><code>DCGM_FI_PROF_DRAM_ACTIVE          # fraction of peak memory bandwidth in use
+DCGM_FI_PROF_PIPE_TENSOR_ACTIVE   # fraction of peak tensor-core issue in use</code></pre>
+
+  <p>
+    High DRAM, low tensor: memory-bound, and the fixes are fewer bytes — a
+    smaller dtype, fewer kv heads, shorter context, or more aggregate bandwidth.
+    Low DRAM, high tensor: compute-bound, and the fixes are fewer FLOPs or a
+    bigger GPU. Both low: you are latency-bound on something else entirely —
+    kernel launches, Python overhead, a collective, or a scheduler that is not
+    keeping the GPU fed. That third case is common and is the one the roofline
+    does not describe.
+  </p>
+
+  <p>
+    For a per-kernel breakdown, Nsight Compute reports "Memory Throughput" and
+    "Compute (SM) Throughput" as percentages of peak for each kernel, which is
+    the roofline restated one kernel at a time; the tool will name the kernel
+    that is costing you and which axis it is stuck on. Serving stacks report the
+    same idea at a coarser grain as <b>MFU</b> — Model FLOPs Utilization, the
+    fraction of peak FLOP/s your useful arithmetic achieved. Training runs
+    routinely reach 40–60% MFU. Decode-heavy inference reaching 5% is not a bug
+    report; it is the roofline, and the number to improve is tokens per second
+    per dollar, not MFU.
+  </p>
+
+  <p>
+    One caution about the model in this lesson: it adds the kernels up as though
+    they run one after another. Real kernels overlap a little, and a well-tuned
+    stack fuses the small memory-bound ones into their neighbours, so measured
+    times come in under the sum. The ratios and the intensities are exact; the
+    milliseconds are a sketch. If your measurement is within a factor of two of
+    this and on the same side of the ridge point, the model has told you what
+    you needed.
+  </p>
+
+  <div class="dc-quiz" id="dc-rl-quiz">
+    <p class="dc-quiz-q">
+      Your decode workload runs at 4% of peak FLOP/s on an H100. Someone
+      proposes moving to a GPU with twice the tensor-core throughput and the
+      same memory bandwidth. Context lengths and batch size stay the same. What
+      happens to tokens per second?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="double">Roughly doubles — twice the compute, twice the work done</button>
+      <button type="button" data-choice="same" data-correct="1">Essentially unchanged, and the utilisation figure halves to 2%</button>
+      <button type="button" data-choice="half">Falls, because the memory system becomes a worse bottleneck</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: what all those bytes actually are, [[llm-kv-cache|the KV cache]]; the
+    architectural lever on the one kernel batching cannot help,
+    [[llm-grouped-query-attention|grouped-query attention]]; a kernel that adds
+    arithmetic to save bytes, [[llm-flash-attention|FlashAttention]]; and the
+    scheduling decision that puts compute-bound and memory-bound work in the
+    same pass on purpose, [[llm-chunked-prefill|chunked prefill]]. The same
+    trap in a different stack — a utilisation number that reads busy while the
+    thing you care about is stalled — is
+    [[k8s-cpu-limits-throttling|CPU throttling under CFS quota]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-rl-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    double: "Only if compute were the constraint. At 4% of peak the kernels are waiting on memory: the flat part of the roof moves up and every one of your kernels stays on the sloped part, which did not move.",
+    same: "Right. Raising the ceiling above a workload that never reaches it changes nothing, and the percentage-of-peak figure gets worse because the denominator grew. The A100-to-H100 comparison in the simulation is the measured version of this: 3.17x the FLOPs, 1.64x the bandwidth, and exactly 1.64x the tokens per second.",
+    half: "Throughput will not fall — nothing was taken away. The memory system is unchanged, so the time per step is unchanged. What falls is the utilisation percentage, because peak FLOP/s is its denominator."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

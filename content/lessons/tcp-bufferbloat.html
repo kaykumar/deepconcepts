@@ -1,0 +1,1177 @@
+<section>
+  <p class="dc-lede">
+    A speed test cannot detect bufferbloat. It is not that speed tests are bad
+    at it — they measure the one quantity bufferbloat leaves completely
+    untouched. Your link really is delivering every megabit you pay for, and
+    the video call on it really is unusable, and both of those are the same
+    fact.
+  </p>
+
+  <p>
+    Bufferbloat is a standing queue of your own packets sitting in a buffer at
+    the slowest hop of the path. A bulk transfer grows its
+    [[tcp-congestion-control|congestion window]] — the amount of
+    unacknowledged data it is allowed to have outstanding — until
+    something on the path drops a packet. The path drops a packet when a buffer
+    fills. So a loss-based sender does not stop at the point where the link is
+    full; it stops at the point where the link is full <em>and the buffer in
+    front of it is also full</em>. Every packet that arrives afterwards waits
+    behind that entire buffer. If the buffer holds 512 KB and the uplink drains
+    at 20 Mbps, the wait is 210 milliseconds, and it is paid by the video call,
+    the DNS lookup and the SSH keystroke sharing the link — not by the transfer
+    that built it.
+  </p>
+
+  <p>
+    The panel below is a two-queue model of one home connection on its upload
+    direction. Your router has a queueing discipline — a qdisc, in Linux's
+    spelling — that you can configure; behind it sits the modem, with a fixed
+    unmanaged first-in-first-out buffer you cannot. One or more bulk uploads
+    run flat out under [[tcp-cubic|CUBIC]], the congestion control algorithm
+    Linux has defaulted to since 2.6.19. A video call sends a
+    200-byte packet every 20 ms alongside them and measures how long each one
+    takes to get out. Nothing here is a formula being plotted: packets are
+    enqueued, served at a rate, dropped when a buffer is full, and the delay is
+    whatever the queue in front of them happened to be.
+  </p>
+
+  <p>
+    Start with the controls exactly as they load, and read the two numbers at
+    the top against each other. Then move <b>shaper on your router</b> one step
+    at a time and watch which of them reacts.
+  </p>
+
+  <div class="dc-sim" id="dc-bloat">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Uplink line rate<b data-out="orate">20 Mbps</b></span>
+          <input type="range" min="0" max="7" value="3" step="1" data-in="rate" aria-label="Uplink line rate">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Modem buffer<b data-out="ombuf">512 KB</b></span>
+          <input type="range" min="0" max="7" value="5" step="1" data-in="mbuf" aria-label="Modem buffer size in kilobytes">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Shaper on your router<b data-out="oshape">off</b></span>
+          <input type="range" min="0" max="8" value="0" step="1" data-in="shape" aria-label="Router shaper rate as a percentage of the line rate">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Concurrent bulk uploads<b data-out="onb">1</b></span>
+          <input type="range" min="1" max="8" value="1" step="1" data-in="nb" aria-label="Number of concurrent bulk uploads">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <fieldset class="dc-fieldset">
+          <legend class="dc-ctl-label">Queue discipline on your router</legend>
+          <label class="dc-toggle"><input type="radio" name="dc-bloat-qd" value="pfifo" checked> <span>pfifo_fast — plain FIFO, tail drop</span></label>
+          <label class="dc-toggle"><input type="radio" name="dc-bloat-qd" value="codel"> <span>codel — drop by waiting time</span></label>
+          <label class="dc-toggle"><input type="radio" name="dc-bloat-qd" value="fq_codel"> <span>fq_codel — per-flow queues + codel</span></label>
+        </fieldset>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="wob"> <span>Line rate wanders &plusmn;15%</span></label>
+        </div>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      Thirty seconds of traffic, measured over the second half so the
+      [[tcp-slow-start|slow start]] ramp is excluded. Idle one-way latency is
+      12 ms; everything above that is queue. The line charges 24 bytes of
+      per-frame overhead the shaper does not count &mdash; preamble, frame check
+      sequence and interframe gap &mdash; but not the 14-byte Ethernet header a
+      real link also pays.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="p95">—</b><span>call latency, 95th pct</span></div>
+      <div class="dc-readout"><b data-out="p50">—</b><span>call latency, median</span></div>
+      <div class="dc-readout"><b data-out="thr">—</b><span>speed test result</span></div>
+      <div class="dc-readout"><b data-out="util">—</b><span>of line rate</span></div>
+      <div class="dc-readout"><b data-out="mq">—</b><span>queued in the modem</span></div>
+      <div class="dc-readout"><b data-out="rq">—</b><span>queued at your router</span></div>
+      <div class="dc-readout"><b data-out="drops">—</b><span>packets dropped</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>One-way delay of each video-call packet</figcaption>
+      <div data-out="c1"></div>
+      <p class="dc-caption">
+        The dashed line is the 12 ms the path costs when nothing is queued.
+        Everything above it is time spent sitting in somebody's buffer.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Which buffer the delay is sitting in</figcaption>
+      <div data-out="c2"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--hot"></span> the modem's FIFO — no
+        queue discipline you install can see inside it ·
+        <span class="dc-swatch dc-swatch--calm"></span> your router's qdisc —
+        the only queue your configuration governs
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption dc-caption--model">
+      A deliberately small model of a large system. One direction of one link,
+      two queues in series, CUBIC senders with fast retransmit and no timeouts,
+      no acknowledgement traffic on the return path, no Wi-Fi aggregation, and
+      propagation lumped into one constant. What it does implement follows its
+      specification: CUBIC's increase and decrease laws from RFC 9438, CoDel's
+      control law and its 5 ms target and 100 ms interval from RFC 8289, and
+      fq_codel's deficit round robin with new flows served ahead of old ones as
+      in <code>net/sched/sch_fq_codel.c</code>. Treat the shapes as real and the
+      absolute milliseconds as illustrative.
+    </p>
+  </div>
+
+  <p>
+    Three things to do, in order. <b>One:</b> read the panel as it loads. The
+    speed test says 19.60 Mbps out of 20 — 98% of the line, a result that would
+    close any support ticket — while the call's median one-way delay is 187 ms
+    and its 95th percentile is 219 ms, against 12 ms when the link is idle. Both
+    numbers come out of the same simulation of the same link at the same moment.
+    <b>Two:</b> switch the queue discipline to <b>fq_codel</b>, the fix
+    everyone recommends, and change nothing else. The median stays at 187 ms.
+    Not improved a little — unmoved, because the queue is not in the qdisc you
+    just replaced. <b>Three:</b> leave fq_codel selected and drag the
+    <b>shaper</b> from off to 98%. The median drops from 187 ms to 12 ms, which
+    is to say the queue disappears entirely, and the speed test falls from 19.60
+    to 19.16 Mbps. That is the whole trade, and it is not the trade anybody
+    thinks they are making.
+  </p>
+<style>
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-stack { display: flex; flex-direction: column; gap: 1rem; }
+  .dc-trace { display: block; width: 100%; height: auto; }
+  .dc-caption--model { margin-top: 1.5rem; color: var(--muted); }
+  .dc-readout[data-state="bad"] b { color: var(--hot); }
+  .dc-readout[data-state="warn"] b { color: var(--warm); }
+  .dc-readout[data-state="good"] b { color: var(--calm); }
+  .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 7rem 1fr;
+    gap: 0.9rem;
+    padding: 0.45rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.62rem;
+    padding-top: 0.3rem;
+    color: var(--muted);
+  }
+  .dc-log-row[data-kind="bad"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log b { font-weight: 600; }
+  @media (max-width: 620px) {
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-bloat");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var MTU = 1514;            // bytes; Linux psched_mtu, and fq_codel's quantum
+  var BULK = 1500;           // bulk payload packet
+  var VOIP = 200;            // one real-time packet
+  var VOIP_MS = 20;          // one every 20 ms, i.e. 80 kbit/s
+  var BASE_OW = 12;          // one-way propagation, ms
+  var OVH = 24;              // per-frame line cost: preamble 8 + FCS 4 + gap 12
+  var TARGET = 5, INTERVAL = 100;   // RFC 8289 CoDel defaults, ms
+  var BETA = 0.7, CC = 0.4;         // RFC 9438 beta_cubic and C
+  var ALPHA = 3 * (1 - BETA) / (1 + BETA);
+
+  var RATES = [2, 5, 10, 20, 50, 100, 250, 1000];
+  var MBUFS = [16, 32, 64, 128, 256, 512, 1024, 2048];
+  var SHAPES = [0, 110, 105, 100, 98, 95, 90, 85, 80];
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  // ---- formatting ---------------------------------------------------------
+  function rate(m) {
+    if (m >= 1000) return (m / 1000).toFixed(2) + " Gbps";
+    return m.toFixed(m < 10 ? 2 : m < 100 ? 2 : 1) + " Mbps";
+  }
+  function ms(n) {
+    return (n < 10 ? n.toFixed(1) : Math.round(n).toLocaleString("en-US")) + " ms";
+  }
+  function num(n) { return Math.round(n).toLocaleString("en-US"); }
+  // Any count that meets a noun goes through here: the log reaches exactly one
+  // CoDel signal at several reachable settings, and "1 times" is read aloud.
+  function plural(n, one, many) { return num(n) + " " + (Math.round(n) === 1 ? one : many); }
+  function kb(n) { return n >= 1024 ? (n / 1024) + " MB" : n + " KB"; }
+  function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;"); }
+
+  // ---- the model ----------------------------------------------------------
+  // Two queues in series. Your router's qdisc drains at the shaper rate; the
+  // modem's unmanaged FIFO drains at the line rate. Whichever of those two is
+  // slower is where the standing queue forms, and that is the entire lesson.
+  function simulate(cfg) {
+    var T = 30000, half = T >> 1;
+    var nb = cfg.nb, F = nb + 1;           // flow 0 is the real-time flow
+
+    var mLimit = cfg.mbuf * 1024;
+    var rLimitPkts = cfg.qd === "pfifo" ? 1000 : 10240;   // txqueuelen vs fq_codel's limit
+    var rLimit = rLimitPkts * MTU;
+    // With no shaper the router hands packets on far faster than the line can
+    // take them, which is exactly why its queue stays empty.
+    var shaperBpms = (cfg.shape ? cfg.rate * (cfg.shape / 100) : cfg.rate * 10) * 1e6 / 8 / 1000;
+    var minLineBpms = cfg.rate * (cfg.wob ? 0.85 : 1) * 1e6 / 8 / 1000;
+    // The delay rings have to be longer than the worst delay the path can
+    // produce, or an acknowledgement scheduled past the end wraps into the
+    // reader's own past and the flow deadlocks.
+    var L = 1 << Math.ceil(Math.log2(
+      Math.max(1024, 4 * BASE_OW + 2 * (rLimit / shaperBpms + mLimit / minLineBpms))));
+
+    var rArr = [], rDp = new Int32Array(F), rBytes = new Float64Array(F);
+    for (var f = 0; f < F; f++) rArr.push(new Float64Array(L));
+    var rTotal = 0, gdp = 0;
+
+    var ackRing = [], relRing = [];
+    for (f = 0; f < F; f++) { ackRing.push(new Float64Array(L)); relRing.push(new Float64Array(L)); }
+
+    // CoDel state. Index 0 is the single shared instance under `codel`;
+    // under `fq_codel` each flow gets its own.
+    var cFirst = new Float64Array(F), cDrop = new Uint8Array(F);
+    var cCount = new Float64Array(F), cNext = new Float64Array(F);
+
+    var deficit = new Float64Array(F);
+    var newQ = [], oldQ = [], onList = new Int8Array(F);
+
+    var cwnd = new Float64Array(F), ssth = new Float64Array(F), infl = new Float64Array(F);
+    var srtt = new Float64Array(F), wMax = new Float64Array(F), cPrior = new Float64Array(F);
+    var tEp = new Float64Array(F), wEst = new Float64Array(F), Kc = new Float64Array(F);
+    var pendAt = new Float64Array(F), recUntil = new Float64Array(F);
+    var startAt = new Float64Array(F);
+    for (f = 1; f < F; f++) {
+      cwnd[f] = 10; ssth[f] = Infinity; srtt[f] = 2 * BASE_OW;
+      pendAt[f] = -1; recUntil[f] = -1;
+      startAt[f] = (f - 1) * 37;           // do not start them all on tick zero
+    }
+
+    var mBack = 0, mBulkPay = 0;   // wire bytes queued, and the bulk payload among them
+
+    var served = 0, voipDelays = [], voipSent = 0, voipLost = 0, lastVoip = BASE_OW;
+    var drops = 0, dropR = 0, dropM = 0, codelDrops = 0;
+    var rqSum = 0, mqSum = 0, nSamp = 0, rqPeak = 0, mqPeak = 0;
+    var trace = [], every = Math.max(1, Math.floor(T / 600));
+    var now = 0;
+
+    function lineRate(t) {                 // bytes per ms available on the wire
+      var r = cfg.rate;
+      if (cfg.wob) r *= 1 + 0.15 * Math.sin(2 * Math.PI * t / 6100);
+      return r * 1e6 / 8 / 1000;
+    }
+
+    function enqueue(f, bytes) {
+      if (rTotal + bytes > rLimit) { drops++; dropR++; return false; }
+      if (rBytes[f] === 0) rDp[f] = now;
+      if (rTotal === 0) gdp = now;
+      rArr[f][now % L] += bytes;
+      rBytes[f] += bytes; rTotal += bytes;
+      if (cfg.qd === "fq_codel" && onList[f] === 0) {
+        deficit[f] = MTU; onList[f] = 1; newQ.push(f);
+      }
+      return true;
+    }
+
+    // A dropped packet still occupies the sender's window until it finds out,
+    // one round trip later. It was already counted as in flight the moment it
+    // was sent, so this only schedules the reclaim — adding to the window here
+    // as well would leave the bytes in it permanently, and a flow whose window
+    // fills with packets that will never be acknowledged stops sending for the
+    // rest of the run.
+    function lose(f, bytes) {
+      if (f === 0) { voipLost += bytes / VOIP; return; }
+      relRing[f][(now + Math.max(1, Math.round(srtt[f]))) % L] += bytes;
+      if (pendAt[f] < 0 && now >= recUntil[f]) {
+        pendAt[f] = now + Math.max(1, Math.round(srtt[f]));
+      }
+    }
+
+    // RFC 8289 section 5.6 (Helper Routines): control_law returns
+    // t + INTERVAL / sqrt(count), so the next drop is scheduled at the
+    // interval divided by the square root of the drops in this drop state.
+    function controlLaw(t, count) { return t + INTERVAL / Math.sqrt(count); }
+
+    function codelCheck(i, sojourn, backlog) {
+      var ok;
+      // RFC 8289 section 4.1: before dropping, check that at least an MTU
+      // worth of bytes remains in the buffer; if not, the packet SHOULD NOT
+      // be dropped. A queue that small is not a standing queue.
+      if (sojourn < TARGET || backlog <= MTU) { cFirst[i] = 0; ok = false; }
+      else if (cFirst[i] === 0) { cFirst[i] = now + INTERVAL; ok = false; }
+      else ok = now >= cFirst[i];
+
+      var dropIt = false;
+      if (cDrop[i]) {
+        if (!ok) cDrop[i] = 0;
+        else if (now >= cNext[i]) {
+          dropIt = true; cCount[i]++;
+          cNext[i] = controlLaw(cNext[i], cCount[i]);
+        }
+      } else if (ok) {
+        dropIt = true;
+        cDrop[i] = 1;
+        cCount[i] = (now - cNext[i] < INTERVAL && cCount[i] > 2) ? cCount[i] - 2 : 1;
+        cNext[i] = controlLaw(now, cCount[i]);
+      }
+      return dropIt;
+    }
+
+    function toModem(f, bytes, slot) {
+      var rs = now - slot;
+      // The line charges framing the shaper never counted: 8 bytes of preamble
+      // and start-of-frame, 4 of frame check sequence, and a 12-byte gap, so a
+      // 1500-byte payload costs 1524 bytes of line time here. A real Ethernet
+      // link also pays the 14-byte header and costs 1538; charging only the 24
+      // bytes outside the frame is a deliberate simplification.
+      var wire = bytes + OVH * (bytes / (f === 0 ? VOIP : BULK));
+      if (mBack + wire > mLimit) { drops++; dropM++; lose(f, bytes); return; }
+      var mDelay = mBack / lineRate(now);
+      mBack += wire;
+      var total = rs + mDelay;
+      if (f === 0) {
+        lastVoip = BASE_OW + total;
+        if (now >= half) voipDelays.push(total);
+      } else {
+        mBulkPay += bytes;
+        var doneAt = now + Math.max(0, Math.round(mDelay));
+        ackRing[f][(doneAt + 2 * BASE_OW) % L] += bytes;
+      }
+    }
+
+    // Floating-point residue left in a slot has to be discarded, or the
+    // dequeue pointer walks past `now` hunting for dust and the qdisc wedges.
+    function clearSlot(f, s) {
+      var r = rArr[f][s];
+      if (r !== 0) { rArr[f][s] = 0; rBytes[f] -= r; rTotal -= r; }
+      if (rBytes[f] < 1e-9) rBytes[f] = 0;
+      if (rTotal < 1e-9) rTotal = 0;
+    }
+
+    function serveSingleQueue(budget) {
+      // One FIFO in arrival order. Within a single millisecond the flows are
+      // interleaved in proportion to what each of them put there, which is as
+      // much ordering as a millisecond model can honestly claim to know.
+      var f;
+      while (budget > 1e-9 && rTotal > 1e-9 && gdp <= now) {
+        var s = gdp % L, slotTotal = 0;
+        for (f = 0; f < F; f++) slotTotal += rArr[f][s];
+        if (slotTotal <= 1e-9) { for (f = 0; f < F; f++) clearSlot(f, s); gdp++; continue; }
+        // CoDel discards one packet per invocation and its next drop is
+        // scheduled in time, not in packets, so deciding once per millisecond
+        // of arrivals gives the same drop schedule far more cheaply.
+        var dropIt = cfg.qd === "codel" && codelCheck(0, now - gdp, rTotal);
+        var chunk = dropIt ? Math.min(slotTotal, MTU) : Math.min(budget, slotTotal);
+        for (f = 0; f < F; f++) {
+          var part = chunk * (rArr[f][s] / slotTotal);
+          if (part <= 0) continue;
+          rArr[f][s] -= part; rBytes[f] -= part; rTotal -= part;
+          if (dropIt) { codelDrops++; drops++; lose(f, part); }
+          else toModem(f, part, gdp);
+        }
+        if (!dropIt) budget -= chunk;      // a discarded packet costs no line time
+      }
+      if (rTotal < 1e-9) rTotal = 0;
+    }
+
+    function serveFq(budget) {
+      var guard = 0;
+      while (budget > 1e-9 && (newQ.length || oldQ.length) && guard++ < 6000) {
+        var fromNew = newQ.length > 0;
+        var list = fromNew ? newQ : oldQ;
+        var f = list[0];
+        if (deficit[f] <= 0) {
+          deficit[f] += MTU;
+          list.shift(); oldQ.push(f); onList[f] = 2;
+          continue;
+        }
+        while (rBytes[f] > 0 && rDp[f] < now && rArr[f][rDp[f] % L] <= 1e-9) {
+          clearSlot(f, rDp[f] % L); rDp[f]++;
+        }
+        if (rBytes[f] <= 1e-9 || rDp[f] > now || rArr[f][rDp[f] % L] <= 1e-9) {
+          // sch_fq_codel.c: a flow leaving new_flows gets one more turn at the
+          // back of old_flows before it is dropped from the schedule.
+          list.shift();
+          if (fromNew && oldQ.length) { oldQ.push(f); onList[f] = 2; }
+          else onList[f] = 0;
+          continue;
+        }
+        var s = rDp[f] % L;
+        var chunk = Math.min(budget, deficit[f], rArr[f][s], MTU);
+        var dropIt = codelCheck(f, now - rDp[f], rBytes[f]);
+        rArr[f][s] -= chunk; rBytes[f] -= chunk; rTotal -= chunk;
+        if (rBytes[f] < 1e-9) rBytes[f] = 0;
+        if (dropIt) { codelDrops++; drops++; lose(f, chunk); }
+        else {
+          deficit[f] -= chunk;
+          budget -= chunk;
+          toModem(f, chunk, rDp[f]);
+        }
+      }
+      if (rTotal < 1e-9) rTotal = 0;
+    }
+
+    for (; now < T; now++) {
+      var slot = now % L, f2;
+
+      for (f2 = 1; f2 < F; f2++) {
+        var rel = relRing[f2][slot];
+        if (rel > 0) { relRing[f2][slot] = 0; infl[f2] = Math.max(0, infl[f2] - rel); }
+        var acked = ackRing[f2][slot];
+        if (acked > 0) {
+          ackRing[f2][slot] = 0;
+          infl[f2] = Math.max(0, infl[f2] - acked);
+          var apkts = acked / BULK;
+          if (now >= recUntil[f2]) {
+            if (cwnd[f2] < ssth[f2]) cwnd[f2] += apkts;          // RFC 5681 (2)
+            else {                                               // RFC 9438 4.2-4.5
+              var t = (now - tEp[f2]) / 1000;
+              var wCubic = CC * Math.pow(t - Kc[f2], 3) + wMax[f2];
+              var tgt = CC * Math.pow(t + srtt[f2] / 1000 - Kc[f2], 3) + wMax[f2];
+              if (tgt < cwnd[f2]) tgt = cwnd[f2];
+              else if (tgt > 1.5 * cwnd[f2]) tgt = 1.5 * cwnd[f2];
+              wEst[f2] += (wEst[f2] >= cPrior[f2] ? 1 : ALPHA) * apkts / cwnd[f2];
+              if (wCubic < wEst[f2]) cwnd[f2] = wEst[f2];
+              else cwnd[f2] += (tgt - cwnd[f2]) / cwnd[f2] * apkts;
+            }
+          }
+        }
+      }
+
+      // The call. No congestion control at all: it sends its packet whether or
+      // not there is room, which is exactly what a real-time codec does.
+      if (now % VOIP_MS === 0) {
+        voipSent++;
+        if (!enqueue(0, VOIP)) voipLost++;
+      }
+
+      for (f2 = 1; f2 < F; f2++) {
+        if (now < startAt[f2]) continue;
+        var want = Math.min(cwnd[f2] - infl[f2] / BULK, 1.2 * cwnd[f2] / Math.max(1, srtt[f2]));
+        if (want > 0) {
+          var bytes = want * BULK;
+          infl[f2] += bytes;
+          if (!enqueue(f2, bytes)) lose(f2, bytes);
+        }
+      }
+
+      for (f2 = 1; f2 < F; f2++) {
+        if (pendAt[f2] >= 0 && now >= pendAt[f2]) {
+          cPrior[f2] = cwnd[f2];
+          wMax[f2] = cwnd[f2] < wMax[f2] ? cwnd[f2] * (1 + BETA) / 2 : cwnd[f2];
+          ssth[f2] = Math.max(cwnd[f2] * BETA, 2);
+          cwnd[f2] = Math.max(ssth[f2], 2);
+          tEp[f2] = now; wEst[f2] = cwnd[f2];
+          Kc[f2] = Math.cbrt(Math.max(0, wMax[f2] - cwnd[f2]) / CC);
+          recUntil[f2] = now + Math.round(srtt[f2]);
+          pendAt[f2] = -1;
+        }
+      }
+
+      if (cfg.qd === "fq_codel") serveFq(shaperBpms); else serveSingleQueue(shaperBpms);
+
+      // Throughput is counted where a speed test would count it: bytes the
+      // modem actually put on the line, not bytes it accepted into its buffer.
+      // Counting at admission lets a draining megabyte-sized backlog report
+      // more than 100% of the link.
+      var lr = lineRate(now);
+      var drained = Math.min(mBack, lr);
+      if (drained > 0) {
+        var payOut = mBulkPay * (drained / mBack);
+        mBulkPay -= payOut;
+        mBack -= drained;
+        if (now >= half) served += payOut;
+      }
+      if (mBack < 1e-9) { mBack = 0; mBulkPay = 0; }
+
+      var rqMs = rTotal / shaperBpms, mqMs = mBack / lr;
+      var pathMs = 2 * BASE_OW + rqMs + mqMs;
+      for (f2 = 1; f2 < F; f2++) srtt[f2] += (pathMs - srtt[f2]) * 0.02;
+
+      if (now >= half) {
+        rqSum += rqMs; mqSum += mqMs; nSamp++;
+        if (rqMs > rqPeak) rqPeak = rqMs;
+        if (mqMs > mqPeak) mqPeak = mqMs;
+      }
+      if (now % every === 0) trace.push([rqMs, mqMs, lastVoip]);
+    }
+
+    voipDelays.sort(function (a, b) { return a - b; });
+    var pick = function (q) {
+      if (!voipDelays.length) return 0;
+      return voipDelays[Math.min(voipDelays.length - 1, Math.floor(q * voipDelays.length))];
+    };
+    var thr = served * 8 / (T / 2 / 1000) / 1e6;
+
+    return {
+      thr: thr, util: thr / cfg.rate,
+      p50: BASE_OW + pick(0.5), p95: BASE_OW + pick(0.95), p99: BASE_OW + pick(0.99),
+      rq: rqSum / Math.max(1, nSamp), mq: mqSum / Math.max(1, nSamp),
+      rqPeak: rqPeak, mqPeak: mqPeak,
+      drops: drops, dropR: dropR, dropM: dropM, codelDrops: codelDrops,
+      voipLoss: voipLost / Math.max(1, voipSent),
+      mbufMs: cfg.mbuf * 1024 / (cfg.rate * 1e6 / 8 / 1000),
+      shaperMbps: cfg.shape ? cfg.rate * cfg.shape / 100 : Infinity,
+      payloadCap: cfg.rate * BULK / (BULK + OVH),
+      trace: trace
+    };
+  }
+
+  // ---- charts -------------------------------------------------------------
+  var W = 1000, H = 200;
+
+  function label(x, y, text, colour) {
+    return '<text x="' + x + '" y="' + y + '" font-size="19" font-family="var(--mono)" fill="' +
+      colour + '">' + esc(text) + "</text>";
+  }
+  function poly(vals, xs, y, colour, dash) {
+    var pts = [], i;
+    for (i = 0; i < vals.length; i++) pts.push((i * xs).toFixed(1) + "," + y(vals[i]).toFixed(1));
+    return '<polyline points="' + pts.join(" ") + '" fill="none" stroke="' + colour +
+      '" stroke-width="2" stroke-linejoin="round"' + (dash ? ' stroke-dasharray="6 5"' : "") + " />";
+  }
+
+  function delayChart(m) {
+    var top = BASE_OW * 2, i;
+    for (i = 0; i < m.trace.length; i++) if (m.trace[i][2] > top) top = m.trace[i][2];
+    top *= 1.1;
+    var y = function (v) { return H - Math.max(0, Math.min(1, v / top)) * H; };
+    var xs = W / Math.max(1, m.trace.length - 1);
+    var bad = m.p95 > 60;
+    var pts = [], j;
+    for (j = 0; j < m.trace.length; j++) pts.push((j * xs).toFixed(1) + "," + y(m.trace[j][2]).toFixed(1));
+    var s = '<svg class="dc-trace" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' +
+      esc("One-way delay of the video call over 30 seconds. Idle latency " + ms(BASE_OW) +
+          ", median under load " + ms(m.p50) + ", 95th percentile " + ms(m.p95) + ".") + '">';
+    s += '<polygon points="0,' + y(BASE_OW).toFixed(1) + " " + pts.join(" ") + " " + W + "," +
+         y(BASE_OW).toFixed(1) + '" fill="' + (bad ? "var(--hot-wash)" : "var(--calm-wash)") + '"/>';
+    s += '<line x1="0" y1="' + y(BASE_OW) + '" x2="' + W + '" y2="' + y(BASE_OW) +
+         '" stroke="var(--calm)" stroke-width="1.5" stroke-dasharray="7 5"/>';
+    s += poly(m.trace.map(function (r) { return r[2]; }), xs, y, bad ? "var(--hot)" : "var(--calm)", false);
+    s += label(6, Math.min(H - 6, y(BASE_OW) + 24), "idle " + ms(BASE_OW), "var(--calm)");
+    if (bad) s += label(6, 24, "95th percentile " + ms(m.p95), "var(--hot)");
+    s += "</svg>";
+    return s;
+  }
+
+  function queueChart(m) {
+    var top = 1, i;
+    for (i = 0; i < m.trace.length; i++) {
+      var tot = m.trace[i][0] + m.trace[i][1];
+      if (tot > top) top = tot;
+    }
+    top *= 1.12;
+    var y = function (v) { return H - Math.max(0, Math.min(1, v / top)) * H; };
+    var xs = W / Math.max(1, m.trace.length - 1);
+    var lower = [], upper = [], j;
+    for (j = 0; j < m.trace.length; j++) {
+      lower.push((j * xs).toFixed(1) + "," + y(m.trace[j][1]).toFixed(1));
+      upper.push((j * xs).toFixed(1) + "," + y(m.trace[j][1] + m.trace[j][0]).toFixed(1));
+    }
+    upper.reverse();
+    var s = '<svg class="dc-trace" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' +
+      esc("Standing queue over 30 seconds, split by which buffer holds it. Mean " +
+          ms(m.mq) + " in the modem and " + ms(m.rq) + " in the router's qdisc.") + '">';
+    s += '<polygon points="0,' + H + " " + lower.join(" ") + " " + W + "," + H +
+         '" fill="var(--hot)" fill-opacity="0.55"/>';
+    s += '<polygon points="' + lower.join(" ") + " " + upper.join(" ") +
+         '" fill="var(--calm)" fill-opacity="0.65"/>';
+    s += poly(m.trace.map(function (r) { return r[1] + r[0]; }), xs, y, "var(--ink)", false);
+    // Both labels are drawn in --ink: it is the only colour that stays legible
+    // on top of a translucent fill in either theme, and the readouts above
+    // carry the same two numbers in words for anyone who cannot see the chart.
+    if (m.mq > top * 0.12) s += label(6, Math.min(H - 8, y(m.mq / 2) + 6), "modem " + ms(m.mq), "var(--ink)");
+    if (m.rq > top * 0.12) s += label(6, Math.max(18, y(m.mq + m.rq / 2)), "router " + ms(m.rq), "var(--ink)");
+    s += "</svg>";
+    return s;
+  }
+
+  // ---- the decision log ---------------------------------------------------
+  function rows(m, cfg) {
+    var r = [];
+    var push = function (kind, tag, text) { r.push({ kind: kind, tag: tag, text: text }); };
+    var qdName = cfg.qd === "pfifo" ? "pfifo_fast" : cfg.qd;
+    var bottleneck = cfg.shape && m.shaperMbps < m.payloadCap ? "router" : "modem";
+
+    push("", "buffer",
+      "The modem holds <b>" + kb(cfg.mbuf) + "</b>. At " + rate(cfg.rate) +
+      " that is <b>" + ms(m.mbufMs) + "</b> of transmission time, which is the most delay it can " +
+      "add before it starts discarding. The same buffer would be " + ms(cfg.mbuf * 1024 / (100 * 1e6 / 8 / 1000)) +
+      " at 100 Mbps and " + ms(cfg.mbuf * 1024 / (2 * 1e6 / 8 / 1000)) + " at 2 Mbps: a buffer size in bytes is " +
+      "not a latency until you name a rate.");
+
+    if (!cfg.shape) {
+      push("bad", "bottleneck",
+        "No shaper. Your router forwards at " + rate(cfg.rate * 10) + " into a modem that drains at " +
+        rate(m.payloadCap) + " of payload, so the modem is the slow hop and the queue forms there. " +
+        "Your router's qdisc held an average of <b>" + ms(m.rq) + "</b>; the modem held <b>" + ms(m.mq) + "</b>.");
+    } else if (bottleneck === "modem") {
+      push("bad", "bottleneck",
+        "The shaper is set to " + cfg.shape + "% of " + rate(cfg.rate) + " = <b>" + rate(m.shaperMbps) +
+        "</b>, but the line only carries <b>" + rate(m.payloadCap) + "</b> of payload once framing is paid for. " +
+        "The shaper is still faster than the line, so the modem is the bottleneck and the queue is " +
+        "<b>" + ms(m.mq) + "</b> in the modem against " + ms(m.rq) + " at your router.");
+    } else {
+      push("ok", "bottleneck",
+        "The shaper is set to " + cfg.shape + "% of " + rate(cfg.rate) + " = <b>" + rate(m.shaperMbps) +
+        "</b>, below the " + rate(m.payloadCap) + " the line actually carries. Your router is now the slow hop, " +
+        "so the queue forms where your qdisc can see it: <b>" + ms(m.rq) + "</b> at the router, " +
+        ms(m.mq) + " in the modem.");
+    }
+
+    if (cfg.qd === "pfifo") {
+      push(bottleneck === "router" ? "bad" : "", "qdisc",
+        "pfifo_fast has no idea how long anything has been waiting. It drops only when it is full, and " +
+        "full means " + num(1000) + " packets — the Linux default <code>txqueuelen</code> — which is " +
+        ms(1000 * MTU / (m.shaperMbps === Infinity ? cfg.rate * 10 : m.shaperMbps) / 1e6 * 8 * 1000) +
+        " at the rate it is draining." +
+        (bottleneck !== "router"
+          ? " It never filled, because it was never the bottleneck."
+          : 1000 * MTU > cfg.mbuf * 1024
+            ? " That is a bigger buffer than the modem's " + kb(cfg.mbuf) + ", so shaping without active " +
+              "queue management moved the bloat rather than removing it — and made it worse."
+            : " Smaller than the modem's " + kb(cfg.mbuf) + ", so the delay went down, but only because " +
+              "one fixed packet count happened to be less bad than another."));
+    } else {
+      var seen = m.rq > 0.5;
+      push(m.codelDrops > 0 ? "ok" : "warn", "qdisc",
+        (cfg.qd === "fq_codel" ? "fq_codel" : "codel") + " signalled <b>" +
+        plural(m.codelDrops, "time", "times") + "</b> in 30 seconds" +
+        (m.codelDrops > 0
+          ? ", each one because a packet came off the head of the queue having waited longer than the 5 ms " +
+            "target for longer than the 100 ms interval."
+          : ". It never saw a packet that had waited 5 ms, because its queue was empty: the delay is " +
+            "downstream of it, in a buffer no qdisc on this box can reach.") +
+        (cfg.qd === "fq_codel" && seen
+          ? " The call's packets went into their own queue and were served ahead of the bulk flows, because " +
+            "a flow with nothing backlogged joins <code>new_flows</code> and new flows are served first."
+          : ""));
+    }
+
+    push("", "speed test",
+      "A speed test running now would report <b>" + rate(m.thr) + "</b>, " +
+      Math.round(m.util * 100) + "% of the line" +
+      (m.util > 0.9
+        ? ". It would tell you this connection is healthy, and by its own definition it would be right."
+        : ". The link is not being filled, which a speed test would report as a bandwidth problem.") +
+      " Throughput is the one thing a standing queue does not damage.");
+
+    var addedP50 = m.p50 - BASE_OW, addedP95 = m.p95 - BASE_OW;
+    push(addedP95 > 50 ? "bad" : addedP95 > 20 ? "warn" : "ok", "verdict",
+      addedP95 > 50
+        ? "The call is paying <b>" + ms(addedP50) + "</b> of queueing at the median and <b>" + ms(addedP95) +
+          "</b> at the 95th percentile on a path that costs 12 ms when idle. Above roughly 150 ms one-way, " +
+          "conversation stops working: people talk over each other."
+        : addedP95 > 20
+          ? "The call is paying <b>" + ms(addedP95) + "</b> at the 95th percentile. Usable, but the queue is " +
+            "not under control — something is intermittently faster than the shaper expects."
+          : "The call sees <b>" + ms(m.p95) + "</b> at the 95th percentile against " + ms(BASE_OW) +
+            " idle, so there is no standing queue left to remove. The bulk transfer gave up " +
+            rate(m.payloadCap - m.thr) + " to pay for it." +
+            (bottleneck === "modem" && m.codelDrops === 0
+              ? " Nothing on this box did that, though. The queue is short only because " +
+                kb(cfg.mbuf) + " is <b>" + ms(m.mbufMs) + "</b> at " + rate(cfg.rate) +
+                "; the same buffer is " + ms(cfg.mbuf * 1024 / (2 * 1e6 / 8 / 1000)) +
+                " at 2 Mbps, and nothing here would notice if the line rate changed. " +
+                "A buffer that is the right size for one rate is a coincidence, not a fix."
+              : ""));
+    return r;
+  }
+
+  // ---- wiring -------------------------------------------------------------
+  function read() {
+    return {
+      rate: RATES[+input("rate").value],
+      mbuf: MBUFS[+input("mbuf").value],
+      shape: SHAPES[+input("shape").value],
+      nb: +input("nb").value,
+      wob: input("wob").checked,
+      qd: root.querySelector('input[name="dc-bloat-qd"]:checked').value
+    };
+  }
+
+  function render() {
+    var cfg = read();
+    var m = simulate(cfg);
+
+    out.orate.textContent = rate(cfg.rate);
+    out.ombuf.textContent = kb(cfg.mbuf) + " = " + ms(m.mbufMs);
+    out.oshape.textContent = cfg.shape ? cfg.shape + "% = " + rate(m.shaperMbps) : "off";
+    out.onb.textContent = String(cfg.nb);
+
+    out.p95.textContent = ms(m.p95);
+    out.p50.textContent = ms(m.p50);
+    out.thr.textContent = rate(m.thr);
+    out.util.textContent = Math.round(m.util * 100) + "%";
+    out.mq.textContent = ms(m.mq);
+    out.rq.textContent = ms(m.rq);
+    out.drops.textContent = num(m.drops);
+
+    out.p95.parentNode.dataset.state = m.p95 - BASE_OW > 50 ? "bad" : m.p95 - BASE_OW > 20 ? "warn" : "good";
+    out.mq.parentNode.dataset.state = m.mq > 20 ? "bad" : "";
+    out.rq.parentNode.dataset.state = m.rq > 20 ? "warn" : "";
+
+    out.c1.innerHTML = delayChart(m);
+    out.c2.innerHTML = queueChart(m);
+
+    var html = "";
+    rows(m, cfg).forEach(function (r) {
+      html += '<div class="dc-log-row"' + (r.kind ? ' data-kind="' + r.kind + '"' : "") +
+        '><div class="dc-log-tag">' + r.tag + "</div><div>" + r.text + "</div></div>";
+    });
+    out.log.innerHTML = html;
+  }
+
+  var pending = null;
+  function schedule() {
+    if (pending) return;
+    pending = setTimeout(function () { pending = null; render(); }, 0);
+  }
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (el) {
+    el.addEventListener("input", schedule);
+    el.addEventListener("change", schedule);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>The queue is yours, and the speed test is measuring the wrong thing</h2>
+
+  <p>
+    Nothing in the default panel is broken. The modem is doing exactly what a
+    first-in-first-out buffer is supposed to do: hold packets it cannot send
+    yet, rather than throwing them away. The sender is doing exactly what
+    [[tcp-congestion-control|a loss-based congestion controller]] is supposed
+    to do: grow its window until the path complains. The trouble is that those
+    two correct behaviours compose into a system whose equilibrium is "the
+    buffer is full."
+  </p>
+
+  <p>
+    Follow the loop once. CUBIC increases its congestion window every
+    round trip. Above the
+    [[tcp-bandwidth-delay-product|bandwidth-delay product]] — the amount of
+    data that fits in the path itself, rate times round-trip time — extra
+    window does not become extra throughput, because the link is already busy
+    every microsecond. It becomes queue. The window keeps growing anyway,
+    because nothing has told the sender to stop. Only when the buffer is
+    completely full does the modem discard a packet, and only then does the
+    sender learn anything. So the steady-state window is the bandwidth-delay
+    product <em>plus the entire modem buffer</em>, and the steady-state queue
+    is whatever fraction of that buffer survives CUBIC's multiplicative
+    decrease of 0.7. That is why the mean queue in the panel is 178 ms against
+    the 210 ms the buffer can physically hold: CUBIC spends most of each cycle
+    near the top of its window and only briefly below it.
+  </p>
+
+  <p>
+    Now the part that makes this invisible. Throughput is bytes served per
+    second by the bottleneck link. The link is saturated the entire time.
+    Adding queue does not add throughput and removing queue does not remove
+    it — the panel reports 19.60 Mbps with a 178 ms standing queue and
+    19.16 Mbps with none at all. A speed test reports throughput. It is not that speed tests are
+    inaccurate; they are accurate about a quantity that is unaffected. Some
+    now report a separate latency-under-load figure precisely because of this,
+    and that figure is the one that matters.
+  </p>
+
+  <p>
+    The delay is paid by every other flow behind the same buffer. Your upload
+    is not slowed by its own queue: it is pipelined, so it keeps getting
+    acknowledgements at line rate. The video call's 200-byte packet arriving
+    at a full modem buffer has 512 KB of somebody else's bulk data in front of
+    it and waits for all of it. Set the discipline to <b>fq_codel</b> and
+    leave the shaper off, and the median stays at 187 ms — the call is not
+    even queued at your router, so per-flow queueing at your router has
+    nothing to isolate it from.
+  </p>
+</section>
+
+<section>
+  <h2>Why installing fq_codel changed nothing</h2>
+
+  <p>
+    A queue discipline can only manage a queue that forms inside it. A queue
+    forms at the slowest hop, and only at the slowest hop. If your router
+    hands packets to the modem faster than the modem can put them on the line,
+    the router's queue is empty by construction, and the most sophisticated
+    active queue management (AQM) algorithm ever written will spend the entire
+    transfer looking at an empty queue and correctly concluding there is
+    nothing to do. The log says this explicitly when you select fq_codel with
+    the shaper off: it signalled zero times, because it never saw a packet
+    that had waited 5 ms.
+  </p>
+
+  <p>
+    This is the single most common failure of a bufferbloat fix, and Linux's
+    own defaults make it easy to hit. <code>sch_cake</code>, the modern
+    successor to fq_codel, has a comment on the line that sets its rate:
+    <code>q-&gt;rate_bps = 0; /* unlimited by default */</code>. Attach CAKE —
+    Common Applications Kept Enhanced — to an interface without a
+    <code>bandwidth</code> parameter and it will never become the bottleneck
+    and never see the queue it was installed to manage. It will still show up
+    in <code>tc qdisc show</code>, still report statistics, still look
+    installed. Its drop counter will read zero and its latency target will
+    never be exceeded, and people read that as success.
+  </p>
+
+  <p>
+    Shaping is what moves the bottleneck. A shaper is a deliberate rate limit
+    on egress: your router refuses to hand packets to the modem faster than
+    some number you choose. Choose a number below what the line can carry and
+    your router becomes the slowest hop, so the queue forms in your qdisc,
+    where CoDel — Controlled Delay — is watching.
+  </p>
+
+  <p>
+    The threshold is not a dial, it is a switch, and the panel makes that
+    uncomfortable. With fq_codel selected, walk the shaper down from off. At
+    110%, 105% and 100% of the nominal line rate the median call latency is
+    188, 188 and 114 ms. At 98% it is 12 ms. There is no gradual improvement
+    across that range because there is no gradual anything: either your
+    router is the bottleneck or the modem is, and the queue is entirely in
+    whichever one it is.
+  </p>
+
+  <p>
+    Why 100% is not low enough is worth pinning down, because it is where
+    people give up. A 20 Mbps line does not carry 20 Mbps of payload. Outside
+    every Ethernet frame the line pays 8 bytes of preamble and start-of-frame
+    delimiter, 4 of frame check sequence and a 12-byte interframe gap; inside
+    it, 14 more for destination, source and type. A 1500-byte IP packet
+    therefore occupies 1538 bytes of line time, and a real 20 Mbps Ethernet
+    link carries 19.51 Mbps of payload. The model charges only the 24 bytes
+    outside the frame, so its readouts say 19.69 rather than 19.51 — a
+    simplification that makes the panel's headroom slightly generous rather
+    than slightly harsh, and the numbers below are the model's. Either way, a
+    shaper configured for "20 Mbps" of payload is still faster than the line. On a real connection
+    the gap is larger and less obvious — PPPoE adds 8 bytes, VLAN tags 4,
+    DOCSIS its own framing, and ATM-based DSL pads every packet to a whole
+    number of 53-byte cells, which can cost 10% on small packets. This is what
+    <code>tc qdisc ... cake bandwidth 19Mbit overhead 18 mpu 64</code> exists
+    for, and why the working advice has always been to shape below the rate
+    on the invoice rather than at it.
+  </p>
+</section>
+
+<section>
+  <h2>A smaller buffer is not the fix, and shaping alone can make it worse</h2>
+
+  <p>
+    The obvious response to "the buffer is too big" is to make the buffer
+    smaller, and the panel will let you try. Drag the modem buffer down with
+    everything else as it loads. 512 KB gives a 187 ms median call latency and
+    19.60 Mbps; 128 KB gives 54 ms and 19.60; 32 KB gives 19 ms and 19.59, still
+    98% of the line; 16 KB gives 13 ms and 19.00, which is 95%. The latency
+    falls the whole way. The throughput holds and then, at the bottom, gives
+    way — because a buffer's real job is to cover the gap between a
+    multiplicative decrease and the window climbing back. When a sender halves —
+    or in CUBIC's case multiplies by 0.7 — its window below the bandwidth-delay
+    product, the link idles until the window recovers, and the buffer is what
+    stops that from happening.
+  </p>
+
+  <p>
+    There is an arithmetic for where that knee sits. At the drop the window is
+    one bandwidth-delay product plus the buffer; afterwards it is
+    <code>beta</code> times that; for the link to stay busy it has to still be
+    at least one bandwidth-delay product (BDP), which rearranges to
+    <b>buffer ≥ BDP × (1 − beta) / beta</b>. For Reno's beta of 0.5 that is one
+    whole bandwidth-delay product — the origin of the old "size the buffer at
+    one BDP" rule — and for CUBIC's 0.7 it is 0.43 of one. The panel lands on
+    that number without being told it. At 100 Mbps and the model's 24 ms round
+    trip the bandwidth-delay product is 293 KB, so the prediction is 126 KB.
+    Measured, at 100 Mbps with no shaper: 128 KB holds 98% of the line, 64 KB
+    holds 94%, 32 KB holds 88% and 16 KB holds 72%. The knee is where the
+    arithmetic says it is, and nothing in the model was told to put it there.
+  </p>
+
+  <p>
+    Read that arithmetic as an instruction and you have still lost, because it
+    contains the round-trip time and the rate of the traffic, and a home router
+    is told neither. Put the modem buffer back to 512 KB and walk the rate
+    slider. The buffer readout by itself says 210 ms at 20 Mbps, 42 ms at
+    100 Mbps and 4.2 ms at 1 Gbps, and the
+    median call latency reads 1,970 ms at 2 Mbps, 744 at 5, 370 at 10, 187
+    at 20, 79 at 50, 43 at 100, 21 at 250 and 13 at 1 Gbps. One buffer, eight
+    answers, and it was never told which link it would end up behind. No single
+    number is right.
+  </p>
+
+  <p>
+    Worse, shaping by itself can make the problem larger than doing nothing.
+    Put the rate back to <b>20 Mbps</b> with the buffer still at 512 KB, select
+    <b>pfifo_fast</b>, set the shaper to 95%, and read the hero number: the
+    median goes to 575 ms and the 95th percentile to 648 ms, against 187
+    and 219 with no shaper at all. You did exactly what the guides said — you
+    moved the bottleneck onto your own router — and you moved it into a queue
+    that is <em>bigger</em> than the one you escaped. Linux's default
+    <code>txqueuelen</code> is 1000 packets; at 1514 bytes each that is 1.44 MB,
+    nearly three times the modem's 512 KB. A first-in-first-out queue does not care
+    how long anything has waited. It drops when it is full, and full is a
+    number of packets, and the number of packets that constitutes half a second
+    of delay depends on a rate the queue has never been told.
+  </p>
+
+  <p>
+    That is the actual content of the fix: not a smaller buffer but a queue
+    that measures itself in time. CoDel timestamps every packet on the way in
+    and looks at the sojourn time — how long the packet at the head of the
+    queue has been sitting there — on the way out. If the minimum sojourn time
+    stays above the 5 ms target continuously for the 100 ms interval, it drops
+    the packet it just dequeued and schedules the next drop one interval later,
+    then at interval divided by the square root of the number of drops so far,
+    so the signalling rate rises smoothly until the standing queue is gone.
+    RFC 8289 also forbids dropping from a queue holding one maximum
+    transmission unit or less, which is what keeps it from destroying a link
+    that simply has one packet in flight. None of those constants mention
+    bytes, so none of them need to change when the rate does.
+  </p>
+
+  <p>
+    The flow queueing half is a separate idea and the panel separates them.
+    Select <b>codel</b> — CoDel with a single shared queue — at a 95% shaper
+    with 8 concurrent uploads: the call sees 20 ms at the median and 29 ms at
+    the 95th percentile. Correct, and seven times better than the 221 ms the
+    same eight uploads leave it with when the shaper is off, but it is still
+    queued behind bulk data, so it inherits roughly the target
+    sojourn time. Switch to <b>fq_codel</b> at the same settings, for the same
+    throughput to two decimal places — 18.90 Mbps against 18.92 — and the call
+    reads 12 ms and 12 ms, which is the idle latency, meaning
+    the call is not waiting at all.
+    fq_codel hashes each packet to one of 1024 queues and serves them by
+    deficit round robin, and a flow with nothing backlogged is put on the
+    <code>new_flows</code> list, which is served before <code>old_flows</code>.
+    A sparse flow — a call, a DNS query, an SSH keystroke — is by definition
+    always a new flow, so it goes out next rather than last. Neither half
+    substitutes for the other, which is the point RFC 7567, the IETF's best
+    current practice on queue management, makes in one line: "AQM is needed
+    even for network devices that use per-flow or per-class queueing, because
+    scheduling algorithms by themselves do not control the overall queue size
+    or the sizes of individual queues." Flow queueing decides who goes next; CoDel decides how deep anyone
+    is allowed to get.
+  </p>
+</section>
+
+<section>
+  <h2>Where the fix fails</h2>
+
+  <p>
+    A shaper is a constant. The rate of a real last-mile link is not. Put
+    <b>concurrent bulk uploads</b> back to 1, keep fq_codel at a 95% shaper,
+    and tick <b>line rate wanders ±15%</b>: the median
+    goes from 12 ms to 17 ms and the 95th percentile from 12 ms to 47 ms. The
+    mean queue sitting in the modem, which was 0.0 ms without the wobble, is
+    12 ms with it. Nothing about your configuration changed. For the part of
+    each cycle when the line falls below the shaper, the bottleneck jumps back
+    downstream and the call takes the hit. Drop the shaper to 90% and the 95th
+    percentile is 37 ms; at 85% it is 18 ms, costing 3.0 Mbps of the 19.69 the
+    line can carry; at 80% it is 12 ms flat and you are paying 4.0 Mbps for it.
+  </p>
+
+  <p>
+    That is the real cost of static shaping, and it is why the shaper has to
+    be set below the <em>minimum</em> rate the link will reach rather than its
+    average. On a DOCSIS cable segment the usable rate falls when the
+    neighbourhood is busy. On DSL it changes with line conditions. On LTE and
+    5G it changes constantly. On Wi-Fi between your device and the router it
+    changes with every rate adaptation, and there is a second unmanaged queue
+    in the access point that your router's egress qdisc cannot see either.
+    Ninety comments on <code>cake-autorate</code> issue 350 are ninety comments
+    about exactly this: setting one number below a line rate that will not hold
+    still. The tools that solve it — <code>cake-autorate</code>, CAKE's own
+    <code>ingress</code> mode — work by measuring latency continuously and
+    moving the shaper, which is a control loop wrapped around a control loop.
+  </p>
+
+  <p>
+    Three more boundaries. The first is the one the panel cannot show you,
+    because it only models egress. Everything
+    above is the upload direction, where you control the sending device. For
+    download, the queue is in your provider's equipment and the packets have
+    already crossed it by the time you see them; a shaper on ingress works only
+    by dropping traffic that already consumed the bottleneck, which is why
+    ingress shaping needs more headroom than egress and why CAKE has a separate
+    <code>ingress</code> keyword that accounts for it.
+  </p>
+
+  <p>
+    Second, speed. Untick the wobble again, move the rate slider to 1 Gbps,
+    and go back to the default 512 KB
+    buffer with no shaper and pfifo_fast: the median call latency is 13 ms and the
+    95th percentile 15 ms, against 12 ms idle, with the speed test at
+    936.0 Mbps. Bufferbloat evaporated and nobody fixed anything. 512 KB at
+    1 Gbps is only 4.2 ms of transmission time, so there is no room in it for a
+    standing queue worth noticing. This is why the problem concentrates on slow
+    uplinks, and why it is so often reported as having started when somebody
+    moved house. It cuts hard the other way: at 2 Mbps that same 512 KB is
+    2.1 seconds of buffer, and the panel measures a 1,970 ms median — two full
+    seconds of one-way delay on a link that is passing 94% of its rated
+    throughput.
+  </p>
+
+  <p>
+    Third, the sender. Everything here assumes a loss-based controller that has
+    to fill the buffer to find its limit. [[tcp-bbr|BBR]] — Bottleneck
+    Bandwidth and Round-trip propagation time — estimates both of those
+    directly and paces to their product, so it does not need the buffer to tell it when to
+    stop — but you only control the senders you run, and the buffer is still
+    there for everyone else. [[tcp-ecn|ECN]] removes the retransmission from
+    the signal: with Explicit Congestion Notification negotiated, CoDel marks
+    the packet instead of discarding it, and the sender reduces its window
+    just the same. Look at <code>cobalt_should_drop</code> in
+    <code>sch_cake.c</code> and that is literally the order of preference:
+    <code>if (!(vars-&gt;ecn_marked = INET_ECN_set_ce(skb))) reason =
+    QDISC_DROP_CONGESTED;</code> — mark if you can, drop if you cannot.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    Never measure this with an idle ping. An idle ping measures the one thing
+    bufferbloat does not affect, for the same reason a speed test does. The
+    measurement is the <em>difference</em> between loaded and unloaded latency,
+    so you have to load the link and ping at the same time:
+  </p>
+
+  <ul>
+    <li>In one terminal, saturate the direction you suspect:
+      <code>iperf3 -c host -t 60</code> for upload, <code>-R</code> for
+      download. In another, <code>ping -i 0.2 1.1.1.1</code>. The number is
+      the loaded median minus the idle median. Under 30 ms of added delay is
+      fine; over 150 ms and interactive traffic is unusable.</li>
+    <li><code>ss -ti</code> on the bulk socket gives you the same answer from
+      the sender's side in one line. <code>minrtt:</code> is the lowest
+      round-trip time ever observed on that socket and <code>rtt:</code> is the
+      smoothed current one. <b>The gap between them is the standing queue.</b>
+      <code>minrtt:12 rtt:190/3</code> is 178 ms of bufferbloat, stated as
+      plainly as any diagnostic ever states anything.</li>
+    <li><code>tc -s qdisc show dev eth0</code> is how you find out whether your
+      qdisc is doing anything. For fq_codel look at <code>maxpacket</code>,
+      <code>drop_overlimit</code>, <code>new_flows_len</code> and
+      <code>ecn_mark</code>. <b>A CoDel-family qdisc with zero drops and zero
+      marks under a saturated link has not fixed your latency; it has proved it
+      is not the bottleneck.</b> For CAKE, a <code>bandwidth</code> shown as
+      <code>unlimited</code> means the same thing.</li>
+    <li><code>cat /proc/sys/net/core/default_qdisc</code>, and
+      <code>ip link show dev eth0 | grep qlen</code>. Do not assume this says
+      <code>fq_codel</code>. The kernel's own default is still
+      <code>pfifo_fast</code> — <code>net/sched/sch_generic.c</code> has
+      <code>default_qdisc_ops = &amp;pfifo_fast_ops</code> and
+      <code>CONFIG_DEFAULT_NET_SCH</code> falls back to
+      <code>"pfifo_fast"</code>. What puts fq_codel on most Linux machines is
+      systemd, whose <code>sysctl.d/50-default.conf</code> carries
+      <code>net.core.default_qdisc = fq_codel</code> under the comment "Fair
+      Queue CoDel packet scheduler to fight bufferbloat". A minimal container
+      image, an appliance distribution or an initramfs without it gets
+      <code>pfifo_fast</code> and <code>qlen 1000</code>.</li>
+  </ul>
+
+  <p>
+    The fix, in the order it has to be done. Put the queue on a device you
+    control: <code>tc qdisc replace dev eth0 root cake bandwidth 19Mbit
+    overhead 18</code>, with a bandwidth strictly below the rate the line
+    delivers, not the rate on the invoice, and an overhead that matches the
+    link technology. Then re-run the loaded ping. If the added delay did not
+    move, the bottleneck is still downstream — check
+    <code>tc -s qdisc</code> for a drop counter that is still zero, and walk
+    the shaper rate down until it is not. If the added delay is fixed but
+    throughput fell more than you can accept, raise the shaper toward the line
+    rate one step at a time; the last step before the latency comes back is
+    your answer, and it will need re-checking whenever the line rate changes.
+  </p>
+
+  <p>
+    On a Linux server rather than a router the question is different and
+    usually smaller. The host is rarely the bottleneck, so its own qdisc rarely
+    queues. What does matter there is that <code>fq</code> — not
+    <code>fq_codel</code> — is the qdisc that implements pacing for
+    [[tcp-bbr|BBR]], and that if you have set <code>txqueuelen</code> to
+    something large on a virtual interface you have created a bufferbloat
+    machine on your own host. The still-open argument on systemd issue 9725
+    over whether that shipped default should be <code>fq</code> instead of
+    <code>fq_codel</code> is, underneath, an argument about who owns the
+    queue: a host that is never the bottleneck wants a pacer, and a host that
+    might be wants an AQM.
+  </p>
+
+  <div class="dc-quiz" id="dc-bloat-quiz">
+    <p class="dc-quiz-q">
+      A 40 Mbps upload starts and voice calls immediately become unusable. The
+      operator has already put <code>fq_codel</code> on the router's WAN
+      interface. <code>tc -s qdisc show dev wan</code> reports 4.2 GB sent,
+      <code>0 drops</code>, <code>0 ecn_mark</code>, <code>maxpacket 1514</code>,
+      <code>new_flows_len 0</code>. A speed test reports 39 Mbps. What is
+      happening?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="small">The fq_codel limit is too small, so it is silently dropping the call's packets</button>
+      <button type="button" data-choice="bottleneck" data-correct="1">fq_codel is not the bottleneck, so it has no queue to manage — the delay is downstream of it</button>
+      <button type="button" data-choice="target">The 5 ms target is too high for voice; it needs lowering to 1 ms</button>
+      <button type="button" data-choice="bw">The upload is genuinely using all 40 Mbps, so the call has no bandwidth left</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: the ramp that decides where the window starts,
+    [[tcp-slow-start|slow start]]; the other way a link with spare capacity
+    delivers terrible latency, [[tcp-nagle-delayed-ack|Nagle and delayed ACK]];
+    the marking scheme that makes the congestion signal free,
+    [[tcp-ecn|ECN]]; and the sender that estimates the pipe instead of
+    overflowing it, [[tcp-bbr|BBR]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-bloat-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    small: "A qdisc that is dropping would say so. The counter reads 0 drops after 4.2 GB, and drop_overlimit is what a too-small limit produces. This qdisc has discarded nothing because it has queued nothing.",
+    bottleneck: "Right, and the statistics say it in three places: 0 drops, 0 ecn_mark and new_flows_len 0 after 4.2 GB. A CoDel-family qdisc under a saturated link with no signals at all is not managing a queue; it is downstream of nothing and upstream of the real bottleneck. Add a shaper below the line's real payload rate so the queue forms here instead of in the modem.",
+    target: "0 drops and 0 ecn_mark mean no packet ever sat in this queue long enough to be measured against any target. (maxpacket is only the largest packet dequeued, which is the floor CoDel uses for its one-MTU non-starvation check.) Lowering a target that was never reached changes nothing, and a 1 ms target on a link whose serialisation time for one packet is longer than that would cost throughput for no gain.",
+    bw: "The call needs about 80 kbit/s out of 40,000. Bandwidth is not the constraint and never was — this is a queueing-delay problem, which is why the speed test reports 39 Mbps and the call is still broken."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

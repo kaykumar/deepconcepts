@@ -1,0 +1,112 @@
+{
+  "slug": "k8s-network-policy",
+  "title": "Selecting A Pod Is The Only Way To Deny",
+  "aliases": [
+    "NetworkPolicy",
+    "podSelector",
+    "policyTypes",
+    "ipBlock",
+    "namespaceSelector",
+    "default deny ingress",
+    "CiliumNetworkPolicy",
+    "ClusterNetworkPolicy",
+    "endPort"
+  ],
+  "technology": "Kubernetes",
+  "subsystem": [
+    "networking",
+    "policy"
+  ],
+  "difficulty": 3,
+  "readMinutes": 15,
+  "status": "review",
+  "tier": "pro",
+  "summary": "A NetworkPolicy is not a rule that gets evaluated against a packet; it is a contribution to a set. Being selected by any policy for a direction makes a pod default-deny in that direction, and the only thing rules can then do is add connections back, so the deny you wanted is a side effect of selection and never something you wrote.",
+  "misconception": "That a NetworkPolicy is a firewall rule, so you can write one that blocks something. There is no deny action, no ordering and no precedence: policies are additive and the allowed set is the union of every applicable rule. What people miss is that this makes the API do two unrelated things at once. Selecting a pod for a direction flips it from unrestricted to default-deny in that direction; rules then add connections back. So adding a policy widens access for pods it already covered and can annihilate access for a pod it newly selects, and the strongest object you can write is one with no rules in it at all. The defaults compound it: the API server puts Ingress in policyTypes whether or not you wrote an ingress section, so an egress-only policy silently denies all inbound traffic, and a port with no protocol means TCP, so an egress rule for port 53 breaks DNS.",
+  "symptoms": [
+    "my network policy is not blocking anything",
+    "applied a NetworkPolicy and the whole app went down",
+    "NetworkPolicy egress broke DNS resolution",
+    "how do I write a deny rule in a NetworkPolicy",
+    "network policy has no effect on my cluster",
+    "why does my egress-only policy block ingress",
+    "namespaceSelector and podSelector together not matching",
+    "kubelet health check still reaches the pod despite deny all",
+    "how do I allow egress to a hostname in a NetworkPolicy",
+    "default deny ingress but pods can still talk"
+  ],
+  "edges": [
+    {
+      "slug": "k8s-scheduling",
+      "kind": "prerequisite",
+      "note": "Policies select pods by label, so you need to be comfortable with pods, labels and namespaces as the objects the selectors are written against."
+    },
+    {
+      "slug": "agentsec-ebpf-agent-enforcement",
+      "kind": "next",
+      "note": "The same question one layer up: a network policy decides on addresses and labels, which is a different set of nouns from the ones a syscall filter has and from the ones an agent's intent lives in."
+    },
+    {
+      "slug": "agentsec-ai-gateway-interception",
+      "kind": "next",
+      "note": "An explicit egress gateway is only as good as the policy that stops workloads going around it, which is the one job plain NetworkPolicy does well."
+    },
+    {
+      "slug": "k8s-cgroup-v2",
+      "kind": "mentions",
+      "note": "Enforcement happens in the network plugin, alongside the same per-pod kernel plumbing."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://github.com/kubernetes/kubernetes/blob/master/pkg/apis/networking/v1/defaults.go",
+      "source": "github",
+      "signal": "primary source: API server defaulting code, read directly",
+      "note": "The two defaults that cause most NetworkPolicy incidents, in sixteen lines of Go. SetDefaults_NetworkPolicy sets policyTypes to [\"Ingress\"] whenever it is empty and only appends Egress if egress rules exist, so an egress-only policy also ingress-isolates its pods. SetDefaults_NetworkPolicyPort defaults protocol to TCP, so a port 53 rule does not allow DNS.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://github.com/kubernetes/api/blob/master/networking/v1/types.go",
+      "source": "github",
+      "signal": "primary source: the API types, read directly",
+      "note": "States the whole evaluation model in a doc comment: traffic is allowed 'if there are no NetworkPolicies selecting the pod ... OR if the traffic source is the pod's local node, OR if the traffic matches at least one ingress rule across all of the NetworkPolicy objects whose podSelector matches the pod'. Also states the peer AND rule: 'If namespaceSelector is also set, then the NetworkPolicyPeer as a whole selects the pods matching podSelector in the Namespaces selected by NamespaceSelector.'",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://kubernetes.io/docs/concepts/services-networking/network-policies/",
+      "source": "docs",
+      "signal": "primary source: Kubernetes NetworkPolicy concept page, read directly",
+      "note": "Source of the additive statement — 'Network policies do not conflict; they are additive' — and of the two facts people are most surprised by: that a policy does nothing at all without a plugin that implements it, and that traffic to and from the node a pod runs on is always allowed regardless of policy.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://network-policy-api.sigs.k8s.io/blog/2025/10/09/api-update-for-v1alpha2-clusternetworkpolicy-replaces-adminnetworkpolicy-and-baselineadminnetworkpolicy/",
+      "source": "docs",
+      "signal": "primary source: Network Policy API subgroup, 9 October 2025, read directly",
+      "note": "The API is growing the things NetworkPolicy lacks, and has not landed them: v1alpha2 ClusterNetworkPolicy merges AdminNetworkPolicy and BaselineAdminNetworkPolicy, adds Allow/Deny/Pass actions and tier-plus-priority ordering, and is still alpha.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://docs.cilium.io/en/stable/security/policy/kubernetes/",
+      "source": "docs",
+      "signal": "primary source: Cilium Kubernetes policy docs, read directly",
+      "note": "What the CNI-specific CRD adds over the portable resource: service-account identity as a policy subject, namespace labels, and a clusterwide scope — the identity-based form that practitioner designs lean on.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://docs.cilium.io/en/stable/security/policy/layer7/",
+      "source": "docs",
+      "signal": "primary source: Cilium Layer 7 policy docs, read directly",
+      "note": "Bounds what a name-level or L7 rule buys: DNS policy considers query names only — 'other DNS fields, such as query type, are not considered' — and L7 rules work by proxying through a node-local Envoy instance rather than in the datapath.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://www.cncf.io/blog/2026/06/17/why-cloud-native-belongs-at-the-heart-of-agentic-ai-lessons-from-building-a-multi-agent-security-platform-on-kubernetes/",
+      "source": "blog",
+      "signal": "primary source: practitioner architecture, read directly",
+      "note": "Willem Berroubache, Orange Innovation: a production design that uses CiliumNetworkPolicy on per-agent identities instead of a service mesh, which is the identity-based form and the reason the distinction between plain and Cilium policy matters in practice.",
+      "capturedAt": "2026-08-22"
+    }
+  ],
+  "discoveredAt": "2026-08-22"
+}

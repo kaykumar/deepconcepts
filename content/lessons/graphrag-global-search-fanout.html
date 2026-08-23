@@ -1,0 +1,762 @@
+<section>
+  <p class="dc-lede">
+    Global search is not a search. It does not look for anything. It reads a
+    community report for every entity in your corpus, splits the pile into
+    context-window-sized batches, and spends one model call on each — then one
+    more to merge the answers. Ask a narrower question and it does exactly the
+    same work.
+  </p>
+
+  <p>
+    This is the design, not a bug. The GraphRAG paper frames global questions as
+    <em>query-focused summarisation</em>, not retrieval: "each community summary
+    is used to generate a partial response, before all partial responses are
+    again summarized in a final response to the user." Summarising a corpus
+    means reading the corpus. The consequence people do not price in is that the
+    unit of work is the corpus, so cost and latency are a property of your index
+    and are the same for every question you will ever ask it.
+  </p>
+
+  <p>
+    The panel below builds the Leiden hierarchy, rolls it up to the level you
+    ask for, packs the reports into batches and counts the calls. Move the
+    <b>question</b> radio first. Watch every number stay still.
+  </p>
+
+  <div class="dc-sim" id="dc-gsfan">
+    <div class="dc-controls">
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">Question asked</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-gsq" value="themes" checked> <span>"What are the main themes?"</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-gsq" value="topic"> <span>"What does the corpus say about supply-chain risk?"</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-gsq" value="needle"> <span>"Who is Ada Okafor?"</span></label>
+      </fieldset>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">corpus documents<b data-out="docs">400</b></span>
+          <input type="range" min="20" max="4000" value="400" step="20" data-in="docs">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">--community-level<b data-out="level">2</b></span>
+          <input type="range" min="0" max="3" value="2" step="1" data-in="level">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">max_cluster_size<b data-out="mcs">10</b></span>
+          <input type="range" min="5" max="40" value="10" step="1" data-in="mcs">
+        </label>
+      </div>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">max_context_tokens<b data-out="ctx">12,000</b></span>
+          <input type="range" min="4000" max="32000" value="12000" step="1000" data-in="ctx">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">dynamic_search_threshold<b data-out="thr">1</b></span>
+          <input type="range" min="1" max="5" value="1" step="1" data-in="thr">
+        </label>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="dyn"> <span>dynamic_community_selection</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="full" checked> <span>full report content (CLI default)</span></label>
+        </div>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      Real defaults, taken from the repository: 1,200-token chunks with 100
+      overlap, <code>max_cluster_size</code> 10, <code>max_context_tokens</code>
+      12,000, <code>--community-level 2</code>, report length capped at 2,000
+      tokens, <code>use_community_summary: False</code> for global search.
+      Modelled, not measured: how many distinct entities a corpus of a given
+      size yields, how large a level-0 Leiden community is, how long a report
+      turns out, and seconds per model call. Treat the shapes as real and the
+      absolute seconds as illustration.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="calls">—</b><span>model calls, one question</span></div>
+      <div class="dc-readout"><b data-out="tokens">—</b><span>prompt tokens sent</span></div>
+      <div class="dc-readout"><b data-out="reports">—</b><span>reports read</span></div>
+      <div class="dc-readout"><b data-out="waste">—</b><span>map output discarded</span></div>
+      <div class="dc-readout"><b data-out="clock">—</b><span>modelled wall clock</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Leiden hierarchy — how many reports exist at each level</figcaption>
+      <div class="dc-hier" data-out="hier"></div>
+      <p class="dc-caption">
+        Hierarchical Leiden splits any community larger than
+        <code>max_cluster_size</code> into a deeper level. The roll-up takes each
+        entity's <em>deepest</em> community at or below the level you asked for,
+        so the report set always covers every entity in the largest connected
+        component exactly once.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Map batches — each bar is one model call</figcaption>
+      <div class="dc-bars" data-out="bars" aria-label="token fill of each map batch" role="img"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> batch whose points survived the reduce step ·
+        <span class="dc-swatch dc-swatch--warm"></span> batch whose points were all dropped — paid for, never read
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+  <p>
+    Now move <b>corpus documents</b> from 20 to 4,000 with the question left
+    alone. The call count climbs the whole way. The question never entered the
+    calculation: batching happens in <code>build_community_context</code>, which
+    receives the report list and the token budget and nothing else. There is no
+    similarity step, no top-<em>k</em>, no filter — the reports are
+    <em>shuffled</em> with a fixed seed and packed greedily until the budget is
+    hit. This is what separates it from
+    [[rag-vector-retrieval|an ordinary vector retriever]], which answers every
+    question with the same one call no matter how large the corpus grows.
+  </p>
+<style>
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-hier { display: flex; flex-direction: column; gap: 3px; }
+  .dc-hier-row {
+    display: grid;
+    grid-template-columns: 5.5rem 1fr 9rem;
+    align-items: center;
+    gap: 0.7rem;
+    font: 400 0.72rem/1.4 var(--mono);
+    color: var(--muted);
+  }
+  .dc-hier-track { height: 14px; background: var(--rule); }
+  .dc-hier-fill { height: 100%; background: var(--calm); opacity: 0.55; }
+  .dc-hier-row[data-kind="read"] .dc-hier-fill { background: var(--hot); opacity: 1; }
+  .dc-hier-row[data-kind="read"] { color: var(--ink); }
+  .dc-hier-num { text-align: right; font-variant-numeric: tabular-nums; }
+  .dc-log {
+    margin-top: 1.25rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="cost"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="note"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-gsfan");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  // --- real configuration constants, from graphrag's defaults ---------------
+  var CHUNK = 1200, OVERLAP = 100;   // chunking.size / chunking.overlap
+  var REPORT_CAP = 2000;             // community_reports.max_length
+  var REDUCE_BUDGET = 12000;         // global_search.data_max_tokens
+  var CONCURRENCY = 25;              // concurrent_requests
+  var MAX_DYNAMIC_LEVEL = 2;         // global_search.dynamic_search_max_level
+
+  // --- modelling assumptions, stated in the caption -------------------------
+  var DOC_TOKENS = 3800;             // an average document
+  var ENT_A = 13.1, ENT_B = 0.78;    // distinct entities = A * textUnits^B
+  var L0_AVG = 380;                  // mean entities in a level-0 Leiden community
+  var MAX_SPLIT = 5;                 // subcommunities Leiden finds when it re-partitions
+  var MAP_SYS = 760;                 // tokens of map system prompt per call
+  var POINTS_PER_BATCH = 5, POINT_TOKENS = 62;
+  var SEC_PER_CALL = 6, SEC_REDUCE = 12;
+
+  var QUESTIONS = {
+    themes: { breadth: 0.93, label: "the main themes" },
+    topic:  { breadth: 0.24, label: "supply-chain risk" },
+    needle: { breadth: 0.045, label: "one person" }
+  };
+
+  function seeded(s) {
+    var x = (s | 0) || 1;
+    return function () { x = (x * 1103515245 + 12345) % 2147483648; return x / 2147483648; };
+  }
+  function hash01(n) {
+    var x = (n * 2654435761) % 2147483647;
+    if (x < 0) x += 2147483647;
+    return x / 2147483647;
+  }
+  function n(v) { return Math.round(v).toLocaleString("en-US"); }
+  function tok(v) {
+    if (v >= 1e6) return (v / 1e6).toFixed(2) + "M";
+    if (v >= 1e3) return (v / 1e3).toFixed(0) + "k";
+    return String(Math.round(v));
+  }
+  function clock(s) {
+    if (s < 90) return Math.round(s) + " s";
+    if (s < 5400) return (s / 60).toFixed(1) + " min";
+    return (s / 3600).toFixed(1) + " h";
+  }
+
+  /**
+   * Build the Leiden hierarchy for real: partition the entities into level-0
+   * communities, then recursively split anything over max_cluster_size. The
+   * report count falls out of the tree shape rather than being a formula.
+   */
+  function hierarchy(entities, maxCluster) {
+    var rnd = seeded(entities * 7919 + maxCluster * 131 + 17);
+    var all = [];
+    var n0 = Math.max(1, Math.round(entities / L0_AVG));
+    var raw = [], total = 0, i;
+    for (i = 0; i < n0; i++) {
+      var w = 0.3 + Math.pow(rnd(), 2) * 2.4;
+      raw.push(w); total += w;
+    }
+    var scale = entities / total;
+    var queue = [];
+    for (i = 0; i < n0; i++) {
+      var c = { level: 0, size: Math.max(1, Math.round(raw[i] * scale)), kidsList: [] };
+      all.push(c); queue.push(c);
+    }
+    var head = 0, guard = 0;
+    while (head < queue.length && all.length < 14000 && guard++ < 40000) {
+      var p = queue[head++];
+      if (p.size <= maxCluster || p.level >= 6) continue;
+      // Hierarchical Leiden re-partitions an oversized community rather than
+      // shattering it, so each split yields a handful of subcommunities and the
+      // tree deepens instead of flattening.
+      var target = Math.max(2, Math.round(maxCluster * 0.7));
+      var k = Math.max(2, Math.min(MAX_SPLIT, Math.ceil(p.size / target)));
+      var rem = p.size;
+      for (var j = 0; j < k; j++) {
+        var left = k - j;
+        var sz = j === k - 1
+          ? rem
+          : Math.max(1, Math.min(rem - (left - 1), Math.round((rem / left) * (0.6 + rnd() * 0.8))));
+        rem -= sz;
+        var kid = { level: p.level + 1, size: sz, kidsList: [], parent: p };
+        p.kidsList.push(kid);
+        all.push(kid); queue.push(kid);
+      }
+    }
+    return all;
+  }
+
+  function reportTokens(size, full) {
+    // Row = id|title|attributes|content. Report length is modelled as growing
+    // with community size and capped at community_reports.max_length.
+    return full
+      ? Math.min(REPORT_CAP, 140 + 58 * size) + 25
+      : Math.min(320, 70 + 14 * size) + 25;
+  }
+
+  function compute() {
+    var docs = +input("docs").value;
+    var level = +input("level").value;
+    var maxCluster = +input("mcs").value;
+    var ctx = +input("ctx").value;
+    var threshold = +input("thr").value;
+    var dyn = input("dyn").checked;
+    var full = input("full").checked;
+    var qKey = (root.querySelector('input[name="dc-gsq"]:checked') || {}).value || "themes";
+    var q = QUESTIONS[qKey];
+
+    var log = [];
+    var unitsPerDoc = Math.max(1, Math.ceil(DOC_TOKENS / (CHUNK - OVERLAP)));
+    var units = docs * unitsPerDoc;
+    var entities = Math.max(8, Math.round(ENT_A * Math.pow(units, ENT_B)));
+
+    var all = hierarchy(entities, maxCluster);
+    var byLevel = [0, 0, 0, 0, 0, 0, 0];
+    all.forEach(function (c) { if (c.level < byLevel.length) byLevel[c.level]++; });
+
+    // The roll-up: each entity's deepest community at or below `level`, deduped,
+    // which is exactly the leaf set of the hierarchy truncated at `level`.
+    var covering = all.filter(function (c) {
+      return c.level <= level && (c.level === level || c.kidsList.length === 0);
+    });
+
+    log.push({
+      kind: "note", tag: "roll-up",
+      text: "level " + level + " requested. <b>" + n(entities) + "</b> entities from <b>" +
+        n(units) + "</b> text units roll up to <b>" + n(covering.length) +
+        "</b> distinct communities — every entity covered exactly once. " +
+        (level === 0
+          ? "Level 0 is the root partition: few reports, but each summarises hundreds of entities into the same 2,000-token cap."
+          : (function () {
+              var shallow = covering.filter(function (c) { return c.level < level; }).length;
+              return shallow
+                ? "That includes " + n(shallow) + " communities shallower than level " + level +
+                  " that were never split, because they were already under max_cluster_size."
+                : "Every one of them sits at level " + level + " exactly; nothing shallower survived as a leaf.";
+            })())
+    });
+
+    // Shuffle with the fixed seed, then pack greedily to the token budget.
+    // This is the whole of build_community_context's batching.
+    function pack(list) {
+      var rnd = seeded(86);
+      var order = list.map(function (c) { return { c: c, k: rnd() }; })
+        .sort(function (a, b) { return a.k - b.k; })
+        .map(function (o) { return o.c; });
+      var batches = [], cur = { tokens: 30, reports: 0 };
+      order.forEach(function (c) {
+        var t = reportTokens(c.size, full);
+        if (cur.tokens + t > ctx && cur.reports > 0) { batches.push(cur); cur = { tokens: 30, reports: 0 }; }
+        cur.tokens += t; cur.reports++;
+      });
+      if (cur.reports) batches.push(cur);
+      return { order: order, batches: batches };
+    }
+    var staticCalls = pack(covering).batches.length;
+
+    // --- dynamic community selection -------------------------------------
+    var selected = covering, ratingCalls = 0;
+    if (dyn) {
+      var rel = [], rated = 0, fellBack = false;
+      // Affinity is inherited: a child of a relevant community is more likely
+      // to be relevant itself, which is why the walk descends in clusters.
+      all.forEach(function (c, i) { c.aff = hash01(i * 31 + 7); });
+      var lvl = 0, queue = all.filter(function (c) { return c.level === 0; });
+      var relevantCount = 0;
+      while (queue.length && lvl <= level) {
+        var next = [];
+        queue.forEach(function (c) {
+          rated++;
+          var a = c.level === 0 ? c.aff : 0.65 * (c.parentAff === undefined ? c.aff : c.parentAff) + 0.35 * c.aff;
+          c.effAff = a;
+          var rating = a < q.breadth ? Math.max(1, Math.min(5, Math.round(1 + 4 * (1 - a / q.breadth)))) : 0;
+          if (rating >= threshold) {
+            relevantCount++;
+            // The source adds the community, queues its children, and discards
+            // its *parent* — so the walk keeps the most specific report that
+            // still cleared the bar.
+            c.relevant = true;
+            if (c.level < level) {
+              c.kidsList.forEach(function (k) { k.parentAff = a; next.push(k); });
+            }
+            if (c.parent) c.parent.relevant = false; // keep_parent = False
+          } else {
+            c.relevant = false;
+          }
+        });
+        queue = next;
+        lvl++;
+        if (!queue.length && !relevantCount && lvl <= Math.min(level, MAX_DYNAMIC_LEVEL)) {
+          queue = all.filter(function (c) { return c.level === lvl; });
+          fellBack = true;
+          log.push({
+            kind: "warn", tag: "fallback",
+            text: "no community at level " + (lvl - 1) + " rated at or above the threshold of <b>" +
+              threshold + "</b>. Rather than return nothing, the walk queues <b>every</b> community at level " +
+              lvl + " and rates all " + n(queue.length) + " of them. A stricter threshold made this more expensive, not less."
+          });
+        }
+      }
+      selected = all.filter(function (c) { return c.relevant && c.level <= level; });
+      ratingCalls = rated;
+      log.push({
+        kind: ratingCalls > staticCalls ? "cost" : "ok",
+        tag: "dynamic",
+        text: "rated <b>" + n(ratingCalls) + "</b> community reports, one model call each; <b>" +
+          n(selected.length) + "</b> of " + n(covering.length) + " kept. " +
+          (ratingCalls > staticCalls
+            ? "Reading every report without pruning would have taken <b>" + n(staticCalls) +
+              "</b> map calls, so selection spent " + (ratingCalls / Math.max(1, staticCalls)).toFixed(1) +
+              "× the budget it was meant to save. The walk pays a call per community at every level on the way down."
+            : "Reading every report would have taken " + n(staticCalls) + " map calls, so this is a real saving.") +
+          (fellBack ? " The level fallback above is included in that count." : "")
+      });
+      if (!selected.length) {
+        log.push({
+          kind: "warn", tag: "empty",
+          text: "nothing cleared the threshold. Global search will run its reduce step over no data and return the canned <code>I do not know</code> answer, after " +
+            n(ratingCalls) + " model calls."
+        });
+      }
+    }
+
+    // --- batching: shuffle, then greedy pack to max_context_tokens ---------
+    var packed = pack(selected);
+    var order = packed.order, batches = packed.batches;
+
+    var reportTokenTotal = batches.reduce(function (s, b) { return s + b.tokens; }, 0);
+    var mapCalls = batches.length;
+
+    if (mapCalls) {
+      log.push({
+        kind: "cost", tag: "batching",
+        text: n(order.length) + " reports totalling <b>" + tok(reportTokenTotal) +
+          "</b> tokens are shuffled with a fixed seed and packed greedily into batches of " +
+          n(ctx) + " tokens. That is <b>" + n(mapCalls) + (mapCalls === 1 ? " map call" : " map calls") +
+          "</b>. No similarity, no top-k, no filter — " +
+          "the query is not consulted when the batches are formed."
+      });
+    }
+
+    // --- reduce: filter score>0, sort desc, pack to data_max_tokens --------
+    var pts = [];
+    var prnd = seeded(mapCalls * 7 + 3);
+    for (var b = 0; b < mapCalls; b++) {
+      for (var p2 = 0; p2 < POINTS_PER_BATCH; p2++) {
+        pts.push({ b: b, score: Math.round(prnd() * 100) });
+      }
+    }
+    var live = pts.filter(function (p) { return p.score > 0; })
+      .sort(function (a, b2) { return b2.score - a.score; });
+    var used = 0, kept = 0, keptBatches = {};
+    for (var i2 = 0; i2 < live.length; i2++) {
+      if (used + POINT_TOKENS > REDUCE_BUDGET) break;
+      used += POINT_TOKENS; kept++; keptBatches[live[i2].b] = 1;
+    }
+    var discarded = pts.length ? 1 - kept / pts.length : 0;
+
+    if (mapCalls) {
+      log.push({
+        kind: discarded > 0.35 ? "cost" : "ok", tag: "reduce",
+        text: "the map stage produced <b>" + n(pts.length) + "</b> scored points. The reduce step sorts them and packs until " +
+          n(REDUCE_BUDGET) + " tokens, keeping <b>" + n(kept) + "</b> and dropping the rest. " +
+          n(mapCalls - Object.keys(keptBatches).length) + " of " + n(mapCalls) +
+          " map calls contributed nothing to the final answer."
+      });
+    }
+
+    var totalCalls = ratingCalls + mapCalls + (mapCalls ? 1 : 0);
+    var promptTokens = reportTokenTotal + mapCalls * MAP_SYS +
+      ratingCalls * 900 + (mapCalls ? used + 500 : 0);
+    var waves = Math.ceil(mapCalls / CONCURRENCY) + Math.ceil(ratingCalls / 8);
+    var seconds = waves * SEC_PER_CALL + (mapCalls ? SEC_REDUCE : 0);
+
+    log.push({
+      kind: "note", tag: "baseline",
+      text: "a plain top-10 chunk retriever over the same corpus: <b>1</b> model call, about <b>12k</b> prompt tokens, " +
+        "unchanged at 20 documents or 4,000. Global search here is <b>" + n(totalCalls) +
+        "×</b> the calls and <b>" + (promptTokens / 12000).toFixed(0) + "×</b> the tokens, for every question asked."
+    });
+
+    return {
+      byLevel: byLevel, level: level, covering: covering.length, selected: order.length,
+      batches: batches, ctx: ctx, keptBatches: keptBatches, discarded: discarded,
+      totalCalls: totalCalls, promptTokens: promptTokens, seconds: seconds,
+      log: log, entities: entities
+    };
+  }
+
+  function render() {
+    var m = compute();
+
+    out.docs.textContent = n(+input("docs").value);
+    out.level.textContent = input("level").value;
+    out.mcs.textContent = input("mcs").value;
+    out.ctx.textContent = n(+input("ctx").value);
+    out.thr.textContent = input("thr").value;
+
+    out.calls.textContent = n(m.totalCalls);
+    out.tokens.textContent = tok(m.promptTokens);
+    out.reports.textContent = n(m.selected);
+    out.waste.textContent = Math.round(m.discarded * 100) + "%";
+    out.waste.parentNode.dataset.state = m.discarded > 0.35 ? "warn" : "";
+    out.clock.textContent = clock(m.seconds);
+    out.clock.parentNode.dataset.state = m.seconds > 300 ? "warn" : "";
+
+    var maxLevelCount = Math.max.apply(null, m.byLevel);
+    var rows = "";
+    for (var L = 0; L < m.byLevel.length; L++) {
+      if (!m.byLevel[L]) continue;
+      var isRead = L <= m.level;
+      rows += '<div class="dc-hier-row" data-kind="' + (isRead ? "read" : "skip") + '">' +
+        "<span>level " + L + "</span>" +
+        '<span class="dc-hier-track"><span class="dc-hier-fill" style="width:' +
+        Math.max(1, (m.byLevel[L] / maxLevelCount) * 100) + '%"></span></span>' +
+        '<span class="dc-hier-num">' + n(m.byLevel[L]) + " communities</span></div>";
+    }
+    rows += '<div class="dc-hier-row" data-kind="read"><span>rolled up</span>' +
+      '<span class="dc-hier-track"><span class="dc-hier-fill" style="width:' +
+      Math.max(1, Math.min(100, (m.covering / maxLevelCount) * 100)) + '%"></span></span>' +
+      '<span class="dc-hier-num">' + n(m.covering) + " reports read</span></div>";
+    out.hier.innerHTML = rows;
+
+    var shown = m.batches.slice(0, 120);
+    out.bars.innerHTML = shown.map(function (b, i) {
+      var alive = m.keptBatches[i];
+      return '<div class="dc-bar" data-kind="' + (alive ? "" : "spill") + '" style="height:' +
+        Math.max(3, Math.min(100, (b.tokens / m.ctx) * 100)) + '%" title="' +
+        b.reports + " reports, " + n(b.tokens) + ' tokens"></div>';
+    }).join("") || '<div class="dc-bar" style="height:2%"></div>';
+    out.bars.setAttribute(
+      "aria-label",
+      m.batches.length + " map batches" + (m.batches.length > 120 ? ", first 120 shown" : "") +
+      "; each bar is one model call filling the " + n(m.ctx) + " token context window"
+    );
+
+    out.log.innerHTML = m.log.map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (el) {
+    el.addEventListener("input", render);
+    el.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>The roll-up covers the corpus, not the query</h2>
+
+  <p>
+    Ask for <code>--community-level 2</code> and it is tempting to read that as
+    "give me the level-2 summaries" — a bounded, shallow set. It is not a
+    filter in that sense. The loader's own docstring says what it does: "select
+    reports with the max community level that an entity belongs to." It walks
+    every entity, finds the deepest community that entity sits in at or below
+    your level, and keeps that community's report. Union those and you have a
+    covering set: every entity is represented exactly once.
+  </p>
+
+  <p>
+    So the report count is not the number of communities at level 2. It is the
+    number of <em>leaves of the hierarchy truncated at level 2</em> — which also
+    picks up small communities that were never split at all, because they were
+    already under <code>max_cluster_size</code> and had nowhere to go. Move the
+    level slider across its range with everything else fixed: at 400 documents
+    the same index costs 4 calls at level 0 and 31 at level 3, an eightfold
+    spread on a flag most people set once and forget. The CLI default is 2.
+  </p>
+
+  <p>
+    Now try <code>max_cluster_size</code>, and watch the thing that does
+    <em>not</em> happen. Take it from 5 to 40 and the report count falls by more
+    than half — but the token total and the call count barely move. Report length
+    tracks community size, so coarser communities mean fewer, longer reports and
+    roughly the same number of bytes. The parameter that looks like a cost knob
+    is not one, and the parameter documented as a clustering knob
+    (<code>--community-level</code>) is.
+  </p>
+
+  <p>
+    Level 0 buys its cheapness by throwing information away rather than by
+    reading less of the corpus. A level-0 community may hold several hundred
+    entities, and its report is still capped at 2,000 tokens by
+    <code>community_reports.max_length</code>. You are not summarising less; you
+    are compressing far more into the same space, and the answer thins out
+    accordingly. Cheap and shallow, or expensive and specific — that is the
+    actual trade the level flag controls, and the token counter is the only
+    place it is visible.
+  </p>
+</section>
+
+<section>
+  <h2>The reduce step throws away most of what you paid for</h2>
+
+  <p>
+    Each map call returns a JSON list of points, each with a description and an
+    importance score. The reduce step collects points from every batch, drops
+    anything scored zero, sorts the rest by score descending, and then packs
+    them into the reduce prompt until <code>data_max_tokens</code> — also 12,000
+    by default — is exhausted. The loop ends with a plain <code>break</code>.
+    Everything after the break is discarded.
+  </p>
+
+  <p>
+    Watch the <b>map output discarded</b> readout as you grow the corpus. At a
+    few hundred documents almost every point survives. At a few thousand, most
+    of the map stage is bought and thrown away, and the warm bars in the batch
+    chart are calls that contributed literally nothing to the answer. The reduce
+    budget is a constant; the map stage is linear in corpus size; the gap between
+    them is pure waste, and it widens with every document you index.
+  </p>
+
+  <p>
+    The ranking that decides what survives is also weaker than it looks. Scores
+    are assigned independently inside each batch, by a model that can see only
+    that batch. Batch 3's "score 90" and batch 61's "score 90" were produced by
+    different contexts with no shared scale — the reduce step sorts them against
+    each other anyway. This is the same context-window arithmetic that governs
+    [[llm-kv-cache|how much you can hold in one prompt at all]]: the constraint
+    is real, the workaround is a heuristic, and the heuristic degrades quietly
+    as the corpus grows.
+  </p>
+
+  <p>
+    There is a failure mode worth knowing here. If a map batch returns malformed
+    JSON, the code logs <code>Warning: Error parsing search response json -
+    skipping this batch</code> and moves on with an empty result. A batch you
+    paid full price for vanishes from the answer, and nothing in the response
+    tells you it happened.
+  </p>
+</section>
+
+<section>
+  <h2>Dynamic community selection, and the question it cannot save</h2>
+
+  <p>
+    Enable <code>dynamic_community_selection</code> and the query finally enters
+    the calculation. A breadth-first walk starts at the level-0 communities,
+    asks the model to rate each report's relevance, and descends into the
+    children of anything scoring at or above
+    <code>dynamic_search_threshold</code>. Each community it keeps discards
+    <em>its parent</em> from the set, so the walk converges on the most specific
+    report that still cleared the bar.
+  </p>
+
+  <p>
+    Push the corpus to 4,000 documents and select <b>"Who is Ada Okafor?"</b>.
+    The reports read collapse from about 1,500 to a handful — and the call count
+    only falls from roughly 140 to 100. Rating is itself a model call per
+    community, so what you save on the map stage you spend on the walk down.
+    Dynamic selection is not a retrieval index; it is a cheaper linear scan.
+  </p>
+
+  <p>
+    Now switch the question back to <b>"What are the main themes?"</b> with
+    dynamic selection still on, and read the log. Almost every community rates
+    as relevant, because for a genuine sensemaking question almost every
+    community <em>is</em> relevant. The walk descends everywhere: the reports
+    read drop by about 5%, the call count goes up roughly fourteenfold, and the
+    log says so in one line. The pruning step made the exact query type
+    GraphRAG was built for far more expensive, not less.
+  </p>
+
+  <p>
+    Raise <code>dynamic_search_threshold</code> to 4 or 5 on the needle question
+    and you find the other edge. When nothing at level 0 clears the bar and the
+    queue empties with no relevant community found, the algorithm does not give
+    up — it enqueues <em>every</em> community at the next level and rates them
+    all, up to <code>dynamic_search_max_level</code>. A stricter threshold, set
+    to save money, triggers a fan-out that costs more than not pruning at all.
+    The log prints the moment it happens.
+  </p>
+</section>
+
+<section>
+  <h2>When the plain retriever wins</h2>
+
+  <p>
+    A conventional retriever answers with one model call and one context window,
+    forever, regardless of corpus size. Global search answers with
+    <em>O(corpus / context window)</em> calls. That ratio is the entire
+    decision, and it resolves the same way most of the time:
+  </p>
+
+  <ul>
+    <li>The question names an entity, a document or a span → the graph buys you
+      nothing that a good retriever does not. Use local search, or skip the
+      graph entirely.</li>
+    <li>The question has an answer that exists in three chunks scattered across
+      the corpus → this is a [[rag-reranking|ranking problem]], not a
+      summarisation problem.</li>
+    <li>The question is genuinely about the shape of the whole corpus — themes,
+      coverage, what is missing, how positions changed — and no single chunk
+      contains the answer → global search is doing something a retriever
+      structurally cannot, and the fan-out is the price of it.</li>
+  </ul>
+
+  <p>
+    The honest framing: global search is a batch analytics job with a chat
+    interface. Price it per run, cache it, schedule it. Treating it as a query
+    endpoint is what produces the "why is my GraphRAG bill like this" thread. And
+    note that all of the above is the <em>query</em> side only —
+    [[graphrag-indexing-cost|building the index]] is a separate bill that scales
+    with chunks and extraction passes, and it is usually the larger of the two.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it yourself</h2>
+
+  <p>
+    Before you run anything, count your report set. Load
+    <code>community_reports.parquet</code>, filter to <code>level</code> at or
+    below the level you intend to query, and look at the row count. That number,
+    times your average report length, divided by <code>max_context_tokens</code>,
+    is your map call count. It is knowable in advance and almost nobody computes
+    it.
+  </p>
+
+  <p>
+    At runtime, the result object carries the accounting: a
+    <code>GlobalSearchResult</code> exposes <code>llm_calls</code>,
+    <code>prompt_tokens</code> and <code>output_tokens</code>, and each map batch
+    reports <code>llm_calls=1</code>. Sum them and compare with the estimate
+    above. With dynamic selection on, turn the log level up to
+    <code>DEBUG</code> and look for the line beginning <code>dynamic community
+    selection (took: …)</code> — it prints the rating distribution and "N out of
+    M community reports are relevant". If N is close to M, dynamic selection is
+    costing you and saving nothing; turn it off.
+  </p>
+
+  <p>
+    If the answer comes back as a canned refusal, look for the warning
+    <code>All map responses have score 0</code>. That is not a retrieval miss in
+    the usual sense — every report in your corpus was read and every one was
+    judged irrelevant, which almost always means the question was a lookup and
+    should never have gone through global search. The same symptom from a broken
+    graph is a different problem entirely; see
+    [[graphrag-entity-resolution|what happens when the same entity became three
+    nodes]].
+  </p>
+
+  <div class="dc-quiz" id="dc-gsfan-quiz">
+    <p class="dc-quiz-q">
+      Your index has 6,000 community reports at level 2, averaging 800 tokens.
+      Defaults everywhere. You ask a question that concerns exactly one
+      community. Roughly how many model calls does global search make?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="one">1 — it retrieves the relevant community</button>
+      <button type="button" data-choice="few">About 10 — it retrieves the top few communities</button>
+      <button type="button" data-choice="all" data-correct="1">About 400 — every report is read</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: the mechanism that decides how many communities you get in the first
+    place, [[graphrag-community-detection|hierarchical Leiden and max_cluster_size]],
+    and the failure that makes all of this fan-out read a graph that is quietly
+    wrong, [[graphrag-entity-resolution|entity resolution]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-gsfan-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    one: "There is no retrieval step. The reports are shuffled and packed into batches; the query is used only inside each map prompt, after the batching is already decided.",
+    few: "That is what a vector retriever would do. Global search has no top-k: build_community_context receives the full report list and a token budget, and packs everything.",
+    all: "Right. 6,000 reports x ~825 tokens per row is about 5M tokens; at 12,000 tokens per batch that is roughly 410 map calls plus one reduce. Dynamic community selection is the only thing that changes this, and it adds a rating call per community."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

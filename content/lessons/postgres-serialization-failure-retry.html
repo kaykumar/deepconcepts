@@ -1,0 +1,1127 @@
+<section>
+  <p class="dc-lede">
+    A retry loop that re-runs the failed transaction and re-reads everything
+    finishes 342 operations and loses none. The same loop, changed in one
+    place so that the second attempt reuses the value the first attempt
+    already read, finishes exactly the same 342 operations — and 148 of them
+    are wrong. No error is raised. No log line appears. The success rate is
+    identical.
+  </p>
+
+  <p>
+    <b>SQLSTATE 40001</b> is the serialization failure: the code Postgres
+    returns when it will not let a transaction commit because the result would
+    not correspond to any serial order of the transactions involved. You get it
+    at <code>REPEATABLE READ</code> and <code>SERIALIZABLE</code>, described in
+    [[postgres-transaction-isolation-levels|isolation levels]], and the
+    documentation's instruction is one sentence long:
+  </p>
+
+  <blockquote>
+    <p>
+      "When an application receives this error message, it should abort the
+      current transaction and retry the whole transaction from the beginning.
+      The second time through, the transaction will see the previously-committed
+      change as part of its initial view of the database, so there is no logical
+      conflict in using the new version of the row as the starting point for the
+      new transaction's update."
+    </p>
+  </blockquote>
+
+  <p>
+    Read the second sentence again, because it is the load-bearing one. The
+    retry is safe <em>because it gets a new initial view of the database</em>.
+    That is the entire mechanism. A retry that carries any value forward from
+    the failed attempt has kept a piece of the old view, and the guarantee is
+    void for exactly that value — quietly, because nothing checks.
+  </p>
+
+  <p>
+    The panel below is a workload plus a retry loop. Eight clients each run a
+    read-modify-write transaction against a small number of hot rows: read a
+    counter, spend some time in application code, write the counter back at
+    one more than what they read. The retry policy is yours. So is the isolation
+    level, and so is the one detail that decides whether the loop is correct.
+  </p>
+
+  <p>
+    Start at the defaults and read the two big numbers. Then untick
+    <b>the retry re-reads</b>.
+  </p>
+
+  <div class="dc-sim" id="dc-retry">
+    <div class="dc-controls">
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">what the transaction does</span>
+        <select data-in="scenario">
+          <option value="counter" selected>read a counter, write it back plus one</option>
+          <option value="oncall">check two doctors are on call, take one off</option>
+        </select>
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">isolation level</span>
+        <select data-in="iso">
+          <option value="rc">READ COMMITTED</option>
+          <option value="rr" selected>REPEATABLE READ</option>
+          <option value="ser">SERIALIZABLE</option>
+        </select>
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">client sessions <b data-out="lclients">8</b></span>
+        <input type="range" data-in="clients" min="1" max="16" step="1" value="8">
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">hot rows they contend over <b data-out="lkeys">2</b></span>
+        <input type="range" data-in="keys" min="1" max="16" step="1" value="2">
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">time inside the transaction <b data-out="lthink">40 ms</b></span>
+        <input type="range" data-in="think" min="10" max="200" step="10" value="40">
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">retries allowed <b data-out="lattempts">3</b></span>
+        <input type="range" data-in="attempts" min="0" max="8" step="1" value="3">
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">backoff between attempts</span>
+        <select data-in="backoff">
+          <option value="none">none — retry immediately</option>
+          <option value="fixed">fixed, 20 ms</option>
+          <option value="exp" selected>exponential, 5 ms doubling</option>
+          <option value="jitter">exponential with full jitter</option>
+        </select>
+      </label>
+      <div class="dc-ctl">
+        <span class="dc-ctl-label">how the loop is written</span>
+        <div class="dc-toggles">
+          <label class="dc-toggle">
+            <input type="checkbox" data-in="reread" checked>
+            <span>the retry re-reads</span>
+          </label>
+          <label class="dc-toggle">
+            <input type="checkbox" data-in="email">
+            <span>it emails the customer before COMMIT</span>
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      Eight seconds of simulated wall clock, replayed from t = 0 whenever you
+      change anything. "Hot rows" is how many distinct rows the clients spread
+      themselves across: 1 means every transaction fights every other one, 16
+      means they mostly miss each other.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="ok">—</b><span>operations completed</span></div>
+      <div class="dc-readout"><b data-out="wrong">—</b><span data-out="wronglab">silently wrong</span></div>
+      <div class="dc-readout"><b data-out="cupd">—</b><span>40001 concurrent update</span></div>
+      <div class="dc-readout"><b data-out="crw">—</b><span>40001 read/write deps</span></div>
+      <div class="dc-readout"><b data-out="gave">—</b><span>gave up after retries</span></div>
+      <div class="dc-readout"><b data-out="att">—</b><span>attempts per success</span></div>
+      <div class="dc-readout"><b data-out="waste">—</b><span>server-seconds wasted</span></div>
+      <div class="dc-readout"><b data-out="p99">—</b><span>p99 latency, ms</span></div>
+      <div class="dc-readout"><b data-out="dup">—</b><span>duplicate emails</span></div>
+    </div>
+
+    <p class="dc-retry-verdict" data-out="verdict" aria-live="polite"></p>
+
+    <figure class="dc-panel">
+      <figcaption>Where the eight seconds went</figcaption>
+      <div class="dc-bars" data-out="bars" role="img" aria-label="work breakdown"></div>
+      <p class="dc-caption">
+        One bar per client session, scaled to the busiest.
+        <span class="dc-swatch dc-swatch--calm"></span> operations that committed ·
+        <span class="dc-swatch dc-swatch--hot"></span> a session that completed nothing.
+      </p>
+    </figure>
+
+    <div class="dc-retry-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      A model of the two detectors, not a benchmark. Time is simulated and the
+      absolute counts are only meaningful against each other. The write-conflict
+      rule is exact: a transaction using a transaction-wide snapshot that tries
+      to write a row committed after that snapshot gets 40001, which is the
+      <code>TM_Updated</code> branch of <code>nodeLockRows.c</code>. The
+      read/write-dependency rule is the dangerous structure from
+      <code>predicate.c</code> — <code>Tin &rarr;rw&rarr; Tpivot &rarr;rw&rarr;
+      Tout</code> with <code>Tout</code> committing first — checked as each edge
+      is added rather than only at commit. Real Postgres tracks those edges at
+      page and predicate granularity and can promote them under memory pressure,
+      which produces conflicts this row-granular model never sees.
+    </p>
+  </div>
+
+  <p>
+    At the defaults — <code>REPEATABLE READ</code>, eight clients, two hot rows,
+    three retries with exponential backoff — the loop completes <b>342</b>
+    operations, absorbs <b>995</b> serialization failures, gives up on 192, and
+    burns <b>3.93 attempts for every success</b>. The counter and the number of
+    successes agree exactly: nothing was lost.
+  </p>
+
+  <p>
+    Now untick <b>the retry re-reads</b>. The throughput is unchanged, 342. The
+    error count is unchanged, 995. The <b>silently wrong</b> readout goes from 0
+    to <b>148</b>: 148 increments that a client believed it had applied are not
+    in the counter. Every one of those requests returned success. This is the
+    whole lesson in one checkbox, and it is a checkbox because that is how the
+    bug looks in real code — a variable read before the <code>try</code> block
+    instead of inside it.
+  </p>
+
+  <p>
+    Then set the isolation level to <code>READ COMMITTED</code>. Throughput
+    quadruples to <b>1,555</b>, the error count drops to zero, the retry loop
+    never runs, and <b>1,205</b> increments are lost. The fastest configuration
+    is the wrongest one, and it is the default isolation level. Serialization
+    failures are not a cost you are paying for nothing — they are the sound of
+    a conflict being detected instead of being applied.
+  </p>
+
+<style>
+  .dc-sim select {
+    width: 100%;
+    font: 400 0.74rem/1.3 var(--mono);
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.4rem 0.45rem;
+  }
+  .dc-retry-verdict {
+    font: 400 0.87rem/1.6 inherit;
+    color: var(--muted);
+    margin: 1rem 0 0;
+    min-height: 1.6em;
+    max-width: 72ch;
+  }
+  .dc-retry-verdict b { color: var(--ink); }
+  .dc-retry-log {
+    margin-top: 1.4rem;
+    border-top: 1px solid var(--rule);
+    max-height: 300px;
+    overflow-y: auto;
+    font: 400 0.76rem/1.55 var(--mono);
+  }
+  .dc-retry-row {
+    display: grid;
+    grid-template-columns: 4.8rem 1fr;
+    gap: 0.7rem;
+    padding: 0.5rem 0.1rem;
+    border-bottom: 1px solid var(--rule);
+    color: var(--muted);
+  }
+  .dc-retry-tag {
+    font-size: 0.62rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .dc-retry-row[data-kind="err"] .dc-retry-tag,
+  .dc-retry-row[data-kind="broken"] .dc-retry-tag,
+  .dc-retry-row[data-kind="dupe"] .dc-retry-tag { color: var(--hot); }
+  .dc-retry-row[data-kind="reuse"] .dc-retry-tag,
+  .dc-retry-row[data-kind="gave"] .dc-retry-tag { color: var(--warm); }
+  .dc-retry-row[data-kind="ok"] .dc-retry-tag { color: var(--calm); }
+  .dc-retry-row b { color: var(--ink); font-weight: 600; }
+  .dc-retry-row code { font-size: 0.95em; }
+  .dc-code {
+    border: 1px solid var(--rule);
+    background: var(--surface);
+    border-radius: 2px;
+    padding: 0.85rem 0.95rem;
+    overflow-x: auto;
+    font-size: 0.78rem;
+    line-height: 1.6;
+  }
+  .dc-code code { background: none; border: 0; padding: 0; font-size: 1em; white-space: pre; }
+  .dc-psql { font: 400 0.78rem/1.7 var(--mono); }
+  .dc-psql-line { display: block; white-space: pre-wrap; }
+  .dc-psql-line[data-k="in"] { color: var(--ink); }
+  .dc-psql-line[data-k="err"] { color: var(--hot); }
+  .dc-psql-line[data-k="note"] { color: var(--muted); font-style: italic; }
+  .dc-psql-line[data-k="out"] { color: var(--calm); }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-retry");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var WINDOW = 8000;
+
+  function rng(seed) {
+    var s = seed >>> 0;
+    return function () {
+      s += 0x6d2b79f5;
+      var t = s;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function simulate(cfg) {
+    var rand = rng(31415927);
+    var K = cfg.keys;
+    var row = [];
+    for (var i = 0; i < K * 2; i++) row.push({ v: 1, seq: 0 });
+
+    var seq = 1;
+    var live = [];
+    var recent = [];
+
+    var clients = [];
+    for (var w = 0; w < cfg.clients; w++) {
+      clients.push({ n: w + 1, state: "begin", at: w * 3, attempt: 0, tx: null, lat0: 0, lats: [], ok: 0, key: 0, cached: null, side: 0 });
+    }
+
+    var log = [];
+    var stat = {
+      ok: 0, cUpd: 0, cRw: 0, gaveUp: 0, attempts: 0, commits: 0,
+      emails: 0, dupEmails: 0, lost: 0, broken: 0, p50: 0, p99: 0, attPerOk: 0, wasteMs: 0
+    };
+    function say(kind, t, text) { if (log.length < 400) log.push({ kind: kind, t: t, text: text }); }
+
+    function backoffMs(n) {
+      if (cfg.backoff === "none") return 0;
+      if (cfg.backoff === "fixed") return 20;
+      var base = Math.min(5 * Math.pow(2, n), 320);
+      if (cfg.backoff === "exp") return base;
+      return Math.floor(rand() * base);
+    }
+
+    function readSetOf(key) {
+      return cfg.scenario === "oncall" ? [key * 2, key * 2 + 1] : [key * 2];
+    }
+
+    // R read a row that W wrote and R could not see it: R --rw--> W.
+    function addEdge(R, W, t) {
+      if (R === W || R.dead || W.dead) return;
+      R.outConf = true;
+      R.outTargets.push(W);
+      W.inConf = true;
+      // Tin ->rw-> Tpivot ->rw-> Tout, and Tout must commit first. W is a pivot
+      // only if something it points at has already committed; R is a pivot only
+      // if it already had an in-conflict, since W is committing right now.
+      var victim = null;
+      if (W.inConf) {
+        for (var oi = 0; oi < W.outTargets.length; oi++) {
+          if (W.outTargets[oi].commitSeq) { victim = W; break; }
+        }
+      }
+      if (!victim && R.inConf && !R.commitSeq) victim = R;
+      if (!victim || victim.commitSeq) return;
+      victim.dead = "rw";
+      stat.cRw++;
+      say("err", t, "w" + victim.cl + " is now the middle of <code>Tin &rarr;rw&rarr; Tpivot &rarr;rw&rarr; Tout</code>: it read a row another transaction has since written, and wrote a row a third has already read. " +
+        "<b>ERROR 40001 could not serialize access due to read/write dependencies among transactions</b>. It had not called COMMIT yet.");
+    }
+
+    for (var t = 0; t <= WINDOW; t++) {
+      for (var ci = 0; ci < clients.length; ci++) {
+        var cl = clients[ci];
+
+        if (cl.state === "backoff" && t >= cl.at) cl.state = "begin";
+
+        if (cl.state === "begin" && t >= cl.at) {
+          if (cl.attempt === 0) {
+            cl.lat0 = t;
+            cl.key = Math.floor(rand() * K);
+            cl.side = rand() < 0.5 ? 0 : 1;
+            cl.cached = null;
+          }
+          stat.attempts++;
+          var rs = readSetOf(cl.key);
+          var tx = { cl: cl.n, snap: seq, readSet: rs, wrote: false, wroteKey: -1, inConf: false, outConf: false, outTargets: [], commitSeq: 0, dead: null };
+          cl.tx = tx;
+
+          if (cl.attempt > 0 && !cfg.reread && cl.cached) {
+            tx.vals = cl.cached.slice();
+            tx.reused = true;
+            say("reuse", t, "w" + cl.n + " retries and <b>reuses the values it read on the failed attempt</b> rather than running the SELECT again. There is no error and no warning: the new snapshot is never consulted.");
+          } else {
+            tx.vals = rs.map(function (k) { return row[k].v; });
+            cl.cached = tx.vals.slice();
+          }
+
+          if (cfg.iso === "ser") {
+            for (var li = 0; li < live.length; li++) {
+              var o = live[li];
+              if (o.wrote && rs.indexOf(o.wroteKey) >= 0) addEdge(tx, o, t);
+            }
+          }
+          live.push(tx);
+          cl.state = "think";
+          cl.at = t + cfg.think;
+        }
+
+        if (cl.state === "think" && t >= cl.at) {
+          var tx2 = cl.tx;
+          if (tx2.dead) {
+            live.splice(live.indexOf(tx2), 1);
+            stat.wasteMs += cfg.think;
+            cl.state = "failed";
+            continue;
+          }
+
+          var wk, newVal, note;
+          if (cfg.scenario === "counter") {
+            wk = cl.key * 2;
+            newVal = tx2.vals[0] + 1;
+            note = "sets counter " + cl.key + " to " + newVal;
+          } else {
+            var a = tx2.vals[0], b = tx2.vals[1];
+            if (a === 1 && b === 1) {
+              wk = cl.key * 2 + cl.side;
+              newVal = 0;
+              note = "sees both doctors on call and takes " + (cl.side ? "bob" : "alice") + " off";
+            } else {
+              wk = cl.key * 2 + (a === 1 ? 1 : 0);
+              newVal = 1;
+              note = "sees a gap in the roster and puts someone back on call";
+            }
+          }
+
+          if (cfg.email) {
+            stat.emails++;
+            if (cl.attempt > 0) {
+              stat.dupEmails++;
+              say("dupe", t, "w" + cl.n + " sends the confirmation email again. This is attempt " + (cl.attempt + 1) +
+                " of one business operation, and the customer now has " + (cl.attempt + 1) + " emails.");
+            }
+          }
+
+          if (cfg.iso !== "rc" && row[wk].seq > tx2.snap) {
+            stat.cUpd++;
+            live.splice(live.indexOf(tx2), 1);
+            stat.wasteMs += cfg.think;
+            say("err", t, "w" + cl.n + " tries to update row " + wk + ", last written by a transaction that committed after this one took its snapshot. <b>ERROR 40001 could not serialize access due to concurrent update</b>.");
+            cl.state = "failed";
+            continue;
+          }
+
+          tx2.wrote = true; tx2.wroteKey = wk;
+          if (cfg.iso === "ser") {
+            for (var lj = 0; lj < live.length; lj++) {
+              var r = live[lj];
+              if (r !== tx2 && r.readSet.indexOf(wk) >= 0) addEdge(r, tx2, t);
+            }
+            for (var lr = 0; lr < recent.length; lr++) {
+              var rc = recent[lr];
+              if (rc.commitSeq > tx2.snap && rc.readSet.indexOf(wk) >= 0) addEdge(rc, tx2, t);
+            }
+          }
+          if (tx2.dead) {
+            live.splice(live.indexOf(tx2), 1);
+            stat.wasteMs += cfg.think;
+            cl.state = "failed";
+            continue;
+          }
+
+          row[wk].v = newVal;
+          row[wk].seq = ++seq;
+          live.splice(live.indexOf(tx2), 1);
+          tx2.commitSeq = seq;
+          if (cfg.iso === "ser") {
+            recent.push(tx2);
+            if (recent.length > 64) recent.shift();
+          }
+          stat.commits++;
+          stat.ok++;
+          cl.ok++;
+          cl.lats.push(t - cl.lat0);
+          say("ok", t, "w" + cl.n + " " + note + " and commits." + (tx2.reused ? " <b>The value it wrote was computed from a stale read.</b>" : ""));
+
+          if (cfg.scenario === "oncall") {
+            var s0 = row[cl.key * 2].v, s1 = row[cl.key * 2 + 1].v;
+            if (s0 === 0 && s1 === 0) {
+              stat.broken++;
+              say("broken", t, "<b>Nobody is on call for team " + cl.key +
+                ".</b> Two transactions each checked that two doctors were on call, each took a different one off, and both committed. Neither was told anything was wrong.");
+            }
+          }
+          cl.attempt = 0; cl.state = "begin"; cl.at = t;
+        }
+
+        if (cl.state === "failed") {
+          if (cl.attempt < cfg.attempts) {
+            cl.attempt++;
+            var bo = backoffMs(cl.attempt - 1);
+            say("retry", t, "w" + cl.n + " rolls back and retries: attempt " + (cl.attempt + 1) + " of " + (cfg.attempts + 1) + ", after " + bo + " ms of backoff.");
+            cl.state = "backoff"; cl.at = t + bo;
+          } else {
+            stat.gaveUp++;
+            say("gave", t, "w" + cl.n + " has used all " + (cfg.attempts + 1) + " attempts and gives up. The operation never happened and the caller gets an error.");
+            cl.attempt = 0; cl.state = "begin"; cl.at = t;
+          }
+        }
+      }
+    }
+
+    if (cfg.scenario === "counter") {
+      var total = 0;
+      for (var q = 0; q < K; q++) total += row[q * 2].v - 1;
+      stat.lost = stat.commits - total;
+    }
+
+    var all = [];
+    for (var c2 = 0; c2 < clients.length; c2++) all = all.concat(clients[c2].lats);
+    all.sort(function (x, y) { return x - y; });
+    stat.p50 = all.length ? all[Math.floor(all.length * 0.5)] : 0;
+    stat.p99 = all.length ? all[Math.min(all.length - 1, Math.floor(all.length * 0.99))] : 0;
+    stat.attPerOk = stat.ok ? stat.attempts / stat.ok : 0;
+
+    return { stat: stat, clients: clients, row: row, log: log };
+  }
+
+  function el(n) { return root.querySelector('[data-in="' + n + '"]'); }
+  function out(n) { return root.querySelector('[data-out="' + n + '"]'); }
+
+  function cfg() {
+    return {
+      scenario: el("scenario").value,
+      iso: el("iso").value,
+      clients: +el("clients").value,
+      keys: +el("keys").value,
+      think: +el("think").value,
+      attempts: +el("attempts").value,
+      backoff: el("backoff").value,
+      reread: el("reread").checked,
+      email: el("email").checked
+    };
+  }
+
+  function verdictFor(c, s, wrong) {
+    if (c.iso === "rc") {
+      return "READ COMMITTED never raises a serialization failure here, so the retry loop is dead code. <b>" +
+        s.ok + " operations</b> committed and <b>" + wrong +
+        " of them left the database in a state no serial order could produce</b>. Nothing in the application ever finds out.";
+    }
+    if (!c.reread && wrong > 0) {
+      return "<b>" + s.ok + " operations</b>, <b>" + wrong +
+        " of them silently wrong</b> — and the error count, the throughput and the success rate are identical to the correct loop. The retry ran, it just retried with the old answer.";
+    }
+    if (s.gaveUp > s.ok) {
+      return "<b>" + s.gaveUp + " operations gave up</b> against " + s.ok +
+        " that finished. With " + c.attempts + " retries at this contention level the loop is not absorbing the failures, it is passing them to the caller.";
+    }
+    if (s.attPerOk > 5) {
+      return "<b>" + s.attPerOk.toFixed(2) + " attempts per success</b>, and " +
+        (s.wasteMs / 1000).toFixed(1) + " server-seconds of work thrown away inside an " +
+        (WINDOW / 1000) + "-second window. Past a certain contention level the retry loop is the load.";
+    }
+    return "<b>" + s.ok + " operations</b> at " + s.attPerOk.toFixed(2) +
+      " attempts each, nothing lost. The failures are doing their job: every one of them is a write that would have been wrong.";
+  }
+
+  function render() {
+    var c = cfg();
+    out("lclients").textContent = c.clients;
+    out("lkeys").textContent = c.keys;
+    out("lthink").textContent = c.think + " ms";
+    out("lattempts").textContent = c.attempts;
+
+    var r = simulate(c);
+    var s = r.stat;
+    var wrong = c.scenario === "counter" ? s.lost : s.broken;
+
+    out("ok").textContent = s.ok;
+    out("wrong").textContent = wrong;
+    out("wronglab").textContent = c.scenario === "counter" ? "increments lost" : "shifts with nobody on call";
+    out("cupd").textContent = s.cUpd;
+    out("crw").textContent = s.cRw;
+    out("gave").textContent = s.gaveUp;
+    out("att").textContent = s.attPerOk.toFixed(2);
+    out("waste").textContent = (s.wasteMs / 1000).toFixed(1);
+    out("p99").textContent = s.p99;
+    out("dup").textContent = s.dupEmails;
+
+    var warn = function (name, on) { out(name).parentNode.setAttribute("data-state", on ? "warn" : ""); };
+    warn("cupd", s.cUpd > 0);
+    warn("crw", s.cRw > 0);
+    warn("gave", s.gaveUp > 0);
+    warn("waste", s.wasteMs > 0);
+    warn("dup", s.dupEmails > 0);
+    out("wrong").parentNode.setAttribute("data-state", wrong > 0 ? "warn" : "");
+
+    out("verdict").innerHTML = verdictFor(c, s, wrong);
+
+    var maxOk = 1, i;
+    for (i = 0; i < r.clients.length; i++) maxOk = Math.max(maxOk, r.clients[i].ok);
+    var bars = "";
+    for (i = 0; i < r.clients.length; i++) {
+      var cl = r.clients[i];
+      bars += '<div class="dc-bar"' + (cl.ok === 0 ? ' data-kind="max"' : "") +
+        ' style="height:' + ((cl.ok / maxOk) * 100).toFixed(1) + '%"></div>';
+    }
+    out("bars").innerHTML = bars;
+    out("bars").setAttribute("aria-label", "operations completed per client session: " +
+      r.clients.map(function (x) { return "session " + x.n + " " + x.ok; }).join(", "));
+
+    var lg = r.log.slice(-24);
+    out("log").innerHTML = lg.length
+      ? lg.map(function (l) {
+          return '<div class="dc-retry-row" data-kind="' + l.kind + '"><span class="dc-retry-tag">' +
+            (l.t / 1000).toFixed(2) + "s " + l.kind + "</span><span>" + l.text + "</span></div>";
+        }).join("")
+      : '<div class="dc-retry-row"><span class="dc-retry-tag">quiet</span><span>No transaction ever met another one. Raise the client count or lower the number of hot rows.</span></div>';
+  }
+
+  var ctls = root.querySelectorAll("[data-in]");
+  for (var q = 0; q < ctls.length; q++) {
+    ctls[q].addEventListener("input", render);
+    ctls[q].addEventListener("change", render);
+  }
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>What the session looks like after the error</h2>
+
+  <p>
+    The first thing to fix is smaller than the retry logic. When a statement
+    raises 40001, the transaction is over — not paused, not partially failed.
+    The connection is in a <em>failed transaction block</em>, and every command
+    you send it now answers with SQLSTATE <b>25P02</b>,
+    <code>in_failed_sql_transaction</code>, whose message text is one of the
+    most-searched strings in Postgres:
+    <code>current transaction is aborted, commands ignored until end of
+    transaction block</code>.
+  </p>
+
+  <p>
+    Click through what a session does after the error. Each line is one
+    statement sent to the server. Watch the prompt as well as the output:
+    <code>psql</code> writes <code>postgres=#</code> outside a transaction,
+    <code>postgres=*#</code> inside one, and <code>postgres=!#</code> inside one
+    that has failed. That exclamation mark is the state your driver is in and
+    your code cannot see.
+  </p>
+
+  <div class="dc-sim" id="dc-retry-psql">
+    <div class="dc-controls dc-controls--tight">
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">what the application does next</span>
+        <select data-in="plan">
+          <option value="again" selected>re-send the UPDATE that failed</option>
+          <option value="sub">ROLLBACK TO SAVEPOINT, then the UPDATE again</option>
+          <option value="commit">send COMMIT anyway</option>
+          <option value="whole">ROLLBACK, then BEGIN and run the whole thing again</option>
+          <option value="stale">ROLLBACK, BEGIN, and re-use the value from before</option>
+        </select>
+      </label>
+      <div class="dc-ctl">
+        <span class="dc-ctl-label">outcome</span>
+        <div class="dc-readouts" aria-live="polite">
+          <div class="dc-readout dc-readout--hero"><b data-out="verdict">—</b><span data-out="vlab">result</span></div>
+        </div>
+      </div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>psql transcript</figcaption>
+      <div class="dc-psql" data-out="tape" role="img" aria-label="session transcript"></div>
+    </figure>
+
+    <p class="dc-caption" data-out="note"></p>
+  </div>
+
+  <p>
+    The savepoint option is the one that catches people, because savepoints
+    rescue a session from every <em>other</em> error. They do not help here, and
+    the reason is not that Postgres refuses — it is that a savepoint does not
+    give you a new snapshot. At <code>REPEATABLE READ</code> and
+    <code>SERIALIZABLE</code> the snapshot belongs to the top-level transaction
+    and is taken once. Roll back to a savepoint and you are still reasoning from
+    the same frozen view of the database, so the statement that conflicted will
+    conflict again. Only <code>ROLLBACK</code> followed by a new
+    <code>BEGIN</code> produces the "new initial view of the database" the
+    documentation's justification rests on.
+  </p>
+
+  <p>
+    This is also why the retry has to sit outside your transaction helper rather
+    than inside it. If your framework's <code>with transaction():</code> block
+    catches the error, retries the body, and only then commits, it has retried
+    inside a transaction that is already dead. The loop must own the
+    <code>BEGIN</code>.
+  </p>
+</section>
+
+<section>
+  <h2>Two errors, one SQLSTATE</h2>
+
+  <p>
+    40001 arrives with one of two message texts, and they mean different things.
+    Grep your logs for both, separately, because the fix differs.
+  </p>
+
+  <p>
+    <code>could not serialize access due to concurrent update</code> is a
+    <b>write conflict</b>. Your transaction tried to modify a row version that
+    was superseded after your snapshot was taken. It comes from the
+    <code>TM_Updated</code> branch of the executor, guarded by
+    <code>IsolationUsesXactSnapshot()</code> — true at
+    <code>REPEATABLE READ</code> and <code>SERIALIZABLE</code>, false at
+    <code>READ COMMITTED</code>, which is why the same workload produces zero
+    errors and silent data loss one level down. Two transactions had to touch
+    the same row. The fix is to touch fewer rows in common: shard the counter,
+    move the write later in the transaction, or hold the row explicitly with
+    [[postgres-select-for-update|SELECT FOR UPDATE]] and wait instead of failing.
+  </p>
+
+  <p>
+    <code>could not serialize access due to read/write dependencies among
+    transactions</code> is a <b>Serializable Snapshot Isolation</b> abort — SSI,
+    the algorithm that makes <code>SERIALIZABLE</code> non-blocking by tracking
+    which transactions read what and aborting cycles after the fact. It only
+    happens at <code>SERIALIZABLE</code>, and the two transactions involved need
+    not have touched a single row in common. Switch the panel's scenario to the
+    on-call roster and its level to <code>SERIALIZABLE</code> to produce them:
+    each transaction reads two rows and writes a <em>different</em> one, so no
+    write conflict exists to detect.
+  </p>
+
+  <p>
+    The rule is written out in the comment above
+    <code>OnConflict_CheckForSerializationFailure</code> in
+    <code>src/backend/storage/lmgr/predicate.c</code>:
+  </p>
+
+  <pre class="dc-code"><code>/*
+ * A serialization failure can only occur if there is a dangerous structure
+ * in the dependency graph:
+ *
+ *		Tin ------&gt; Tpivot ------&gt; Tout
+ *			  rw			 rw
+ *
+ * Furthermore, Tout must commit first.
+ */</code></pre>
+
+  <p>
+    An <b>rw edge</b> from A to B means A read something B wrote, and A could
+    not see the write — A comes before B in any serial order that could explain
+    A's reads. Two of those in a row, pointing through the same transaction,
+    with the far end already committed, is an anomaly that has already happened;
+    the middle one is the pivot, and one of the three must be rolled back.
+  </p>
+
+  <p>
+    Two consequences the panel makes visible. First, the check runs "as we are
+    about to add a RW-edge to the dependency graph" — not at commit — so a
+    <code>SERIALIZABLE</code> transaction can be aborted in the middle of a
+    statement it has not finished, before it ever sends <code>COMMIT</code>.
+    Second, because the abort is about the graph rather than about rows, the
+    transaction that dies is often not the one that did anything unusual.
+    Every one of these errors carries an <code>errdetail</code> naming which of
+    <code>predicate.c</code>'s nine reason codes fired — for example
+    <code>Reason code: Canceled on identification as a pivot, during conflict
+    out checking.</code> — and an <code>errhint</code> that reads, verbatim,
+    <code>The transaction might succeed if retried.</code> Log the detail line,
+    not just the message: the message is the same for all nine, and the reason
+    code is the only thing that tells you which position in the graph your
+    transaction occupied.
+  </p>
+
+  <p>
+    There is one more surprise here worth stating plainly, because it
+    contradicts a line people remember from the documentation. Under
+    <code>REPEATABLE READ</code>, read-only transactions genuinely never fail —
+    the documentation says so outright: <q>only updating transactions might need
+    to be retried; read-only transactions will never have serialization
+    conflicts</q>, and that sentence sits in the Repeatable Read section.
+    Under <code>SERIALIZABLE</code> it stops being true. A read-only
+    transaction can be flagged doomed by another backend that found it in a
+    dangerous structure, and it then discovers this the next time it reads a
+    modified tuple: <code>CheckForSerializableConflictOutNeeded</code> tests
+    <code>SxactIsDoomed(MySerializableXact)</code> before every such read and
+    raises 40001 with <code>Reason code: Canceled on identification as a pivot,
+    during conflict out checking.</code> A second path fires when the
+    conflicting transaction has been aged out to SLRU storage, giving
+    <code>Canceled on conflict out to old pivot</code>. Both happen inside a
+    <code>SELECT</code>, in a transaction that has written nothing. The
+    escape hatch is a declaration, not a retry loop:
+  </p>
+
+  <pre class="dc-code"><code>BEGIN TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY DEFERRABLE;</code></pre>
+
+  <p>
+    Such a transaction "may block when first acquiring its snapshot, after which
+    it is able to run without the normal overhead of a <code>SERIALIZABLE</code>
+    transaction and without any risk of contributing to or being canceled by a
+    serialization failure." It waits for a snapshot that is provably safe. For a
+    nightly report against a <code>SERIALIZABLE</code> workload, that is the
+    right answer and no retry loop is needed at all.
+  </p>
+</section>
+
+<section>
+  <h2>The loop is not free</h2>
+
+  <p>
+    Set the panel to eight clients and note the numbers: 342 operations, 3.93
+    attempts each, 39.8 server-seconds of work thrown away. Now drag
+    <b>client sessions</b> to 16. Operations go to <b>363</b> — six per cent
+    more — while attempts per success climb to <b>7.23</b> and wasted server
+    work reaches <b>90.2 seconds inside an eight-second window</b>. Set
+    <b>backoff</b> to <code>none</code> as well and it becomes
+    <b>106.9 seconds</b>, with 600 operations abandoned instead of 481.
+  </p>
+
+  <p>
+    That shape is not specific to this model. It is what optimistic concurrency
+    control does past its saturation point: each additional client lowers
+    everyone's chance of finishing, so the same amount of useful work is
+    achieved by more attempts, and the extra attempts are themselves the
+    contention. The documentation's advice for <code>SERIALIZABLE</code> leads
+    with it — "Control the number of active connections, using a connection pool
+    if needed" — and the reason a pool helps is precisely this: it caps the
+    number of transactions that can be in flight against the same rows.
+  </p>
+
+  <p>
+    The retry budget is a different trade. With zero retries, 1,172 operations
+    are abandoned and p99 latency is 40 ms. With three, 192 are abandoned and
+    p99 is 198 ms. With eight, only 12 are abandoned and p99 is
+    <b>1,323 ms</b>. Every retry you add converts a fast failure into a slow
+    success, and there is no setting that gives you both. Choose it from the
+    caller's timeout, not from a sense of thoroughness: a retry that completes
+    after the HTTP request has been abandoned is pure cost, and worse, if the
+    transaction has side effects it is a cost the customer can see.
+  </p>
+
+  <p>
+    Which is the last property of a correct loop. Tick <b>it emails the customer
+    before COMMIT</b> and watch <b>duplicate emails</b> reach <b>798</b> at the
+    default settings. The transaction body runs once per attempt; anything in it
+    that is not a database write happens once per attempt too. This is a real,
+    shipped bug — one production ERP fixed it in a patch whose description
+    reads: the retry was "creating and sending emails until no concurrency issue
+    is found." The rule is that the transaction body must contain only work the
+    database can undo. Queue the email as a row and send it after the commit.
+  </p>
+
+  <p>
+    Contention itself is the variable with the most leverage, and it is not in
+    the retry loop at all. Drag <b>hot rows</b> from 2 to 16 with everything
+    else at defaults: operations go from 342 to <b>1,036</b> and attempts per
+    success from 3.93 to <b>1.43</b>. Nothing about the loop changed. The
+    workload stopped colliding.
+  </p>
+</section>
+
+<section>
+  <h2>Where retrying does not help</h2>
+
+  <p>
+    Three cases, in increasing order of how much time they waste.
+  </p>
+
+  <p>
+    <b>A conflict that will recur every time.</b> If two long-running
+    transactions both read a large range and both write into it, retrying
+    reproduces the same structure with the same participants. Postgres's own
+    hint says the transaction <em>might</em> succeed if retried, and that word
+    is doing work. A loop with unbounded retries on a genuinely repeating
+    conflict is an infinite loop with a database bill. Always cap the attempts,
+    and log the give-ups: a rising give-up rate is the signal that the fix is
+    schema-shaped, not loop-shaped.
+  </p>
+
+  <p>
+    <b>A false positive from lock promotion.</b> SSI tracks predicate locks at
+    tuple, page and relation granularity, and when the lock table runs short it
+    combines finer locks into coarser ones. A relation-level predicate lock
+    conflicts with any write to that table, so transactions that never
+    overlapped begin failing. The documentation names the levers —
+    <code>max_pred_locks_per_transaction</code>,
+    <code>max_pred_locks_per_relation</code>,
+    <code>max_pred_locks_per_page</code> — and adds the sharper diagnostic:
+    "A sequential scan will always necessitate a relation-level predicate lock."
+    A <code>SERIALIZABLE</code> workload whose failure rate jumped after a table
+    grew past the point where the planner stopped using an index is not a
+    concurrency problem; it is a plan problem wearing a concurrency costume.
+  </p>
+
+  <p>
+    <b>An error that is not retryable at all.</b> Retry <code>40001</code> and
+    <code>40P01</code> ([[postgres-deadlocks|deadlock detected]], which needs
+    the identical loop) and nothing else. A unique-violation
+    <code>23505</code> will not be fixed by another attempt, and neither will
+    <code>25P02</code>, which only means your loop is already broken. Match on
+    SQLSTATE, never on message text: the strings are translated when the server
+    runs under a non-English locale, and code that greps for
+    "could not serialize" fails silently on a German-locale server.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    Postgres has no counter for serialization failures, which is the first
+    problem. The cheapest proxy is the rollback ratio:
+  </p>
+
+  <pre class="dc-code"><code>SELECT datname, xact_commit, xact_rollback,
+       round(100.0 * xact_rollback / nullif(xact_commit + xact_rollback, 0), 2) AS pct_rollback
+FROM pg_stat_database
+WHERE datname = current_database();</code></pre>
+
+  <p>
+    That moves for every kind of rollback, so pair it with the log. Turn the
+    errors into countable lines and keep the two messages apart:
+  </p>
+
+  <pre class="dc-code"><code>ALTER SYSTEM SET log_min_error_statement = 'error';
+SELECT pg_reload_conf();
+
+-- then, per hour:
+--   grep -c 'could not serialize access due to concurrent update'      postgresql.log
+--   grep -c 'could not serialize access due to read/write dependencies' postgresql.log
+--   grep -c 'deadlock detected'                                        postgresql.log</code></pre>
+
+  <p>
+    The ratio between the first two tells you where to look. Mostly the first
+    means specific hot rows and a schema answer. Mostly the second means your
+    transactions read much more widely than they write, and the answer is
+    usually a narrower <code>SELECT</code> or an index that turns a sequential
+    scan into an index scan.
+  </p>
+
+  <p>
+    While a <code>SERIALIZABLE</code> workload is running, look at what SSI is
+    tracking:
+  </p>
+
+  <pre class="dc-code"><code>SELECT locktype, relation::regclass, page, tuple, count(*)
+FROM pg_locks
+WHERE mode = 'SIReadLock'
+GROUP BY 1, 2, 3, 4
+ORDER BY count(*) DESC
+LIMIT 20;</code></pre>
+
+  <p>
+    Rows with <code>locktype = 'tuple'</code> are fine-grained tracking working
+    as intended. Rows with <code>locktype = 'page'</code>, and especially
+    <code>'relation'</code> with <code>page</code> and <code>tuple</code> null,
+    mean promotion has happened on that table and your failure rate now includes
+    transactions that never overlapped.
+  </p>
+
+  <p>
+    Finally, instrument your own loop, because the database cannot see it. Three
+    numbers are enough: attempts per successful operation, the give-up rate, and
+    the p99 of total operation latency including retries. The first tells you
+    whether contention is rising. The second tells you whether the retry budget
+    is still adequate. The third is the one your users feel, and it is the one
+    that a bigger retry budget makes worse. A skeleton that has all the
+    properties this lesson argues for:
+  </p>
+
+  <pre class="dc-code"><code>def run_operation(request):
+    deferred = []                       # side effects, collected not performed
+    for attempt in range(MAX_ATTEMPTS):
+        try:
+            with connection.begin():    # BEGIN is inside the loop
+                # every read happens here, on this attempt's snapshot
+                n = read_counter(request.key)
+                deferred = [("email", request.customer)]
+                write_counter(request.key, n + 1)
+            break                       # committed
+        except SerializationFailure as e:      # SQLSTATE 40001 or 40P01 only
+            deferred = []                      # nothing from this attempt survives
+            if attempt == MAX_ATTEMPTS - 1:
+                metrics.gave_up()
+                raise
+            time.sleep(random.uniform(0, min(BASE * 2 ** attempt, CAP)))
+    metrics.attempts(attempt + 1)
+    for effect in deferred:             # side effects only after the commit
+        perform(effect)</code></pre>
+
+  <p>
+    Four properties, all of which the panel above will break if you remove them:
+    <code>BEGIN</code> is inside the loop, so each attempt gets a fresh
+    snapshot. Every read is inside the transaction, so nothing crosses an
+    attempt boundary. The side-effect list is cleared on failure and performed
+    after the commit. And the loop is bounded, with the give-up counted rather
+    than swallowed.
+  </p>
+
+  <div class="dc-quiz" id="dc-retry-quiz">
+    <p class="dc-quiz-q">
+      A service at <code>REPEATABLE READ</code> retries on 40001 and reports a
+      99.98% success rate, with retries averaging 1.2 attempts. A reconciliation
+      job finds that its ledger total is short by roughly 0.4% of transactions.
+      Where do you look first?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="budget">Raise the retry budget — some transactions are giving up silently</button>
+      <button type="button" data-choice="reuse" data-correct="1">At what the second attempt reads, and whether any value is read before the loop</button>
+      <button type="button" data-choice="ser">Move to SERIALIZABLE, since REPEATABLE READ allows write skew</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Two directions from here. If the failures you are seeing are 40P01 rather
+    than 40001, the detection mechanism is completely different — a timer, not a
+    graph — and so is what you can do about it:
+    [[postgres-deadlocks|deadlock detection]]. And if you would rather wait for
+    a row than be told to try again, the other half of this trade-off is
+    [[postgres-select-for-update|SELECT FOR UPDATE]], which converts every one of
+    these errors into a queue.
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-retry-psql");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var PROLOGUE = [
+    ["in", "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ;"],
+    ["out", "BEGIN"],
+    ["in", "SELECT n FROM counters WHERE id = 7;"],
+    ["out", " n \n---\n 41"],
+    ["in", "SAVEPOINT s1;"],
+    ["out", "SAVEPOINT"],
+    ["in", "UPDATE counters SET n = 42 WHERE id = 7;"],
+    ["err", "ERROR:  could not serialize access due to concurrent update"],
+    ["note", "-- another session committed a write to id = 7 after this transaction took its snapshot"]
+  ];
+
+  var PLANS = {
+    again: {
+      steps: [
+        ["in", "UPDATE counters SET n = 42 WHERE id = 7;"],
+        ["err", "ERROR:  current transaction is aborted, commands ignored until end of transaction block"],
+        ["note", "-- SQLSTATE 25P02. Every statement gets this until the block ends."]
+      ],
+      verdict: "25P02",
+      lab: "and every statement after it",
+      note: "Re-sending the statement is the commonest first attempt, and it cannot work: the transaction block is in a failed state, and the server will not evaluate anything inside it. The only two commands it will accept are COMMIT and ROLLBACK, and COMMIT means ROLLBACK here."
+    },
+    sub: {
+      steps: [
+        ["in", "ROLLBACK TO SAVEPOINT s1;"],
+        ["out", "ROLLBACK"],
+        ["note", "-- the session is usable again, and the snapshot is exactly the one it had before"],
+        ["in", "UPDATE counters SET n = 42 WHERE id = 7;"],
+        ["err", "ERROR:  could not serialize access due to concurrent update"]
+      ],
+      verdict: "40001 again",
+      lab: "the snapshot did not move",
+      note: "The savepoint does its job — the session recovers and accepts statements. It just does not help. A transaction-wide snapshot is taken once, at the first statement, and rolling back a subtransaction does not take another. The transaction still cannot see the version it would have to write over, so it still cannot write it."
+    },
+    commit: {
+      steps: [
+        ["in", "COMMIT;"],
+        ["out", "ROLLBACK"],
+        ["note", "-- the server answers ROLLBACK to a COMMIT sent inside a failed transaction block"]
+      ],
+      verdict: "ROLLBACK",
+      lab: "what COMMIT returns here",
+      note: "Worth seeing once. COMMIT inside a failed transaction block is not an error — it rolls the transaction back and tells you so in the command tag. Code that treats a non-exception as success will report a write that did not happen."
+    },
+    whole: {
+      steps: [
+        ["in", "ROLLBACK;"],
+        ["out", "ROLLBACK"],
+        ["in", "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ;"],
+        ["out", "BEGIN"],
+        ["in", "SELECT n FROM counters WHERE id = 7;"],
+        ["out", " n \n---\n 42"],
+        ["note", "-- a new snapshot, so the other session's commit is now part of the initial view"],
+        ["in", "UPDATE counters SET n = 43 WHERE id = 7;"],
+        ["out", "UPDATE 1"],
+        ["in", "COMMIT;"],
+        ["out", "COMMIT"]
+      ],
+      verdict: "43",
+      lab: "counter after commit",
+      note: "The correct loop. The new transaction reads 42 — the value the winner left — computes 43 from it, and commits. Both increments are in the counter. This only works because the SELECT ran again inside the new transaction."
+    },
+    stale: {
+      steps: [
+        ["in", "ROLLBACK;"],
+        ["out", "ROLLBACK"],
+        ["in", "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ;"],
+        ["out", "BEGIN"],
+        ["note", "-- no SELECT: the application still has n = 41 in a variable from before the loop"],
+        ["in", "UPDATE counters SET n = 42 WHERE id = 7;"],
+        ["out", "UPDATE 1"],
+        ["in", "COMMIT;"],
+        ["out", "COMMIT"]
+      ],
+      verdict: "42",
+      lab: "counter after commit",
+      note: "Two increments were requested and the counter advanced by one. There is no error anywhere in this transcript, both requests returned success, and the only difference from the correct version is a missing SELECT. This is what the panel above counts as 'increments lost'."
+    }
+  };
+
+  function el(n) { return root.querySelector('[data-in="' + n + '"]'); }
+  function out(n) { return root.querySelector('[data-out="' + n + '"]'); }
+
+  function render() {
+    var plan = PLANS[el("plan").value];
+    var lines = PROLOGUE.concat(plan.steps);
+    // psql's prompt carries the transaction state: = outside a block,
+    // =* inside one, =! inside one that has failed.
+    var inTx = false, failed = false;
+    out("tape").innerHTML = lines.map(function (l) {
+      var text;
+      if (l[0] === "in") {
+        text = "postgres=" + (failed ? "!" : (inTx ? "*" : "")) + "# " + l[1];
+        if (/^BEGIN/.test(l[1])) inTx = true;
+        // ROLLBACK TO SAVEPOINT clears the failed state but stays in the block.
+        if (/^ROLLBACK TO SAVEPOINT/.test(l[1])) failed = false;
+        else if (/^(ROLLBACK|COMMIT);/.test(l[1])) { inTx = false; failed = false; }
+      } else {
+        text = l[1];
+        if (l[0] === "err") failed = true;
+      }
+      return '<span class="dc-psql-line" data-k="' + l[0] + '">' +
+        text.replace(/&/g, "&amp;").replace(/</g, "&lt;") + "</span>";
+    }).join("");
+    out("tape").setAttribute("aria-label", "Transcript ending in " + plan.verdict + ". " + plan.note);
+    out("verdict").textContent = plan.verdict;
+    out("vlab").textContent = plan.lab;
+    out("note").textContent = plan.note;
+  }
+
+  el("plan").addEventListener("change", render);
+  render();
+})();
+</script>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-retry-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    budget: "Give-ups produce errors the caller sees, so they would show in the success rate, not in a silent shortfall. A 99.98% success rate with a 0.4% shortfall means the missing work was reported as successful.",
+    reuse: "Right. A shortfall with no errors and a healthy retry rate is the signature of a retry that computed its write from a value read before the loop. Look for anything read outside the transaction block, including an ORM object loaded earlier in the request and re-saved inside it.",
+    ser: "REPEATABLE READ does allow write skew, but write skew produces a state no serial order could reach — not a systematic shortfall proportional to the retry rate. And this workload writes the row it read, which REPEATABLE READ does catch."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

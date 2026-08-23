@@ -1,0 +1,959 @@
+<section>
+  <p class="dc-lede">
+    Speculative decoding does not make the model do less work. It makes it do
+    about twice as much arithmetic — 2.06× at the settings the simulation below
+    starts on, and 4.53× if you push it to draft ten tokens ahead — and it wins
+    anyway, because a
+    decoding pass leaves most of the GPU's arithmetic units idle while it waits
+    on memory, and this technique spends the idle part. That is a real and large
+    win on an idle card. It is a loss on a busy one, and the setting that turns
+    it into a loss is not any of the settings the feature exposes.
+  </p>
+
+  <p>
+    The mechanism in one paragraph. A small <b>draft model</b> generates the next
+    γ tokens one at a time, guessing what the big <b>target model</b> would have
+    said. The target model then evaluates all γ+1 positions in a <i>single</i>
+    forward pass — it can, because it already knows the tokens and only has to
+    score them. A rejection-sampling step walks the guesses in order, keeps each
+    one with probability determined by the two models' disagreement, and stops at
+    the first rejection, emitting a corrected token there. So one target pass
+    yields somewhere between 1 and γ+1 tokens. The number it yields on average is
+    the <b>mean acceptance length</b>, and the per-token probability that drives
+    it is the <b>acceptance rate</b>, written α.
+  </p>
+
+  <p>
+    The part that surprises people first: <b>the output distribution is
+    unchanged</b>. Not approximately, not usually — provably. Leviathan et al.
+    show that sampling from the draft and correcting by rejection produces
+    exactly the target model's distribution, so a request served speculatively is
+    statistically indistinguishable from one that was not. There is no quality
+    dial here. Everything that follows is about time.
+  </p>
+
+  <p>
+    Below is Qwen3-8B on one H100, generating 256 tokens for each of some number
+    of concurrent users, with Qwen3-0.6B drafting for it. It loads at batch size
+    1 — one user, an otherwise empty GPU, which is the condition the published
+    speedups were measured under. Read the speedup, then drag <b>concurrent
+    sequences</b> to the right.
+  </p>
+
+  <div class="dc-sim" id="dc-sd">
+    <div class="dc-controls">
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">Where drafts come from</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-sd-draft" value="ngram"> <span>n-gram prompt lookup — a table, no model at all</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-sd-draft" value="small" checked> <span>Qwen3-0.6B as a separate draft model</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-sd-draft" value="big"> <span>Qwen3-1.7B — a better guesser, three times the weights</span></label>
+      </fieldset>
+
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">Acceptance across draft positions</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-sd-accept" value="flat"> <span>the same at every position (the paper's assumption)</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-sd-accept" value="decay" checked> <span>falling with position (what the metric shows)</span></label>
+      </fieldset>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">concurrent sequences<b data-out="batch">1</b></span>
+          <input type="range" min="0" max="10" value="0" step="1" data-in="batch" aria-label="number of concurrent sequences in the batch">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">num_speculative_tokens<b data-out="k">4</b></span>
+          <input type="range" min="1" max="10" value="4" step="1" data-in="k" aria-label="number of tokens drafted per iteration">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">acceptance at position 1<b data-out="alpha">0.75</b></span>
+          <input type="range" min="30" max="95" value="75" step="5" data-in="alpha" aria-label="acceptance rate at the first draft position">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">context per sequence<b data-out="ctx">2,048</b></span>
+          <input type="range" min="9" max="15" value="11" step="1" data-in="ctx" aria-label="context length per sequence in tokens">
+        </label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      Acceptance is a property of how well the draft imitates the target on your
+      traffic, not something you set — 0.75 is what Leviathan et al. measured for
+      a T5-small draft on English-to-German at temperature 0. It is a slider here
+      so you can see what it is worth. The key-value (KV) cache — the stored keys
+      and values every past token contributes to attention — is assumed to have room for
+      every sequence; what actually limits the batch is
+      [[llm-continuous-batching|a separate argument]].
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="speedup">—</b><span>vs. plain decoding</span></div>
+      <div class="dc-readout"><b data-out="tput">—</b><span>tokens / s with speculation</span></div>
+      <div class="dc-readout"><b data-out="btput">—</b><span>tokens / s without</span></div>
+      <div class="dc-readout"><b data-out="acclen">—</b><span>mean acceptance length</span></div>
+      <div class="dc-readout"><b data-out="idle">—</b><span>tensor cores idle in the verify pass</span></div>
+      <div class="dc-readout"><b data-out="flops">—</b><span>arithmetic performed</span></div>
+      <div class="dc-readout"><b data-out="wasted">—</b><span>drafted tokens thrown away</span></div>
+      <div class="dc-readout"><b data-out="dshare">—</b><span>wall time spent drafting</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>One iteration, to scale</figcaption>
+      <div class="dc-tl" data-out="tl" role="img" aria-label="Timeline of one speculative iteration"></div>
+      <p class="dc-caption">
+        The narrow blocks are the draft model's γ sequential passes; the wide one
+        is the single target pass that checks them all. Below, the tokens that
+        iteration produced for one sequence:
+        <span class="dc-swatch dc-swatch--calm"></span> a draft the target
+        accepted, <span class="dc-swatch dc-swatch--hot"></span> the first
+        rejection, which is thrown away and replaced by a token the target
+        sampled itself. Everything after a rejection is discarded, which is why
+        the last draft positions are worth so much less than the first.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Speedup at every batch size, all else held fixed</figcaption>
+      <div class="dc-bars" data-out="ladder" role="img" aria-label="Speedup against batch size"></div>
+      <p class="dc-caption">
+        Each bar is a complete run of the simulation at that batch size — 1, 2,
+        4, … 1024 concurrent sequences, left to right — with the current setting
+        outlined. <span class="dc-swatch dc-swatch--calm"></span> speculation
+        wins; <span class="dc-swatch dc-swatch--hot"></span> speculation loses,
+        and the horizontal rule is 1.00×.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      Qwen3-8B, Qwen3-0.6B and Qwen3-1.7B on one H100 80GB, shapes from their
+      published <code>config.json</code> files, NVIDIA's published bandwidth and
+      dense BF16 figures. Every pass is costed from its own byte and FLOP counts
+      at 80% of peak bandwidth and 75% of peak tensor-core rate, taking whichever
+      is larger. Acceptance is drawn from a seeded per-position Bernoulli chain;
+      under the falling model each position accepts at 0.85 times the one before,
+      which is illustrative — your own decay is in vLLM's per-position metric.
+      Kernel launch overhead and sampling are ignored. The ratios are the lesson;
+      the absolute token rates are a sketch.
+    </p>
+  </div>
+
+  <p>
+    At batch size 1 the readout says <b>1.94×</b>, and it is honest: 311 tokens
+    per second against 160. That is the number the papers report and the number
+    every blog post quotes. Look at the two readouts beside it. The mean
+    acceptance length is 2.63, so each target pass is producing 2.63 tokens
+    instead of one — but the speedup is only 1.94×, because 26% of the wall
+    clock went on the draft model. And the arithmetic readout says
+    <b>2.06×</b>: the GPU did twice the floating-point work to produce the same
+    text.
+  </p>
+
+  <p>
+    Now drag <b>concurrent sequences</b> to <b>64</b>. The speedup is
+    <b>0.88×</b> — speculation is now 12% slower than not bothering. Nothing
+    about the draft model changed, the acceptance length is still 2.61, and the
+    arithmetic bill is still 2.07×. What changed is that there were 64
+    sequences to spread the weight read across, so the pass had already found
+    something to do with the arithmetic that speculation wanted to borrow. Keep
+    going to 1024 and it reaches 0.65×.
+  </p>
+
+  <p>
+    The ladder underneath shows the whole curve at once, and it is worth knowing
+    where your own deployment sits on it before you turn anything on. Then switch
+    <b>where drafts come from</b> to <b>n-gram prompt lookup</b> and watch the
+    ladder go flat and teal: a drafter with no weights and no cache of its own
+    keeps winning at every batch size, because it is not competing for the thing
+    that ran out.
+  </p>
+</section>
+
+<style>
+  .dc-code {
+    font: 400 0.78rem/1.6 var(--mono);
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.7rem 0.9rem;
+    margin: 1.2rem 0;
+    overflow-x: auto;
+  }
+  .dc-code code { font: inherit; background: none; padding: 0; }
+  .dc-formula {
+    font: 500 0.86rem/1.6 var(--mono);
+    background: var(--surface);
+    border-left: 2px solid var(--calm);
+    padding: 0.7rem 0.9rem;
+    margin: 1.2rem 0;
+  }
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+
+  .dc-tl { display: flex; flex-direction: column; gap: 0.5rem; }
+  .dc-tl-row { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.7rem; align-items: center; }
+  .dc-tl-name { font: 500 0.66rem/1.3 var(--mono); color: var(--muted); }
+  .dc-tl-lane { height: 20px; }
+  .dc-tl-axis {
+    display: grid;
+    grid-template-columns: 8.5rem 1fr;
+    gap: 0.7rem;
+    font: 500 0.64rem/1.3 var(--mono);
+    color: var(--muted);
+  }
+  .dc-tl-axis-inner { display: flex; justify-content: space-between; }
+  .dc-toks { display: flex; gap: 3px; }
+  .dc-tok {
+    flex: 0 0 auto;
+    min-width: 2.2rem;
+    text-align: center;
+    font: 500 0.62rem/1.9 var(--mono);
+    background: var(--calm);
+    color: var(--surface);
+    border-radius: 2px;
+  }
+  .dc-tok[data-kind="max"] { background: var(--hot); }
+  .dc-tok[data-kind="gone"] { background: var(--rule); color: var(--muted); }
+  .dc-bars .dc-bar-here { outline: 2px solid var(--ink); outline-offset: -2px; }
+
+  .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 7rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="blocked"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="info"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+
+  @media (max-width: 640px) {
+    .dc-tl-row, .dc-tl-axis { grid-template-columns: 5rem 1fr; }
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-sd");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var GiB = 1073741824;
+  function build(c) {
+    var QD = c.q * c.hd, KVD = c.kv * c.hd;
+    var per = c.hidden * (QD + 2 * KVD) + QD * c.hidden + 3 * c.hidden * c.ffn;
+    var params = c.L * per + (c.tie ? 1 : 2) * c.vocab * c.hidden;
+    c.params = params;
+    c.weights = params * 2;                        // BF16
+    c.kvTok = 2 * c.L * c.kv * c.hd * 2;           // KV cache bytes per token
+    c.act = 2 * (c.hidden * 4 + c.ffn * 2) * c.L;  // activation traffic per token
+    return c;
+  }
+  // All three from their published config.json.
+  var TGT = build({ name: "Qwen3-8B", L: 36, hidden: 4096, hd: 128, q: 32, kv: 8, ffn: 12288, vocab: 151936, tie: false });
+  var SMALL = build({ name: "Qwen3-0.6B", L: 28, hidden: 1024, hd: 128, q: 16, kv: 8, ffn: 3072, vocab: 151936, tie: true });
+  var BIG = build({ name: "Qwen3-1.7B", L: 28, hidden: 2048, hd: 128, q: 16, kv: 8, ffn: 6144, vocab: 151936, tie: true });
+  var DRAFTS = {
+    ngram: { label: "n-gram prompt lookup", model: null },
+    small: { label: SMALL.name, model: SMALL },
+    big: { label: BIG.name, model: BIG }
+  };
+
+  var BW = 3.35e12, FL = 989e12, BW_EFF = 0.80, MM_EFF = 0.75;  // H100 80GB SXM
+  var OUT = 256;      // output tokens each sequence must produce
+  var DECAY = 0.85;   // acceptance multiplier per extra draft position
+  var GUARD = 100000;
+
+  function num(n) { return Math.round(n).toLocaleString("en-US"); }
+  function ms(s) {
+    var v = s * 1000;
+    if (v >= 1000) return (v / 1000).toFixed(2) + " s";
+    return (v >= 100 ? Math.round(v) : v.toFixed(v >= 10 ? 1 : 2)) + " ms";
+  }
+
+  // One forward pass: n sequences, ctxSum tokens of context between them, each
+  // contributing tpp query tokens. The cache is read once and serves all tpp.
+  function pass(M, n, ctxSum, tpp) {
+    if (!n) return { t: 0, tBw: 0, tFl: 0, flops: 0, bytes: 0, bound: "idle" };
+    var tok = n * tpp;
+    var bytes = M.weights + ctxSum * M.kvTok + tok * M.kvTok + tok * M.act;
+    var flops = 2 * M.params * tok + 4 * M.L * M.q * M.hd * (ctxSum * tpp + n * tpp * (tpp + 1) / 2);
+    var tBw = bytes / (BW * BW_EFF), tFl = flops / (FL * MM_EFF);
+    return { t: Math.max(tBw, tFl), tBw: tBw, tFl: tFl, flops: flops, bytes: bytes,
+      bound: tBw >= tFl ? "memory" : "compute" };
+  }
+
+  function plain(batch, ctx0) {
+    var ctxs = [], left = [], i, t = 0, flops = 0, produced = 0, guard = 0, first = null;
+    for (i = 0; i < batch; i++) { ctxs.push(ctx0); left.push(OUT); }
+    while (guard++ < GUARD) {
+      var idx = [], cs = 0;
+      for (i = 0; i < batch; i++) if (left[i] > 0) { idx.push(i); cs += ctxs[i]; }
+      if (!idx.length) break;
+      var p = pass(TGT, idx.length, cs, 1);
+      if (!first) first = p;
+      t += p.t; flops += p.flops;
+      for (var j = 0; j < idx.length; j++) { ctxs[idx[j]]++; left[idx[j]]--; produced++; }
+    }
+    return { t: t, flops: flops, produced: produced, tput: produced / t, first: first };
+  }
+
+  function spec(draftKey, k, batch, alpha, ctx0, decayOn) {
+    var D = DRAFTS[draftKey].model;
+    var s = 987654321 >>> 0;
+    var rnd = function () { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+    var ctxs = [], left = [], i, j;
+    for (i = 0; i < batch; i++) { ctxs.push(ctx0); left.push(OUT); }
+    var t = 0, flops = 0, produced = 0, drafted = 0, accepted = 0, iters = 0, nDrafts = 0;
+    var draftT = 0, guard = 0, firstV = null, firstD = null, firstRun = null;
+    var posAcc = [], posN = [];
+    for (j = 0; j < k; j++) { posAcc.push(0); posN.push(0); }
+
+    while (guard++ < GUARD) {
+      var idx = [], cs = 0;
+      for (i = 0; i < batch; i++) if (left[i] > 0) { idx.push(i); cs += ctxs[i]; }
+      if (!idx.length) break;
+
+      if (D) {
+        for (j = 0; j < k; j++) {
+          var dp = pass(D, idx.length, cs + j * idx.length, 1);
+          if (!firstD) firstD = dp;
+          t += dp.t; draftT += dp.t; flops += dp.flops;
+        }
+      }
+      drafted += idx.length * k;
+      nDrafts += idx.length;
+      var v = pass(TGT, idx.length, cs, k + 1);
+      if (!firstV) firstV = v;
+      t += v.t; flops += v.flops;
+
+      for (var m = 0; m < idx.length; m++) {
+        i = idx[m];
+        var n = 0;
+        // vLLM counts accepted-at-position over *all* drafts, not over the
+        // drafts that reached that position, so the vector is unconditional.
+        for (j = 0; j < k; j++) posN[j]++;
+        for (j = 0; j < k; j++) {
+          var p = decayOn ? alpha * Math.pow(DECAY, j) : alpha;
+          if (rnd() < p) { n++; posAcc[j]++; } else break;
+        }
+        accepted += n;
+        if (firstRun === null && m === 0) firstRun = n;
+        var gain = Math.min(n + 1, left[i]);
+        ctxs[i] += gain; left[i] -= gain; produced += gain;
+      }
+      iters++;
+    }
+
+    var rates = [];
+    for (j = 0; j < k; j++) rates.push(posAcc[j] / Math.max(posN[j], 1));
+    return { t: t, flops: flops, produced: produced, drafted: drafted, accepted: accepted,
+      iters: iters, tput: produced / t, draftShare: draftT / t,
+      accLen: 1 + accepted / Math.max(nDrafts, 1),
+      wasted: drafted - accepted, firstV: firstV, firstD: firstD,
+      firstRun: firstRun === null ? 0 : firstRun, posRate: rates, k: k };
+  }
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  var radio = function (name, fallback) {
+    var r = root.querySelector('input[name="dc-sd-' + name + '"]:checked');
+    return r ? r.value : fallback;
+  };
+
+  function timeline(s, cfg) {
+    var span = (s.firstD ? s.firstD.t * cfg.k : 0) + s.firstV.t;
+    var lane = "", at = 0, j;
+    if (s.firstD) {
+      for (j = 0; j < cfg.k; j++) {
+        lane += '<span class="dc-slice" data-kind="spill" style="left:' +
+          (100 * at / span).toFixed(3) + "%;width:" +
+          (100 * s.firstD.t / span).toFixed(3) + '%"></span>';
+        at += s.firstD.t;
+      }
+    }
+    lane += '<span class="dc-slice" data-kind="' + (s.firstV.bound === "compute" ? "max" : "") +
+      '" style="left:' + (100 * at / span).toFixed(3) + "%;width:" +
+      (100 * s.firstV.t / span).toFixed(3) + '%"></span>';
+
+    var toks = "";
+    for (j = 0; j <= cfg.k; j++) {
+      if (j < s.firstRun) toks += '<span class="dc-tok">' + (j + 1) + "</span>";
+      else if (j === s.firstRun) {
+        toks += '<span class="dc-tok" data-kind="' + (s.firstRun === cfg.k ? "" : "max") + '">' +
+          (s.firstRun === cfg.k ? "bonus" : "fixed") + "</span>";
+      } else toks += '<span class="dc-tok" data-kind="gone">—</span>';
+    }
+
+    return '<div class="dc-tl-row"><span class="dc-tl-name">' +
+      (s.firstD ? "draft ×" + cfg.k + " then verify" : "lookup, then verify") +
+      '</span><span class="dc-lane dc-tl-lane" style="position:relative">' + lane + "</span></div>" +
+      '<div class="dc-tl-axis"><span></span><span class="dc-tl-axis-inner"><span>0</span><span>' +
+      ms(span) + " for " + (s.firstRun + 1) + " token" + (s.firstRun === 0 ? "" : "s") +
+      "</span></span></div>" +
+      '<div class="dc-tl-row"><span class="dc-tl-name">what came out</span>' +
+      '<span class="dc-toks">' + toks + "</span></div>";
+  }
+
+  function ladder(cfg) {
+    var vals = [], e, best = 1;
+    for (e = 0; e <= 10; e++) {
+      var b = Math.pow(2, e);
+      var sp = spec(cfg.draft, cfg.k, b, cfg.alpha, cfg.ctx, cfg.decay);
+      var pl = plain(b, cfg.ctx);
+      var r = sp.tput / pl.tput;
+      vals.push({ b: b, r: r });
+      if (r > best) best = r;
+    }
+    var scale = best * 1.08;
+    var html = "";
+    for (e = 0; e <= 10; e++) {
+      var v = vals[e];
+      html += '<div class="dc-bar' + (v.b === cfg.batch ? " dc-bar-here" : "") +
+        '" data-kind="' + (v.r < 1 ? "max" : "") + '" style="height:' +
+        Math.max(1, 100 * v.r / scale).toFixed(1) + '%"></div>';
+    }
+    return { html: html, vals: vals, scale: scale };
+  }
+
+  function log(s, pl, cfg, lad) {
+    var rows = [];
+    var D = DRAFTS[cfg.draft].model;
+    var closed = (1 - Math.pow(cfg.alpha, cfg.k + 1)) / (1 - cfg.alpha);
+
+    rows.push({ kind: "info", tag: "the pass", text:
+      "the verify pass moves <b>" + (s.firstV.bytes / GiB).toFixed(1) + " GiB</b> and does " +
+      (s.firstV.flops / 1e12).toFixed(2) + " TFLOP for " + num(cfg.batch * (cfg.k + 1)) +
+      " query tokens: " + ms(s.firstV.tBw) + " of memory time against " + ms(s.firstV.tFl) +
+      " of arithmetic. " + (s.firstV.bound === "memory"
+        ? "It is still <b>memory-bound</b>, so the " + cfg.k + " extra positions per sequence " +
+          "rode along inside time the pass was going to spend waiting anyway."
+        : "It has gone <b>compute-bound</b>: the extra positions are no longer free, and every " +
+          "one of them now costs real time.") });
+
+    if (D) {
+      rows.push({ kind: s.draftShare > 0.4 ? "warn" : "info", tag: "the draft", text:
+        D.name + " has " + (D.weights / GiB).toFixed(2) + " GiB of weights, " +
+        (100 * D.weights / TGT.weights).toFixed(0) + "% of the target's — but its cache costs <b>" +
+        (D.kvTok / 1024) + " KiB per token</b> against the target's " + (TGT.kvTok / 1024) +
+        ", because it has almost as many layers and exactly as many key-value heads. " +
+        "Running it " + cfg.k + " times per iteration takes <b>" +
+        (100 * s.draftShare).toFixed(0) + "%</b> of the wall clock." });
+    } else {
+      rows.push({ kind: "ok", tag: "the draft", text:
+        "an n-gram drafter is a lookup in the tokens already seen. No weights, no cache, no " +
+        "forward pass — the cost coefficient the paper calls c is zero, and every accepted token " +
+        "is pure profit. The catch is acceptance: on open-ended text a prompt-lookup drafter " +
+        "typically lands between 0.2 and 0.4, not the " + cfg.alpha.toFixed(2) +
+        " this slider is set to. Drag it down to see what it is really worth." });
+    }
+
+    rows.push({ kind: "info", tag: "acceptance", text:
+      "per-position acceptance came out at <b>" +
+      s.posRate.map(function (r) { return r.toFixed(3); }).join(", ") +
+      "</b> — the same vector vLLM prints as <code>Per-position acceptance rate</code>, " +
+      "counted over every draft rather than over the drafts that got that far, so it is the " +
+      "share of iterations in which that guess actually survived. They sum to " +
+      s.posRate.reduce(function (a2, b2) { return a2 + b2; }, 0).toFixed(2) +
+      " accepted tokens per draft, for a mean acceptance length of <b>" + s.accLen.toFixed(2) + "</b>. " +
+      (cfg.decay
+        ? "With acceptance falling by position, the closed form (1−α^(γ+1))/(1−α) would have " +
+          "predicted " + closed.toFixed(2) + ", so assuming acceptance is independent and identically distributed at every position overstates the draft by " +
+          (100 * (closed / s.accLen - 1)).toFixed(0) + "%."
+        : "That matches the closed form (1−α^(γ+1))/(1−α) = " + closed.toFixed(2) +
+          ", because acceptance is being held equal at every position — which is the paper's " +
+          "simplifying assumption, not what the metric reports.") });
+
+    rows.push({ kind: s.flops / pl.flops > 1.5 ? "warn" : "info", tag: "the bill", text:
+      "producing " + num(s.produced) + " tokens took <b>" + (s.flops / pl.flops).toFixed(2) +
+      "×</b> the arithmetic that plain decoding would have used, and <b>" + num(s.wasted) +
+      "</b> of the " + num(s.drafted) + " drafted tokens were thrown away. That is the trade in " +
+      "one line: strictly more work, in exchange for fewer serial passes." });
+
+    var lose = null;
+    for (var i = 0; i < lad.vals.length; i++) if (lad.vals[i].r < 1) { lose = lad.vals[i].b; break; }
+    rows.push({ kind: lose === null ? "ok" : (cfg.batch >= lose ? "blocked" : "warn"), tag: "the edge", text:
+      lose === null
+        ? "at these settings speculation still pays at 1,024 concurrent sequences. That is what a " +
+          "zero-cost drafter buys you: it never competes for the memory bandwidth that the batch " +
+          "is already spending."
+        : "at these settings speculation stops paying at <b>" + lose + " concurrent sequences</b>" +
+          (cfg.batch >= lose
+            ? " — and you are at " + cfg.batch + ", so it is currently costing you " +
+              (100 * (1 - lad.vals[Math.log2(cfg.batch)].r)).toFixed(0) + "% of your throughput."
+            : ", and you are at " + cfg.batch + ". That number is the one to compare against your " +
+              "actual concurrency, not against the speedup in the announcement.") });
+
+    return rows;
+  }
+
+  function render() {
+    var cfg = {
+      draft: radio("draft", "small"),
+      decay: radio("accept", "decay") === "decay",
+      batch: Math.pow(2, +input("batch").value),
+      k: +input("k").value,
+      alpha: +input("alpha").value / 100,
+      ctx: Math.pow(2, +input("ctx").value)
+    };
+
+    out.batch.textContent = num(cfg.batch);
+    out.k.textContent = cfg.k;
+    out.alpha.textContent = cfg.alpha.toFixed(2);
+    out.ctx.textContent = num(cfg.ctx);
+
+    var s = spec(cfg.draft, cfg.k, cfg.batch, cfg.alpha, cfg.ctx, cfg.decay);
+    var pl = plain(cfg.batch, cfg.ctx);
+    var lad = ladder(cfg);
+    var speedup = s.tput / pl.tput;
+
+    out.speedup.textContent = speedup.toFixed(2) + "×";
+    out.tput.textContent = num(s.tput);
+    out.btput.textContent = num(pl.tput);
+    out.acclen.textContent = s.accLen.toFixed(2);
+    var idle = 100 * (1 - s.firstV.tFl / Math.max(s.firstV.t, 1e-12));
+    out.idle.textContent = idle.toFixed(0) + "%";
+    out.idle.parentNode.dataset.state = idle < 25 ? "warn" : "";
+    out.flops.textContent = (s.flops / pl.flops).toFixed(2) + "×";
+    out.wasted.textContent = num(s.wasted);
+    out.dshare.textContent = (100 * s.draftShare).toFixed(0) + "%";
+    out.dshare.parentNode.dataset.state = s.draftShare > 0.4 ? "warn" : "";
+
+    out.tl.innerHTML = timeline(s, cfg);
+    out.tl.setAttribute("aria-label",
+      "One iteration takes " + ms((s.firstD ? s.firstD.t * cfg.k : 0) + s.firstV.t) +
+      " and produced " + (s.firstRun + 1) + " tokens for the first sequence. The verify pass is " +
+      s.firstV.bound + "-bound.");
+
+    out.ladder.innerHTML = lad.html;
+    out.ladder.setAttribute("aria-label",
+      "Speedup against batch size, from 1 to 1024 concurrent sequences: " +
+      lad.vals.map(function (v) { return v.b + " gives " + v.r.toFixed(2) + " times"; }).join(", ") + ".");
+
+    out.log.innerHTML = log(s, pl, cfg, lad).map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>What one iteration actually does</h2>
+
+  <p>
+    Algorithm 1 of the paper is short enough to read in full, and reading it is
+    the fastest way to stop thinking of this as an approximation.
+  </p>
+
+  <pre class="dc-code"><code>Sample γ guesses x₁…x_γ from Mq autoregressively.
+Run Mp in parallel:  p₁(x), …, p_γ₊₁(x) ← Mp(prefix), …, Mp(prefix + [x₁…x_γ])
+Determine the number of accepted guesses n:
+  r₁ … r_γ ~ U(0,1)
+  n ← min({ i−1 | 1 ≤ i ≤ γ, rᵢ &gt; pᵢ(x)/qᵢ(x) } ∪ {γ})
+Adjust the distribution if needed:
+  p′(x) ← p_{n+1}(x)
+  if n &lt; γ:  p′(x) ← norm(max(0, p_{n+1}(x) − q_{n+1}(x)))
+Return prefix + [x₁ … x_n, t]  where t ~ p′(x)</code></pre>
+
+  <p>
+    Three things follow from those lines and they are all load-bearing.
+  </p>
+
+  <p>
+    <b>The number of serial target passes can never increase.</b> Even when every
+    guess is rejected, the last line still emits one token sampled from the
+    target's own corrected distribution. Worst case is exactly plain decoding
+    plus the draft model's time. There is no configuration in which the token
+    <i>count</i> gets worse — only the wall clock, and only because of the draft.
+  </p>
+
+  <p>
+    <b>Rejection is prefix-truncating, not per-token.</b> The <code>min</code>
+    takes the <i>first</i> index that fails. If guesses 1, 2 and 4 would have
+    been accepted and guess 3 is rejected, you keep two, not three. That is why
+    the token row in the simulation greys out everything after the first magenta
+    cell, and it is the whole reason the marginal value of draft position 5 is so
+    much lower than position 1 even before acceptance starts falling.
+  </p>
+
+  <p>
+    <b>The correction is what preserves the distribution.</b> When guess
+    <i>n</i>+1 is rejected, the replacement is not sampled from the target's
+    distribution <i>p</i> but from <code>norm(max(0, p − q))</code> — the part of
+    <i>p</i> that <i>q</i> did not already over-represent. That residual is
+    exactly the correction needed to make the composite sampler's output
+    distribution equal <i>p</i>. Appendix A.1 of the paper proves it for any two
+    distributions. Chen et al. at DeepMind derived the same scheme independently
+    and reported 2× to 2.5× on Chinchilla 70B with the same guarantee.
+  </p>
+
+  <p>
+    So the acceptance rate is not a quality knob turned down for speed. α is a
+    measurement of how often two models agree, and Corollary 3.6 pins it exactly:
+    α = 1 − E(D<sub>LK</sub>(p, q)), the expected total-variation-style distance
+    between the two models' next-token distributions. You cannot raise it by
+    accepting worse output. You can only raise it with a draft model that is a
+    better imitation — which costs time, which is the subject of the next
+    section.
+  </p>
+</section>
+
+<section>
+  <h2>The speedup is borrowed, and there is a lender</h2>
+
+  <p>
+    A decode pass for one sequence reads the entire 15.26 GiB weight set and then
+    does about two floating-point operations per weight it read. That is
+    catastrophically low [[llm-arithmetic-intensity|arithmetic intensity]]: at
+    batch 1 and 2,048 tokens of context the verify pass moves 15.6 GiB and
+    performs 0.09 TFLOP, which is 6.23 ms of memory time against 0.12 ms of
+    arithmetic. The readout says the tensor cores are idle 98% of that pass.
+  </p>
+
+  <p>
+    Speculative decoding is a way of putting tokens into that idle 98%. Checking
+    five positions instead of one reads the same weights and the same cache — the
+    cache read serves every query position — and adds only arithmetic. So the
+    verify pass costs almost nothing extra and returns 2.63 tokens instead of 1.
+  </p>
+
+  <p>
+    Which means the technique is not competing with plain decoding. It is
+    competing with <i>every other use of the same idle arithmetic</i>, and the
+    biggest one by far is putting more sequences in the batch. Drag the
+    concurrency slider and watch the idle readout fall: at 1 sequence the tensor
+    cores are idle 98% of the verify pass, at 32 they are idle 62%, at 64 they
+    are idle 45%, and at 1024 they are idle 5%. [[llm-continuous-batching|Continuous batching]] got there first
+    and spent the same budget, and it spends it more efficiently — an extra
+    sequence contributes a whole token per pass, while an extra draft position
+    contributes α of one.
+  </p>
+
+  <p>
+    Leviathan et al. are explicit about the assumption this breaks. The walltime
+    analysis in Section 3.3 says it "assume[s] that we have enough compute
+    resources to support the increased concurrency" and that "we can run γ + 1
+    concurrent evaluations of M<sub>p</sub> in parallel without increasing the
+    walltime". Their measurements were taken "with a batch size of 1 on a single
+    TPU-v4". Nothing in the paper is wrong. The assumption is simply false on a
+    server with 64 people on it, and the assumption is where all the speedup
+    lives.
+  </p>
+
+  <p>
+    The bill is quantified in the paper too. Theorem 3.11 gives the expected
+    increase in total arithmetic as (1−α)(γĉ+γ+1)/(1−α<sup>γ+1</sup>), where ĉ is
+    the ratio of the draft's operations to the target's. At α = 0.75, γ = 4 and a
+    negligible ĉ, that is <b>1.64×</b>.
+  </p>
+
+  <p>
+    You can make the simulation reproduce that number by giving it the paper's
+    assumptions. Set the drafter to <b>n-gram</b>, which is what makes ĉ zero,
+    and acceptance to <b>the same at every position</b>, which is the i.i.d.
+    assumption the derivation needs. The arithmetic readout then says
+    <b>1.62×</b>, computed from the simulation's own FLOP counts rather than from
+    the formula. Turn both assumptions back off — a real 0.6B draft, acceptance
+    falling with position — and it climbs to <b>2.06×</b>, because ĉ is no longer
+    negligible and because guesses that fail earlier waste more of what was
+    drafted. Move the concurrency slider anywhere on the ladder and that
+    number barely shifts: the arithmetic bill is a property of the draft and the
+    acceptance, not of the batch. What the batch decides is whether you had the
+    arithmetic to spare. You are buying latency with arithmetic at somewhere between
+    three-to-two and two-to-one, and which end you land on is a property of your
+    drafter, not of the technique.
+  </p>
+</section>
+
+<section>
+  <h2>Why a better draft model can be a worse deal</h2>
+
+  <p>
+    The obvious way to raise acceptance is a bigger draft model. Switch <b>where
+    drafts come from</b> to <b>Qwen3-1.7B</b> and leave acceptance where it is:
+    the speedup falls from 1.94× to <b>1.39×</b>. That is expected — you have not
+    given it credit for guessing better yet. So raise acceptance for it. At
+    α = 0.95 — a draft that agrees with an 8B model nineteen times in twenty,
+    which is a fantasy — the 1.7B draft reaches <b>1.86×</b>, and it still loses
+    to the 0.6B draft at α = 0.75.
+  </p>
+
+  <p>
+    This is not an artifact. It is the paper's own result, and its table says it
+    plainly for English-to-German translation from T5-XXL at temperature 0:
+  </p>
+
+  <ul>
+    <li>T5-small draft, α = <b>0.75</b>, γ = 7 → <b>3.4×</b></li>
+    <li>T5-base draft, α = <b>0.80</b>, γ = 7 → <b>2.8×</b></li>
+    <li>T5-large draft, α = <b>0.82</b>, γ = 7 → <b>1.7×</b></li>
+  </ul>
+
+  <p>
+    Acceptance rises monotonically down that list and speedup falls by half.
+    Whatever you are optimising, it is not the acceptance rate.
+  </p>
+
+  <p>
+    <b>And the real cost is not the draft's weights.</b> Look at what the
+    simulation reports for the draft. Qwen3-0.6B holds 7% of the target's
+    weights — but its KV cache costs <b>112 KiB per token</b> against the
+    target's 144 KiB, which is <b>78%</b>. Qwen3-1.7B costs exactly the same 112
+    KiB, because cache size depends on layers × key-value heads × head dimension
+    and those barely move between the three models: 28 layers and 8 key-value
+    heads in the drafts, 36 and 8 in the target.
+    [[llm-grouped-query-attention|Grouped-query attention]] shrank the target's
+    cache by a factor of four and left the draft's alone.
+  </p>
+
+  <p>
+    So each of the γ draft passes re-reads a cache almost as large as the one the
+    verify pass reads, γ times per iteration. Set the context slider to 8,192
+    with 64 concurrent sequences and the draft phase consumes 72% of the wall
+    clock to deliver a 0.71× speedup. The draft model is not small where it
+    matters.
+  </p>
+
+  <p>
+    That is the whole reason the field moved. An n-gram drafter has no weights
+    and no cache; EAGLE and Medusa-style heads and the multi-token-prediction
+    modules shipped with recent models run one extra layer on top of hidden
+    states the target pass already computed, so their ĉ is a rounding error and
+    their cache is either shared or absent. In the simulation, the n-gram option
+    holds its speedup at every batch size on this context — it only loses at
+    1,024 sequences with 512 tokens of context each, where the verify pass
+    finally goes compute-bound and there is genuinely nothing left to borrow.
+  </p>
+</section>
+
+<section>
+  <h2>Why γ has a ceiling</h2>
+
+  <p>
+    More speculation is not more speedup, and the simulation will not let you
+    pretend otherwise. Hold everything else and walk
+    <code>num_speculative_tokens</code> up with the 0.6B draft:
+  </p>
+
+  <ul>
+    <li>At <b>1 concurrent sequence</b>: γ=1 gives 1.61×, γ=3 gives 1.94×, γ=4
+      gives 1.94×, γ=6 gives 1.74×, γ=10 gives 1.42×.</li>
+    <li>At <b>32 concurrent sequences</b>: γ=1 gives 1.26×, γ=2 gives 1.27×, γ=4
+      gives 1.05×, γ=5 gives 0.94×, γ=10 gives 0.58×.</li>
+  </ul>
+
+  <p>
+    Two independent things pull the curve down. The first is truncation: because
+    rejection cuts the prefix, position <i>j</i> only pays off if every position
+    before it was accepted, so its expected contribution is α<sup>j</sup> and the
+    series converges. The closed form from the paper makes the ceiling obvious:
+  </p>
+
+  <p class="dc-formula">
+    E(tokens per iteration) = (1 − α<sup>γ+1</sup>) / (1 − α) &nbsp;→&nbsp; 1/(1−α) as γ → ∞
+  </p>
+
+  <p>
+    At α = 0.75 that ceiling is 4 tokens per iteration no matter how large γ
+    gets. Going from γ=4 to γ=10 buys you the difference between 3.05 and 3.83
+    expected tokens — a 26% improvement in tokens, in exchange for running the
+    draft model six more times. You would need γ=17 to reach 3.98, and by then
+    the seventeenth guess is surviving 0.75<sup>17</sup> of the time — about once
+    in every 133 iterations — while costing a draft pass in all of them.
+  </p>
+
+  <p>
+    The second is that α is not constant across positions, and the simulation's
+    two acceptance models let you price that assumption. Switch <b>acceptance
+    across draft positions</b> to <b>the same at every position</b> and the
+    speedup at the defaults jumps from 1.94× to <b>2.29×</b>, with the mean
+    acceptance length going from 2.63 to 3.10. That 18% is the cost of the
+    paper's i.i.d. simplification, and it is why the closed form flatters real
+    deployments. In the falling model the per-position vector settles near
+    0.751, 0.477, 0.261, 0.123 — those are unconditional, so the fourth guess
+    survives to be used in about one iteration in eight, and it costs a full
+    draft pass every time.
+  </p>
+
+  <p>
+    The practical consequence: γ between 2 and 5 is almost always right, and the
+    correct value depends on your concurrency rather than on your acceptance
+    rate. Serving one user at a time, take γ=4. Serving 32, take γ=2 — or, at
+    that concurrency with a draft model, take none.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    In vLLM, speculation is one config object rather than a set of flags:
+  </p>
+
+  <pre class="dc-code"><code>--speculative-config '{"method": "ngram",
+                       "num_speculative_tokens": 3,
+                       "prompt_lookup_max": 4}'
+
+--speculative-config '{"model": "Qwen/Qwen3-0.6B",
+                       "num_speculative_tokens": 4}'   # method inferred: draft_model</code></pre>
+
+  <p>
+    <code>method</code> takes <code>ngram</code>, <code>medusa</code>,
+    <code>eagle</code>, <code>eagle3</code>, <code>draft_model</code> and the
+    growing family of model-specific multi-token-prediction heads; if you give
+    <code>model</code> and leave <code>method</code> out, it is inferred. The
+    draft model's blocks come out of the same
+    [[llm-paged-attention|paged KV cache]] as the target's, so enabling a
+    separate draft model directly lowers the batch size the scheduler can reach —
+    which, given everything above, is the wrong direction twice over.
+  </p>
+
+  <p>
+    The engine logs its own version of this lesson's readouts, from
+    <code>SpecDecodingLogging</code>:
+  </p>
+
+  <pre class="dc-code"><code>SpecDecoding metrics: Mean acceptance length: 2.61,
+Accepted throughput: 2519.60 tokens/s, Drafted throughput: 6256.00 tokens/s,
+Accepted: 10312 tokens, Drafted: 25600 tokens,
+Per-position acceptance rate: 0.751, 0.477, 0.261, 0.123,
+Avg Draft acceptance rate: 40.3%</code></pre>
+
+  <p class="dc-caption">
+    The field names and their order are exactly what
+    <code>SpecDecodingLogging.log()</code> emits. The values are this page's
+    simulation at 64 concurrent sequences, not a capture from a real server, so
+    read them as a shape rather than as a benchmark.
+  </p>
+
+  <p>
+    Read <code>Per-position acceptance rate</code> first and set γ from it
+    directly. Each entry is counted over every draft, not over the drafts that
+    reached that position, so it is the share of iterations in which that guess
+    actually made it into the output — and it is therefore the marginal value of
+    keeping that position. Cut γ where the entry falls below roughly 0.15: a
+    position that survives one time in seven still costs a full draft pass every
+    iteration. That vector is the most useful number the engine produces and
+    almost nobody looks at it. In Prometheus the same information is
+    assembled from counters, and vLLM documents the exact queries in the source:
+  </p>
+
+  <pre class="dc-code"><code>rate(vllm:spec_decode_num_accepted_tokens_total[$interval]) /
+rate(vllm:spec_decode_num_draft_tokens_total[$interval])          # acceptance rate
+
+1 + ( rate(vllm:spec_decode_num_accepted_tokens_total[$interval]) /
+      rate(vllm:spec_decode_num_drafts[$interval]) )              # acceptance length
+
+vllm:spec_decode_num_accepted_tokens_per_pos[$interval] /
+vllm:spec_decode_num_drafts[$interval]                            # per position</code></pre>
+
+  <p>
+    <b>None of those tell you whether speculation is helping.</b> They measure
+    the draft, not the outcome, and it is entirely normal for acceptance to look
+    excellent while throughput is down. The only honest test is an A/B under your
+    real load: run the same benchmark twice, once with
+    <code>--speculative-config</code> and once without, at your production
+    concurrency, and compare output tokens per second. If you benchmark at
+    concurrency 1 you will measure the paper's number and deploy a regression.
+  </p>
+
+  <p>
+    A decision rule that survives contact with production, in the order you
+    should apply it:
+  </p>
+
+  <ul>
+    <li><b>Is your steady-state <code>Running</code> count in single digits?</b>
+      Interactive single-user work, an internal tool, a batch of one. Speculation
+      is a large latency win; use a draft model if you have a good one, γ=4.</li>
+    <li><b>Is it in the tens or hundreds?</b> Use a zero-cost drafter — n-gram,
+      or a multi-token-prediction head if your model ships one — with γ=2 or 3,
+      and A/B it. A separate draft model is very unlikely to pay.</li>
+    <li><b>Is the workload copy-heavy?</b> Code editing, retrieval-augmented
+      answers that quote their sources, "rewrite this but change X". n-gram
+      lookup is nearly free and acceptance on repeated spans is very high; this
+      is the one case where the free drafter also has a good α. The paper found a
+      trivial bigram model reached α ≈ 0.2 on translation and still gave 1.25×
+      at γ=3.</li>
+    <li><b>Is per-user latency the thing you are paid for, not total
+      throughput?</b> Then a speedup below 1.00× on the throughput readout may
+      still be the right trade, because time to each token for the user in front
+      of you improved. Say which one you are optimising before you read any
+      benchmark.</li>
+  </ul>
+
+  <div class="dc-quiz" id="dc-sd-quiz">
+    <p class="dc-quiz-q">
+      You enable speculative decoding with a 1.5B draft model on a 32B target.
+      vLLM reports <code>Mean acceptance length: 3.4, Avg Draft acceptance rate:
+      78.0%</code>, and your end-to-end benchmark at concurrency 48 gets 9%
+      fewer output tokens per second than before. What is happening?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="broken">Something is misconfigured — an acceptance length of 3.4 has to be a speedup</button>
+      <button type="button" data-choice="raise">Raise <code>num_speculative_tokens</code>; 3.4 accepted means there is headroom above the current γ</button>
+      <button type="button" data-choice="right" data-correct="1">Nothing is wrong: at concurrency 48 the pass had no idle arithmetic left to sell, and the draft model's own cache reads are the 9%</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: the idle arithmetic all of this is competing for,
+    [[llm-arithmetic-intensity|arithmetic intensity and the roofline]]; the other
+    claimant on it, [[llm-continuous-batching|continuous batching]]; the cache
+    the draft model doubles, [[llm-kv-cache|the KV cache]]; and the way to make
+    the weight read itself smaller, [[llm-quantization|quantization]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-sd-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    broken: "The acceptance length is genuinely good — the draft is doing its job. Acceptance measures how often two models agree, and it is entirely uncorrelated with whether the machine had spare arithmetic to spend on checking the guesses. A well-drafted, well-accepted speculation on a saturated batch is still a regression.",
+    raise: "Raising the number of drafted tokens makes it worse in both directions here. Each extra position adds another full forward pass of the draft model, including a full read of its KV cache, and it adds another query position to a verify pass that has already run out of free arithmetic. At this concurrency the correct move is down, not up.",
+    right: "Right. Two costs and no budget for either: the verify pass is no longer memory-bound at 48 sequences, so the extra positions are paid for at full price, and the 1.5B draft is running four times per iteration with a KV cache nearly the size of the 32B model's. Switch to a zero-cost drafter and re-run the A/B at your real concurrency, not at 1."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

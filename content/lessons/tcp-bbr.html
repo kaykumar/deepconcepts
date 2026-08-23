@@ -1,0 +1,1265 @@
+<section>
+  <p class="dc-lede">
+    BBR is described everywhere as the congestion control that measures the
+    path instead of guessing at it: bottleneck bandwidth times round-trip
+    propagation time, paced exactly, full pipe and empty queue. The four lines
+    of comment at the top of <code>net/ipv4/tcp_bbr.c</code> say something more
+    specific, and the difference is the whole lesson.
+  </p>
+
+  <ul>
+    <li><code>bottleneck_bandwidth = windowed_max(delivered / elapsed, 10 round trips)</code></li>
+    <li><code>min_rtt = windowed_min(rtt, 10 seconds)</code></li>
+    <li><code>pacing_rate = pacing_gain * bottleneck_bandwidth</code></li>
+    <li><code>cwnd = max(cwnd_gain * bottleneck_bandwidth * min_rtt, 4)</code></li>
+  </ul>
+
+  <p>
+    A windowed <em>max</em> and a windowed <em>min</em>. Neither is a
+    measurement of the path; each is the most favourable sample seen in a
+    window. And they cannot be taken in the same state. A delivery-rate sample
+    that reaches the true bottleneck rate needs enough data in flight to keep
+    the bottleneck busy, which means a queue. A round-trip sample that reaches
+    the true propagation delay needs the queue to be empty. BBR resolves that
+    by keeping both filters running and hoping each window contains one good
+    sample of its own kind.
+  </p>
+
+  <p>
+    When the second hope fails — when the queue never empties inside ten
+    seconds — <code>min_rtt</code> is the propagation delay <em>plus a standing
+    queue</em>. The window BBR derives from it is too large by exactly that
+    factor, which keeps the queue open, which keeps the estimate wrong. That is
+    a positive feedback loop, and PROBE_RTT is the only thing that breaks it.
+    The panel below runs the loop.
+  </p>
+
+  <div class="dc-sim" id="dc-bbr">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Bottleneck rate<b data-out="orate">100 Mbps</b></span>
+          <input type="range" min="0" max="4" value="2" step="1" data-in="rate" aria-label="Bottleneck link rate">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Propagation delay<b data-out="ortt">60 ms</b></span>
+          <input type="range" min="0" max="5" value="3" step="1" data-in="rtt" aria-label="True round-trip propagation delay">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Bottleneck buffer<b data-out="obuf">4 x BDP</b></span>
+          <input type="range" min="0" max="7" value="5" step="1" data-in="buf" aria-label="Bottleneck buffer size in [[tcp-bandwidth-delay-product|bandwidth-delay product]]s">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Random link loss<b data-out="oloss">0%</b></span>
+          <input type="range" min="0" max="6" value="0" step="1" data-in="rnd" aria-label="Packet loss the link inflicts regardless of congestion">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Run for<b data-out="odur">30 s</b></span>
+          <input type="range" min="0" max="3" value="2" step="1" data-in="dur" aria-label="Simulated duration">
+        </label>
+        <fieldset class="dc-fieldset">
+          <legend class="dc-ctl-label">Sharing the bottleneck with</legend>
+          <label class="dc-toggle"><input type="radio" name="dc-bbr-comp" value="none" checked> <span>nothing — BBR alone</span></label>
+          <label class="dc-toggle"><input type="radio" name="dc-bbr-comp" value="cubic"> <span>one CUBIC flow</span></label>
+          <label class="dc-toggle"><input type="radio" name="dc-bbr-comp" value="bbr"> <span>a second BBR flow</span></label>
+        </fieldset>
+      </div>
+
+      <div class="dc-stack">
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="stag"> <span>the other flow starts 5 s late</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="prt" checked> <span>PROBE_RTT enabled</span></label>
+        </div>
+        <p class="dc-help">
+          Unticking PROBE_RTT is not something you can do to a real socket.
+          It is here so you can see what the 200 ms at four packets buys, by
+          watching what happens without it.
+        </p>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      One bottleneck queue, drop-tail, no active queue management — see
+      [[tcp-bufferbloat|bufferbloat]] for what changes when there is some.
+      1448-byte segments. BBR is the mainline <code>tcp_bbr.c</code>
+      constants: <code>bbr_high_gain</code> 2.885, <code>bbr_cwnd_gain</code> 2,
+      the eight-phase gain cycle {5/4, 3/4, 1, 1, 1, 1, 1, 1}, a 10-round
+      bandwidth filter, a 10-second <code>min_rtt</code> filter, and
+      <code>bbr_probe_rtt_mode_ms</code> 200 at
+      <code>bbr_cwnd_min_target</code> 4. <b>Random link loss</b> is damage the
+      link does on its own — a corrupted radio frame, a policer, a bad optic —
+      applied to packets the buffer had room for, so it carries no information
+      about congestion at all.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="thr">—</b><span>BBR throughput</span></div>
+      <div class="dc-readout"><b data-out="comp">—</b><span>the other flow</span></div>
+      <div class="dc-readout"><b data-out="stale">—</b><span>min_rtt over true delay</span></div>
+      <div class="dc-readout"><b data-out="mrtt">—</b><span>mean round-trip time</span></div>
+      <div class="dc-readout"><b data-out="xrtt">—</b><span>worst round-trip time</span></div>
+      <div class="dc-readout"><b data-out="loss">—</b><span>packets BBR lost</span></div>
+      <div class="dc-readout"><b data-out="prt">—</b><span>PROBE_RTT count / time</span></div>
+      <div class="dc-readout"><b data-out="util">—</b><span>of link rate used</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Round-trip time, and what BBR believes it is</figcaption>
+      <div data-out="c1"></div>
+      <p class="dc-caption">
+        Solid dark is the round-trip time BBR is actually measuring; the amber
+        dashed line is its <code>min_rtt</code> estimate; the teal line is the
+        true propagation delay. The vertical
+        <span class="dc-swatch dc-swatch--hot"></span> magenta bands are
+        PROBE_RTT. Where the amber line sits above the teal one, BBR is sizing
+        its window from a queue it built itself.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>In flight, and the queue it produces</figcaption>
+      <div data-out="c2"></div>
+      <p class="dc-caption">
+        Dark is BBR's in-flight data, amber is the depth of the bottleneck
+        queue, teal is the bandwidth-delay product and magenta is the buffer
+        limit. A flow that has the path to itself and an accurate model would
+        keep the dark line at the teal one and the amber line at the floor.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption dc-caption--model">
+      A deliberately small model. One drop-tail queue, fluid packets, no
+      retransmission tracking, no delayed acknowledgements, no ACK aggregation
+      and therefore none of BBR's <code>extra_acked</code> compensation, and no
+      long-term policer detection. Random link loss is applied as a
+      deterministic fraction of each tick's packets rather than by drawing
+      dice, so the panel gives the same answer every time you return to a
+      setting; a sender only reacts once a whole packet is missing. What it
+      does implement follows
+      <code>net/ipv4/tcp_bbr.c</code>: the four-line model above,
+      <code>bbr_check_full_bw_reached</code> leaving STARTUP after
+      <code>bbr_full_bw_cnt</code> = 3 rounds without a
+      <code>bbr_full_bw_thresh</code> = 5/4 gain, DRAIN until in-flight falls
+      to <code>bbr_inflight(bw, 1.0)</code>, the PROBE_BW phase-advance rules in
+      <code>bbr_is_next_cycle_phase</code>, and
+      <code>bbr_update_min_rtt</code>'s filter expiry and PROBE_RTT entry and
+      exit. CUBIC is RFC 9438 with beta 0.7 and C 0.4. Treat the mechanism as
+      real and the absolute megabits as illustrative; this is one bottleneck
+      with at most two flows on it, not a network.
+    </p>
+  </div>
+
+  <p>
+    Three things to do, in order, and the third one undoes itself. <b>One:</b>
+    leave every control as it loads — 100 Mbps, 60 ms of propagation delay, a
+    buffer of 4 x BDP, no random link loss, a 30 s run, BBR alone — and read
+    <b>min_rtt over true delay</b>. It says <b>1.00x</b>. That is BBR working:
+    the estimate is the propagation delay and nothing else, and the queue is
+    empty enough that the flow moves <b>96.4 Mbps</b> of the 100.
+  </p>
+
+  <p>
+    <b>Two:</b> change only <b>run for</b>, from 30 s to <b>60 s</b>. The
+    estimate is still <b>1.00x</b>, and now look at <b>PROBE_RTT count /
+    time</b>: <b>5 / 1.52 s</b>. Five times in a minute this flow cut itself to
+    four packets in flight. That 1.00x is not free, and the readout is the
+    invoice.
+  </p>
+
+  <p>
+    <b>Three:</b> leave the run at 60 s and untick <b>PROBE_RTT</b> — the one
+    control here that does not correspond to anything you can do to a real
+    socket. It exists so you can subtract the mechanism and see what it was
+    holding up. <b>min_rtt over true delay</b> goes to <b>1.32x</b>: BBR now
+    believes the path's propagation delay is 79 ms when it is 60. Throughput
+    goes <em>up</em>, to <b>99.2 Mbps</b>, which is the trap — the flow looks
+    better by the number most people watch, and it is sizing its window from
+    19 ms of queue it built itself and can no longer see. Re-tick
+    <b>PROBE_RTT</b> and set <b>run for</b> back to <b>30 s</b> before reading
+    on.
+  </p>
+
+<style>
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-stack { display: flex; flex-direction: column; gap: 1rem; }
+  .dc-trace { display: block; width: 100%; height: auto; }
+  .dc-caption--model { margin-top: 1.5rem; color: var(--muted); }
+  .dc-readout[data-state="bad"] b { color: var(--hot); }
+  .dc-readout[data-state="good"] b { color: var(--calm); }
+  .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.45rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.62rem;
+    padding-top: 0.3rem;
+    color: var(--muted);
+  }
+  .dc-log-row[data-kind="bad"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log b { font-weight: 600; }
+  @media (max-width: 620px) {
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-bbr");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  // ---- constants, all from net/ipv4/tcp_bbr.c ----------------------------
+  var MSS = 1448, WIRE = MSS + 66;
+  var HIGH_GAIN = 2.885;            // bbr_high_gain, 2/ln(2)
+  var DRAIN_GAIN = 1 / 2.885;       // bbr_drain_gain
+  var CWND_GAIN = 2;                // bbr_cwnd_gain
+  var GAIN_CYCLE = [1.25, 0.75, 1, 1, 1, 1, 1, 1];   // bbr_pacing_gain[]
+  var BW_RTTS = 10;                 // bbr_bw_rtts = CYCLE_LEN + 2
+  var MIN_RTT_WIN = 10000;          // bbr_min_rtt_win_sec, milliseconds
+  var PROBE_RTT_MS = 200;           // bbr_probe_rtt_mode_ms
+  var CWND_MIN = 4;                 // bbr_cwnd_min_target
+  var FULL_BW_THRESH = 1.25;        // bbr_full_bw_thresh
+  var FULL_BW_CNT = 3;              // bbr_full_bw_cnt
+  var MARGIN = 0.99;                // bbr_pacing_margin_percent = 1
+  // CUBIC, from RFC 9438 and net/ipv4/tcp_cubic.c
+  var BETA = 0.7, CC = 0.4;
+  var ALPHA = 3 * (1 - BETA) / (1 + BETA);
+
+  var RATES = [10, 50, 100, 500, 1000];
+  var RTTS = [1, 10, 30, 60, 100, 200];
+  var BUFS = [0.1, 0.25, 0.5, 1, 2, 4, 8, 16];
+  var DURS = [5, 15, 30, 60];
+  var RNDS = [0, 0.0001, 0.001, 0.005, 0.01, 0.02, 0.05];
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  function num(n) { return Math.round(n).toLocaleString("en-US"); }
+  function plural(n, one, many) { return num(n) + " " + (Math.round(n) === 1 ? one : many); }
+  function rate(m) {
+    if (m >= 1000) return (m / 1000).toFixed(m >= 10000 ? 0 : 2) + " Gbps";
+    if (m >= 10) return m.toFixed(m < 100 ? 1 : 0) + " Mbps";
+    return m.toFixed(2) + " Mbps";
+  }
+  function ms(n) {
+    if (n >= 1000) return (n / 1000).toFixed(2) + " s";
+    if (n >= 100) return n.toFixed(0) + " ms";
+    if (n >= 10) return n.toFixed(1) + " ms";
+    return n.toFixed(2) + " ms";
+  }
+  function pct(x) { return (x * 100 < 10 ? (x * 100).toFixed(1) : Math.round(x * 100)) + "%"; }
+  function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;"); }
+
+  var MODES = ["STARTUP", "DRAIN", "PROBE_BW", "PROBE_RTT"];
+
+  // ---- the model ----------------------------------------------------------
+  // One bottleneck queue serving one or two senders. BBR is a state machine
+  // over its own estimates; nothing here plots a rate. The delivery-rate
+  // samples that feed BtlBw and the RTT samples that feed min_rtt both come
+  // out of the queue the senders themselves built.
+  function simulate(cfg) {
+    var linkPps = cfg.rate * 1e6 / 8 / WIRE;
+    var bdpPkts = linkPps * cfg.rtt / 1000;
+    var bufPkts = Math.max(8, cfg.buf * bdpPkts);
+    var T = cfg.dur * 1000;
+    var dt = Math.max(0.25, Math.min(1, cfg.rtt / 32));
+    if (T / dt > 250000) dt = T / 250000;
+    var maxDelay = cfg.rtt + bufPkts / linkPps * 1000;
+    var L = Math.ceil(maxDelay / dt) + 16;
+
+    var log = [], trace = [];
+    function say(kind, tag, text) { if (log.length < 26) log.push({ kind: kind, tag: tag, text: text }); }
+
+    function newFlow(kind, name) {
+      return {
+        kind: kind, name: name,
+        inflight: 0, sent: 0, delivered: 0, lost: 0, lostSeen: 0, lossAcc: 0,
+        cwnd: 10, pacing: 0, srtt: 0, lastRtt: cfg.rtt,
+        // One arrival bucket per delay slot. ackN is what the buffer accepted
+        // and will acknowledge, lossN is what it dropped and the sender will
+        // notice a round trip later, ackP is the delivered counter as it stood
+        // when those packets were sent — the kernel's rs->prior_delivered.
+        ackN: new Float64Array(L), ackR: new Float64Array(L),
+        ackP: new Float64Array(L), lossN: new Float64Array(L),
+        // BBR
+        mode: 0, minRtt: Infinity, minRttStamp: 0,
+        bwWin: [], btlBw: 0, fullBw: 0, fullBwCnt: 0, fullBwReached: false,
+        roundStartT: -1, roundStartDelivered: 0, nextRttDelivered: 0, rounds: 0,
+        cycleIdx: 0, cycleStamp: 0, phaseLoss: 0,
+        probeRttDoneStamp: 0, probeRttRoundDone: false, priorCwnd: 10,
+        probeRttCount: 0, probeRttMs: 0, startupEndT: -1, drainEndT: -1,
+        // CUBIC
+        ssthresh: Infinity, wMax: 0, cPrior: 0, tEpoch: 0, wEst: 0, Kc: 0,
+        recoverAt: -1
+      };
+    }
+
+    var A = newFlow("bbr", "BBR");
+    var flows = [A];
+    if (cfg.comp !== "none") {
+      var B = newFlow(cfg.comp === "cubic" ? "cubic" : "bbr", cfg.comp === "cubic" ? "CUBIC" : "BBR #2");
+      B.startAt = cfg.stagger;
+      flows.push(B);
+    }
+    A.startAt = 0;
+
+    var q = 0, drops = 0, randDrops = 0, rttSum = 0, rttN = 0, maxRtt = 0, qSum = 0, qN = 0;
+    var now = 0, slot = 0;
+
+    function bbrTargetCwnd(f, gain) {
+      if (!(f.btlBw > 0) || f.minRtt === Infinity) return 10;
+      var bdp = f.btlBw * f.minRtt / 1000;                 // packets
+      var c = Math.ceil(bdp * gain) + 3;                    // quantization budget
+      c = Math.ceil(c / 2) * 2;
+      if (f.mode === 2 && f.cycleIdx === 0) c += 2;
+      return Math.max(c, CWND_MIN);
+    }
+    function bbrInflightAt(f, gain) {
+      if (!(f.btlBw > 0) || f.minRtt === Infinity) return 10;
+      return Math.max(CWND_MIN, Math.ceil(f.btlBw * f.minRtt / 1000 * gain) + 3);
+    }
+
+    function bbrOnAck(f, acked, rttSample, prior) {
+      // --- min_rtt filter: windowed_min(rtt, 10 seconds) ------------------
+      var expired = now > f.minRttStamp + MIN_RTT_WIN;
+      if (rttSample > 0 && (rttSample < f.minRtt || expired)) {
+        f.minRtt = rttSample;
+        f.minRttStamp = now;
+      }
+      if (cfg.probertt && expired && f.mode !== 3) {
+        f.priorCwnd = f.cwnd;
+        f.mode = 3;
+        f.probeRttDoneStamp = 0;
+        f.probeRttRoundDone = false;
+        f.probeRttCount++;
+        say("bad", "probe_rtt",
+          "At <b>" + ms(now) + "</b> the min_rtt filter expired: " +
+          "<code>bbr_min_rtt_win_sec</code> is 10 seconds and no sample at or below <b>" +
+          ms(f.minRtt) + "</b> had arrived in that time. " + f.name +
+          " enters <code>BBR_PROBE_RTT</code> and caps in-flight at " +
+          "<code>bbr_cwnd_min_target</code> = <b>" + CWND_MIN + " packets</b> for at least " +
+          "<code>bbr_probe_rtt_mode_ms</code> = <b>200 ms</b>. On this path that is " +
+          plural(Math.max(1, Math.round(PROBE_RTT_MS / cfg.rtt)), "round trip", "round trips") +
+          " at four packets.");
+      }
+
+      // --- round boundary and the bw max filter ---------------------------
+      // bbr_update_bw: a round ends when an ACK arrives for a packet that was
+      // sent after the round began, i.e. !before(rs->prior_delivered,
+      // bbr->next_rtt_delivered). Comparing against packets SENT would never
+      // fire once anything is dropped, because a dropped packet is sent and
+      // never delivered; the counter that matters is delivered against
+      // delivered.
+      if (acked > 0 && prior >= f.nextRttDelivered && f.roundStartT >= 0 && now > f.roundStartT) {
+        f.nextRttDelivered = f.delivered;
+        var span = (now - f.roundStartT) / 1000;
+        var bw = span > 0 ? (f.delivered - f.roundStartDelivered) / span : 0;
+        f.bwWin.push(bw);
+        if (f.bwWin.length > BW_RTTS) f.bwWin.shift();
+        f.btlBw = 0;
+        for (var i = 0; i < f.bwWin.length; i++) if (f.bwWin[i] > f.btlBw) f.btlBw = f.bwWin[i];
+        f.rounds++;
+        f.roundStartT = now;
+        f.roundStartDelivered = f.delivered;
+        if (f.mode === 3 && f.probeRttDoneStamp) f.probeRttRoundDone = true;
+
+        // bbr_check_full_bw_reached
+        if (f.mode === 0 && !f.fullBwReached) {
+          if (f.btlBw >= f.fullBw * FULL_BW_THRESH) { f.fullBw = f.btlBw; f.fullBwCnt = 0; }
+          else f.fullBwCnt++;
+          if (f.fullBwCnt >= FULL_BW_CNT) {
+            f.fullBwReached = true;
+            f.mode = 1;
+            f.startupEndT = now;
+            say("warn", "startup ends",
+              f.name + " left <code>BBR_STARTUP</code> at <b>" + ms(now) + "</b> after " +
+              plural(FULL_BW_CNT, "round trip", "round trips") + " without a " +
+              "<b>25%</b> gain in the delivery-rate estimate — not on loss. " +
+              "<code>bbr_full_bw_thresh</code> is 5/4 and <code>bbr_full_bw_cnt</code> is 3. " +
+              "It had reached an estimate of <b>" + rate(f.btlBw * WIRE * 8 / 1e6) +
+              "</b> against a true bottleneck of " + rate(cfg.rate) + ", and it now has " +
+              "roughly one round trip of queue to drain at a gain of 1/2.885.");
+          }
+        }
+      }
+
+      // --- drain -> probe_bw ----------------------------------------------
+      if (f.mode === 1 && f.inflight <= bbrInflightAt(f, 1)) {
+        f.mode = 2;
+        f.cycleIdx = 1;
+        f.cycleStamp = now;
+        f.drainEndT = now;
+      }
+
+      // --- probe_rtt exit ---------------------------------------------------
+      if (f.mode === 3) {
+        if (!f.probeRttDoneStamp && f.inflight <= CWND_MIN + 1e-6) {
+          f.probeRttDoneStamp = now + PROBE_RTT_MS;
+          f.probeRttRoundDone = false;
+        } else if (f.probeRttDoneStamp && now >= f.probeRttDoneStamp && f.probeRttRoundDone) {
+          f.minRttStamp = now;
+          f.mode = f.fullBwReached ? 2 : 0;
+          if (f.mode === 2) { f.cycleIdx = 0; f.cycleStamp = now; }
+          f.cwnd = f.priorCwnd;
+          f.probeRttDoneStamp = 0;
+        }
+      }
+
+      // --- probe_bw gain cycling -------------------------------------------
+      if (f.mode === 2) {
+        var g = GAIN_CYCLE[f.cycleIdx];
+        var full = (now - f.cycleStamp) > f.minRtt;
+        var advance;
+        if (g === 1) advance = full;
+        else if (g > 1) advance = full && (f.phaseLoss > 0 || f.inflight >= bbrInflightAt(f, g));
+        else advance = full || f.inflight <= bbrInflightAt(f, 1);
+        if (advance) {
+          f.cycleIdx = (f.cycleIdx + 1) % GAIN_CYCLE.length;
+          f.cycleStamp = now;
+          f.phaseLoss = 0;
+        }
+      }
+    }
+
+    function bbrRates(f) {
+      var pg, cg;
+      if (f.mode === 0) { pg = HIGH_GAIN; cg = HIGH_GAIN; }
+      else if (f.mode === 1) { pg = DRAIN_GAIN; cg = HIGH_GAIN; }
+      else if (f.mode === 2) { pg = GAIN_CYCLE[f.cycleIdx]; cg = CWND_GAIN; }
+      else { pg = 1; cg = CWND_GAIN; }
+      if (f.btlBw > 0) {
+        f.pacing = pg * f.btlBw * MARGIN;
+        f.cwnd = f.mode === 3 ? CWND_MIN : bbrTargetCwnd(f, cg);
+      } else {
+        f.pacing = 10 / Math.max(1, cfg.rtt) * 1000 * HIGH_GAIN;
+        f.cwnd = f.mode === 3 ? CWND_MIN : 10;
+      }
+    }
+
+    function cubicOnAck(f, acked, rttSample) {
+      if (f.srtt === 0) f.srtt = rttSample; else f.srtt = 0.875 * f.srtt + 0.125 * rttSample;
+      if (f.cwnd < f.ssthresh) {
+        f.cwnd += acked;
+      } else {
+        var tt = (now - f.tEpoch) / 1000;
+        var wCubic = CC * Math.pow(tt - f.Kc, 3) + f.wMax;
+        var tgt = CC * Math.pow(tt + f.srtt / 1000 - f.Kc, 3) + f.wMax;
+        if (tgt < f.cwnd) tgt = f.cwnd; else if (tgt > 1.5 * f.cwnd) tgt = 1.5 * f.cwnd;
+        f.wEst += (f.wEst >= f.cPrior ? 1 : ALPHA) * acked / f.cwnd;
+        if (wCubic < f.wEst) f.cwnd = f.wEst; else f.cwnd += (tgt - f.cwnd) / f.cwnd * acked;
+      }
+      f.pacing = (f.cwnd < f.ssthresh ? 2.0 : 1.2) * f.cwnd / Math.max(1, f.srtt || cfg.rtt) * 1000;
+    }
+
+    // CUBIC's pacing has to be recomputed every tick, not only on an ACK:
+    // a flow that has never been acknowledged still has to send its initial
+    // window, and one in recovery still has to be paced from its new cwnd.
+    function cubicRates(f) {
+      var srtt = f.srtt || cfg.rtt;
+      f.pacing = (f.cwnd < f.ssthresh ? 2.0 : 1.2) * f.cwnd / Math.max(1, srtt) * 1000;
+    }
+
+    function cubicOnLoss(f) {
+      if (f.recoverAt >= 0 && now < f.recoverAt) return;
+      f.recoverAt = now + (f.srtt || cfg.rtt);
+      f.cPrior = f.cwnd;
+      f.wMax = f.cwnd;
+      f.ssthresh = Math.max(f.cwnd * BETA, 2);
+      f.cwnd = Math.max(f.ssthresh, 2);
+      f.tEpoch = now;
+      f.wEst = f.cwnd;
+      f.Kc = Math.cbrt(Math.max(0, f.wMax - f.cwnd) / CC);
+    }
+
+    // ---- the loop ----------------------------------------------------------
+    var traceEvery = Math.max(1, Math.floor(T / dt / 600));
+    var tick = 0;
+    for (; now < T; now += dt, tick++) {
+      slot = Math.floor(now / dt) % L;
+
+      // arrivals: acknowledgements, and the losses the sender learns about one
+      // propagation delay after the buffer refused the packet
+      for (var fi = 0; fi < flows.length; fi++) {
+        var f = flows[fi];
+        var a = f.ackN[slot], lo = f.lossN[slot];
+        if (a > 0 || lo > 0) {
+          var rs = a > 0 ? f.ackR[slot] / a : f.lastRtt;
+          var prior = f.ackP[slot];
+          f.ackN[slot] = 0; f.ackR[slot] = 0; f.ackP[slot] = 0; f.lossN[slot] = 0;
+          // The only place in-flight ever falls. It rose in exactly one place,
+          // at send, by everything the sender put on the wire including the
+          // packets the buffer went on to drop.
+          f.inflight -= a + lo;
+          if (f.inflight < 0) f.inflight = 0;
+          f.delivered += a;
+          if (a > 0) {
+            f.lastRtt = rs;
+            rttSum += rs * a; rttN += a;
+            if (rs > maxRtt) maxRtt = rs;
+          }
+          f.lostSeen += lo;
+          // Packets are fluid here, so a 0.01% loss rate arrives as a fraction
+          // of a packet every tick. A sender does not react to a fraction of a
+          // packet. Accumulate until a whole one is missing, and only then
+          // raise a loss event — otherwise every loss rate above zero, however
+          // small, would look to the controller like a loss every round trip.
+          var events = 0;
+          if (lo > 0) {
+            f.lossAcc += lo;
+            while (f.lossAcc >= 1) { f.lossAcc -= 1; events++; }
+          }
+          if (f.kind === "bbr") {
+            f.phaseLoss += events;
+            if (a > 0) bbrOnAck(f, a, rs, prior);
+          } else {
+            if (a > 0) cubicOnAck(f, a, rs);
+            if (events > 0) cubicOnLoss(f);
+          }
+        }
+        if (f.kind === "bbr") bbrRates(f); else cubicRates(f);
+      }
+
+      // sending
+      var wants = [], total = 0;
+      for (fi = 0; fi < flows.length; fi++) {
+        f = flows[fi];
+        var w = 0;
+        if (now >= (f.startAt || 0)) {
+          w = Math.max(0, Math.min(f.pacing * dt / 1000, f.cwnd - f.inflight));
+        }
+        wants.push(w); total += w;
+      }
+      if (total > 0) {
+        var space = Math.max(0, bufPkts - q);
+        var accept = Math.min(total, space);
+        var frac = accept / total;
+        var waitMs = q / linkPps * 1000;
+        var delay = cfg.rtt + waitMs;
+        var di = Math.floor((now + delay) / dt) % L;
+        for (fi = 0; fi < flows.length; fi++) {
+          f = flows[fi];
+          if (wants[fi] <= 0) continue;
+          var got = wants[fi] * frac, lostHere = wants[fi] - got;
+          // In-flight rises here and nowhere else, by everything sent. A
+          // dropped packet is in flight until the sender notices the hole,
+          // which is the same round trip later that an acknowledgement would
+          // have arrived; that is what stops it from being sent again
+          // immediately and blowing the loss rate up.
+          // Loss the link inflicts on its own — a corrupted radio frame, a
+          // policer, a flaky fibre — applied to packets the buffer accepted,
+          // so it carries no congestion information whatsoever.
+          var corrupt = got * cfg.rnd;
+          got -= corrupt;
+          lostHere += corrupt;
+          randDrops += corrupt;
+          f.inflight += wants[fi];
+          f.sent += wants[fi];
+          if (lostHere > 0) { f.lost += lostHere; drops += lostHere; f.lossN[di] += lostHere; }
+          if (got > 0) { f.ackN[di] += got; f.ackR[di] += got * delay; }
+          if (f.ackP[di] < f.delivered) f.ackP[di] = f.delivered;
+          if (f.roundStartT < 0) { f.roundStartT = now; f.roundStartDelivered = f.delivered; }
+        }
+        q += accept;
+      }
+
+      // the bottleneck link
+      var served = Math.min(q, linkPps * dt / 1000);
+      q -= served;
+      qSum += q; qN++;
+
+      if (tick % traceEvery === 0 && trace.length < 700) {
+        trace.push([now, A.inflight, q, A.lastRtt, A.minRtt === Infinity ? cfg.rtt : A.minRtt, A.mode]);
+      }
+      if (A.mode === 3) A.probeRttMs += dt;
+    }
+
+    // ---- results -----------------------------------------------------------
+    // Conservation. In-flight rose at exactly one site and fell at exactly
+    // one site, so every packet the sender put on the wire is now either
+    // delivered, known lost, or still out there. If this residual is not
+    // zero the accounting is double-sited and every number below is fiction.
+    var residual = 0;
+    flows.forEach(function (f) {
+      residual = Math.max(residual, Math.abs(f.sent - f.delivered - f.lostSeen - f.inflight));
+    });
+    var res = flows.map(function (f) {
+      // Averaged over the whole run for every flow, including one that starts
+      // late, so that the two figures are comparable and their sum is a real
+      // share of the link rather than two averages over different windows.
+      var span = T / 1000;
+      return {
+        name: f.name, kind: f.kind, startAt: f.startAt || 0, sent: f.sent,
+        thr: span > 0 ? f.delivered * WIRE * 8 / span / 1e6 : 0,
+        lossPct: f.sent > 0 ? f.lost / f.sent : 0,
+        minRtt: f.minRtt === Infinity ? cfg.rtt : f.minRtt,
+        btlBw: f.btlBw * WIRE * 8 / 1e6,
+        probeRttCount: f.probeRttCount, probeRttMs: f.probeRttMs,
+        mode: f.mode, rounds: f.rounds,
+        startupEndT: f.startupEndT, drainEndT: f.drainEndT
+      };
+    });
+
+    return {
+      res: res, a: res[0], b: res[1] || null, trace: trace, log: log, residual: residual,
+      meanRtt: rttN > 0 ? rttSum / rttN : cfg.rtt, maxRtt: maxRtt,
+      meanQ: qN > 0 ? qSum / qN : 0, bufPkts: bufPkts, bdpPkts: bdpPkts,
+      linkPps: linkPps, drops: drops, randDrops: randDrops, dt: dt
+    };
+  }
+
+  // ---- charts --------------------------------------------------------------
+  var W = 1000, H = 190;
+  function poly(pts, colour, dash, width) {
+    return '<polyline points="' + pts.join(" ") + '" fill="none" stroke="' + colour +
+      '" stroke-width="' + (width || 2) + '" stroke-linejoin="round"' +
+      (dash ? ' stroke-dasharray="6 5"' : "") + " />";
+  }
+  function rttChart(m, cfg) {
+    var tEnd = m.trace.length ? m.trace[m.trace.length - 1][0] : 1;
+    var top = Math.max(cfg.rtt * 1.2, m.maxRtt * 1.08, 1);
+    var x = function (t) { return t / Math.max(1e-6, tEnd) * W; };
+    var y = function (v) { return H - Math.max(0, Math.min(1, v / top)) * H; };
+    var a = [], b = [], i;
+    for (i = 0; i < m.trace.length; i++) {
+      a.push(x(m.trace[i][0]).toFixed(1) + "," + y(m.trace[i][3]).toFixed(1));
+      b.push(x(m.trace[i][0]).toFixed(1) + "," + y(m.trace[i][4]).toFixed(1));
+    }
+    var s = '<svg class="dc-trace" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' +
+      esc("Round-trip time over " + cfg.dur + " seconds. True propagation delay " + ms(cfg.rtt) +
+          ", mean measured " + ms(m.meanRtt) + ", worst " + ms(m.maxRtt) +
+          ", BBR's min_rtt estimate ended at " + ms(m.a.minRtt) + ".") + '">';
+    s += '<line x1="0" y1="' + y(cfg.rtt) + '" x2="' + W + '" y2="' + y(cfg.rtt) +
+         '" stroke="var(--calm)" stroke-width="1.5" stroke-dasharray="7 5"/>';
+    for (i = 0; i < m.trace.length; i++) {
+      if (m.trace[i][5] === 3) {
+        s += '<rect x="' + x(m.trace[i][0]).toFixed(1) + '" y="0" width="3" height="' + H +
+             '" fill="var(--hot)" fill-opacity="0.5"/>';
+      }
+    }
+    s += poly(a, "var(--ink)", false, 2);
+    s += poly(b, "var(--warm)", true, 2.5);
+    s += '<text x="6" y="' + Math.max(15, y(cfg.rtt) - 7) + '" font-size="19" font-family="var(--mono)" fill="var(--calm)">' +
+         esc("true propagation delay " + ms(cfg.rtt)) + "</text>";
+    s += '<text x="' + (W - 6) + '" y="18" font-size="19" font-family="var(--mono)" fill="var(--warm)" text-anchor="end">' +
+         esc("BBR min_rtt estimate " + ms(m.a.minRtt)) + "</text>";
+    s += "</svg>";
+    return s;
+  }
+  function qChart(m, cfg) {
+    var tEnd = m.trace.length ? m.trace[m.trace.length - 1][0] : 1;
+    var top = Math.max(m.bufPkts, m.bdpPkts, 1) * 1.1, i;
+    for (i = 0; i < m.trace.length; i++) if (m.trace[i][1] > top) top = m.trace[i][1] * 1.05;
+    var x = function (t) { return t / Math.max(1e-6, tEnd) * W; };
+    var y = function (v) { return H - Math.max(0, Math.min(1, v / top)) * H; };
+    var a = [], b = [];
+    for (i = 0; i < m.trace.length; i++) {
+      a.push(x(m.trace[i][0]).toFixed(1) + "," + y(m.trace[i][1]).toFixed(1));
+      b.push(x(m.trace[i][0]).toFixed(1) + "," + y(m.trace[i][2]).toFixed(1));
+    }
+    var s = '<svg class="dc-trace" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' +
+      esc("BBR in-flight packets and bottleneck queue depth over " + cfg.dur +
+          " seconds. Buffer " + num(m.bufPkts) + " packets, bandwidth-delay product " +
+          num(m.bdpPkts) + " packets, mean queue " + num(m.meanQ) + " packets.") + '">';
+    s += '<line x1="0" y1="' + y(m.bdpPkts) + '" x2="' + W + '" y2="' + y(m.bdpPkts) +
+         '" stroke="var(--calm)" stroke-width="1.5" stroke-dasharray="7 5"/>';
+    s += '<line x1="0" y1="' + y(m.bufPkts) + '" x2="' + W + '" y2="' + y(m.bufPkts) +
+         '" stroke="var(--hot)" stroke-width="1.5" stroke-dasharray="7 5"/>';
+    s += poly(b, "var(--warm)", false, 2);
+    s += poly(a, "var(--ink)", false, 2);
+    s += '<text x="6" y="' + Math.max(15, y(m.bdpPkts) - 7) + '" font-size="19" font-family="var(--mono)" fill="var(--calm)">' +
+         esc("BDP " + num(m.bdpPkts) + " pkts") + "</text>";
+    s += '<text x="6" y="' + Math.min(H - 6, y(m.bufPkts) + 20) + '" font-size="19" font-family="var(--mono)" fill="var(--hot)">' +
+         esc("buffer " + num(m.bufPkts) + " pkts") + "</text>";
+    s += "</svg>";
+    return s;
+  }
+
+  // ---- decision log --------------------------------------------------------
+  function rows(m, cfg) {
+    var r = [], add = function (k, t, x) { r.push({ kind: k, tag: t, text: x }); };
+    var stale = m.a.minRtt / cfg.rtt;
+
+    add("", "the path",
+      "A " + rate(cfg.rate) + " bottleneck with " + ms(cfg.rtt) + " of propagation delay holds <b>" +
+      plural(m.bdpPkts, "packet", "packets") + "</b> in flight, and the buffer behind it holds <b>" +
+      plural(m.bufPkts, "packet", "packets") + "</b> — " + cfg.buf +
+      " bandwidth-delay products. BBR's whole model is one number, " +
+      "<code>BtlBw * min_rtt</code>, and it never observes both at once.");
+
+    m.log.forEach(function (l) { add(l.kind, l.tag, l.text); });
+
+    add(stale > 1.25 ? "bad" : stale > 1.05 ? "warn" : "ok", "the stale estimate",
+      "BBR's <code>min_rtt</code> ended the run at <b>" + ms(m.a.minRtt) +
+      "</b> against a true propagation delay of " + ms(cfg.rtt) + ", a factor of <b>" +
+      stale.toFixed(2) + "</b>. " +
+      (stale > 1.05
+        ? "Every packet of that difference is queue that BBR has mistaken for path. Its target " +
+          "in-flight is <code>bbr_cwnd_gain * BtlBw * min_rtt</code>, so an inflated min_rtt " +
+          "inflates the window by the same factor, which keeps the queue that inflated it. The " +
+          "loop only breaks when the filter expires and PROBE_RTT drains it."
+        : "The queue emptied often enough inside the 10-second window for the filter to see the " +
+          "real thing, so the model is honest and the window it derives is right."));
+
+    add(m.meanRtt > cfg.rtt * 2 ? "bad" : m.meanRtt > cfg.rtt * 1.2 ? "warn" : "ok", "queueing",
+      "Mean measured round-trip time <b>" + ms(m.meanRtt) + "</b>, worst <b>" + ms(m.maxRtt) +
+      "</b>, against " + ms(cfg.rtt) + " of propagation. The bottleneck queue averaged <b>" +
+      plural(m.meanQ, "packet", "packets") + "</b> of the " + num(m.bufPkts) + " it can hold. " +
+      (m.meanRtt > cfg.rtt * 1.2
+        ? "That standing queue is delay every other flow through this bottleneck also pays."
+        : "That is close to an empty queue, which is what BBR is supposed to deliver."));
+
+    if (m.a.probeRttCount > 0) {
+      add("warn", "the cost",
+        "PROBE_RTT fired <b>" + plural(m.a.probeRttCount, "time", "times") + "</b> in " +
+        cfg.dur + " seconds and held in-flight at four packets for <b>" + ms(m.a.probeRttMs) +
+        "</b> in total, which is <b>" + pct(m.a.probeRttMs / (cfg.dur * 1000)) +
+        "</b> of the run. At " + ms(cfg.rtt) + " that is " +
+        plural(Math.round(m.a.probeRttMs / cfg.rtt), "round trip", "round trips") +
+        " spent sending four packets. This is the price of the min_rtt estimate, and mainline " +
+        "Linux ships the version that pays it in full." +
+        (m.a.probeRttMs / (cfg.dur * 1000) > 0.1
+          ? " And notice how large that share has become. Getting in-flight down to four " +
+            "packets takes one round trip, and the round trip here is the <em>inflated</em> " +
+            "one of " + ms(m.meanRtt) + ", not the " + ms(cfg.rtt) + " of propagation. The " +
+            "cost of the correction scales with the queue it exists to correct, so the state " +
+            "where BBR most needs PROBE_RTT is the state where it is most expensive."
+          : ""));
+    } else if (cfg.probertt) {
+      add("ok", "the cost",
+        "PROBE_RTT never fired. The filter never expired, because a sample at or below the current " +
+        "<code>min_rtt</code> arrived inside every 10-second window — either the queue drained on " +
+        "its own or the run was shorter than the filter.");
+    } else {
+      add("bad", "probe_rtt off",
+        "PROBE_RTT is disabled, which is not something you can do to a real socket. It is here to " +
+        "show what the 200 ms buys: with it off, nothing can ever lower <code>min_rtt</code> once " +
+        "a standing queue exists, and the estimate is stuck at " + ms(m.a.minRtt) + " forever.");
+    }
+
+    if (m.b && m.b.sent === 0) {
+      add("warn", "the split",
+        "The second flow was set to start 5 s late and the run is " + cfg.dur +
+        " s long, so it never sent a packet and BBR had the bottleneck to itself " +
+        "throughout. Raise <b>run for</b> above 5 s to see the two of them share it.");
+    } else if (m.b) {
+      var tot = m.a.thr + m.b.thr;
+      var share = tot > 0 ? m.a.thr / tot : 0;
+      add(share > 0.65 || share < 0.35 ? "bad" : "ok", "the split",
+        "BBR took <b>" + rate(m.a.thr) + "</b> and " + m.b.name + " took <b>" + rate(m.b.thr) +
+        "</b>, a split of <b>" + pct(share) + " / " + pct(1 - share) + "</b> on a " +
+        rate(cfg.rate) + " link. " +
+        (m.b.kind === "cubic"
+          ? (share > 0.65
+            ? "BBR is taking more than its share. Its in-flight target is set by its own model and " +
+              "does not fall when CUBIC's does, so every time CUBIC halves on a loss BBR simply " +
+              "keeps the space."
+            : share < 0.35
+            ? "BBR is being starved. Its target in-flight is <code>2 * BtlBw * min_rtt</code>, and " +
+              "on a buffer this deep CUBIC can hold far more than that, so BBR's own model caps it " +
+              "below its share."
+            : "Roughly even, which is the case BBR was designed for and the case that gets quoted.")
+          : "Two BBR flows share by both estimating the same bottleneck bandwidth, which works when " +
+            "their round-trip times match and degrades when they do not."));
+    }
+
+    add(m.drops / Math.max(1, m.a.thr) > 0 && m.a.lossPct > 0.02 ? "bad" : "", "loss",
+      "The bottleneck dropped <b>" + num(m.drops) + " packets</b>, <b>" + pct(m.a.lossPct) +
+      "</b> of what BBR sent. " +
+      (m.a.lossPct > 0.02
+        ? "BBR's core algorithm <q>does not react directly to packet losses or delays</q>, so this " +
+          "rate persists: the 5/4 phase of the gain cycle deliberately pushes in-flight to " +
+          "1.25 bandwidth-delay products for one round trip, and a buffer shallower than a quarter " +
+          "of a bandwidth-delay product cannot absorb that."
+        : "Low enough that the gain cycle's 25% overshoot is fitting inside the buffer."));
+
+    if (cfg.rnd > 0) {
+      add("", "loss with no meaning",
+        "The link is corrupting <b>" + pct(cfg.rnd) + "</b> of packets on its own, which is <b>" +
+        plural(m.randDrops, "packet", "packets") + "</b> over the run. None of it is congestion: " +
+        "the buffer had room. BBR's model has no term for it — <code>tcp_bbr.c</code> feeds losses " +
+        "only into the gain-cycle advance test, never into the bandwidth estimate — so its pacing " +
+        "rate is unchanged and it simply retransmits. " +
+        (m.b && m.b.kind === "cubic"
+          ? "CUBIC cannot tell this apart from a full queue. Every whole packet missing is a " +
+            "multiplicative decrease to <code>beta_cubic</code> = 0.7 of the window, so it is " +
+            "holding <b>" + rate(m.b.thr) + "</b> where BBR holds <b>" + rate(m.a.thr) + "</b>."
+          : "A loss-based sender on this same path would read every one of those drops as a full " +
+            "queue and back off; switch the other flow to <b>one CUBIC flow</b> to watch it.") +
+        " This is the case BBR was built for, and it is also the case that made BBRv2 add an " +
+        "explicit loss threshold: v1 ignores congestive loss with exactly the same indifference.");
+    }
+
+    add(m.a.thr / cfg.rate > 0.85 ? "ok" : "warn", "verdict",
+      "BBR moved <b>" + rate(m.a.thr) + "</b>, " + pct(m.a.thr / cfg.rate) + " of the link, at a " +
+      "mean round-trip time of " + ms(m.meanRtt) + " against " + ms(cfg.rtt) +
+      " of propagation. Its own estimate of the bottleneck was <b>" + rate(m.a.btlBw) +
+      "</b>. Judge it on both numbers at once: throughput bought with a standing queue is a " +
+      "cost the rest of the bottleneck pays.");
+    return r;
+  }
+
+  // ---- wiring --------------------------------------------------------------
+  function read() {
+    return {
+      rate: RATES[+input("rate").value],
+      rtt: RTTS[+input("rtt").value],
+      buf: BUFS[+input("buf").value],
+      dur: DURS[+input("dur").value],
+      rnd: RNDS[+input("rnd").value],
+      comp: root.querySelector('input[name="dc-bbr-comp"]:checked').value,
+      stagger: input("stag").checked ? 5000 : 0,
+      probertt: input("prt").checked
+    };
+  }
+
+  function render() {
+    var cfg = read();
+    var m = simulate(cfg);
+    root.dataset.conserve = m.residual.toFixed(6);
+
+    out.orate.textContent = rate(cfg.rate);
+    out.ortt.textContent = ms(cfg.rtt);
+    out.obuf.textContent = cfg.buf + " x BDP";
+    out.odur.textContent = cfg.dur + " s";
+    out.oloss.textContent = cfg.rnd === 0 ? "0%" : pct(cfg.rnd);
+
+    out.thr.textContent = rate(m.a.thr);
+    out.comp.textContent = m.b ? rate(m.b.thr) : "—";
+    out.mrtt.textContent = ms(m.meanRtt);
+    out.xrtt.textContent = ms(m.maxRtt);
+    out.stale.textContent = (m.a.minRtt / cfg.rtt).toFixed(2) + "x";
+    out.loss.textContent = pct(m.a.lossPct);
+    out.prt.textContent = m.a.probeRttCount + " / " + ms(m.a.probeRttMs);
+    out.util.textContent = pct(m.a.thr / cfg.rate);
+
+    out.thr.parentNode.dataset.state = m.a.thr / cfg.rate > 0.85 ? "good" : "";
+    out.stale.parentNode.dataset.state = m.a.minRtt > cfg.rtt * 1.25 ? "bad"
+      : m.a.minRtt > cfg.rtt * 1.05 ? "warn" : "good";
+    out.mrtt.parentNode.dataset.state = m.meanRtt > cfg.rtt * 2 ? "bad"
+      : m.meanRtt > cfg.rtt * 1.2 ? "warn" : "good";
+    out.loss.parentNode.dataset.state = m.a.lossPct > 0.02 ? "bad" : "good";
+
+    out.c1.innerHTML = rttChart(m, cfg);
+    out.c2.innerHTML = qChart(m, cfg);
+
+    var html = "";
+    rows(m, cfg).forEach(function (row) {
+      html += '<div class="dc-log-row"' + (row.kind ? ' data-kind="' + row.kind + '"' : "") +
+        '><div class="dc-log-tag">' + row.tag + "</div><div>" + row.text + "</div></div>";
+    });
+    out.log.innerHTML = html;
+  }
+
+  var pending = null;
+  function schedule() {
+    if (pending) return;
+    pending = setTimeout(function () { pending = null; render(); }, 0);
+  }
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (el) {
+    el.addEventListener("input", schedule);
+    el.addEventListener("change", schedule);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>What the 200 milliseconds buys</h2>
+
+  <p>
+    Every control is back where the preview started it: 100 Mbps, 60 ms of
+    propagation delay, a 4 x BDP buffer, no random link loss, a 30 s run, BBR
+    alone on the path, PROBE_RTT ticked. The readouts say <b>96.4 Mbps</b>,
+    <b>1.00x</b>, and <b>2 / 611 ms</b>.
+  </p>
+
+  <p>
+    That last figure is the entire cost of the model being honest. Twice in
+    30 seconds, for 611 ms in total, this flow had four packets outstanding on
+    a path that can hold 495. Two per cent of the run, and in exchange the
+    other 98% is sized from a real measurement.
+  </p>
+
+  <p>
+    The rule that produces it is in <code>bbr_update_min_rtt</code>, and the
+    kernel's own summary of it is at the top of
+    <code>net/ipv4/tcp_bbr.c</code>: <q>If a flow has been continuously
+    sending for the entire min_rtt window, and hasn't seen an RTT sample that
+    matches or decreases its min_rtt estimate for 10 seconds, then it briefly
+    enters PROBE_RTT to cut inflight to a minimum value to re-probe the path's
+    two-way propagation delay (min_rtt).</q> The window is
+    <code>bbr_min_rtt_win_sec</code> = 10. The minimum value is
+    <code>bbr_cwnd_min_target</code> = 4 packets. The dwell is
+    <code>bbr_probe_rtt_mode_ms</code> = 200 milliseconds, and it is a floor,
+    not a duration: BBR stays until it has spent 200 ms at four packets
+    <em>and</em> completed one round trip at that level.
+  </p>
+
+  <p>
+    Now change only <b>propagation delay</b>, from 60 ms to <b>1 ms</b> — the
+    datacentre case, one rack to another. Throughput is <b>99.2 Mbps</b> and
+    the estimate is still <b>1.00x</b>, so nothing looks wrong. The PROBE_RTT
+    readout says <b>2 / 404 ms</b>. Read that in the unit the application
+    feels: 404 milliseconds at a 1 ms round trip is <b>404 consecutive round
+    trips</b> during which this connection had four packets in flight. A
+    request-response workload on that path does not see 1.3% of lost
+    throughput. It sees two multi-hundred-round-trip latency cliffs per
+    half-minute, on a connection whose average looks perfect.
+  </p>
+
+  <p>
+    This is why <code>bbr_probe_rtt_mode_ms</code> being a wall-clock constant
+    rather than a multiple of the round-trip time matters so much. The cost of
+    PROBE_RTT, measured in round trips, is inversely proportional to the
+    round-trip time of the path — so the shorter the path, the more expensive
+    the correction. Put <b>propagation delay</b> back to <b>60 ms</b> before
+    the next section.
+  </p>
+</section>
+
+<section>
+  <h2>Who wins is decided by the buffer, not by the algorithm</h2>
+
+  <p>
+    Controls: 100 Mbps, 60 ms, 4 x BDP, 0% random loss, 30 s, BBR alone.
+    Change only <b>sharing the bottleneck with</b>, from <em>nothing</em> to
+    <b>one CUBIC flow</b>.
+  </p>
+
+  <p>
+    BBR gets <b>5.11 Mbps</b>. CUBIC gets <b>93.8 Mbps</b>.
+  </p>
+
+  <p>
+    That is the opposite of what almost every discussion of BBR predicts. The
+    standard claim — BBR ignores loss, so it refuses to yield, so it starves
+    the loss-based flows next to it — describes a real effect, but it is not
+    what a 4 x BDP buffer produces. Here BBR is the one being starved, and the
+    <b>min_rtt over true delay</b> readout of <b>4.20x</b> says why. CUBIC
+    grows until the buffer drops something. On a buffer four bandwidth-delay
+    products deep that means a standing queue of roughly 250 ms, and BBR
+    measures a delivery rate of only its own small share. Its target in-flight
+    is <code>bbr_cwnd_gain * BtlBw * min_rtt</code>, and while the
+    <code>min_rtt</code> term inflates, the <code>BtlBw</code> term collapses
+    faster. Worse, six of the eight phases of the gain cycle pace at exactly
+    1.0 x its own current delivery rate, which is a fixed point: BBR only
+    probes upward in the one phase in eight that uses a gain of 5/4, so it
+    climbs by 25% every eight round trips while CUBIC climbs cubically.
+  </p>
+
+  <p>
+    Now change only <b>bottleneck buffer</b>, from 4 x BDP to <b>0.1 x
+    BDP</b>. Same two algorithms, same link, same delay.
+  </p>
+
+  <p>
+    BBR gets <b>92.2 Mbps</b>. CUBIC gets <b>3.25 Mbps</b>.
+  </p>
+
+  <p>
+    The split inverted, 95/5 one way to 3/97 the other, and the only thing
+    that moved was the depth of somebody else's buffer. Both pieces of
+    folklore are true and neither is a property of BBR: on a shallow buffer
+    BBR does exactly what it is accused of, because the drops that make CUBIC
+    halve are drops BBR's model has no term for, and it holds its pacing rate
+    through all of them. On a deep buffer the same indifference leaves it
+    pacing at a rate CUBIC has already taken.
+  </p>
+
+  <p>
+    Walk the slider to find where it turns over. At <b>2 x BDP</b> it is
+    <b>19.7 Mbps</b> against <b>79.2 Mbps</b> — still CUBIC's, but no longer a
+    rout. The crossover sits between one and two bandwidth-delay products of
+    buffer, which is to say: it depends entirely on hardware you do not own
+    and cannot see. Anyone who tells you whether BBR will help your transfer
+    without knowing the bottleneck's buffer depth is guessing. Set
+    <b>bottleneck buffer</b> back to <b>4 x BDP</b>.
+  </p>
+
+  <p class="dc-caption">
+    The absolute megabits here are a model, not a benchmark — one bottleneck,
+    two flows, fluid packets. The direction of the inversion and the mechanism
+    behind it are the finding; the exact 95/5 is not. Published testbed
+    measurements find the same crossover near one bandwidth-delay product of
+    buffer, with less extreme splits at the ends.
+  </p>
+</section>
+
+<section>
+  <h2>Loss that means nothing, and loss that means everything</h2>
+
+  <p>
+    Controls now: 100 Mbps, 60 ms, <b>4 x BDP</b>, 0% random loss, 30 s, one
+    CUBIC flow. BBR is on <b>5.11 Mbps</b> and losing. Change only <b>random
+    link loss</b>, from 0% to <b>1%</b>.
+  </p>
+
+  <p>
+    BBR goes to <b>92.9 Mbps</b>. CUBIC goes to <b>2.55 Mbps</b>. Adding damage
+    to the link reversed the winner.
+  </p>
+
+  <p>
+    Random link loss is not congestion. In the panel it is applied to packets
+    the buffer had room for, which is what a corrupted radio frame or a bad
+    optic actually does. A loss-based sender cannot tell the difference,
+    because loss is the only signal it has: every whole packet missing is a
+    multiplicative decrease to <code>beta_cubic</code> = 0.7 of the window. At
+    a 1% loss rate that pins CUBIC near the classic square-root bound and it
+    never gets near line rate again. BBR's throughput, on the same 1%, falls
+    from 96.4 Mbps to 95.1 Mbps when it is alone on the path — it retransmits
+    and carries on.
+  </p>
+
+  <p>
+    The kernel states the design decision plainly, and it is worth reading the
+    whole sentence rather than the half of it that gets quoted.
+    <code>net/ipv4/tcp_bbr.c</code>: <q>The core algorithm does not react
+    directly to packet losses or delays, although BBR may adjust the size of
+    next send per ACK when loss is observed, or adjust the sending rate if it
+    estimates there is a traffic policer, in order to keep the drop rate
+    reasonable.</q> Not <em>loss is ignored</em>. Loss does not enter the
+    <em>model</em> — it never touches <code>BtlBw</code> or
+    <code>min_rtt</code> — but it still cuts the window through ordinary loss
+    recovery, and <code>bbr_lt_bw_sampling</code> exists precisely so that a
+    policer, whose drops are not congestion either, gets a different response.
+  </p>
+
+  <p>
+    Now the other edge of the same blade. Set <b>random link loss</b> back to
+    <b>0%</b> and <b>sharing the bottleneck with</b> back to <b>nothing — BBR
+    alone</b>, then change only <b>bottleneck buffer</b> to <b>0.1 x BDP</b>.
+    Throughput is <b>94.8 Mbps</b>, essentially unharmed, and <b>packets BBR
+    lost</b> reads <b>3.7%</b>. Nothing on the path is broken. That 3.7% is
+    BBR's own gain cycle: the 5/4 phase deliberately pushes in-flight 25% past
+    the bandwidth-delay product for one round trip, and a buffer a tenth of a
+    BDP deep cannot absorb the overshoot, so it is dropped and retransmitted.
+    BBR reads a loss rate that would have a CUBIC flow at a twentieth of the
+    rate as no information at all.
+  </p>
+
+  <p>
+    Which is the honest answer to <em>should I switch to BBR</em>. If your
+    retransmit counters go up and your throughput goes up too, that is BBRv1
+    working as designed, and the cost is being paid by whoever else is behind
+    that buffer. Restore <b>bottleneck buffer</b> to <b>4 x BDP</b>.
+  </p>
+</section>
+
+<section>
+  <h2>Mainline is BBRv1, and almost everything written about BBR is not</h2>
+
+  <p>
+    Everything above is <code>net/ipv4/tcp_bbr.c</code> as it stands in
+    mainline Linux: one file, no version suffix, the constants listed under
+    the panel. It is BBRv1, essentially as published in 2016. There is no
+    <code>tcp_bbr2.c</code> or <code>tcp_bbr3.c</code> in mainline, and
+    <code>tcp_congestion_control</code> set to <code>bbr</code> selects v1.
+  </p>
+
+  <p>
+    The public writing about BBR has moved on and mainline has not. Two of the
+    behaviours this lesson just demonstrated are exactly what v2 and v3 were
+    built to change, so a claim about BBR is close to meaningless without a
+    version attached to it.
+  </p>
+
+  <div class="dc-panel">
+    <div role="table" aria-label="What changed between BBR versions, and which version is in mainline Linux">
+      <div class="dc-vrow" role="row">
+        <div role="cell"><b>Loss</b></div>
+        <div role="cell">v1 has no loss term in the model at all — the behaviour behind the shallow-buffer retransmit rate above. v2 added an explicit loss-rate threshold and a <code>inflight_hi</code> bound that a loss episode lowers, so a v2 flow does back off on sustained congestive loss.</div>
+      </div>
+      <div class="dc-vrow" role="row">
+        <div role="cell"><b>ECN</b></div>
+        <div role="cell">v1 ignores [[tcp-ecn|explicit congestion notification]] entirely. v2 responds to DCTCP-style ECN marks, which is what lets it run at a shallow standing queue without needing loss.</div>
+      </div>
+      <div class="dc-vrow" role="row">
+        <div role="cell"><b>PROBE_RTT</b></div>
+        <div role="cell">v1 cuts in-flight to <code>bbr_cwnd_min_target</code> = 4 packets. The IETF draft's v3 uses <code>BBRProbeRTTCwndGain</code> = 0.5 — half the estimated bandwidth-delay product, not four packets — so the 404-round-trip cliff on the 1 ms path becomes a halving. The 200 ms duration is unchanged.</div>
+      </div>
+      <div class="dc-vrow" role="row">
+        <div role="cell"><b>Bandwidth filter</b></div>
+        <div role="cell">v1's <code>bbr_bw_rtts</code> is <code>CYCLE_LEN + 2</code> = 10 round trips. The draft's <code>MaxBwFilterLen</code> is 2 ProbeBW cycles, so the estimate decays much faster when the path genuinely slows down.</div>
+      </div>
+      <div class="dc-vrow" role="row">
+        <div role="cell"><b>Where it lives</b></div>
+        <div role="cell">v2 and v3 are in Google's out-of-tree Linux branches and in <code>draft-cardwell-iccrg-bbr-congestion-control</code>. Neither has been merged to mainline. If you did not build a patched kernel, you are running v1.</div>
+      </div>
+    </div>
+  </div>
+
+  <p class="dc-caption">
+    v1 rows are from <code>net/ipv4/tcp_bbr.c</code> in mainline; v3 rows are
+    from <code>draft-cardwell-iccrg-bbr-congestion-control-02</code>, sections
+    2.11 and 4.3.4. The v2 rows describe the design as presented by its
+    authors in the BBRv2 IETF material; there is no RFC for any version of
+    BBR.
+  </p>
+
+  <p>
+    One more piece of folklore worth pinning, because it is repeated as a
+    hard requirement: BBR does <em>not</em> need the <code>fq</code> queueing
+    discipline. The kernel's note is a recommendation with a stated fallback —
+    <q>NOTE: BBR might be used with the fq qdisc ("man tc-fq") with pacing
+    enabled, otherwise TCP stack falls back to an internal pacing using one
+    high resolution timer per TCP socket and may use more resources.</q> BBR
+    is a paced algorithm and pacing has to happen somewhere; with
+    <code>fq</code> it happens once in the qdisc, and without it the TCP stack
+    arms a timer per socket. On a server with a hundred thousand sockets that
+    difference is real. On your laptop it is not. Note that the kernel's
+    default <code>net.core.default_qdisc</code> is <code>pfifo_fast</code>;
+    systemd sets it to <code>fq_codel</code>, which is not <code>fq</code>
+    either.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    Four commands, and the numbers in them map onto the readouts above.
+  </p>
+
+  <p>
+    <b>Which algorithm, and which version.</b>
+    <code>sysctl net.ipv4.tcp_congestion_control</code> gives the default for
+    new sockets; <code>bbr</code> means v1, because that is the only one
+    mainline has. <code>modinfo tcp_bbr</code> tells you nothing about the
+    version and neither does anything else — the only way to be running v2 or
+    v3 on Linux is to have deliberately built it.
+  </p>
+
+  <p>
+    <b>The two estimates, live.</b> <code>ss -ti</code> on a socket using BBR
+    prints a <code>bbr:</code> block, and it is the model itself:
+  </p>
+
+  <pre class="dc-code"><code>bbr:(bw:94.1Mbps,mrtt:60.2,pacing_gain:1,cwnd_gain:2) rtt:63.4/1.2</code></pre>
+
+  <p>
+    <code>bw</code> is <code>BtlBw</code>, the windowed max. <code>mrtt</code>
+    is <code>min_rtt</code> in milliseconds, the windowed min. The
+    <b>min_rtt over true delay</b> readout in the panel is these two lines
+    compared: divide <code>rtt</code> by <code>mrtt</code> and you have how
+    much standing queue the path is carrying — 63.4 over 60.2 is 1.05, a
+    healthy flow. If that ratio sits above about 1.5 for minutes at a time you
+    are looking at the deep-buffer case from two sections ago. Watch
+    <code>pacing_gain</code> too: it is printed as the raw gain divided by 256,
+    so <b>2.88671875</b> means <code>bbr_high_gain</code> and the flow is
+    still in STARTUP, and 1.25 or 0.75 means you have caught a gain-cycle
+    phase.
+  </p>
+
+  <p>
+    <b>PROBE_RTT, caught in the act.</b> There is no counter for it. What
+    there is: <code>ss -ti</code> in a loop at 50 ms intervals, watching for
+    <code>cwnd:4</code>. A BBR socket at <code>cwnd:4</code> with a healthy
+    <code>bw</code> is in PROBE_RTT, and if you see it on a datacentre path
+    you have found the stall.
+  </p>
+
+  <p>
+    <b>Retransmits against throughput, together.</b>
+    <code>nstat -az TcpRetransSegs TcpOutSegs</code> before and after a
+    transfer gives you the loss rate the sender actually paid. The diagnosis
+    that matters is the pair: retransmits up <em>and</em> throughput up is
+    BBRv1 pushing through a shallow buffer, which is working as designed and
+    is unkind to the neighbours. Retransmits up and throughput down is a real
+    path problem and BBR is not the cause. Only the first of those is a reason
+    to think about the buffer you are filling.
+  </p>
+
+  <p>
+    <b>The qdisc.</b> <code>tc qdisc show dev eth0</code>. If it says
+    <code>pfifo_fast</code> or <code>fq_codel</code>, BBR is pacing itself
+    with per-socket timers, which is correct but costs more CPU at high socket
+    counts. <code>fq</code> moves that work into the qdisc.
+  </p>
+
+  <div class="dc-quiz" id="dc-bbr-quiz">
+    <p class="dc-quiz-q">
+      A video service switches its edge fleet from CUBIC to BBR. Median
+      throughput to mobile clients rises 20%; the p99 of a latency probe run
+      over the same links rises from 90 ms to 480 ms; <code>ss -ti</code> on a
+      sampled long-lived socket shows <code>bbr:(bw:41.0Mbps,mrtt:340,…)</code>
+      with <code>rtt:352/8</code>, on a path whose ICMP round-trip time when
+      idle is 45 ms. What is happening?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="probertt">BBR is spending most of its time in PROBE_RTT, and the four-packet cap is the added latency</button>
+      <button type="button" data-choice="stale" data-correct="1">min_rtt has gone stale at 340 ms against a 45 ms path, so BBR is sizing its window from a standing queue and holding that queue open</button>
+      <button type="button" data-choice="loss">BBR is ignoring loss and the added latency is retransmission delay</button>
+      <button type="button" data-choice="cubic">Other CUBIC flows on the same bottleneck have grown into the buffer, and BBR is the victim rather than the cause</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Related: the product BBR's whole model computes, and why both of its
+    inputs are usually wrong, is
+    [[tcp-bandwidth-delay-product|the bandwidth-delay product]]; the failure
+    mode BBR was built to avoid, and the one its own stale
+    <code>min_rtt</code> reproduces, is [[tcp-bufferbloat|bufferbloat]]; the
+    loss-based family it is competing with is
+    [[tcp-congestion-control|congestion control]] and specifically
+    [[tcp-cubic|CUBIC]]; its STARTUP phase is
+    [[tcp-slow-start|slow start]] with a gain of 2/ln 2 and a different exit
+    condition; and the congestion signal that would let a sender learn about a
+    queue without anyone dropping anything is
+    [[tcp-ecn|explicit congestion notification]], which BBRv1 does not read.
+  </p>
+</section>
+
+<style>
+  .dc-vrow { display: grid; grid-template-columns: 9rem 1fr; gap: 1rem; padding: 0.7rem 0; border-bottom: 1px solid var(--rule); }
+  .dc-vrow:last-child { border-bottom: 0; }
+  .dc-code { overflow-x: auto; font: 400 0.8rem/1.6 var(--mono); padding: 0.8rem 1rem; border: 1px solid var(--rule); }
+  @media (max-width: 620px) { .dc-vrow { grid-template-columns: 1fr; gap: 0.2rem; } }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-bbr-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    probertt: "PROBE_RTT would show as cwnd:4, and it would lower mrtt rather than leave it at 340 — the whole point of the state is to take a fresh minimum. It also costs at most 200 ms plus a round trip per 10 s window, which cannot hold a p99 at 480 ms. The sampled socket shows the opposite: mrtt is high and stuck.",
+    stale: "Right, and the two numbers that prove it are mrtt:340 against a 45 ms idle path. min_rtt is windowed_min(rtt, 10 seconds), so it can only be lowered by a sample taken while the queue is empty; if the queue never empties inside 10 seconds, the estimate becomes propagation delay plus standing queue. cwnd is bbr_cwnd_gain * BtlBw * min_rtt, so a min_rtt 7.5x too large authorises a window 7.5x too large, which keeps the queue that inflated it. Throughput rose because the flow is holding a deep queue open, and the latency probe is measuring that queue. Set the panel to a 4 x BDP buffer with PROBE_RTT unticked to watch the ratio climb.",
+    loss: "BBR does treat loss as uninformative, and that is a real effect — but retransmission does not add 390 ms to a probe running on a different connection over the same link. Shared latency across independent flows is a queue, not a retransmit. The mrtt of 340 against a 45 ms path names it.",
+    cubic: "This is the deep-buffer case, and on the numbers it is the wrong way round: in that scenario BBR loses throughput to CUBIC rather than gaining 20%. Here throughput went up and latency went up with it, which is the signature of the flow that is building the queue, not the flow being squeezed out of it."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

@@ -1,0 +1,732 @@
+<section>
+  <p class="dc-lede">
+    Cosine similarity does not measure whether a chunk answers your question. It
+    measures the angle between two averages. Those are different things, and the
+    gap between them is where most retrieval-augmented generation quietly fails.
+  </p>
+
+  <p>
+    A chunk becomes a vector by embedding every token and then <em>pooling</em>
+    them — usually a plain mean — into one fixed-width vector, which is
+    normalised to unit length so that cosine reduces to a dot product. That is
+    the whole encoder as far as retrieval is concerned. Everything the ranking
+    can possibly know about a 400-token passage has been averaged into a single
+    direction, and the number you sort by is how closely that direction lines up
+    with the average direction of your question.
+  </p>
+
+  <p>
+    Two consequences follow immediately, and neither is intuitive. A passage
+    that <em>restates</em> your question points almost exactly where your
+    question points, whether or not it answers it. And a passage that answers
+    your question in one sentence out of forty has that sentence averaged down
+    to a fortieth of its direction.
+  </p>
+
+  <p>
+    Below is a small corpus, embedded and ranked for real. Move the [[rag-chunking-boundaries|chunk size]].
+  </p>
+
+  <div class="dc-sim" id="dc-retrieval">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">chunk size (tokens)<b data-out="chunk">320</b></span>
+          <input type="range" min="32" max="640" value="320" step="8" data-in="chunk">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">top_k<b data-out="topk">3</b></span>
+          <input type="range" min="1" max="7" value="3" step="1" data-in="topk">
+        </label>
+      </div>
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">what you embed as the query</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-q" value="question" checked> <span>the user's question, verbatim</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-q" value="keywords"> <span>content words only</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-q" value="hyde"> <span>a hypothetical answer (HyDE)</span></label>
+      </fieldset>
+      <div class="dc-toggles">
+        <label class="dc-toggle"><input type="checkbox" data-in="lexical"> <span>rank by BM25 instead (lexical)</span></label>
+      </div>
+      <p class="dc-help">
+        The question is <b>why does the ingest worker return IL-4021 after a
+        retry</b>. Exactly one chunk answers it.
+      </p>
+    </div>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="rank">—</b><span>rank of the answer</span></div>
+      <div class="dc-readout"><b data-out="winner">—</b><span>top hit</span></div>
+      <div class="dc-readout"><b data-out="gap">—</b><span>top hit vs answer</span></div>
+      <div class="dc-readout"><b data-out="tokens">—</b><span>tokens sent to the model</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption data-out="panel-title">Ranked by cosine similarity</figcaption>
+      <div class="dc-rank" data-out="rank-list" role="img" aria-label="ranked retrieval results"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--hot"></span> won the ranking but does not answer ·
+        <span class="dc-swatch dc-swatch--warm"></span> answers, retrieved, not first ·
+        <span class="dc-swatch dc-swatch--calm"></span> answers and ranked first ·
+        dashed rule = the top_k cutoff.
+        The corpus is synthetic and illustrative: seven short documents about a
+        fictional service. The vectors and the scores are not.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+  <p>
+    At the default 320-token chunks the top hit is <b>faq §1</b> — a twelve-word
+    index entry that restates the question and contains no answer at all. It
+    scores 0.857 and it never moves, because it is twelve tokens long and stays
+    twelve tokens long at every chunk size. The passage that actually answers
+    the question sits below it and gets steadily worse as you widen the chunk,
+    from 0.700 down to 0.622, without one word of it changing.
+  </p>
+
+  <p>
+    Now switch the query to <b>a hypothetical answer</b> and drag chunk size to
+    its minimum. The answer reaches rank 1. Drag chunk size back up and watch it
+    lose again. Nothing about the index, the model or the query changed on that
+    second drag — only how much unrelated text was averaged in alongside the
+    answer.
+  </p>
+
+<style>
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+
+  .dc-rank { display: flex; flex-direction: column; gap: 0.3rem; }
+  .dc-rank-row {
+    display: grid;
+    grid-template-columns: 1.4rem 10.5rem 1fr 4.2rem;
+    align-items: center;
+    gap: 0.7rem;
+    font: 400 0.78rem/1.4 var(--mono);
+    padding: 0.2rem 0;
+  }
+  .dc-rank-row[data-cut="1"] { border-bottom: 1px dashed var(--rule); padding-bottom: 0.55rem; margin-bottom: 0.25rem; }
+  .dc-rank-row[data-out-of="1"] { opacity: 0.45; }
+  .dc-rank-n { color: var(--muted); text-align: right; }
+  .dc-rank-id { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dc-rank-track { background: var(--rule); height: 0.85rem; position: relative; }
+  .dc-rank-fill { position: absolute; inset: 0 auto 0 0; background: var(--ink); opacity: 0.3; }
+  .dc-rank-row[data-kind="hot"] .dc-rank-fill { background: var(--hot); opacity: 1; }
+  .dc-rank-row[data-kind="warm"] .dc-rank-fill { background: var(--warm); opacity: 1; }
+  .dc-rank-row[data-kind="calm"] .dc-rank-fill { background: var(--calm); opacity: 1; }
+  .dc-rank-score { text-align: right; font-variant-numeric: tabular-nums; }
+  .dc-rank-tag { color: var(--muted); }
+
+  .dc-log {
+    margin-top: 1.25rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 5.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="lost"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="found"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="note"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+</style><script>
+(function () {
+  var root = document.getElementById("dc-retrieval");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var DIM = 24;
+
+  // --- deterministic geometry ------------------------------------------------
+  // A 32-bit xorshift so every browser produces the same vectors, and the
+  // scores in the prose stay true.
+  function rng(seed) {
+    var x = (seed >>> 0) || 1;
+    return function () {
+      x ^= x << 13; x >>>= 0;
+      x ^= x >>> 17;
+      x ^= x << 5;  x >>>= 0;
+      return x / 4294967296;
+    };
+  }
+  function fnv(s) {
+    var h = 2166136261, i;
+    for (i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+    return h >>> 0;
+  }
+  function gauss(r) { return r() + r() + r() + r() + r() + r() - 3; }
+  function unit(v) {
+    var n = 0, i;
+    for (i = 0; i < v.length; i++) n += v[i] * v[i];
+    n = Math.sqrt(n) || 1;
+    for (i = 0; i < v.length; i++) v[i] /= n;
+    return v;
+  }
+  function randUnit(seed) {
+    var r = rng(fnv(seed)), v = [], i;
+    for (i = 0; i < DIM; i++) v.push(gauss(r));
+    return unit(v);
+  }
+
+  // Each term = alpha * (a shared topic direction) + sqrt(1-alpha^2) * (its own
+  // direction). Terms in a topic therefore have positive cosine with each other
+  // without being identical, which is what makes this a *semantic* space rather
+  // than a bag of words. alpha = 0 is a lexical island: an identifier the
+  // encoder has no learned relationships for.
+  var VOCAB = {
+    ingest: ["ingest", 0.80], worker: ["ingest", 0.72], pipeline: ["ingest", 0.75],
+    batch: ["ingest", 0.62], stream: ["ingest", 0.60], queue: ["ingest", 0.55],
+    retry: ["retry", 0.80], backoff: ["retry", 0.74], attempt: ["retry", 0.70],
+    error: ["retry", 0.52], fail: ["retry", 0.60], budget: ["retry", 0.50],
+    exhaust: ["retry", 0.60], transient: ["retry", 0.55],
+    "IL-4021": [null, 0], "IL-4019": [null, 0], "IL-4022": [null, 0],
+    config: ["config", 0.70], yaml: ["config", 0.60], timeout: ["config", 0.52],
+    higher: ["config", 0.50], set: ["config", 0.45],
+    token: ["auth", 0.70], tls: ["auth", 0.72], rotate: ["auth", 0.60], cert: ["auth", 0.65],
+    the: ["stop", 0.90], a: ["stop", 0.90], of: ["stop", 0.90], is: ["stop", 0.88],
+    to: ["stop", 0.90], and: ["stop", 0.90], its: ["stop", 0.86], why: ["stop", 0.80],
+    does: ["stop", 0.85], after: ["stop", 0.80], "return": ["stop", 0.70],
+    when: ["stop", 0.82], "this": ["stop", 0.85], "in": ["stop", 0.90],
+    you: ["stop", 0.85], can: ["stop", 0.85], it: ["stop", 0.88],
+    section: ["stop", 0.70], see: ["stop", 0.80], note: ["stop", 0.75], also: ["stop", 0.85]
+  };
+
+  var TERM = {};
+  (function () {
+    var topics = {};
+    Object.keys(VOCAB).forEach(function (t) {
+      var top = VOCAB[t][0], a = VOCAB[t][1];
+      if (top && !topics[top]) topics[top] = randUnit("topic:" + top);
+      var idio = randUnit("term:" + t), base = topics[top], v = [], i;
+      for (i = 0; i < DIM; i++) {
+        v.push((base ? a * base[i] : 0) + Math.sqrt(Math.max(0, 1 - a * a)) * idio[i]);
+      }
+      TERM[t] = unit(v);
+    });
+  })();
+
+  function isStop(t) { return VOCAB[t] && VOCAB[t][0] === "stop"; }
+  // Content words dominate a pooled representation; function words are present
+  // but carry little. This weight is the model's one free parameter.
+  function weightOf(t) { return isStop(t) ? 0.3 : 1; }
+
+  function words(s) { return s.split(" "); }
+
+  function embed(tokens) {
+    var v = [], i, j, tv, w;
+    for (i = 0; i < DIM; i++) v.push(0);
+    for (i = 0; i < tokens.length; i++) {
+      tv = TERM[tokens[i]];
+      if (!tv) continue;
+      w = weightOf(tokens[i]);
+      for (j = 0; j < DIM; j++) v[j] += w * tv[j];
+    }
+    return unit(v);
+  }
+  function cosine(a, b) {
+    var s = 0, i;
+    for (i = 0; i < DIM; i++) s += a[i] * b[i];
+    return s;
+  }
+
+  // --- the corpus ------------------------------------------------------------
+  // `core` is what the document opens with; `tail` is the neighbouring text a
+  // larger chunk size sweeps in. `nat` is the document's natural length, so a
+  // short entry stays short however high chunk size goes.
+  var DOCS = [
+    { id: "worker-manual §4.2", answers: true,
+      core: "IL-4021 is return when the ingest worker exhaust its retry budget after transient fail set a higher retry budget in the worker yaml config",
+      tail: "this section also note you can see the tls cert and the token rotate in config yaml and the higher timeout is set in this section see also the cert and the token",
+      nat: 600 },
+    { id: "faq §1 (index)", answers: false,
+      core: "why does the ingest worker return a error after a retry",
+      tail: "see section", nat: 12 },
+    { id: "error-codes table", answers: false,
+      core: "IL-4019 timeout IL-4021 retry budget exhaust IL-4022 batch fail",
+      tail: "error error error error error error", nat: 90 },
+    { id: "retry-tuning guide", answers: false,
+      core: "this section is about retry and backoff you can set the attempt budget and the timeout in config yaml",
+      tail: "the backoff higher is set in config and the attempt timeout can also be set to a higher higher in yaml note this",
+      nat: 400 },
+    { id: "ingest overview", answers: false,
+      core: "the ingest worker is a batch pipeline it can stream to the queue and return when the batch is higher",
+      tail: "the pipeline can also see this section and note the timeout higher is set in config yaml you can also see the section note",
+      nat: 520 },
+    { id: "release notes", answers: false,
+      core: "this section note the worker higher timeout is set to a higher higher in this return",
+      tail: "also note you can see this section and the higher is set in config also", nat: 300 },
+    { id: "tls rotation guide", answers: false,
+      core: "rotate the tls cert and the token when the token is higher",
+      tail: "the tls cert and the token can rotate in config yaml also see this section note the higher", nat: 480 }
+  ];
+
+  var QUERIES = {
+    question: "why does the ingest worker return IL-4021 after a retry",
+    keywords: "ingest worker IL-4021 retry",
+    hyde: "IL-4021 is return when the ingest worker exhaust its retry budget you can set a higher retry budget in the worker yaml config"
+  };
+
+  function chunkOf(doc, target) {
+    var n = Math.min(target, doc.nat), core = words(doc.core), tail = words(doc.tail);
+    var out = core.slice(0, n), i = 0;
+    while (out.length < n) { out.push(tail[i % tail.length]); i++; }
+    return out;
+  }
+
+  // Okapi BM25 with the conventional k1 = 1.2, b = 0.75, over this corpus only,
+  // so idf is computed from these seven documents.
+  function bm25(qTokens, chunks) {
+    var k1 = 1.2, b = 0.75, N = chunks.length, avgdl = 0, i;
+    for (i = 0; i < N; i++) avgdl += chunks[i].tokens.length;
+    avgdl /= N;
+    var terms = [];
+    qTokens.forEach(function (t) {
+      if (!isStop(t) && TERM[t] && terms.indexOf(t) < 0) terms.push(t);
+    });
+    return chunks.map(function (c) {
+      var dl = c.tokens.length, s = 0, parts = [];
+      terms.forEach(function (t) {
+        var f = 0, j;
+        for (j = 0; j < dl; j++) if (c.tokens[j] === t) f++;
+        if (!f) return;
+        var n = 0;
+        chunks.forEach(function (d) { if (d.tokens.indexOf(t) >= 0) n++; });
+        var idf = Math.log(1 + (N - n + 0.5) / (n + 0.5));
+        var contrib = idf * (f * (k1 + 1)) / (f + k1 * (1 - b + b * dl / avgdl));
+        s += contrib;
+        parts.push({ term: t, f: f, df: n, contrib: contrib });
+      });
+      parts.sort(function (a, b2) { return b2.contrib - a.contrib; });
+      return { score: s, parts: parts };
+    });
+  }
+
+  // --- wiring ----------------------------------------------------------------
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  function esc(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  function queryName() {
+    var r = root.querySelector('input[name="dc-q"]:checked');
+    return r ? r.value : "question";
+  }
+
+  function compute() {
+    var target = +input("chunk").value;
+    var topk = +input("topk").value;
+    var lexical = input("lexical").checked;
+    var qName = queryName();
+    var qTokens = words(QUERIES[qName]);
+    var qv = embed(qTokens);
+
+    var chunks = DOCS.map(function (d) {
+      return { id: d.id, answers: d.answers, tokens: chunkOf(d, target) };
+    });
+    var bm = bm25(qTokens, chunks);
+    chunks.forEach(function (c, i) {
+      c.cos = cosine(qv, embed(c.tokens));
+      c.bm25 = bm[i].score;
+      c.parts = bm[i].parts;
+      c.score = lexical ? c.bm25 : c.cos;
+    });
+
+    var ranked = chunks.slice().sort(function (a, b) { return b.score - a.score; });
+    var answerRank = 0, i;
+    for (i = 0; i < ranked.length; i++) if (ranked[i].answers) answerRank = i + 1;
+    var answer = ranked[answerRank - 1];
+    var winner = ranked[0];
+    var sent = 0;
+    for (i = 0; i < Math.min(topk, ranked.length); i++) sent += ranked[i].tokens.length;
+
+    return {
+      ranked: ranked, answer: answer, answerRank: answerRank, winner: winner,
+      topk: topk, sent: sent, lexical: lexical, qName: qName, target: target,
+      qTokens: qTokens
+    };
+  }
+
+  function fmt(m, v) { return m.lexical ? v.toFixed(2) : v.toFixed(3); }
+
+  function buildLog(m) {
+    var rows = [];
+    var w = m.winner, a = m.answer;
+
+    if (m.answerRank === 1) {
+      rows.push({ kind: "found", tag: "top hit", text:
+        "<b>" + esc(a.id) + "</b> is first at " + fmt(m, a.score) +
+        ". It is " + a.tokens.length + " tokens and it contains the answer." });
+    } else {
+      rows.push({ kind: "lost", tag: "top hit", text:
+        "<b>" + esc(w.id) + "</b> wins at " + fmt(m, w.score) + " over " +
+        w.tokens.length + " tokens. It does <b>not</b> answer the question. The " +
+        "chunk that does is rank " + m.answerRank + " at " + fmt(m, a.score) +
+        ", a gap of " + fmt(m, w.score - a.score) + "." });
+    }
+
+    if (!m.lexical) {
+      var share = (24 / a.tokens.length);
+      rows.push({ kind: "note", tag: "pooling", text:
+        "the answer chunk is <b>" + a.tokens.length + " tokens</b>, of which the " +
+        "answering sentence is 24. That sentence is " +
+        (share * 100).toFixed(1) + "% of the pooled vector; the other " +
+        (100 - share * 100).toFixed(1) + "% is neighbouring text that points elsewhere." });
+
+      rows.push({ kind: "note", tag: "ceiling", text:
+        "the query scored against itself is <b>1.000</b>. <b>" + esc(w.id) +
+        "</b> reaches " + fmt(m, w.score) + " of that ceiling — the closer a hit " +
+        "sits to it, the more it is a paraphrase of the question rather than a " +
+        "reply to it." });
+
+      var il = m.qTokens.indexOf("IL-4021") >= 0;
+      rows.push({ kind: "note", tag: "IL-4021", text: il
+        ? "present in the query and in " + a.tokens.length + "-token chunks it is " +
+          "one token in " + a.tokens.length + " — about " +
+          (100 / a.tokens.length).toFixed(2) + "% of the average. Its direction is " +
+          "unrelated to every topic in the corpus, so it discriminates nothing."
+        : "not in this query at all, so the one token that identifies the answer " +
+          "uniquely is contributing nothing to the ranking." });
+    } else {
+      if (a.parts.length) {
+        rows.push({ kind: "note", tag: "bm25", text:
+          "the answer chunk scores " + fmt(m, a.bm25) + " from " +
+          a.parts.map(function (p) {
+            return "<b>" + esc(p.term) + "</b> (" + p.f + "×, in " + p.df +
+              "/7 docs, +" + p.contrib.toFixed(2) + ")";
+          }).join(", ") + ". Rare terms dominate because idf grows as document " +
+          "frequency falls." });
+      }
+      rows.push({ kind: "note", tag: "length", text:
+        "length normalisation (b = 0.75) divides by chunk length relative to the " +
+        "corpus mean. At " + m.target + "-token chunks the answer is " +
+        a.tokens.length + " tokens against a 12-token faq entry, which is why " +
+        "widening chunks eventually costs BM25 the top spot too." });
+    }
+
+    if (m.answerRank > m.topk) {
+      rows.push({ kind: "lost", tag: "top_k", text:
+        "top_k = " + m.topk + " cuts above rank " + m.answerRank +
+        ". The answer is in the index, was scored, and is not in the context." });
+    } else {
+      rows.push({ kind: "note", tag: "top_k", text:
+        "top_k = " + m.topk + " forwards <b>" + m.sent + " tokens</b>" +
+        (m.answerRank === 1 ? "." : ", with the answer in position " + m.answerRank +
+          " — behind text that does not answer the question.") });
+    }
+    return rows;
+  }
+
+  function render() {
+    var m = compute();
+    out.chunk.textContent = input("chunk").value;
+    out.topk.textContent = input("topk").value;
+
+    out["panel-title"].textContent = m.lexical
+      ? "Ranked by BM25 (k1 = 1.2, b = 0.75)"
+      : "Ranked by cosine similarity";
+
+    var max = Math.max.apply(null, m.ranked.map(function (c) { return Math.abs(c.score); })) || 1;
+
+    out["rank-list"].innerHTML = m.ranked.map(function (c, i) {
+      var kind = "";
+      if (c.answers) kind = i === 0 ? "calm" : "warm";
+      else if (i === 0) kind = "hot";
+      var pct = Math.max(1, (Math.max(0, c.score) / max) * 100);
+      return '<div class="dc-rank-row" data-kind="' + kind +
+        '" data-cut="' + (i + 1 === m.topk ? "1" : "0") +
+        '" data-out-of="' + (i + 1 > m.topk ? "1" : "0") + '">' +
+        '<span class="dc-rank-n">' + (i + 1) + "</span>" +
+        '<span class="dc-rank-id">' + esc(c.id) +
+        (c.answers ? ' <span class="dc-rank-tag">✓</span>' : "") + "</span>" +
+        '<span class="dc-rank-track"><span class="dc-rank-fill" style="width:' +
+        pct + '%"></span></span>' +
+        '<span class="dc-rank-score">' + fmt(m, c.score) + " <span class=\"dc-rank-tag\">" +
+        c.tokens.length + "t</span></span>" +
+        "</div>";
+    }).join("");
+
+    out["rank-list"].setAttribute("aria-label",
+      "Rank 1 is " + m.winner.id + " scoring " + fmt(m, m.winner.score) +
+      ". The chunk containing the answer is rank " + m.answerRank +
+      " scoring " + fmt(m, m.answer.score) + ". top_k is " + m.topk + ".");
+
+    out.rank.textContent = m.answerRank;
+    out.rank.parentNode.dataset.state = m.answerRank === 1 ? "" : "warn";
+    out.winner.textContent = m.winner.answers ? "the answer" : m.winner.id;
+    out.gap.textContent = m.answerRank === 1
+      ? "—"
+      : "+" + fmt(m, m.winner.score - m.answer.score);
+    out.gap.parentNode.dataset.state = m.answerRank === 1 ? "" : "warn";
+    out.tokens.textContent = m.sent;
+
+    out.log.innerHTML = buildLog(m).map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Why a restatement of the question wins</h2>
+
+  <p>
+    Pooling is an average, so a chunk's vector is the centre of mass of its
+    tokens. The faq entry is <em>almost the query itself</em>: same words, same
+    proportions, nothing else in the average to pull it anywhere. Its centre of
+    mass lands on top of the query's centre of mass. That is the highest score
+    the geometry can produce, and it is produced by a document that contains no
+    information.
+  </p>
+
+  <p>
+    This is not an artefact of the toy corpus. Every documentation set is full
+    of text that is shaped like a question: FAQ headings, section titles, issue
+    titles, the "Symptoms" line of a runbook, the first sentence of a support
+    ticket. Dense retrieval ranks all of them above the paragraph three
+    screens down that resolves the problem, because relevance was never what
+    was measured. Similarity was.
+  </p>
+
+  <p>
+    The practical form of this: <b>compute the score of your own query against
+    itself.</b> That is the ceiling. Any chunk scoring close to it is close to
+    being a paraphrase of your question, which is the strongest possible signal
+    that it is <em>not</em> an answer. A retrieval system that treats 0.9 as
+    "very relevant" has it precisely backwards at the top of the range.
+  </p>
+</section>
+
+<section>
+  <h2>Chunk size is a retrieval parameter, not an ingestion parameter</h2>
+
+  <p>
+    Chunk size is usually decided once, in the ingestion script, by someone
+    thinking about the embedding model's token limit. The simulation shows what
+    it is really controlling. Hold the query fixed on <b>content words only</b>
+    and sweep chunk size: the answer's score falls from 0.512 to 0.291, a drop
+    of more than 40%, purely from adding neighbouring text to the same chunk.
+  </p>
+
+  <p>
+    The mechanism is dilution. If the answer occupies <i>a</i> tokens of a chunk
+    of <i>n</i>, the answer's contribution to the pooled vector is <i>a/n</i> of
+    the sum, and the other <i>(n−a)/n</i> pulls the result toward whatever the
+    neighbouring text is about. Because the vector is then normalised, this shows
+    up as a rotation away from the query rather than as a smaller magnitude — the
+    score drops without anything looking wrong.
+  </p>
+
+  <p>
+    How much it costs you depends on what the padding is about, which is exactly
+    the thing you do not control when you split on a character count. In this
+    corpus the answer's continuation drifts to a neighbouring section on
+    certificates, so the dilution bites. Had the continuation stayed on topic,
+    the same chunk size would have cost almost nothing. That variance is why
+    "we tuned chunk size to 512" is not a finding that transfers between
+    corpora, and it is the real subject of
+    [[rag-chunking-boundaries|how documents get split]].
+  </p>
+
+  <p>
+    Note also what the top_k slider does <em>not</em> fix. It changes how many
+    chunks you forward, not their order. Raise it and the answer eventually gets
+    into the context — behind a restatement of the question, and at a token cost
+    the readout makes explicit. Those tokens are not free: every one of them is
+    prefilled and held in the [[llm-kv-cache|attention cache]] for the whole
+    generation, and material placed in the middle of a long context is used
+    less reliably than material at either end.
+  </p>
+</section>
+
+<section>
+  <h2>The rare token that carries all the information carries none of the vector</h2>
+
+  <p>
+    <code>IL-4021</code> is the most informative thing in the query. It appears
+    in two of the seven documents. Any human triaging this would search for that
+    string and stop.
+  </p>
+
+  <p>
+    To the dense retriever it is one token among ten in the query and, at the
+    default 320-token chunk size, one token among 320 in the chunk. Put the
+    chunk slider back to <b>320</b> to read the log line for it — the last
+    section walked it to the far end, where the same token is one in 600 and the
+    log says 0.17% instead. It contributes about 0.3% of the pooled document
+    vector. Worse, an identifier that the encoder never saw in training has no
+    learned relationship to anything — it is subword fragments pointing in an
+    essentially arbitrary direction — so its component in the query vector
+    matches almost nothing in the corpus and does no discriminating work at all.
+    It costs the answer chunk more than it gains it.
+  </p>
+
+  <p>
+    Turn on <b>rank by BM25 instead</b>, still at 320-token chunks. The ordering
+    changes completely and the answer moves from rank 3 to rank 2. The log breaks
+    its score down term by term, and the shape of that breakdown is the whole
+    argument: <code>IL-4021</code> occurs <em>once</em> in the chunk and is in
+    two of the seven documents, and it contributes <b>+1.02</b>;
+    <code>worker</code> and <code>retry</code> each occur <em>twice</em> and are
+    in four of seven, and they contribute <b>+0.72</b> apiece. Frequency in the
+    chunk barely matters; rarity in the corpus decides. Now drag the chunk size
+    down: the answer is first at every setting up to 280 tokens.
+  </p>
+
+  <p>
+    That advantage on rare tokens is why BM25 refuses to go away. The BEIR
+    benchmark evaluated ten retrieval systems across eighteen datasets, and its
+    abstract reports that "BM25 is a robust baseline and re-ranking and
+    late-interaction-based models on average achieve the best zero-shot
+    performances" — which is to say the thing that reliably beats BM25 out of
+    domain is a re-ranker, not a better bi-encoder.
+  </p>
+
+  <p>
+    Then drag back up. At 288 tokens BM25 loses the top spot to the faq
+    restatement, and does not get it back at any larger size.
+    Its length normalisation term — the <code>b</code> parameter, conventionally
+    0.75 — penalises the long answer chunk enough to lose to a twelve-token
+    entry that matches three query terms. <b>Neither retriever is a relevance
+    model.</b> Both are cheap proxies with different biases, which is the actual
+    argument for [[rag-reranking|running both and then rescoring the union]].
+  </p>
+</section>
+
+<section>
+  <h2>Where the recall you measured is not the recall you get</h2>
+
+  <p>
+    Everything above assumes the index returned the true nearest neighbours. In
+    production it usually does not. pgvector performs exact search with perfect
+    recall by default, and its own README is explicit that adding an HNSW or
+    IVFFlat index trades recall for speed and that you will see different
+    results for the same query after adding one.
+  </p>
+
+  <p>
+    The failure that costs people the most days is the interaction with metadata
+    filters. With an approximate index the filter is applied <em>after</em> the
+    index scan. pgvector's README works the arithmetic: with the default
+    <code>hnsw.ef_search</code> of 40, a condition matching 10% of rows leaves
+    about four rows on average. Ask for <code>top_k = 10</code> with a tenant
+    filter and you get four chunks, no error, and a model that says it does not
+    know. Raise <code>hnsw.ef_search</code>, or enable iterative index scans, and
+    the same query starts working — which is why this gets misdiagnosed as an
+    embedding-quality problem.
+  </p>
+
+  <p>
+    This is also the contrast with the other direction people take when ranking
+    keeps failing: stop ranking. Read every community summary and merge the
+    results, as in [[graphrag-global-search-fanout|global search fan-out]]. That
+    removes the ranking error and replaces it with a cost that scales with the
+    corpus.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it yourself</h2>
+
+  <p>
+    Four measurements, in the order that isolates the problem fastest:
+  </p>
+
+  <ul>
+    <li><b>Log the scores, not just the chunks.</b> If your top five all sit
+      within about 0.03 of each other, the ranking is noise and the retriever is
+      not choosing — it is reporting a tie. A reranker will change the answer;
+      raising <code>top_k</code> will not.</li>
+    <li><b>Embed the query and score it against itself, and against the top
+      hit.</b> A top hit close to the self-score is a paraphrase of the question.
+      That single number distinguishes "found the answer" from "found the
+      question" and takes one line to add.</li>
+    <li><b>Re-run with the index dropped</b>, or with
+      <code>hnsw.ef_search</code> set high enough to force an effectively exact
+      scan, and compare the returned ids. If they differ, your problem is
+      approximate-search recall, not relevance. Do this before touching the
+      embedding model.</li>
+    <li><b>Grep for the rare token.</b> If the string is in the corpus and the
+      retriever did not return the chunk containing it, no amount of chunk-size
+      tuning will fix it and you need a lexical index.</li>
+  </ul>
+
+  <p>
+    The prompt-side check is separate: [[llm-attention|where in the context]] a
+    chunk landed changes whether the model uses it, so a retrieval fix and a
+    context-ordering fix can look identical from the outside. Fix the ranking
+    first, because you can measure it without the generator in the loop.
+  </p>
+
+  <div class="dc-quiz" id="dc-retrieval-quiz">
+    <p class="dc-quiz-q">
+      A support bot misses answers about error codes. Chunks are 800 tokens.
+      Someone proposes re-embedding the corpus with a model of twice the
+      dimensionality. What happens to the error-code queries?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="better">Better — more dimensions resolve rare tokens more finely</button>
+      <button type="button" data-choice="same" data-correct="1">Largely unchanged — the token is still 1/800 of an average</button>
+      <button type="button" data-choice="worse">Worse — higher dimensions make cosine less discriminative</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: [[rag-reranking|hybrid retrieval and cross-encoder reranking]] — what
+    reciprocal rank fusion actually computes, and why a reranker changes the
+    answer when <code>top_k</code> does not. Then
+    [[rag-query-rewriting-hyde|rewriting the query]], which moves the one vector you
+    control.
+  </p>
+<script>
+(function () {
+  var root = document.getElementById("dc-retrieval-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    better: "Dimensionality is not the constraint. The error code is one token pooled with 799 others before the vector exists, so it is roughly 0.1% of the direction being compared no matter how wide that direction is. Halve the chunk size and you double its share; add a lexical index and its inverse document frequency does the work instead.",
+    same: "Right. Pooling happens before the comparison, so widening the vector does not recover a signal that was averaged away. The two things that move this are shorter chunks and a lexical retriever that scores rare terms by inverse document frequency.",
+    worse: "Cosine does concentrate in very high dimensions, but that is not what is happening here and a 1536-dimension model is not meaningfully worse than a 768-dimension one at this. The problem is upstream: the token was averaged into insignificance before the metric ran."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>
+</section>
+
+
+
+

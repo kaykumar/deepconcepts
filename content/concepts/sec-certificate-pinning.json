@@ -1,0 +1,156 @@
+{
+  "slug": "sec-certificate-pinning",
+  "title": "Certificate Pinning Runs After Validation, or Not at All",
+  "aliases": [
+    "certificate pinning",
+    "public key pinning",
+    "HPKP",
+    "HTTP Public Key Pinning",
+    "Public-Key-Pins header",
+    "SPKI Fingerprint",
+    "SPKI hash",
+    "backup pin",
+    "pin-set expiration",
+    "CertificatePinner",
+    "SSLPeerUnverifiedException: Certificate pinning failure",
+    "NSPinnedDomains",
+    "Expect-CT",
+    "enable_pkp_bypass_for_local_trust_anchors",
+    "Known Pinned Host",
+    "Pin Validation"
+  ],
+  "technology": "Security",
+  "subsystem": [
+    "transport security",
+    "certificate validation"
+  ],
+  "difficulty": 4,
+  "readMinutes": 15,
+  "status": "published",
+  "tier": "pro",
+  "summary": "A pin is a SHA-256 hash of a DER-encoded SubjectPublicKeyInfo, and pinning is an extra set-intersection test run after the platform has already built and validated a certificate chain — so it can only ever narrow an accepted chain, never rescue a rejected one, and every shipping implementation has documented conditions under which it silently does not run at all.",
+  "misconception": "That a pin is a certificate the client trusts, so pinning replaces certificate validation and makes interception impossible. Both halves are wrong. Pinning is an additional intersection test against the chain the platform already built and accepted: OkHttp's CertificatePinner.check() runs on the cleaned chain and returns immediately, doing nothing, if no configured pattern matches the hostname; Chromium ships enable_pkp_bypass_for_local_trust_anchors_ = true, so a pin violation on a chain that ends at a locally-installed root returns PKPStatus::BYPASSED rather than VIOLATED; and Android's <pin-set expiration=\"...\"> stops enforcing pins on the date it names, silently. The other half of the misconception is what is hashed: RFC 7469 §2.4 pins the DER-encoded SubjectPublicKeyInfo, not the certificate, explicitly \"to enable operators to generate new certificates containing old public keys\" — so the renewal that breaks a pinned client is the one where the key changed, and a certificate fingerprint pasted in as a pin matches nothing on the first connection.",
+  "symptoms": [
+    "javax.net.ssl.SSLPeerUnverifiedException: Certificate pinning failure!",
+    "certificate pinning failure after renewing our certificate",
+    "app broke when we rotated the TLS key",
+    "does certificate pinning stop mitmproxy",
+    "why can Charles still see my app's traffic when I pin",
+    "pinning works on one host but not on api subdomain",
+    "is HPKP still supported in chrome",
+    "Public-Key-Pins header ignored",
+    "Expect-CT deprecated what do I use instead",
+    "how do I pin without bricking the app",
+    "pin-set expiration what happens after that date",
+    "should I pin the leaf or the intermediate",
+    "our CA rotated its intermediate and every mobile client failed",
+    "openssl x509 -fingerprint does not match my pin",
+    "how do I compute the sha256 pin for a certificate"
+  ],
+  "edges": [
+    {
+      "slug": "sec-tls-chain-validation",
+      "kind": "prerequisite",
+      "note": "Pinning runs after path validation and hostname matching have already succeeded. Without knowing what those four checks do, it is impossible to see what pinning adds and what it cannot add."
+    },
+    {
+      "slug": "sec-mutual-tls",
+      "kind": "contrasts-with",
+      "note": "Both narrow who may be on the other end of a connection. Mutual TLS constrains the client to a private certificate authority; pinning constrains the server's key while leaving the public CA set in the path."
+    },
+    {
+      "slug": "sec-jwks-key-rotation",
+      "kind": "mentions",
+      "note": "The same shape of problem: a key identifier cached by clients you cannot redeploy, and an overlap window that has to exist before the old key goes away."
+    },
+    {
+      "slug": "sec-hsts-strict-transport-security",
+      "kind": "mentions",
+      "note": "HSTS and HPKP were the same delivery mechanism — a header noted by the user agent with a max-age. One survived and one was removed, and the difference is what a wrong value costs."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://news.ycombinator.com/item?id=39609336",
+      "source": "hackernews",
+      "signal": "490 points, 125 comments",
+      "weight": 490,
+      "note": "\"Cracking Meta's Messenger Certificate Pinning on macOS\" — the top-voted pinning discussion on the site is about removing pinning from an app that has it, which is the practical answer to whether pinning stops a person who controls the device.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=41687141",
+      "source": "hackernews",
+      "signal": "45 points, 36 comments",
+      "weight": 45,
+      "note": "\"Avoiding downtime: modern alternatives to outdated certificate pinning practices\" — the whole thread is operators describing outages caused by their own pins, which is the risk RFC 7469 §4 names and the reason HPKP was removed.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=11041045",
+      "source": "hackernews",
+      "signal": "46 points, 24 comments",
+      "weight": 46,
+      "note": "\"What You Need to Know about HTTP Public Key Pinning (HPKP)\" — a 2016 thread whose advice is now actively wrong, and which is still what a search for the header returns.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/frw/react-native-ssl-public-key-pinning/issues/223",
+      "source": "github",
+      "signal": "26 comments, open",
+      "weight": 26,
+      "note": "\"[Bug][iOS] Not working with expo-dev-client in debug build\" — pinning configured and silently not enforced in one build type, which is the failure mode nobody notices because nothing fails.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/VKCOM/vkid-android-sdk/issues/113",
+      "source": "github",
+      "signal": "5 comments, closed",
+      "weight": 5,
+      "note": "\"[BUG]:Failed code to token exchange api call: Certificate pinning failure\" — a shipped SDK whose pins stopped matching, breaking sign-in for applications that embedded it.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://www.rfc-editor.org/rfc/rfc7469.txt",
+      "source": "docs",
+      "signal": "primary source: §2.4 defines the SPKI Fingerprint, §2.5 the three conditions for noting Pins, §2.6 the Pin Validation algorithm and the local-policy exemption, §4.3 the Backup Pin requirement",
+      "note": "The specification that defined the vocabulary everyone still uses, including the sentence saying why public keys and not certificates are pinned.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://source.chromium.org/chromium/chromium/src/+/main:net/http/transport_security_state.cc",
+      "source": "docs",
+      "signal": "primary source: CheckPins returns PKPStatus::BYPASSED when !is_issued_by_known_root && enable_pkp_bypass_for_local_trust_anchors_, and that member defaults to true in transport_security_state.h",
+      "note": "Chromium still enforces its built-in pin list, and still turns that enforcement off for any chain ending at a locally-installed root.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/square/okhttp/blob/master/okhttp/src/commonJvmAndroid/kotlin/okhttp3/CertificatePinner.kt",
+      "source": "github",
+      "signal": "primary source: check() takes cleanedPeerCertificatesFn, returns early on `if (pins.isEmpty()) return`, and sha256Hash() is publicKey.encoded.toByteString().sha256()",
+      "note": "The most-deployed pin checker in the world, in forty lines: hostname pattern first, cleaned chain second, SubjectPublicKeyInfo hash third.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://developer.android.com/privacy-and-security/security-config",
+      "source": "docs",
+      "signal": "primary source: <pin-set expiration> is defined as \"The date, in yyyy-MM-dd format, on which the pins expire, thus disabling pinning\"",
+      "note": "The platform's own configuration format has a documented switch that turns pinning off on a date, and the documentation says why it exists and what it costs.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://chromestatus.com/feature/5903385005916160",
+      "source": "docs",
+      "signal": "primary source: status Removed, Chrome 72 desktop and Android",
+      "note": "\"Remove HTTP-Based Public Key Pinning\" — the reason given is denial of service and hostile pinning, not that the mechanism failed to work.",
+      "capturedAt": "2026-08-21"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-21",
+  "review": {
+    "passedAt": "2026-08-21",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "Document-order replay passed on the first attempt, 40 assertions over 28 cumulative steps, 0 mismatches. Every instruction in this lesson names the controls it depends on -- including two explicit reset paragraphs -- which is why it survived intact where four other lessons in this batch did not. Covered: the opening state (SERVER REACHED / MATCH / 3 hashes vs 1 pin); the fresh-key renewal locking the client out while the same-key renewal still reads MATCH; the certificate-fingerprint pin failing on the very first connection; the untrusted proxy (HANDSHAKE REFUSED / NOT REACHED); the mis-issued certificate (NO MATCH, 3 vs 1, INTERCEPTOR BLOCKED); the local-root proxy (2 certificates, BYPASSED, INTERCEPTOR READS IT) and what unticking the Chromium bypass does to it; all four silent-skip paths including both wildcard forms and the Android expiration; the three-pin-target walk across intermediate rotation and CA migration; and the backup pin turning APP OFFLINE into SERVER REACHED on 3 hashes vs 2 pins.\n\nQUIZ verified. The marked-correct option (the traffic went to a host the pattern does not cover) is correct under the question's own premise -- OkHttp release build, leaf-SPKI pin, no expiration -- because the local-trust-anchor bypass named by the distractor is Chromium's and not OkHttp's, which is exactly what that distractor's feedback says. All three feedback strings make factual claims about the instrument and all three were reproduced at the settings they name: the bypass option's 'untick the Chromium bypass, the row reads INTERCEPTOR BLOCKED'; the host option's 'pattern api.example.com, host eu.api.example.com, pin check NOT RUN and 0 hashes vs 0 pins'; and the normal option's 'opening state, pin check MATCH'.\n\nInstrument-vs-thesis sweep, all 6,912 reachable control combinations. The lesson's central claim is that a pin is an intersection test applied to a chain the platform already accepted, so it can never rescue a rejected one. Verified twice over: with the untrusted-root proxy answering, the outcome is HANDSHAKE REFUSED and the pin check NOT REACHED in 100% of cases regardless of pin target, pattern, host, backup pin, bypass or expiration; and there is no state in which an interception or mis-issued chain is reported as a pin MATCH. No plural defects (the two regex hits are '1 is present in the chain above', which is correct English). Both role=\"img\" elements carry static aria-labels that are then rewritten per render with the chain length, whether the chain ends at a platform root or a locally-installed one, the pin-check result, and how many pins are present.\n\nCORRECTED (one defect). The Android expiration paragraph presented a sentence in quotation marks that the documentation does not contain: 'This helps prevent connectivity issues in apps which have not been updated.' The actual text is 'Expiration helps prevent connectivity issues in apps which do not get updates to their pin set, such as when the user disables app updates.' Replaced with the real wording. The second half of that quote ('However, setting an expiration time on pins may enable attackers to bypass your pinned certificates.') was already verbatim, as was the attribute definition.\n\nSOURCES OPENED, all primary. RFC 7469 fetched as text; six quotations checked and all six are verbatim and in the sections named: 2.4 'We pin public keys, rather than entire certificates, to enable operators to generate new certificates containing old public keys'; 2.6 'The UA MUST ignore superfluous certificates in the chain that do not form part of the validating chain'; 2.5 'The given set of Pins contains at least one Pin that does NOT refer to an SPKI in the certificate chain'; 4 'Pinning to an intermediate issuer, or even to a trust anchor or root, still significantly reduces the number of issuers who can issue end-entity certificates for the Known Pinned Host' (the RFC line-wraps 'end- entity'; dehyphenating it is correct); 4.3 'Because having a backup key pair is so important to recovery, UAs MUST require that hosts set a Backup Pin'; and 4.3 'if an attacker gains control of the private key, she will be able to perform a MITM attack without being discovered'. OkHttp CertificatePinner.kt read from source on master: the doc comment is verbatim including 'OkHttp calls this after a successful TLS handshake, but before the connection is used'; the early return really is 'val pins = findMatchingPins(hostname)' then 'if (pins.isEmpty()) return'; the hashing line quoted in the <pre> block is character-for-character the file's line 375, 'fun X509Certificate.sha256Hash(): ByteString = publicKey.encoded.toByteString().sha256()'; and the wildcard warning 'no pinning will be enforced if additional prefixes are present, or if no prefixes are present' plus 'match exactly one prefix' are both verbatim from the class documentation, as is the debugging tip about turning on pinning with a broken configuration. Chromium net/http/transport_security_state.cc read from source: 'if (!is_issued_by_known_root && enable_pkp_bypass_for_local_trust_anchors_) { return PKPStatus::BYPASSED; }' under the comment \"Don't report violations for certificates that chain to local roots\", and the header declares 'bool enable_pkp_bypass_for_local_trust_anchors_ = true', confirming the default the panel's help text states. Android network security configuration: the expiration definition and the debug-overrides sentence are both verbatim. chromestatus feature 5903385005916160 fetched via its API: name 'Remove HTTP-Based Public Key Pinning', status Removed at milestone 72 on both desktop and Android, and the quoted motivation 'It has very low adoption, and although it provides security against certificate misissuance, it also creates risks of denial of service and hostile pinning' is verbatim. curl man page: both --pinnedpubkey fragments verbatim, including 'This option is independent of option --insecure. If you use both options together then the peer is still verified by public key.' -- which is the inversion the lesson uses to warn against carrying curl advice into OkHttp.\n\nDELIBERATELY SIMPLIFIED. The fingerprints in the panel are generated from key names and the help text says so explicitly -- they are illustrative, not real SPKI hashes. No single product ships all three skip rules at once, and the help text says that too; the panel deliberately puts Chromium's bypass, Android's expiration and OkHttp's pattern matching on one instrument and labels each with its origin. Chain lengths are modelled, not captured from a real handshake.\n\nFree preview verified by anonymous curl of http://localhost:3000/c/sec-certificate-pinning: the complete simulation is above the gate (getElementById(\"dc-pin\"), all five selects, all three checkboxes, all six readouts, the chain and pin-set figures and the event and log panels); the quiz and all paywalled prose are absent. content:check reports 0 errors for this lesson; the 1 error and 2 warnings currently in the tree belong to tcp-window-scaling.html, which another agent is mid-write on."
+  }
+}

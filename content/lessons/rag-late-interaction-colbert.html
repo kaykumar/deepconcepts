@@ -1,0 +1,1070 @@
+<section>
+  <p class="dc-lede">
+    ColBERT never reads your query and your document together. Its document
+    encoder runs offline, on the document alone, with no idea what anyone will
+    ever ask — exactly like the model that filled your vector index. The word
+    "late" describes when the <em>pooling</em> happens, not when the reading
+    happens, and almost everything surprising about late interaction follows
+    from that one distinction.
+  </p>
+
+  <p>
+    A normal dense retriever squashes a chunk into a single vector before any
+    query exists — that is [[rag-vector-retrieval|one vector per chunk]], the
+    assumption every vector database is built on. ColBERT — Khattab and
+    Zaharia's 2020 retriever, the name is a contraction of "contextualized late
+    interaction over BERT", where BERT is Bidirectional Encoder Representations
+    from Transformers, the language model it encodes with — keeps one
+    vector per token instead, and defers the squashing until scoring time. It
+    then scores a query-document pair with an operator called MaxSim: for each
+    query vector, find the single document vector it matches best, and add those
+    best matches up.
+  </p>
+
+  <p class="dc-formula">
+    S<sub>q,d</sub> = &sum;<sub>i &isin; |E<sub>q</sub>|</sub>
+    max<sub>j &isin; |E<sub>d</sub>|</sub> E<sub>q<sub>i</sub></sub> &middot;
+    E<sub>d<sub>j</sub></sub>
+  </p>
+
+  <p>
+    Read that formula for what is missing rather than what is present. There is
+    a sum over query vectors and a maximum over document vectors. There is
+    <b>no term anywhere that depends on how long the document is</b>. Hold that
+    thought and open the panel below. It has the same eleven-chunk corpus scored
+    four different ways; start with the scorer on <b>one pooled vector per
+    chunk</b> — the [[rag-cosine-similarity-relevance|mean-pooled cosine]] you
+    already live with — and read the ranking.
+  </p>
+
+  <div class="dc-sim" id="dc-li">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">the query</span>
+          <select data-in="query" class="dc-select">
+            <option value="refund" selected>how long until I get my money back</option>
+            <option value="rotate">does the old api key still work after rotating it</option>
+            <option value="ratelimit">what does a 429 mean</option>
+            <option value="invoice">when will I be invoiced</option>
+          </select>
+        </label>
+        <fieldset class="dc-fieldset">
+          <legend class="dc-ctl-label">how a chunk is scored</legend>
+          <label class="dc-toggle"><input type="radio" name="dc-li-mode" value="pool" checked> <span>one pooled vector per chunk</span></label>
+          <label class="dc-toggle"><input type="radio" name="dc-li-mode" value="maxsim"> <span>MaxSim &mdash; sum of per-token maxima</span></label>
+          <label class="dc-toggle"><input type="radio" name="dc-li-mode" value="avgsim"> <span>sum of per-token averages</span></label>
+          <label class="dc-toggle"><input type="radio" name="dc-li-mode" value="norm"> <span>MaxSim divided by chunk length</span></label>
+        </fieldset>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">append a &ldquo;see also&rdquo; footer to</span>
+          <select data-in="padtarget" class="dc-select">
+            <option value="none" selected>nothing</option>
+            <option value="gold">the chunk that answers the question</option>
+            <option value="handbook">handbook#all, the everything-page</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">footer sentences appended<b data-out="padn">0</b></span>
+          <input type="range" min="0" max="5" value="0" step="1" data-in="padn">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">query augmentation: extra [MASK] vectors<b data-out="masks">0</b></span>
+          <input type="range" min="0" max="12" value="0" step="1" data-in="masks">
+        </label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      The <b>see also footer</b> is ordinary documentation chrome &mdash;
+      &ldquo;Related pages: rate limits, plan upgrades, and support hours&rdquo;
+      and four more like it. It answers no question. It only makes a chunk
+      longer.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="rank">&mdash;</b><span>rank of the answer</span></div>
+      <div class="dc-readout"><b data-out="top1">&mdash;</b><span>what comes back first</span></div>
+      <div class="dc-readout"><b data-out="goldscore">&mdash;</b><span>score of the answer</span></div>
+      <div class="dc-readout"><b data-out="topscore">&mdash;</b><span>score of rank 1</span></div>
+      <div class="dc-readout"><b data-out="lenrank">&mdash;</b><span>rank 1's length, in tokens</span></div>
+      <div class="dc-readout"><b data-out="vectors">&mdash;</b><span>vectors in the index</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Eleven chunks, ranked</figcaption>
+      <div class="dc-cols" data-out="cols" role="img" aria-label="Ranked list of chunks and the per-token alignment behind the top two"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> the chunk that answers
+        the question &middot;
+        <span class="dc-swatch dc-swatch--hot"></span> whatever outranks it
+        &middot; the grey number is how many tokens the chunk holds, which is
+        how many vectors MaxSim gets to take a maximum over.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      <b>The corpus is synthetic; the scoring is not.</b> Eleven chunks of a
+      fictional API's documentation, tokenized for real. Each vocabulary term is
+      assigned a vector by hand over nine named axes &mdash; that assignment is
+      the synthetic part, standing in for what a trained encoder would produce.
+      Everything after it is arithmetic you can check: term vectors are
+      L2-normalised so a dot product is a cosine, exactly as ColBERT normalises
+      its output; the pooled score is the cosine of two mean-pooled vectors; and
+      MaxSim is the paper's own operator, a maximum over document vectors summed
+      across query vectors, computed here term by term. <b>One deliberate
+      simplification:</b> these term vectors are static, so a token's vector is
+      the same wherever it appears. Real ColBERT vectors are contextualized by
+      BERT, so appending text to a chunk also nudges the vectors of the tokens
+      already in it. That changes the numbers slightly and changes nothing about
+      the argument, because the scoring function still contains no length term.
+      The [MASK] vectors are a crude stand-in too &mdash; see the note in the
+      log when you move that slider.
+    </p>
+  </div>
+
+  <p>
+    With the pooled scorer, <code>refund#policy</code> — "Refunds are issued to
+    the original payment method within five business days" — is rank 1 at 0.980.
+    That is the right answer and it is comfortably first. Now switch the scorer
+    to <b>MaxSim</b> and change nothing else.
+  </p>
+
+  <p>
+    It falls to rank 3, behind <code>handbook#all</code>, a 46-token
+    everything-page, and <code>refund#faq</code>, which restates the question
+    and links elsewhere. Directly beneath it at rank 4 is <code>api#keys</code>:
+    43 tokens about rotating API keys, with no connection to refunds
+    whatsoever, which the pooled scorer put at rank 8.
+  </p>
+
+  <p>
+    Look at the token counts in the right-hand column of the ranking. The two
+    longest chunks in the corpus, at 46 and 43 tokens, were ranks 5 and 8 under
+    pooling. Under MaxSim they are ranks 1 and 4.
+  </p>
+
+  <p>
+    Nothing about the documents changed. Nothing about the query changed. The
+    embeddings are identical — the same term vectors, the same corpus, the same
+    arithmetic. All that changed is whether the vectors get averaged before the
+    comparison or after it, and that alone reordered the list in favour of
+    length. The rest of this lesson is about why that is not a bug in the
+    implementation, why nobody has fixed it, and what you are supposed to do
+    instead.
+  </p>
+<style>
+  .dc-formula {
+    font: 500 0.88rem/1.9 var(--mono);
+    background: var(--surface);
+    border-left: 2px solid var(--calm);
+    padding: 0.75rem 0.95rem;
+    margin: 1.2rem 0;
+  }
+  .dc-formula b { color: var(--hot); font-weight: 600; }
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-sim .dc-select {
+    width: 100%;
+    font: 500 0.72rem/1.3 var(--mono);
+    color: var(--ink);
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.35rem 0.4rem;
+  }
+
+  .dc-cols {
+    display: grid;
+    grid-template-columns: 1.15fr 1fr 1fr;
+    gap: 1.4rem;
+  }
+  .dc-col-head {
+    font: 600 0.64rem/1.3 var(--mono);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink);
+    border-bottom: 1px solid var(--ink);
+    padding-bottom: 0.35rem;
+    margin-bottom: 0.5rem;
+  }
+  .dc-col-head span { display: block; color: var(--muted); font-weight: 500; letter-spacing: 0.04em; text-transform: none; }
+  .dc-col-row {
+    display: grid;
+    grid-template-columns: 1.2rem 1fr auto auto;
+    gap: 0.45rem;
+    align-items: baseline;
+    padding: 0.22rem 0.3rem;
+    font: 500 0.68rem/1.35 var(--mono);
+    border-left: 2px solid transparent;
+  }
+  .dc-col-row[data-kind="gold"] { border-left-color: var(--calm); background: var(--calm-wash); }
+  .dc-col-row[data-kind="max"] { border-left-color: var(--hot); background: var(--hot-wash); }
+  .dc-col-n { color: var(--muted); text-align: right; }
+  .dc-col-id { color: var(--ink); overflow-wrap: anywhere; }
+  .dc-col-s { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .dc-col-len { color: var(--muted); font-size: 0.62rem; min-width: 2.4rem; text-align: right; }
+
+  .dc-al-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr auto;
+    gap: 0.4rem;
+    align-items: baseline;
+    padding: 0.2rem 0.3rem;
+    font: 500 0.66rem/1.35 var(--mono);
+    border-left: 2px solid transparent;
+  }
+  .dc-al-row[data-kind="exact"] { border-left-color: var(--calm); }
+  .dc-al-row[data-kind="collide"] { border-left-color: var(--hot); background: var(--hot-wash); }
+  .dc-al-row[data-kind="mask"] { color: var(--muted); border-left-color: var(--warm); }
+  .dc-al-q { color: var(--ink); overflow-wrap: anywhere; }
+  .dc-al-d { color: var(--muted); overflow-wrap: anywhere; }
+  .dc-al-s { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .dc-al-tot {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 0.4rem;
+    border-top: 1px solid var(--rule);
+    margin-top: 0.3rem;
+    padding: 0.3rem;
+    font: 600 0.68rem/1.4 var(--mono);
+    color: var(--ink);
+  }
+  .dc-al-note { font: 400 0.64rem/1.5 var(--mono); color: var(--muted); padding: 0.4rem 0.3rem; }
+
+  .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 7rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="blocked"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="info"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+
+  @media (max-width: 720px) {
+    .dc-cols { grid-template-columns: minmax(0, 1fr); }
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+  }
+</style>
+<script>
+(function () {
+  var root = document.getElementById("dc-li");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  // Nine named axes. Assigning a vector to each vocabulary term by hand is the
+  // synthetic part; normalisation, cosine, pooling and MaxSim below are real.
+  var AX = ["key", "auth", "rate", "refund", "billing", "time", "plan", "support", "generic"];
+  var D = AX.length;
+  function zero() { var a = new Array(D); for (var i = 0; i < D; i++) a[i] = 0; return a; }
+  function v(o) { var a = zero(); for (var k in o) a[AX.indexOf(k)] = o[k]; return a; }
+
+  var SEM = {
+    rotate: v({key:.92,auth:.20}), rotating: v({key:.92,auth:.20}), rotation: v({key:.90,auth:.18}),
+    key: v({key:.94,auth:.26}), keys: v({key:.92,auth:.26}), revoke: v({key:.74,auth:.34}),
+    dashboard: v({key:.44,support:.30}), deploy: v({key:.40,plan:.22}), sandbox: v({key:.46,auth:.22}),
+    leaked: v({key:.56,auth:.40}),
+    api: v({auth:.52,key:.46}), authenticate: v({auth:.92}), authorization: v({auth:.88}),
+    bearer: v({auth:.82,key:.30}), token: v({auth:.78,key:.38}), header: v({auth:.66}),
+    missing: v({auth:.34,rate:.26}), "401": v({auth:.86,rate:.30}), request: v({auth:.42,rate:.34}),
+    "429": v({rate:.94}), rate: v({rate:.72,plan:.30}), limit: v({rate:.84}), limits: v({rate:.84}),
+    exceeded: v({rate:.72}), retry: v({rate:.62,time:.26}), window: v({rate:.48,time:.44}),
+    resets: v({rate:.58,time:.28}), returns: v({rate:.50,refund:.22}), error: v({rate:.58,auth:.26}),
+    response: v({rate:.46,auth:.28}), code: v({rate:.44,auth:.24}), numeric: v({rate:.34}),
+    message: v({rate:.36,support:.30}), enforced: v({rate:.52,auth:.24}),
+    refund: v({refund:.94,billing:.26}), refunds: v({refund:.94,billing:.26}),
+    money: v({refund:.62,billing:.56}), back: v({refund:.52,generic:.30}),
+    issued: v({refund:.48,billing:.44}), original: v({refund:.40,billing:.24}),
+    payment: v({billing:.62,refund:.54}), method: v({billing:.36,refund:.30}),
+    policy: v({support:.42,refund:.26}),
+    invoice: v({billing:.92}), invoices: v({billing:.92}), invoiced: v({billing:.90}),
+    billing: v({billing:.90}), emailed: v({billing:.40,support:.30}), contact: v({support:.52,billing:.30}),
+    generated: v({billing:.44,time:.22}), month: v({time:.56,billing:.44}), first: v({time:.44,billing:.24}),
+    prorates: v({billing:.74,plan:.34}), cycle: v({billing:.52,time:.40}), mid: v({time:.34,billing:.26}),
+    schedules: v({billing:.48,time:.44}), usage: v({billing:.44,rate:.36}),
+    days: v({time:.80}), minutes: v({time:.82}), sixty: v({time:.62}), five: v({time:.58}),
+    nine: v({time:.56}), hours: v({time:.74,support:.26}), remaining: v({time:.58}),
+    remains: v({time:.56,key:.24}), valid: v({time:.48,key:.42}), within: v({time:.56}),
+    until: v({time:.62}), "long": v({time:.60}), immediately: v({time:.66}),
+    next: v({time:.52,billing:.24}), timestamps: v({time:.70}), utc: v({time:.66}), last: v({time:.48}),
+    current: v({time:.50,plan:.26}),
+    plan: v({plan:.90,billing:.28}), upgrades: v({plan:.88}), upgrading: v({plan:.88}),
+    takes: v({plan:.36,time:.28}), effect: v({plan:.44,time:.34}), applies: v({plan:.42,billing:.28}),
+    changing: v({plan:.56}), "new": v({plan:.40,time:.30}), scoped: v({plan:.38,key:.34}),
+    project: v({plan:.42,key:.30}),
+    support: v({support:.90}), answers: v({support:.66}), questions: v({support:.62}),
+    documentation: v({support:.72}), team: v({support:.58}), reviewed: v({support:.46}),
+    handbook: v({support:.70}), page: v({support:.56}), pages: v({support:.56}),
+    human: v({support:.40}), readable: v({support:.38}), see: v({support:.36,generic:.30}),
+    also: v({support:.28,generic:.36}), related: v({support:.44,generic:.28}),
+    collects: v({support:.40,generic:.26}), examples: v({support:.48}), shows: v({support:.40,generic:.28}),
+    work: v({generic:.52,key:.22}), working: v({generic:.50,key:.24}), running: v({generic:.44,key:.26}),
+    services: v({generic:.40,key:.30}), keep: v({generic:.46,time:.24}),
+    get: v({generic:.50,refund:.20}), mean: v({generic:.56}), still: v({generic:.48,time:.30}),
+    old: v({time:.58,key:.30}), use: v({generic:.48})
+  };
+
+  function hash32(t) {
+    var h = 2166136261, i;
+    for (i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return h >>> 0;
+  }
+  // A small deterministic offset on every axis, so that two distinct tokens are
+  // never exactly parallel and an exact token match is the only 1.000.
+  function spread(t, base, amp) {
+    var h = hash32(t), a = base.slice(), i;
+    for (i = 0; i < D; i++) {
+      h = Math.imul(h ^ (h >>> 15), 2246822519) >>> 0;
+      a[i] += ((h >>> 8) & 1023) / 1023 * amp;
+    }
+    return a;
+  }
+  var VC = {};
+  function vecOf(t) {
+    if (!VC.hasOwnProperty(t)) {
+      VC[t] = SEM.hasOwnProperty(t) ? spread(t, SEM[t], 0.13)
+                                    : spread(t, v({ generic: 0.52 }), 0.62);
+    }
+    return VC[t];
+  }
+
+  function dot(a, b) { var s = 0; for (var i = 0; i < D; i++) s += a[i] * b[i]; return s; }
+  function nrm(a) {
+    var n = Math.sqrt(dot(a, a)); if (n === 0) return a;
+    var o = new Array(D); for (var i = 0; i < D; i++) o[i] = a[i] / n; return o;
+  }
+  function cos(a, b) {
+    var n = Math.sqrt(dot(a, a)) * Math.sqrt(dot(b, b));
+    return n === 0 ? 0 : dot(a, b) / n;
+  }
+  function mean(vs) {
+    var o = zero(), i, j;
+    for (j = 0; j < vs.length; j++) for (i = 0; i < D; i++) o[i] += vs[j][i];
+    for (i = 0; i < D; i++) o[i] /= vs.length;
+    return o;
+  }
+
+  var DOCS = [
+    ["api#keys", "Rotate an API key from the dashboard. The old key remains valid for sixty minutes after rotation. Keys are scoped to one project. The dashboard also shows your usage, your invoices and your current plan. Support answers questions about keys on business days."],
+    ["api#auth", "Authenticate every request with a bearer token in the Authorization header. A missing header returns 401."],
+    ["api#ratelimit", "The API returns 429 when the rate limit is exceeded. Retry after the window resets."],
+    ["api#errors", "Every error response carries a numeric code and a human readable message."],
+    ["refund#policy", "Refunds are issued to the original payment method within five business days."],
+    ["refund#faq", "How do I get my money back? See the refunds page."],
+    ["billing#invoice", "Invoices are generated on the first of each month and emailed to the billing contact."],
+    ["billing#proration", "Changing plan mid cycle prorates the invoice for the remaining days."],
+    ["plans#upgrade", "Upgrading a plan takes effect immediately and the new rate applies from the next invoice."],
+    ["support#hours", "Support answers on business days between nine and five."],
+    ["handbook#all", "This handbook collects every policy in one page. Rotate an API key from the dashboard. Refunds are issued to the original payment method. Invoices are generated each month. The rate limit is enforced per project. Support answers on business days. Upgrading a plan takes effect immediately."]
+  ];
+
+  // Ordinary documentation chrome. It answers nothing; it only adds tokens.
+  var PAD = [
+    "See also: rotating API keys, the refund policy, and invoice schedules.",
+    "Related pages: rate limits, plan upgrades, and support hours.",
+    "This page was last reviewed by the documentation team.",
+    "Questions? Contact support on business days.",
+    "All timestamps are in UTC. Examples use the sandbox key."
+  ];
+
+  var QUERIES = {
+    refund:    { text: "how long until I get my money back", gold: "refund#policy",
+                 note: "a paraphrase: not one content word of the query appears in the answer" },
+    rotate:    { text: "does the old api key still work after rotating it", gold: "api#keys",
+                 note: "several query terms appear verbatim, so the alignment is legible" },
+    ratelimit: { text: "what does a 429 mean", gold: "api#ratelimit",
+                 note: "one rare identifier carries the entire query" },
+    invoice:   { text: "when will I be invoiced", gold: "billing#invoice",
+                 note: "short, and the answer uses a different inflection of the key term" }
+  };
+
+  function tok(s) { return s.toLowerCase().match(/[a-z0-9]+/g) || []; }
+
+  function buildIndex(padTarget, padN) {
+    return DOCS.map(function (d) {
+      var text = d[1];
+      if (d[0] === padTarget && padN > 0) text += " " + PAD.slice(0, padN).join(" ");
+      var ts = tok(text);
+      return {
+        id: d[0], toks: ts,
+        tv: ts.map(function (t) { return nrm(vecOf(t)); }),
+        dv: nrm(mean(ts.map(vecOf)))
+      };
+    });
+  }
+
+  // For one query vector, which document vector wins, and by how much.
+  function best(q, d) {
+    var bi = 0, bs = -2;
+    for (var j = 0; j < d.tv.length; j++) {
+      var c = cos(q, d.tv[j]);
+      if (c > bs) { bs = c; bi = j; }
+    }
+    return { i: bi, s: bs, t: d.toks[bi] };
+  }
+
+  function scoreOf(mode, qtv, qv, d) {
+    if (mode === "pool") return cos(qv, d.dv);
+    var s = 0, i, j;
+    for (i = 0; i < qtv.length; i++) {
+      if (mode === "avgsim") {
+        var acc = 0;
+        for (j = 0; j < d.tv.length; j++) acc += cos(qtv[i], d.tv[j]);
+        s += acc / d.tv.length;
+      } else {
+        s += best(qtv[i], d).s;
+      }
+    }
+    return mode === "norm" ? s / d.tv.length : s;
+  }
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  function mode() {
+    var r = root.querySelector('input[name="dc-li-mode"]:checked');
+    return r ? r.value : "pool";
+  }
+  function f(x, n) { return x.toFixed(n); }
+  function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;"); }
+
+  function compute() {
+    var qk = input("query").value;
+    var m = mode();
+    var padN = +input("padn").value;
+    var masks = +input("masks").value;
+    var Q = QUERIES[qk];
+
+    var padSel = input("padtarget").value;
+    var padTarget = padSel === "gold" ? Q.gold : (padSel === "handbook" ? "handbook#all" : null);
+    if (!padTarget) padN = 0;
+
+    var qts = tok(Q.text);
+    var qv = nrm(mean(qts.map(vecOf)));
+    var labels = qts.slice();
+    var qtv = qts.map(function (t) { return nrm(vecOf(t)); });
+    // A [MASK] position produces a query-context vector. Using the query
+    // centroid is a crude stand-in for what a trained ColBERT learns there.
+    for (var i = 0; i < masks; i++) { qtv.push(qv); labels.push("[MASK]"); }
+
+    var idx = buildIndex(padTarget, padN);
+    var byId = {};
+    idx.forEach(function (d) { byId[d.id] = d; });
+
+    var ranked = idx.map(function (d) { return { id: d.id, s: scoreOf(m, qtv, qv, d), d: d }; })
+      .sort(function (a, b) { return b.s - a.s; })
+      .map(function (x, i) { x.r = i + 1; return x; });
+
+    var goldRow = ranked.filter(function (x) { return x.id === Q.gold; })[0];
+    var top = ranked[0];
+    var totalVecs = idx.reduce(function (s, d) { return s + d.tv.length; }, 0);
+
+    // Per-query-vector alignment for the top hit and for the answer.
+    function align(d) {
+      var rows = [], counts = {}, tot = 0;
+      qtv.forEach(function (q, i) {
+        var b = best(q, d);
+        counts[b.i] = (counts[b.i] || 0) + 1;
+        tot += b.s;
+        rows.push({ q: labels[i], t: b.t, ti: b.i, s: b.s, mask: labels[i] === "[MASK]" });
+      });
+      rows.forEach(function (r) {
+        r.kind = r.mask ? "mask" : (counts[r.ti] > 1 ? "collide" : (r.s > 0.9995 ? "exact" : ""));
+      });
+      var worst = 0;
+      Object.keys(counts).forEach(function (k) { if (counts[k] > worst) worst = counts[k]; });
+      return { rows: rows, total: tot, collide: worst };
+    }
+
+    var decimals = m === "pool" || m === "norm" ? 4 : 3;
+    var log = [];
+    log.push({ kind: "info", tag: "query",
+      text: '"' + esc(Q.text) + '" &mdash; ' + Q.note + ". The corpus is 11 chunks holding <b>" +
+        totalVecs + "</b> tokens, so a per-token index stores " + totalVecs +
+        " vectors where a per-chunk index stores 11." });
+
+    var mn = {
+      pool: "the cosine of two mean-pooled vectors, one per chunk",
+      maxsim: "MaxSim: for each query vector, the best-matching chunk vector, summed",
+      avgsim: "for each query vector, its average similarity over every chunk vector, summed",
+      norm: "MaxSim divided by the number of tokens in the chunk"
+    };
+    log.push({ kind: "info", tag: "scorer", text: mn[m] + "." });
+
+    if (padTarget && padN > 0) {
+      var basis = buildIndex(padTarget, 0);
+      var b0 = basis.filter(function (d) { return d.id === padTarget; })[0];
+      var b1 = byId[padTarget];
+      var s0 = scoreOf(m, qtv, qv, b0), s1 = scoreOf(m, qtv, qv, b1);
+      var delta = s1 - s0;
+      var dirWord = delta > 1e-9 ? "raised" : (delta < -1e-9 ? "lowered" : "left unchanged");
+      log.push({ kind: m === "maxsim" ? "blocked" : (delta < 0 ? "warn" : "info"), tag: "footer",
+        text: padN + " footer sentence" + (padN === 1 ? "" : "s") + " took <b>" + padTarget +
+          "</b> from " + b0.tv.length + " tokens to <b>" + b1.tv.length + "</b> and " + dirWord +
+          " its score from " + f(s0, decimals) + " to <b>" + f(s1, decimals) + "</b> (" +
+          (delta >= 0 ? "+" : "") + f(delta, decimals) + "). " +
+          (m === "maxsim"
+            ? "Under MaxSim this delta can never be negative: the new tokens enlarge the set the maximum is taken over, and a maximum over a superset cannot be smaller."
+            : m === "norm"
+              ? "Dividing by chunk length makes appended text a direct penalty, which is why the shortest chunk in the corpus wins almost every query here."
+              : m === "avgsim"
+                ? "Averaging over chunk vectors is length-normalised by construction, so appended text dilutes rather than accumulates."
+                : "A mean gives every token weight 1/n, so appended text pulls the pooled vector toward whatever the footer is about.") });
+    }
+
+    var alTop = align(byId[top.id]);
+    var alGold = align(byId[Q.gold]);
+
+    if (m !== "pool") {
+      var lengths = ranked.map(function (x) { return x.d.tv.length; });
+      var longRank = ranked.filter(function (x) { return x.d.tv.length >= 40; })
+        .map(function (x) { return x.id + " at rank " + x.r; });
+      if (longRank.length) {
+        log.push({ kind: m === "maxsim" ? "warn" : "info", tag: "length",
+          text: "the two longest chunks in the corpus sit at " + longRank.join(" and ") +
+            ". Rank 1 holds <b>" + byId[top.id].tv.length + "</b> tokens against the answer's " +
+            byId[Q.gold].tv.length + "." });
+      }
+      if (alTop.collide > 1) {
+        log.push({ kind: "warn", tag: "argmax",
+          text: "<b>" + alTop.collide + "</b> query vectors picked the same token in <b>" + top.id +
+            "</b>. One word is carrying that many terms of the sum, which is what a spurious match looks like from the inside." });
+      }
+    }
+
+    if (masks > 0) {
+      log.push({ kind: "warn", tag: "[MASK]",
+        text: "the query now has <b>" + qtv.length + "</b> vectors for " + qts.length +
+          " words. Every score in the list moved because each extra vector adds another term to an unnormalised sum &mdash; a real ColBERT pads to N<sub>q</sub> = 32. " +
+          "<b>Read this control for the score scale, which is exact, not for the ranking, which it cannot model:</b> " +
+          "these stand-in vectors are copies of the query centroid, whereas a trained ColBERT learns its mask embeddings, and the paper's ablation shows removing them <i>lowers</i> MRR@10." });
+    }
+
+    log.push({ kind: goldRow.r === 1 ? "ok" : (goldRow.r <= 3 ? "warn" : "blocked"), tag: "result",
+      text: goldRow.r === 1
+        ? "<b>" + Q.gold + "</b> is first at " + f(goldRow.s, decimals) + ", ahead of " +
+          ranked[1].id + " by " + f(goldRow.s - ranked[1].s, decimals) + "."
+        : "<b>" + top.id + "</b> is first at " + f(top.s, decimals) + " (" + byId[top.id].tv.length +
+          " tokens); the answer <b>" + Q.gold + "</b> is at rank " + goldRow.r + " with " +
+          f(goldRow.s, decimals) + ", behind by " + f(top.s - goldRow.s, decimals) + "." });
+
+    return { Q: Q, mode: m, ranked: ranked, goldRow: goldRow, top: top, byId: byId,
+             alTop: alTop, alGold: alGold, totalVecs: totalVecs, decimals: decimals,
+             padTarget: padTarget, padN: padN, masks: masks, qlen: qtv.length, log: log };
+  }
+
+  function rankCol(s) {
+    var html = '<div><div class="dc-col-head">ranked chunks<span>' +
+      (s.mode === "pool" ? "one pooled vector each"
+        : s.mode === "maxsim" ? "MaxSim, unnormalised sum"
+        : s.mode === "avgsim" ? "average similarity, summed"
+        : "MaxSim per token") + "</span></div>";
+    s.ranked.forEach(function (x, i) {
+      var kind = x.id === s.Q.gold ? "gold" : (i === 0 ? "max" : "");
+      html += '<div class="dc-col-row" data-kind="' + kind + '">' +
+        '<span class="dc-col-n">' + x.r + "</span>" +
+        '<span class="dc-col-id">' + x.id + "</span>" +
+        '<span class="dc-col-s">' + f(x.s, s.decimals) + "</span>" +
+        '<span class="dc-col-len">' + x.d.tv.length + "t</span></div>";
+    });
+    return html + "</div>";
+  }
+
+  function alignCol(title, sub, al, s, same) {
+    var html = '<div><div class="dc-col-head">' + title + "<span>" + sub + "</span></div>";
+    if (same) {
+      html += '<p class="dc-al-note">rank 1 <em>is</em> the answer here &mdash; the two columns would be identical.</p>';
+      return html + "</div>";
+    }
+    if (s.mode === "pool") {
+      html += '<p class="dc-al-note">The pooled scorer never computes this. Shown so you can compare what MaxSim <em>would</em> align.</p>';
+    }
+    al.rows.forEach(function (r) {
+      html += '<div class="dc-al-row" data-kind="' + r.kind + '">' +
+        '<span class="dc-al-q">' + esc(r.q) + "</span>" +
+        '<span class="dc-al-d">&rarr; ' + esc(r.t) + "</span>" +
+        '<span class="dc-al-s">' + f(r.s, 3) + "</span></div>";
+    });
+    html += '<div class="dc-al-tot"><span>sum</span><span>' + f(al.total, 3) + "</span></div>";
+    return html + "</div>";
+  }
+
+  function render() {
+    var s = compute();
+
+    out.padn.textContent = s.padN;
+    out.masks.textContent = s.masks;
+
+    out.rank.textContent = s.goldRow.r;
+    out.rank.parentNode.dataset.state = s.goldRow.r === 1 ? "" : "warn";
+    out.top1.textContent = s.top.id === s.Q.gold ? "the answer" : s.top.id;
+    out.top1.parentNode.dataset.state = s.top.id === s.Q.gold ? "" : "warn";
+    out.goldscore.textContent = f(s.goldRow.s, s.decimals);
+    out.topscore.textContent = f(s.top.s, s.decimals);
+    out.lenrank.textContent = s.byId[s.top.id].tv.length;
+    out.lenrank.parentNode.dataset.state = s.byId[s.top.id].tv.length >= 40 ? "warn" : "";
+    out.vectors.textContent = s.totalVecs;
+
+    var same = s.top.id === s.Q.gold;
+    out.cols.innerHTML =
+      rankCol(s) +
+      alignCol("alignment &middot; rank 1", esc(s.top.id) + ", " + s.byId[s.top.id].tv.length + " tokens", s.alTop, s, false) +
+      alignCol("alignment &middot; the answer", esc(s.Q.gold) + ", " + s.byId[s.Q.gold].tv.length + " tokens", s.alGold, s, same);
+
+    out.cols.setAttribute("aria-label",
+      "Scored by " + s.mode + ", the answer " + s.Q.gold + " is at rank " + s.goldRow.r +
+      " with score " + f(s.goldRow.s, s.decimals) + ". Rank 1 is " + s.top.id + " with " +
+      s.byId[s.top.id].tv.length + " tokens against the answer's " + s.byId[s.Q.gold].tv.length + ".");
+
+    out.log.innerHTML = s.log.map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>What "late" actually refers to</h2>
+
+  <p>
+    The confusion worth clearing first is that late interaction is a cheap
+    [[rag-reranking|cross-encoder]]. It is not, and the difference is not a
+    matter of degree.
+  </p>
+
+  <p>
+    A cross-encoder concatenates the query and the document into one sequence
+    and runs the whole thing through a transformer, so every query token can
+    attend to every document token and back again. The document's internal
+    representation therefore <em>depends on the query</em>. That is precisely
+    why it cannot be precomputed: there is nothing to store until somebody asks
+    a question. [[llm-attention|The attention pattern over the concatenated
+    pair]] is the entire product.
+  </p>
+
+  <p>
+    ColBERT does no such thing. The paper's own sentence is that it
+    "independently encodes the query and the document using BERT and then
+    employs a cheap yet powerful interaction step". Independently. The document
+    goes through BERT once, at index time, alone. Its vectors are frozen on disk
+    before your query exists. No query vector has ever attended to a document
+    vector and none ever will — the only thing that happens at query time is a
+    matrix of dot products, a maximum down one axis and a sum down the other.
+  </p>
+
+  <p>
+    So the ordering is: a bi-encoder pools early and compares one pair of
+    vectors; ColBERT pools late and compares <code>|E<sub>q</sub>|</code> ×
+    <code>|E<sub>d</sub>|</code> pairs of vectors; a cross-encoder never pools
+    at all and computes a fresh representation per pair. Late interaction sits
+    in the middle by giving up the joint forward pass, and it buys a great deal
+    for that. On MS MARCO — Microsoft's passage-ranking benchmark, 8.8 million
+    short passages — the paper measured BERT-base re-ranking the official
+    top-1000 candidate list at 10,700 ms per query on a single Tesla V100, and
+    ColBERT doing the same job at 61 ms. That is 175× on latency and, by
+    Table 1's count, 13,900× fewer FLOPs — floating-point operations — per
+    query.
+  </p>
+
+  <p>
+    The part that gets dropped when this is retold: it is not free on quality.
+    Table 1 of the paper reports ColBERT at 34.9 MRR@10 — mean reciprocal rank
+    at 10, the average of 1 divided by the position of the first correct passage,
+    scoring zero if it is not in the top ten — against Nogueira and
+    Cho's BERT-base at 34.7, which reads like a clean win. But the same table
+    also carries "BERT<sub>base</sub> (our training)" — the same cross-encoder
+    architecture trained with ColBERT's own loss for a fair comparison — at
+    36.0. Against the matched baseline, late interaction gives up 1.1 MRR@10
+    points to go 175× faster. That is a very good trade and it is still a trade.
+  </p>
+
+  <h3>The four details that decide the numbers</h3>
+
+  <ul>
+    <li><b>Query augmentation.</b> The query is padded with BERT's
+      <code>[mask]</code> tokens up to a fixed length, N<sub>q</sub> = 32 in the
+      paper, and the embeddings produced at those mask positions are kept and
+      scored like any other query vector. The paper calls this "a soft,
+      differentiable mechanism for learning to expand queries", and its ablation
+      shows MRR@10 drops noticeably without it. A three-word query still
+      produces 32 query vectors.</li>
+    <li><b>A projection down to 128 dimensions.</b> BERT's 768-dimensional
+      output is passed through a linear layer to 128 dimensions. This barely
+      affects query encoding cost; it exists almost entirely to control how big
+      the index gets.</li>
+    <li><b>L2 normalisation.</b> Every output embedding is scaled to unit
+      length, so a dot product is a cosine in [−1, 1]. The MaxSim of a 32-vector
+      query is therefore bounded by 32 and floored by −32, and in practice sits
+      somewhere in the teens or twenties.</li>
+    <li><b>Punctuation filtering, documents only.</b> The document encoder drops
+      the embeddings for punctuation symbols to shrink the index. Documents are
+      never padded with masks; only queries are.</li>
+  </ul>
+
+  <p>
+    That asymmetry is worth stating plainly because it is the source of a whole
+    class of confusion: <b>the query side has a fixed number of vectors and the
+    document side does not.</b> The sum in MaxSim runs over a constant. The
+    maximum runs over a variable.
+  </p>
+</section>
+
+<section>
+  <h2>The missing denominator</h2>
+
+  <p>
+    Set the scorer to MaxSim, leave the query on the refund question, set
+    <b>append a see also footer to</b> to <b>the chunk that answers the
+    question</b>, and walk the footer slider from 0 to 5.
+  </p>
+
+  <p>
+    The answer's MaxSim goes 7.269, 7.323, 7.323, 7.361, 7.416, 7.480. It rises
+    or holds at every step and never falls, and its rank improves from 3 to 2.
+    Now switch the scorer to <b>one pooled vector per chunk</b> and walk the same
+    slider: 0.980, 0.952, 0.928, 0.920, 0.914, 0.919, with the rank going 1, 2,
+    2, 4, 4, 4.
+  </p>
+
+  <p>
+    Same document. Same appended text. Same five sentences of navigation chrome
+    that answer nothing. One scorer rewards it and the other punishes it, and
+    the two curves run in opposite directions for the whole length of the
+    slider.
+  </p>
+
+  <p>
+    Note also what the padded answer <em>cannot</em> do: even at five footer
+    sentences it is still second, because <code>handbook#all</code> is longer
+    and gets the same treatment. You cannot out-pad the everything-page. That is
+    worth knowing before anyone proposes fixing relevance by making the good
+    documents longer.
+  </p>
+
+  <p>
+    The pooled score fell because a mean gives every token weight 1/n. Twelve
+    tokens about refunds average to a vector that points at refunds; add
+    forty-five tokens about rate limits and support hours and documentation
+    review and the mean drifts away from refunds, because that is what a mean
+    does. This is the same mechanism as
+    [[rag-cosine-similarity-relevance|pooling dilution]], seen from the
+    ingestion side.
+  </p>
+
+  <p>
+    The MaxSim score rose, and here is the part that is not an empirical
+    tendency but an identity. MaxSim takes, for each query vector, the maximum
+    over the document's vectors. Appending text to a document does not modify
+    the set of vectors it already had; it adds new ones. A maximum taken over a
+    superset is greater than or equal to the maximum taken over the subset. Term
+    by term, therefore:
+  </p>
+
+  <p class="dc-formula">
+    D &sube; D&prime; &nbsp;&rArr;&nbsp;
+    max<sub>d &isin; D&prime;</sub> sim(q, d) &ge;
+    max<sub>d &isin; D</sub> sim(q, d) &nbsp;
+    for every q &nbsp;&rArr;&nbsp; <b>S<sub>q,D&prime;</sub> &ge;
+    S<sub>q,D</sub></b>
+  </p>
+
+  <p>
+    Adding text to a document cannot lower its MaxSim score. Not for this query,
+    not for any query, not by any amount. There is no configuration of ColBERT
+    in which it can. The only escape is the one noted in the panel's caption:
+    real ColBERT vectors are contextualized, so appending text also perturbs the
+    existing tokens' vectors slightly, and the inequality becomes overwhelmingly
+    likely rather than certain. The scoring function still has no denominator.
+  </p>
+
+  <p>
+    The practical form of this is worth saying in one sentence, because it is
+    actionable and almost nobody is told it: <b>under late interaction, the
+    "see also" footer at the bottom of your documentation page is a ranking
+    signal.</b> So is the nav sidebar, if your extractor kept it. So is the
+    boilerplate legal footer, the "was this helpful?" widget, and the
+    auto-generated list of related articles. Under a pooled embedding all of
+    that is a penalty and you may well have spent time stripping it. Under
+    ColBERT you have been stripping your own ranking signal, and the
+    everything-page you were embarrassed about is now your best-performing
+    document.
+  </p>
+
+  <p>
+    Set the footer target to <b>handbook#all</b> and watch that directly. Its
+    MaxSim goes 7.505, 7.505, 7.505, 7.523, 7.523, 7.553 — flat, flat, then up,
+    never down. The flat steps are the inequality doing exactly what it says:
+    those footer tokens failed to beat any existing maximum, so they contributed
+    nothing, and "nothing" is the floor. And note where it started. At zero
+    footer sentences the everything-page was already rank 1. It does not need
+    padding to win; padding is only the proof that it cannot lose.
+  </p>
+</section>
+
+<section>
+  <h2>The two obvious fixes, and why neither ships</h2>
+
+  <p>
+    If the problem is a missing denominator, add one. Both natural ways of doing
+    that are in the panel.
+  </p>
+
+  <p>
+    <b>Divide by document length.</b> Select <b>MaxSim divided by chunk
+    length</b>. The everything-page collapses from rank 1 to rank 11 and
+    <code>api#keys</code> from rank 4 to rank 10, which is what you wanted. Now
+    look at what is rank 1: <code>support#hours</code>, "Support answers on
+    business days between nine and five", nine tokens, nothing to do with
+    refunds. It wins because dividing a sum of maxima by document length does
+    not measure relevance density, it measures shortness. Try the other three
+    queries — that same nine-token chunk is rank 1 for every single one of them,
+    including the question about HTTP 429. You have not removed the length bias,
+    you have inverted its sign.
+  </p>
+
+  <p>
+    <b>Use an average instead of a maximum.</b> Select <b>sum of per-token
+    averages</b>: for each query vector, average its similarity against every
+    document vector instead of taking the best one. This is length-normalised by
+    construction, and it works on the symptom — <code>handbook#all</code> drops
+    to rank 6, <code>api#keys</code> to rank 7, and the correct answer comes back
+    to rank 2. But precision goes with it. Averaging means a document is
+    rewarded for being uniformly vaguely related and gets no credit for
+    containing the exact term you asked about; a single perfect match is diluted
+    by every irrelevant token sitting next to it, which is the pooling problem
+    reintroduced one query-token at a time.
+  </p>
+
+  <p>
+    This is not a hypothetical. The ColBERT paper ran exactly this ablation —
+    model [B], "replaces ColBERT's maximum similarity with average similarity" —
+    and reports that the results "suggest the importance of individual terms in
+    the query paying special attention to particular terms in the document."
+    Maximum beat average, and the design shipped with the maximum, length bias
+    included. The same ablation table also answers the other obvious question:
+    model [A] gives the document a single 4096-dimensional vector, which is
+    N<sub>q</sub> × 128 and so has the same parameter budget as 32 ColBERT
+    vectors, and it is "considerably less effective". More dimensions in one
+    vector does not substitute for several vectors. The granularity is the
+    point.
+  </p>
+
+  <p>
+    So the length sensitivity is not an oversight anyone forgot to patch. It is
+    the cost side of a trade that was measured, found favourable on MS MARCO,
+    and shipped. Your corpus is not MS MARCO. MS MARCO passages are short and
+    roughly uniform — the paper's own figures work out to about 68 embeddings
+    per passage — so the length term that MaxSim omits barely varies there. A
+    documentation corpus where a chunk can be 40 tokens or 900 is a different
+    distribution entirely, and the omission that was harmless in the benchmark
+    is the dominant effect in your index.
+  </p>
+</section>
+
+<section>
+  <h2>One vector per token is an index problem</h2>
+
+  <p>
+    The second thing people discover late is what this does to storage, and the
+    arithmetic is worth doing once because it decides whether ColBERT is
+    deployable for you at all.
+
+  </p>
+
+  <p>
+    A conventional index stores one vector per chunk. ColBERT stores one per
+    token. Table 4 of the paper gives the MS MARCO figures directly: at 128
+    dimensions and 4 bytes per dimension — 512 bytes per token — the index is
+    <b>286 GiB</b>. Work backwards and that is 600 million embeddings across
+    8.8 million passages, about 68 per passage. Against a single-vector index of
+    the same collection at 768 dimensions and 4 bytes each, which is 3,072 bytes
+    per passage and 25.3 GiB in total, ColBERT is <b>11× larger</b>.
+  </p>
+
+  <p>
+    Dropping to 2-byte floats gets it to 143 GiB. Dropping to 24 dimensions and
+    2 bytes gets it to 27 GiB at a cost of 1.0 MRR@10 point, which the paper
+    notes with some satisfaction. ColBERTv2 does much better than either by
+    encoding each vector as the index of its nearest centroid plus a quantized
+    residual: 4 bytes for the centroid id and 16 or 32 bytes for the residual at
+    1 or 2 bits per dimension, so 20 or 36 bytes per vector against v1's 256 at
+    16-bit precision. That takes the MS MARCO index from 154 GiB to 16 or 25
+    GiB — the paper's headline 6–10× — including 4.5 GiB for the inverted list, the map from each centroid to the
+    embedding ids assigned to it.
+  </p>
+
+  <p>
+    Even compressed, the shape of the data is wrong for most vector databases,
+    and this is why the question "how do I store ColBERT embeddings" keeps
+    getting asked and keeps not getting answered. A typical vector field is one
+    row, one vector, one id. Late interaction needs one row to own a
+    variable-length <em>set</em> of vectors, retrieval to happen at the vector
+    level, and scores to be grouped back up to the row level with a max-reduce
+    before they are summed. That is not a filter you can add to a k-nearest-neighbour query; it
+    is a different execution model. Vespa, LintDB, VectorChord and a growing
+    list of others exist because of it.
+  </p>
+
+  <p>
+    End-to-end retrieval — using ColBERT as the first stage rather than as a
+    reranker — makes the same point in a different register. ColBERTv2 finds the
+    nearest centroids for <em>each</em> query vector, walks the inverted list to
+    the passage embeddings near them, decompresses those, and max-reduces by
+    passage id. So [[rag-ann-recall-hnsw|approximate-index recall]] enters your
+    pipeline once per query vector rather than once per query, and the paper is
+    explicit that this computes a <em>lower bound</em> on the true MaxSim, since
+    a document vector that no probe reached simply does not participate in its
+    own maximum. Most teams skip all of this and run late interaction as a
+    second stage over someone else's candidate list, in which case the candidate
+    window bounds everything, exactly as it does for
+    [[rag-reranking|a cross-encoder]].
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    Four things to measure, in the order that finds bugs fastest.
+  </p>
+
+  <p>
+    <b>1. Correlate rank with chunk length.</b> Take a few hundred production
+    queries, retrieve the top 10, and compute the rank correlation between a
+    chunk's position and its token count. On a healthy index it is near zero. If
+    it is strongly negative — long chunks reliably ranking high — you are reading
+    the effect in this lesson and not a relevance signal. This single number is
+    the fastest diagnostic there is and it needs no labels, because it is a
+    property of the results rather than of their correctness.
+  </p>
+
+  <p>
+    <b>2. Stop thresholding the score.</b> Move the <b>[MASK] vectors</b> slider
+    in the panel and watch every score in the list climb together: each extra
+    query vector adds another term to a sum that has no normaliser. A real
+    ColBERT pads to N<sub>q</sub> = 32, so its scores routinely land in the teens
+    or twenties, and the floor is large because generic query vectors always find
+    <em>something</em> to match. A MaxSim of 18 means nothing on its own; it is
+    not comparable to a MaxSim of 18 from a different query, a different
+    N<sub>q</sub> or a differently-chunked corpus. Every "minimum relevance
+    score" cutoff you would write for cosine similarity is meaningless here.
+    Use ranks, and measure them with [[rag-evaluation-recall-at-k|recall@k]]
+    against labelled queries.
+  </p>
+
+  <p>
+    <b>3. Log the argmax, not just the score.</b> The argmax is which document
+    vector won each of those maxima, and it is the diagnostic late
+    interaction gives you that no other retriever can. For a bad result, dump
+    which document token each query vector matched — the panel's alignment
+    columns are exactly this view. Two patterns are worth grepping for. If many
+    query vectors collapse onto the <em>same</em> document token, the document is
+    winning on one word and the sum is telling you a story about a single match.
+    And if the winning matches are all near-misses in the 0.8s while a rival
+    document has exact 1.0 matches on the terms that actually matter, you are
+    watching a long document accumulate mediocre maxima and beat a short one
+    with excellent ones. Switch the query to <b>does the old api key still work
+    after rotating it</b> to see the legible version: <code>api#keys</code>
+    matches <code>the</code>, <code>old</code>, <code>api</code>, <code>key</code>
+    and <code>after</code> at exactly 1.000 and <code>rotating</code> to
+    <code>rotate</code> at 0.986, which is what a correct alignment looks like.
+  </p>
+
+  <p>
+    <b>4. Re-open the chunking decision.</b> Much of the received advice about
+    [[rag-chunking-boundaries|chunk size]] is really advice about pooling: cut
+    small so the mean is not diluted. Late interaction deletes that argument and
+    replaces it with the opposite one, so if you migrated an index without
+    revisiting the splitter you are carrying a parameter tuned for a scorer you
+    no longer use. The new constraint is uniformity rather than smallness —
+    MaxSim compares documents on an axis it does not normalise, so what hurts you
+    is <em>variance</em> in chunk length across the corpus, not the absolute
+    value. Chunking to a consistent token budget matters more here than it ever
+    did for [[rag-vector-retrieval|a one-vector-per-chunk index]], and stripping
+    boilerplate stops being cosmetic.
+  </p>
+
+  <p>
+    <b>When to reach for it at all.</b> Late interaction is strongest where a
+    query hinges on a term that must actually appear — a part number, an error
+    code, a proper noun — because a pooled vector averages that term away and
+    MaxSim compares it directly. That is the same weakness
+    [[rag-hybrid-retrieval-fusion|hybrid retrieval]] attacks by keeping a BM25
+    channel, and the two are worth benchmarking against each other before you
+    take on an index eleven times the size; a lexical retriever costs far less
+    and never paraphrases. It is worth knowing that the ColBERTv2 authors are
+    candid about this. Their own paper observes that recent single-vector models
+    with well-tuned supervision "sometimes perform on-par or even better than
+    'vanilla' late interaction models", and that these gains "challenge the value
+    of fine-grained late interaction". The architecture is a real advance and it
+    is not a free upgrade over a well-trained bi-encoder.
+  </p>
+
+  <div class="dc-quiz" id="dc-li-quiz">
+    <p class="dc-quiz-q">
+      You add a 30-token "Related articles" footer to every page in your
+      documentation site and reindex with ColBERT. What happens to the MaxSim
+      score of a page for a query it used to answer well?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="down">It falls — the footer is off-topic and dilutes the representation</button>
+      <button type="button" data-choice="same">It is unchanged — MaxSim only counts the tokens that match</button>
+      <button type="button" data-choice="up" data-correct="1">It rises or stays equal, and can never fall</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-li-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    down: "That is the pooled-embedding answer, and it is correct for the retriever you migrated away from. A mean gives every token weight 1/n, so 30 tokens of footer really do drag the vector off-topic. MaxSim has no mean in it. It takes a maximum over the document's vectors, and the footer only adds vectors.",
+    same: "Close, but the tokens that match are not fixed. MaxSim asks each query vector for its best match across the whole document, and adding tokens can only give it better options, never worse ones. A footer term that beats the previous best for even one query vector raises the score.",
+    up: "Right, and it is an identity rather than a tendency. Appending text leaves the old vectors in place and adds new ones, so each query vector now takes its maximum over a superset, and a maximum over a superset is greater than or equal to the maximum over the subset. Sum that over query vectors and the total cannot fall. In a real ColBERT the appended text also re-contextualizes the existing vectors, so it is overwhelmingly likely rather than guaranteed. Either way the scoring function contains no length term, which is the thing to remember."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

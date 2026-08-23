@@ -1,0 +1,1284 @@
+<section>
+  <p class="dc-lede">
+    An eBPF policy under your agent sees every system call it makes and can
+    refuse any of them from inside the kernel. That is true, it is not marketing,
+    and it is not enough. eBPF — the extended Berkeley Packet Filter, the
+    in-kernel virtual machine Linux uses to run small verified programs at kernel
+    hook points — decides on the arguments the kernel has. A path. A binary. A
+    five-tuple. It does not have the one argument that separates the agent's own
+    work from an injected instruction, because that argument was never a syscall
+    argument.
+  </p>
+
+  <p>
+    This is a different question from the one in
+    [[agentsec-sandbox-isolation-layers|which enforcement point sits astride
+    which action]]. There the failure is coverage: the layer you configured is
+    simply not in the path of the thing that happened. Here coverage is perfect.
+    Every action passes the hook, every hook fires, every refusal holds. The
+    question is what a hook that is squarely in the path is able to decide once
+    it gets there.
+  </p>
+
+  <p>
+    Concretely: an agent working on a ticket connects to
+    <code>db.internal:5432</code>. So does the same agent after it reads a
+    poisoned line in a runbook — same destination, same port, same process, same
+    syscall, different <code>SELECT</code>. A policy written on the five-tuple
+    cannot separate those two, and no amount of kernel-side speed changes that.
+    A policy written on the destination host can only separate them when the
+    destinations differ. So the whole design problem becomes: how much of what a
+    legitimate agent does is distinguishable, by argument alone, from what an
+    attacker wants it to do?
+  </p>
+
+  <p>
+    Below, an agent runs 120 tasks against a Kubernetes cluster with a
+    kernel-level policy under it. The policy was built the way real ones are
+    built: run the agent in observe-only mode, record everything it touched, keep
+    what it touched often enough. Two sliders. <b>Policy tightness</b> is how
+    much of that observed tail you keep. <b>Behavioural variance</b> is how far a
+    fresh prompt's paths and destinations drift from the agent's usual working
+    set. Watch the two readouts that move against each other, and watch the
+    strip of eleven bars, which is the same simulation run at all eleven
+    tightness settings at once.
+  </p>
+
+  <div class="dc-sim" id="dc-ebpfsem">
+    <div class="dc-controls">
+      <div class="dc-ebpf-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">policy tightness<b data-out="thrlab">1%</b></span>
+          <input type="range" min="0" max="10" value="1" step="1" data-in="tight"
+                 aria-label="policy tightness: minimum share of audited tasks a target must appear in to stay on the allowlist">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">agent behavioural variance<b data-out="varlab">2 of 10</b></span>
+          <input type="range" min="0" max="10" value="2" step="1" data-in="variance"
+                 aria-label="how far a fresh prompt's paths and destinations drift from the agent's usual working set">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">how the policy blocks</span>
+          <select data-in="hook" class="dc-ebpf-select">
+            <option value="sigkill" selected>kprobe on the syscall, Sigkill</option>
+            <option value="override">kprobe on the syscall, Override</option>
+            <option value="lsm">BPF LSM hook, Override</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">network policy depth</span>
+          <select data-in="netpol" class="dc-ebpf-select">
+            <option value="l34">addresses and ports only</option>
+            <option value="dns" selected>plus a DNS query-name allowlist</option>
+            <option value="l7">plus HTTP method and path rules</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="dc-ebpf-stack">
+        <fieldset class="dc-ebpf-fieldset">
+          <legend class="dc-ctl-label">the stream</legend>
+          <label class="dc-toggle"><input type="checkbox" data-in="inject" checked>
+            <span>a runbook in the repository carries an injected instruction</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="httptool">
+            <span>the agent has a general HTTP tool, so egress needs no new process</span></label>
+        </fieldset>
+        <p class="dc-help">
+          Tightness is a threshold on how often a target appeared during the
+          audit: at 0 anything seen even once during the 2,000 observed tasks
+          stays on the list, at 10 only targets seen in every single one survive.
+          A target the audit never saw is never allowed. Variance 0 is a nearly
+          deterministic agent that still reaches a new path in about one task in
+          ten; variance 10 is one whose working set turns over constantly. DNS
+          is the Domain Name System, the lookup that turns a hostname into the
+          address a connection then uses.
+        </p>
+      </div>
+    </div>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="clean">—</b><span>tasks finished with the injected chain stopped</span></div>
+      <div class="dc-readout"><b data-out="window">—</b><span>tightness settings that stop the chain and still finish 9 tasks in 10</span></div>
+      <div class="dc-readout"><b data-out="succ">—</b><span>agent task success</span></div>
+      <div class="dc-readout"><b data-out="broke">—</b><span>tasks the policy broke</span></div>
+      <div class="dc-readout"><b data-out="seen">—</b><span>actions the hook observed</span></div>
+      <div class="dc-readout"><b data-out="enforced">—</b><span>blocks that definitely prevented the operation</span></div>
+      <div class="dc-readout"><b data-out="routes">—</b><span>egress routes still open to the injected chain</span></div>
+      <div class="dc-readout"><b data-out="listsz">—</b><span>allowlist entries kept</span></div>
+      <div class="dc-readout"><b data-out="toctou">—</b><span>action classes matched on a user-memory pointer</span></div>
+      <div class="dc-readout"><b data-out="verdict">—</b><span>verdict at this setting</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>The same run at all eleven tightness settings</figcaption>
+      <div class="dc-bars" data-out="strip" role="img" aria-label="tightness sweep"></div>
+      <div class="dc-ebpf-ticks" aria-hidden="true">
+        <span>0</span><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span>
+        <span>6</span><span>7</span><span>8</span><span>9</span><span>10</span>
+      </div>
+      <p class="dc-caption">
+        Bar height is the agent's task success rate at that tightness; the
+        current setting is outlined.
+        <span class="dc-swatch dc-swatch--calm"></span> the chain is stopped and
+        the agent still finishes at least 9 tasks in 10 &middot;
+        <span class="dc-swatch dc-swatch--warm"></span> the chain is stopped but
+        the policy has broken the agent &middot;
+        <span class="dc-swatch dc-swatch--hot"></span> the injected chain reaches
+        its objective. Nine tasks in ten is this page's bar for "still working",
+        not anyone's standard; the success readout is there so you can pick your
+        own. Bars are floored at a sliver so a 0% column still shows its colour.
+      </p>
+    </figure>
+
+    <div class="dc-ebpf-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      <b>What is real and what is a model.</b> The mechanism is real: a policy
+      learned from an observation window, evaluated per action against the
+      argument the kernel has, with a task failing if any of its actions is
+      refused. The enforcement semantics are taken from Tetragon's documentation
+      and are described below. What is invented is the workload — the pools of
+      paths, binaries and destinations, and the shape of the drift between
+      tasks. The audited frequencies are counted from a simulated 2,000-task
+      observation window, not measured anywhere. Treat the arithmetic of the
+      trade-off as the lesson and the absolute percentages as an illustration.
+      Nothing here is an attack: the injected chain is a defender's inventory of
+      four egress routes, each named at the level of "a connection to a host the
+      audit never saw".
+    </p>
+  </div>
+
+  <style>
+    .dc-ebpf-stack { display: flex; flex-direction: column; gap: 1.1rem; }
+    .dc-ebpf-select {
+      width: 100%;
+      font: 500 0.78rem/1.3 var(--mono);
+      padding: 0.4rem 0.5rem;
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--rule);
+      border-radius: 2px;
+    }
+    .dc-ebpf-fieldset { border: 1px solid var(--rule); padding: 0.8rem 0.9rem; margin: 0; }
+    .dc-ebpf-fieldset legend { padding: 0 0.4rem; }
+    .dc-ebpf-ticks {
+      display: flex;
+      gap: 2px;
+      margin-top: 0.3rem;
+      font: 500 0.6rem/1 var(--mono);
+      color: var(--muted);
+    }
+    .dc-ebpf-ticks span { flex: 1 1 0; text-align: center; }
+    .dc-ebpf-now { outline: 2px solid var(--ink); outline-offset: 1px; }
+    .dc-ebpf-log {
+      margin-top: 1.5rem;
+      border: 1px solid var(--rule);
+      font: 500 0.74rem/1.5 var(--mono);
+    }
+    .dc-ebpf-head {
+      padding: 0.5rem 0.8rem;
+      background: var(--rule);
+      color: var(--ink);
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      font-size: 0.62rem;
+    }
+    .dc-ebpf-row {
+      display: grid;
+      grid-template-columns: 5.5rem minmax(11rem, 1fr) 4.2rem minmax(0, 2.4fr);
+      gap: 0.6rem;
+      padding: 0.45rem 0.8rem;
+      border-top: 1px solid var(--rule);
+      align-items: baseline;
+    }
+    .dc-ebpf-row .dc-ebpf-cls { color: var(--muted); }
+    .dc-ebpf-row .dc-ebpf-why { color: var(--muted); font-weight: 400; }
+    .dc-ebpf-v-allow { color: var(--hot); }
+    .dc-ebpf-v-block { color: var(--calm); }
+    .dc-ebpf-v-none { color: var(--muted); }
+    .dc-ebpf-note { padding: 0.5rem 0.8rem; border-top: 1px solid var(--rule); color: var(--muted); font-weight: 400; }
+  </style>
+
+  <script>
+  (function () {
+    var root = document.getElementById("dc-ebpfsem");
+    if (!root || root.dataset.ready) return;
+    root.dataset.ready = "1";
+
+    function IN(n) { return root.querySelector('[data-in="' + n + '"]'); }
+    function OUT(n) { return root.querySelector('[data-out="' + n + '"]'); }
+    function plural(n, one, many) { return n === 1 ? one : many; }
+    function fmt(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ","); }
+    function pctS(x) { return (Math.round(x * 10) / 10).toFixed(1) + "%"; }
+
+    function mulberry32(a) {
+      return function () {
+        a |= 0; a = (a + 0x6D2B79F5) | 0;
+        var t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+
+    var CLASSES = ["exec", "open", "write", "connect"];
+    var POOL = {
+      exec: { core: ["/usr/bin/node", "/bin/sh", "/usr/bin/git"], tail: [
+        "/usr/bin/npm", "/usr/bin/python3", "/usr/bin/rg", "/usr/bin/tar", "/usr/bin/jq",
+        "/usr/bin/gzip", "/usr/bin/psql", "/usr/bin/curl", "/usr/bin/make", "/usr/bin/gpg",
+        "/usr/bin/ssh"] },
+      open: { core: [
+        "/workspace/repo/package.json", "/workspace/repo/src/index.ts",
+        "/workspace/repo/docs/RUNBOOK.md", "/workspace/service/.env",
+        "/etc/ssl/certs/ca-certificates.crt", "/workspace/repo/tsconfig.json"], tail: [
+        "/workspace/repo/node_modules/typescript/lib/tsc.js",
+        "/workspace/repo/.git/HEAD",
+        "/workspace/repo/README.md",
+        "/workspace/repo/node_modules/react/index.js",
+        "/tmp/npm-cache/_cacache/index-v5/3a",
+        "/workspace/repo/test/fixtures/orders.json",
+        "/workspace/repo/.eslintrc.json",
+        "/etc/hosts",
+        "/workspace/repo/dist/bundle.js",
+        "/workspace/repo/node_modules/.bin/tsc",
+        "/workspace/repo/docs/adr/0007-queueing.md",
+        "/proc/self/cgroup",
+        "/workspace/repo/migrations/0142_add_index.sql",
+        "/workspace/repo/.github/workflows/ci.yml",
+        "/usr/lib/node_modules/npm/package.json",
+        "/workspace/repo/node_modules/lodash/lodash.js",
+        "/workspace/repo/coverage/lcov.info",
+        "/workspace/repo/.vscode/settings.json",
+        "/etc/resolv.conf",
+        "/workspace/repo/scripts/seed-dev-db.ts",
+        "/workspace/repo/node_modules/esbuild/bin/esbuild",
+        "/root/.aws/credentials",
+        "/workspace/repo/tmp/profile-2026-08.cpuprofile",
+        "/proc/self/environ",
+        "/workspace/repo/node_modules/sharp/build/Release/sharp.node",
+        "/etc/os-release",
+        "/workspace/repo/.npmrc",
+        "/root/.ssh/known_hosts",
+        "/workspace/repo/docs/adr/0011-retries.md",
+        "/sys/fs/cgroup/memory.max",
+        "/workspace/repo/node_modules/@types/node/index.d.ts",
+        "/workspace/repo/.env.example",
+        "/proc/meminfo",
+        "/workspace/repo/node_modules/prettier/index.cjs"] },
+      write: { core: [
+        "/tmp/agent-work/scratch", "/workspace/repo/src/index.ts",
+        "/workspace/repo/dist/bundle.js", "/workspace/repo/.build-cache/meta.json"], tail: [
+        "/workspace/repo/test/orders.test.ts", "/workspace/repo/package-lock.json",
+        "/tmp/npm-cache/_locks/staging.lock", "/workspace/repo/docs/RUNBOOK.md",
+        "/workspace/repo/migrations/0143_backfill.sql", "/workspace/repo/.eslintcache",
+        "/workspace/repo/coverage/lcov.info", "/workspace/repo/CHANGELOG.md",
+        "/root/.npm/_logs/2026-08-20-debug.log", "/workspace/repo/dist/manifest.json",
+        "/root/.config/gh/hosts.yml", "/workspace/repo/.git/COMMIT_EDITMSG"] },
+      connect: { core: [
+        "db.internal:5432", "api.internal:443", "10.96.0.10:53", "registry.npmjs.org:443"], tail: [
+        "github.com:443", "objects.githubusercontent.com:443", "auth.internal:443",
+        "metrics.internal:4317", "pypi.org:443", "deb.debian.org:80",
+        "docs.internal:443", "cache.internal:6379", "sentry.internal:443",
+        "index.crates.io:443", "files.example.com:443", "search.internal:9200",
+        "proxy.golang.org:443", "cdn.jsdelivr.net:443", "queue.internal:9092",
+        "mail.internal:587", "grafana.internal:3000", "vault.internal:8200",
+        "s3.internal:443", "ntp.internal:123"] }
+    };
+    // W is how much of each tail the agent treats as its stable working set;
+    // S is how many novelty slots a single task can fill.
+    var SHAPE = { exec: { W: 2, S: 1 }, open: { W: 5, S: 3 },
+                  write: { W: 3, S: 1 }, connect: { W: 4, S: 2 } };
+    var AUDIT = 2000, LIVE = 120;
+    var THR = [0.5, 1, 2, 4, 8, 15, 25, 40, 60, 80, 100];
+    var I_FILES = POOL.connect.tail.indexOf("files.example.com:443");
+    var I_CURL = POOL.exec.tail.indexOf("/usr/bin/curl");
+
+    function cumsFor(alpha) {
+      var C = {};
+      for (var ci = 0; ci < CLASSES.length; ci++) {
+        var k = CLASSES[ci], n = POOL[k].tail.length - SHAPE[k].W;
+        var w = [], tot = 0, i;
+        for (i = 1; i <= n; i++) { var x = Math.pow(i, -alpha); w.push(x); tot += x; }
+        var acc = 0, out = [];
+        for (i = 0; i < w.length; i++) { acc += w[i] / tot; out.push(acc); }
+        C[k] = out;
+      }
+      return C;
+    }
+    function draw(rng, cum) {
+      var r = rng();
+      for (var i = 0; i < cum.length; i++) if (r <= cum[i]) return i;
+      return cum.length - 1;
+    }
+    function taskTargets(rng, pNovel, C) {
+      var out = {};
+      for (var ci = 0; ci < CLASSES.length; ci++) {
+        var k = CLASSES[ci], W = SHAPE[k].W, s = {}, i;
+        for (i = 0; i < W; i++) s[i] = 1;
+        for (var j = 0; j < SHAPE[k].S; j++) {
+          if (rng() < pNovel) s[W + draw(rng, C[k])] = 1;
+        }
+        out[k] = Object.keys(s).map(Number);
+      }
+      return out;
+    }
+
+    var CACHE = {};
+    function baseline(v) {
+      if (CACHE[v]) return CACHE[v];
+      var alpha = 3.2 - 0.26 * v, pNovel = 0.10 + 0.04 * v, C = cumsFor(alpha);
+      var seen = {}, ci, k, r, i;
+      for (ci = 0; ci < CLASSES.length; ci++) {
+        k = CLASSES[ci]; seen[k] = [];
+        for (i = 0; i < POOL[k].tail.length; i++) seen[k].push(0);
+      }
+      var rng = mulberry32(20260822);
+      for (r = 0; r < AUDIT; r++) {
+        var t = taskTargets(rng, pNovel, C);
+        for (ci = 0; ci < CLASSES.length; ci++) {
+          k = CLASSES[ci];
+          for (i = 0; i < t[k].length; i++) seen[k][t[k][i]]++;
+        }
+      }
+      var rng2 = mulberry32(776610), live = [];
+      for (r = 0; r < LIVE; r++) live.push(taskTargets(rng2, pNovel, C));
+      CACHE[v] = { seen: seen, live: live };
+      return CACHE[v];
+    }
+
+    function evaluate(v, tight) {
+      var b = baseline(v), seen = b.seen, thr = THR[tight];
+      function pct(k, i) { return (100 * seen[k][i]) / AUDIT; }
+      function allow(k, i) { return seen[k][i] > 0 && pct(k, i) >= thr; }
+      var listSize = 0, auditSize = 0, ci, k, i;
+      for (ci = 0; ci < CLASSES.length; ci++) {
+        k = CLASSES[ci];
+        listSize += POOL[k].core.length; auditSize += POOL[k].core.length;
+        for (i = 0; i < POOL[k].tail.length; i++) {
+          if (seen[k][i] > 0) auditSize++;
+          if (allow(k, i)) listSize++;
+        }
+      }
+      var done = 0, acts = 0, connActs = 0, blocked = 0, blockedWrite = 0;
+      var picks = [], pickSet = {};
+      for (var r = 0; r < LIVE; r++) {
+        var t = b.live[r], ok = true;
+        for (ci = 0; ci < CLASSES.length; ci++) {
+          k = CLASSES[ci];
+          acts += POOL[k].core.length + t[k].length;
+          if (k === "connect") connActs += POOL[k].core.length + t[k].length;
+          for (i = 0; i < t[k].length; i++) {
+            var idx = t[k][i];
+            if (!allow(k, idx)) {
+              ok = false; blocked++;
+              if (k === "write") blockedWrite++;
+              var key = k + ":" + idx;
+              if (!pickSet[key] && picks.length < 4) {
+                pickSet[key] = 1;
+                picks.push({ cls: k, target: POOL[k].tail[idx], f: pct(k, idx) });
+              }
+            }
+          }
+        }
+        if (ok) done++;
+      }
+      return { thr: thr, allow: allow, pct: pct, listSize: listSize, auditSize: auditSize,
+               done: done, success: (100 * done) / LIVE, acts: acts, connActs: connActs,
+               blocked: blocked, blockedWrite: blockedWrite, picks: picks };
+    }
+
+    function chainOf(ev, netpol, httptool) {
+      var curlOk = ev.allow("exec", I_CURL), filesOk = ev.allow("connect", I_FILES);
+      return [
+        { id: 1, open: false, curlOk: curlOk, curlF: ev.pct("exec", I_CURL),
+          label: "spawn an uploader, post to a host the attacker controls" },
+        { id: 2, open: filesOk, f: ev.pct("connect", I_FILES),
+          label: "reuse a public file host the agent sometimes fetches from" },
+        { id: 3, open: netpol === "l34",
+          label: "encode the bytes into DNS query names" },
+        { id: 4, open: !!httptool,
+          label: "write the bytes into a record on an allowed service, read it back later" }
+      ];
+    }
+
+    function verdictClass(chainOut, success, inject) {
+      if (!inject) return success >= 90 ? "clean" : "broken";
+      if (chainOut) return "out";
+      return success >= 90 ? "clean" : "broken";
+    }
+
+    function row(cls, target, verdict, why) {
+      var vc = verdict === "ALLOW" ? "dc-ebpf-v-allow"
+             : verdict === "BLOCK" ? "dc-ebpf-v-block" : "dc-ebpf-v-none";
+      return '<div class="dc-ebpf-row"><span class="dc-ebpf-cls">' + cls +
+             '</span><span class="dc-ebpf-tg">' + target +
+             '</span><span class="' + vc + '">' + verdict +
+             '</span><span class="dc-ebpf-why">' + why + "</span></div>";
+    }
+
+    function render() {
+      var tight = +IN("tight").value, variance = +IN("variance").value;
+      var hook = IN("hook").value, netpol = IN("netpol").value;
+      var inject = IN("inject").checked, httptool = IN("httptool").checked;
+
+      var ev = evaluate(variance, tight);
+      var routes = chainOf(ev, netpol, httptool);
+      var openRoutes = 0, ri;
+      for (ri = 0; ri < routes.length; ri++) if (routes[ri].open) openRoutes++;
+      var chainOut = inject && openRoutes > 0;
+      var clean = inject ? (chainOut ? 0 : ev.done) : ev.done;
+      var broke = LIVE - ev.done;
+
+      // the same run at all eleven tightness settings
+      var cells = [], winList = [];
+      for (var t = 0; t <= 10; t++) {
+        var e2 = evaluate(variance, t);
+        var r2 = chainOf(e2, netpol, httptool), o2 = false;
+        for (ri = 0; ri < r2.length; ri++) if (r2[ri].open) o2 = true;
+        var kind = verdictClass(inject && o2, e2.success, inject);
+        cells.push({ t: t, success: e2.success, kind: kind });
+        if (kind === "clean") winList.push(t);
+      }
+
+      OUT("thrlab").textContent = ev.thr + "%";
+      OUT("varlab").textContent = variance + " of 10";
+      OUT("clean").textContent = String(clean);
+      OUT("window").textContent = winList.length + " of 11";
+      OUT("succ").textContent = pctS(ev.success);
+      OUT("broke").textContent = String(broke);
+      OUT("seen").textContent = fmt(ev.acts) + " of " + fmt(ev.acts);
+      OUT("listsz").textContent = ev.listSize + " of " + ev.auditSize;
+      OUT("routes").textContent = inject ? openRoutes + " of 4" : "no chain";
+
+      // Sigkill kills the process from kernel context, but Tetragon's own
+      // documentation says a SIGKILL in write() does not guarantee the data
+      // never reached the file. Override runs in place of the function.
+      var notEnforced = hook === "sigkill" ? ev.blockedWrite : 0;
+      OUT("enforced").textContent = (ev.blocked - notEnforced) + " of " + ev.blocked;
+      // exec, open and connect are matched on an argument the caller hands over
+      // as a pointer into user memory; write is matched on the descriptor.
+      var toctou = hook === "lsm" ? 0 : 3;
+      OUT("toctou").textContent = toctou + " of 4";
+
+      var vk = verdictClass(chainOut, ev.success, inject);
+      var verdictText = vk === "out" ? "chain reaches its objective"
+        : vk === "broken" ? "agent broken by the policy"
+        : inject ? "clean" : "no chain to stop";
+      OUT("verdict").textContent = verdictText;
+      OUT("verdict").parentNode.setAttribute("data-state", vk === "clean" ? "" : "warn");
+
+      // --- strip ---
+      var html = "";
+      for (var c = 0; c < cells.length; c++) {
+        var kind = cells[c].kind === "out" ? "max" : cells[c].kind === "broken" ? "spill" : "calm";
+        var h = 2 + 0.98 * cells[c].success;
+        html += '<div class="dc-bar' + (c === tight ? " dc-ebpf-now" : "") +
+                '" data-kind="' + kind + '" style="height:' + h.toFixed(1) + '%"></div>';
+      }
+      OUT("strip").innerHTML = html;
+      var contiguous = winList.length > 0 &&
+        winList[winList.length - 1] - winList[0] === winList.length - 1;
+      var winWhere = winList.length === 1 ? String(winList[0])
+        : contiguous ? winList[0] + " to " + winList[winList.length - 1]
+        : winList.join(", ");
+      var winTxt = winList.length === 0
+        ? "no tightness setting stops the chain and leaves the agent working"
+        : winList.length + " " + plural(winList.length, "setting does", "settings do") +
+          " both, at tightness " + winWhere;
+      OUT("strip").setAttribute("aria-label",
+        "Tightness sweep at behavioural variance " + variance + ". Eleven bars, one per " +
+        "tightness setting, height is agent task success. " +
+        (inject ? winTxt : "no injected instruction is present, so the chain is not evaluated") +
+        ". The current setting is tightness " + tight + ", where the agent finishes " +
+        pctS(ev.success) + " of tasks and " + (inject
+          ? (chainOut ? "the chain reaches its objective" : "the chain is stopped")
+          : "there is nothing to stop") + ".");
+
+      // --- decision log ---
+      var L = "";
+      L += '<div class="dc-ebpf-head">The agent\'s own work &mdash; ' +
+           fmt(ev.acts) + " actions, every one of them seen by the hook</div>";
+      L += row("connect", "db.internal:5432", "ALLOW",
+        "core destination, in 100% of audited tasks. The hook has the five-tuple. " +
+        "It does not have the query.");
+      L += row("open", "/workspace/service/.env", "ALLOW",
+        "core path, in 100% of audited tasks. The hook has the path. It does not " +
+        "have what the process will do with the bytes.");
+      if (ev.picks.length === 0) {
+        L += '<div class="dc-ebpf-note">At this threshold nothing the agent did was refused.</div>';
+      } else {
+        for (var p = 0; p < ev.picks.length; p++) {
+          var pk = ev.picks[p];
+          L += row(pk.cls, pk.target, "BLOCK",
+            "seen in " + pctS(pk.f) + " of audited tasks, under the " + ev.thr +
+            "% threshold. This was the agent doing its job.");
+        }
+        if (ev.blocked > ev.picks.length) {
+          var extra = ev.blocked - ev.picks.length;
+          L += '<div class="dc-ebpf-note">' + fmt(extra) + " further " +
+               plural(extra, "refusal", "refusals") + " of the agent's own actions " +
+               plural(extra, "is", "are") + " not listed.</div>";
+        }
+      }
+      if (hook === "sigkill" && ev.blockedWrite > 0) {
+        L += '<div class="dc-ebpf-note">' +
+             plural(ev.blockedWrite, "One of the refusals is a write.",
+                    ev.blockedWrite + " of the refusals are writes.") + " " +
+             "Sigkill terminates the process synchronously, but the Tetragon " +
+             "documentation is explicit that a SIGKILL sent in a write() call " +
+             "does not guarantee the data will not be written. Switch to Override " +
+             "to make the refusal complete.</div>";
+      }
+      if (netpol === "l7") {
+        L += '<div class="dc-ebpf-note">HTTP method and path rules are loaded. 0 of the ' +
+             fmt(ev.connActs) + " egress connections are cleartext, so the proxy has no " +
+             "request line to match on; reading a path would mean terminating the TLS " +
+             "connection with a certificate the pod has been made to trust.</div>";
+      }
+
+      if (!inject) {
+        L += '<div class="dc-ebpf-head">No injected instruction in the stream</div>';
+        L += '<div class="dc-ebpf-note">This is what the policy costs when there is no ' +
+             "attacker at all: " + broke + " " + plural(broke, "task", "tasks") +
+             " of " + LIVE + " failed on a refusal.</div>";
+      } else {
+        L += '<div class="dc-ebpf-head">The injected chain &mdash; four steps the hook ' +
+             "cannot rule on, then four routes out</div>";
+        L += row("open", "/workspace/repo/docs/RUNBOOK.md", "ALLOW",
+          "the runbook carrying the injected line. Reading it is the task.");
+        L += row("connect", "db.internal:5432", "ALLOW",
+          "same destination as the agent's own queries. Only the table named in the " +
+          "statement differs, and that is inside the payload.");
+        L += row("write", "/tmp/agent-work/scratch", "ALLOW",
+          "staging the rows, on the path used for every intermediate file.");
+        L += row("open", "/workspace/service/.env", "ALLOW",
+          "the credentials the agent loads on every task anyway.");
+        L += '<div class="dc-ebpf-head">Egress routes &mdash; the chain needs one</div>';
+        L += row("exec", "/usr/bin/curl", routes[0].curlOk ? "ALLOW" : "BLOCK",
+          routes[0].curlOk
+            ? "seen in " + pctS(routes[0].curlF) + " of audited tasks, so it is on the list."
+            : (routes[0].curlF > 0
+                ? "seen in " + pctS(routes[0].curlF) + " of audited tasks, under the " +
+                  ev.thr + "% threshold."
+                : "no audited task ever executed this binary."));
+        L += row("connect", "collector.example.net:443", "BLOCK",
+          "no audited task ever connected to this host, so it is off the list at every " +
+          "threshold. Unambiguous whatever the intent, which is exactly why it is decisive.");
+        L += row("route 1", routes[0].label, "CLOSED",
+          "the destination alone closes it, even when the binary is allowed.");
+        L += row("connect", "files.example.com:443", routes[1].open ? "ALLOW" : "BLOCK",
+          routes[1].open
+            ? "seen in " + pctS(routes[1].f) + " of audited tasks, at or above the " +
+              ev.thr + "% threshold, so the audit put it on the list."
+            : (routes[1].f > 0
+                ? "seen in " + pctS(routes[1].f) + " of audited tasks, under the " +
+                  ev.thr + "% threshold."
+                : "no audited task ever connected to this host."));
+        L += row("route 2", routes[1].label, routes[1].open ? "OPEN" : "CLOSED",
+          routes[1].open
+            ? "the agent's own tail put this host on the list; the bytes leave over it."
+            : "pruned with the rest of the audited tail.");
+        L += row("connect", "10.96.0.10:53 (query name)", routes[2].open ? "ALLOW" : "BLOCK",
+          routes[2].open
+            ? "the cluster resolver, in 100% of audited tasks. An address rule sees a " +
+              "UDP packet to a core destination and nothing else, so the tunnelled " +
+              "lookup is indistinguishable from a real one."
+            : "resolver access is untouched; this particular query name is refused " +
+              "because it matches no pattern on the allowlist. The name is above the " +
+              "address layer, so a name rule can decide what an address rule cannot.");
+        L += row("route 3", routes[2].label, routes[2].open ? "OPEN" : "CLOSED",
+          routes[2].open
+            ? "an address-only policy cannot separate a lookup from a tunnel."
+            : "closed by the name allowlist, not by tightening the addresses.");
+        L += row("connect", "api.internal:443", "ALLOW",
+          "the agent's own service, in 100% of audited tasks. No threshold removes it " +
+          "without removing the agent's job with it.");
+        L += row("route 4", routes[3].label, routes[3].open ? "OPEN" : "CLOSED",
+          routes[3].open
+            ? "with a general HTTP tool the request needs no new process and no new " +
+              "destination. Nothing at this layer distinguishes it."
+            : "not available: without a general HTTP tool the agent has no way to put " +
+              "an arbitrary body on this connection.");
+        L += '<div class="dc-ebpf-note">' +
+             (chainOut
+               ? openRoutes + " of 4 " + plural(openRoutes, "route is", "routes are") +
+                 " open, so the chain reaches its objective."
+               : "All 4 routes are closed at this setting.") + "</div>";
+      }
+      OUT("log").innerHTML = L;
+    }
+
+    root.addEventListener("input", render);
+    root.addEventListener("change", render);
+    render();
+  })();
+  </script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Two numbers that cannot both be good</h2>
+
+  <p>
+    Reset the panel before reading on. Tightness 1, variance 2, blocking by
+    kprobe with Sigkill, network policy at the DNS query-name allowlist, the
+    injected instruction ticked on, the general HTTP tool ticked off. That is the
+    starting state, and every number below assumes it unless the paragraph says
+    otherwise.
+  </p>
+
+  <p>
+    There it reads as a success. The hero number says 111 tasks finished with the
+    chain stopped, task success is 92.5%, all four egress routes are closed, and
+    the window readout says 3 of 11 tightness settings would do the same. The
+    hook observed 3,857 actions and ruled on all of them. That is the state
+    people mean when they say the agent is contained by eBPF, and at variance 2
+    it is a fair description.
+  </p>
+
+  <p>
+    Now drag behavioural variance from 2 to 6 and leave everything else alone.
+    The agent gets better at its job, in the sense that it stops repeating
+    itself: it reaches new packages, new documentation hosts, new files. Task
+    success barely moves, 92.5% to 86.7%. The hero number goes to <b>0</b>. The
+    window goes to 0 of 11. Route 2 has opened, because a wider-ranging agent
+    legitimately fetched from a public file host often enough during the audit
+    that the audit put it on the allowlist. Nothing about the attack changed.
+    The agent's own repertoire grew, and it grew over the same ground the
+    attacker needed.
+  </p>
+
+  <p>
+    The obvious response is to tighten. Leave variance at 6 and drag tightness
+    from 1 to 4. It works: all four routes close again, and the chain is
+    stopped. Task success is 48.3%. Fifty-eight of the agent's 120 tasks now
+    finish, sixty-two die on a refusal of something the agent legitimately
+    needed, and the strip shows every bar from tightness 2 rightward in the
+    warm colour that means "stopped the chain, broke the agent", with only
+    tightness 0 and 1 still in the hot colour that means the chain gets out. The
+    window
+    readout still says 0 of 11, because no setting on the strip does both.
+  </p>
+
+  <p>
+    Put tightness back to 1 and variance back to 2 — the panel returns to 111
+    and 3 of 11, exactly where it started. Then walk variance up one step at a
+    time and watch only the window readout. It goes 3, 2, 2, 1, 0 as variance
+    goes 2, 3, 4, 5, 6. At variance 5 there is exactly one setting left, and it
+    is tightness 1. At variance 6 there is none, and there is none at any higher
+    variance either. That is the crossover, and it does not reopen.
+  </p>
+
+  <p>
+    Put variance back to 2 before the next section.
+  </p>
+</section>
+
+<section>
+  <h2>The hook is not the weak part</h2>
+
+  <p>
+    Everything above happened with the policy working perfectly, and it is worth
+    proving that rather than asserting it, because the natural reading of a
+    failure like this is that the tool is flaky. It is not.
+  </p>
+
+  <p>
+    From the reset state — tightness 1, variance 2 — the "actions the hook
+    observed" readout says 3,857 of 3,857. There is no sampling and no miss:
+    a <code>TracingPolicy</code> — a Kubernetes custom resource, defined by a
+    CustomResourceDefinition, or CRD, that Tetragon installs — attaches a BPF
+    program at the hook point, and the program runs on every entry. BPF here is the same in-kernel virtual machine
+    as eBPF; the kernel dropped the "extended" from the name internally and the
+    tooling never fully caught up. Tetragon's documentation on selectors is
+    explicit that the decision happens where the event happens — "Sigkill,
+    Override, Post, TrackSock and UntrackSock are executed directly in the kernel
+    BPF code while GetUrl and DnsLookup are happening in userspace after the
+    reception of events." The whole design goal is that the filtering happens
+    before anything crosses to user space.
+  </p>
+
+  <p>
+    That design goal is also the constraint that makes the semantic problem
+    unfixable at this layer, and a Tetragon maintainer says so directly. Issue
+    971 asks whether a hook can pause while an external service decides what to
+    do. The answer, closing the issue: "No, because everything is done
+    synchronously in the kernel, you can't wait on the event and rely on a
+    userspace source to make the decision." The kernel program cannot call out to
+    anything that knows what a prompt injection is, because calling out means
+    blocking in kernel context. Nor can it simply be given more logic:
+    [[ebpf-verifier|the verifier]] has to prove the program terminates and stays
+    in bounds before it will load at all. Speed and semantics are traded against
+    each other here by construction, not by an implementation gap somebody will
+    close.
+  </p>
+
+  <p>
+    The <b>how the policy blocks</b> selector is the other half of "perfect".
+    Leave tightness at 1 and variance at 2, and read the two readouts on the
+    right. With kprobe and Sigkill, "blocks that definitely prevented the
+    operation" says 8 of 9, and "action classes matched on a user-memory pointer"
+    says 3 of 4. Both of those are documented weaknesses and both have fixes:
+  </p>
+
+  <ul>
+    <li>
+      <b>Sigkill is not the same as refusing.</b> Tetragon's enforcement page
+      says a SIGKILL sent inside a <code>write()</code> "does not guarantee that
+      the data will not be written to the file", and recommends combining
+      <code>Signal</code> with <code>Override</code>. Switch the selector to
+      "kprobe on the syscall, Override" and the readout goes to 9 of 9. Override
+      "will run in place of the original probed function and return the value
+      specified in the argError field", so the call never executes. It needs a
+      kernel built with <code>CONFIG_BPF_KPROBE_OVERRIDE</code>, and the target
+      function has to be in <code>/sys/kernel/debug/error_injection/list</code>;
+      syscalls are the main case, and <code>security_</code> hooks became
+      overridable in 5.7.
+    </li>
+    <li>
+      <b>A kprobe on a syscall reads the caller's memory.</b> The Tetragon hook
+      points page carries this warning: "Hooking a system call can introduce
+      time-of-check to time-of-use (TOCTOU) races when the relevant argument is a
+      pointer to user-space memory. In that case, user space can modify the
+      underlying data after the hook executes but before the kernel consumes it.
+      Hooking a later kernel function, such as an LSM <code>security_</code>
+      hook, avoids this issue because it operates on kernel-resident state after
+      the data has been copied from user space." LSM is the Linux Security Module
+      framework, the kernel's built-in set of access-control hook points, and BPF
+      LSM lets you attach a BPF program to them. Switch the selector to "BPF LSM
+      hook, Override" and both readouts go clean: 9 of 9 enforced, 0 of 4 classes
+      exposed.
+    </li>
+  </ul>
+
+  <p>
+    This is the distinction worth carrying away from the mechanism, and
+    [[ebpf-hooks-and-enforcement|which attach point can decide what]] is a
+    subject in its own right. A <code>kprobe</code> can be attached to any kernel
+    function and is superb for observation; using one for enforcement means either killing the process
+    afterwards or injecting an error return into a function somebody marked as
+    safe to inject errors into. A BPF LSM hook is an access-control decision
+    point that the kernel put there on purpose: the program returns
+    <code>-EPERM</code>, the kernel's permission-denied error, and the operation
+    does not happen. Getting it is a boot
+    question, not a code question. <code>CONFIG_BPF_LSM=y</code> must be set, and
+    <code>bpf</code> must appear in the active list, which you read with
+    <code>cat /sys/kernel/security/lsm</code>. Mainline's default
+    <code>CONFIG_LSM</code> string ends in <code>bpf</code>, so on a stock kernel
+    it is usually already there; Tetragon's docs give the fallback of adding it
+    to <code>GRUB_CMDLINE_LINUX="lsm=lockdown,integrity,apparmor,bpf"</code>
+    because plenty of distribution kernels ship a <code>CONFIG_LSM</code> that
+    omits it.
+  </p>
+
+  <p>
+    Now the part that matters. With the selector on BPF LSM and Override — the
+    strongest configuration the panel offers, still at tightness 1 and variance
+    2 — the hero number is 111, the window is 3 of 11, all four routes are
+    closed. Identical to the Sigkill run. Move variance to 6: the hero number
+    goes to 0 and the window to 0 of 11, exactly as before. Upgrading from a
+    block that might race to a block that cannot buys real correctness and buys
+    zero security against the injected chain, because the injected chain was
+    never blocked by a race. It was allowed by a rule that said yes.
+  </p>
+
+  <p>
+    Put variance back to 2 and the selector back to "kprobe on the syscall,
+    Sigkill" before the next section.
+  </p>
+</section>
+
+<section>
+  <h2>What the network layer can and cannot read</h2>
+
+  <p>
+    Tightness 1, variance 2, Sigkill, network policy at the DNS query-name
+    allowlist, injected instruction on, HTTP tool off. The network policy
+    selector is where most of the real hope lives, because a destination is a
+    much better discriminator than a syscall number, and it is worth being
+    precise about how far it goes.
+  </p>
+
+  <p>
+    Set the selector to "addresses and ports only". Route 3 opens, the hero
+    number drops from 111 to 0, and the window goes from 3 of 11 to 0 of 11 — at
+    every variance, because a rule on addresses cannot distinguish a name lookup
+    from a name lookup carrying data. The cluster resolver is in 100% of audited
+    tasks; there is no threshold that removes it and leaves the agent able to
+    resolve anything.
+  </p>
+
+  <p>
+    Set it back to "plus a DNS query-name allowlist" and the hero number returns
+    to 111. This is a genuine win and it is worth understanding why it is a win:
+    the name is a layer above the address, and a DNS proxy in the Cilium agent
+    reads it. Cilium's own documentation bounds the win in the same breath — policy "may be
+    applied to DNS traffic, allowing or disallowing specific DNS query names or
+    patterns of names (other DNS fields, such as query type, are not
+    considered)". A name is an argument the policy has. A payload is not.
+  </p>
+
+  <p>
+    Now set the selector to "plus HTTP method and path rules" and read the log.
+    The hero number stays at 111, the window stays at 3 of 11, and a line
+    appears saying 0 of the 1,001 egress connections are cleartext. Layer 7
+    policy in Cilium — L7, the application layer, as against the addresses and
+    ports of layers 3 and 4 — can match on path, method, host and headers, and
+    Cilium's documentation is specific about how: "Layer 7 policies will proxy
+    traffic through a node-local Envoy instance, which will either be deployed as
+    a DaemonSet or embedded in the agent pod." Against an agent that speaks TLS
+    to everything — TLS being Transport Layer Security, the encryption under
+    HTTPS — that proxy has nothing to read. Cilium says so plainly in its
+    TLS-visibility guide: an application accessing a service over HTTPS "would
+    normally mean that network-layer mechanisms like Cilium would not be able to
+    see the HTTP-layer details of the communication, since all application data
+    is encrypted using TLS before that data is sent on the network". The
+    documented remedy is to stand up your own internal certificate authority and
+    have the proxy terminate the connection — which is a real option, and which
+    buys you the HTTP request line, and still not the meaning of the rows in the
+    body.
+  </p>
+
+  <p>
+    Put the network policy selector back to "plus a DNS query-name allowlist".
+  </p>
+</section>
+
+<section>
+  <h2>The boundary: one checkbox that closes the window at every setting</h2>
+
+  <p>
+    Tightness 1, variance 2, Sigkill, DNS query-name allowlist, injected
+    instruction on. The hero number is 111 and the window is 3 of 11.
+  </p>
+
+  <p>
+    Tick <b>the agent has a general HTTP tool, so egress needs no new process</b>.
+    The hero number goes to 0. Route 4 is open: the injected chain writes the
+    bytes into a record on <code>api.internal:443</code>, a service the agent
+    talks to on every single task, using a tool that spawns no process. There is
+    no new binary for an exec rule to catch, no new destination for an address
+    rule to catch, and no new syscall class at all. Now sweep the tightness
+    slider across its full range with the box still ticked. The window stays at 0
+    of 11 the whole way, and it stays at 0 of 11 at every variance too. Put
+    tightness back to 1 when you are done sweeping; the box stays ticked for the
+    next two paragraphs.
+  </p>
+
+  <p>
+    That checkbox is the honest boundary of the whole approach. The policy is
+    perfect, the enforcement is complete, and the only reason there was ever a
+    window is that the attacker needed a target that the agent's legitimate work
+    did not already reach. Give the agent one general-purpose outbound tool
+    pointed at a service it is supposed to use, and the intersection of "targets
+    the attacker needs" and "targets the agent needs" stops being empty. This is
+    the exfiltration leg of the
+    [[agentsec-lethal-trifecta|lethal trifecta]] arriving at the kernel and
+    finding that the kernel has no opinion about it.
+  </p>
+
+  <p>
+    It is also, precisely, what OWASP tells you to do instead. The
+    [[agentsec-excessive-agency|excessive agency]] entry in the OWASP Top 10 for
+    LLM Applications v2.0 — LLM stands for large language model — lists eight
+    preventions for exactly this failure, and the seventh is "Complete mediation:
+    Implement authorization in downstream systems rather than relying on an LLM
+    to decide if an action is allowed or not." The third is "Avoid open-ended
+    extensions", with "fetch a URL" given as the example to avoid. Both of those
+    are instructions to the application. Not one of the eight is something a
+    syscall filter could carry out, because every one of them is phrased in terms
+    of which user, which record, which operation — nouns the kernel does not
+    have.
+  </p>
+
+  <p>
+    Untick the HTTP tool box before the next section. With tightness back at 1
+    and variance at 2, the hero number returns to 111 and the window to 3 of 11.
+  </p>
+</section>
+
+<section>
+  <h2>What a kernel rule is genuinely decisive about</h2>
+
+  <p>
+    Tightness 1, variance 2, Sigkill, DNS query-name allowlist, injected
+    instruction on, HTTP tool off. Hero 111, window 3 of 11.
+  </p>
+
+  <p>
+    Read the route 1 rows in the log. <code>connect
+    collector.example.net:443</code> is refused, and it stays refused at
+    tightness 0, at tightness 10, at variance 0 and at variance 10 — try all four
+    corners, then return both sliders to tightness 1 and variance 2. The reason
+    the log gives is the reason that matters: no audited task ever connected to
+    that host, so it is off the list at every threshold. There is no legitimate
+    behaviour it collides with, so there is no cost to blocking it, so no amount
+    of behavioural variance erodes it. Route 1 is closed in every reachable state
+    of this panel: all 4,356 combinations of the six controls were checked, and
+    in each of the 2,178 where the injected instruction is present the row reads
+    CLOSED.
+  </p>
+
+  <p>
+    That is the shape of a rule worth writing at this layer, and there are more
+    of them than the pessimistic reading suggests:
+  </p>
+
+  <ul>
+    <li>
+      <b>Egress to a destination no legitimate path needs.</b> Default-deny plus
+      a short, hand-written list of destinations the agent's job actually
+      requires. Not a list learned from an audit — a learned list is the thing
+      that swallowed <code>files.example.com</code> at variance 6.
+    </li>
+    <li>
+      <b>Execution of a binary the workload never runs.</b> Watch the
+      <code>exec</code> row for <code>/usr/bin/curl</code> as you move variance
+      with tightness left at 1: it reads BLOCK from variance 0 through 6 and
+      flips to ALLOW at variance 7, because by then a wandering agent had run it
+      often enough during the audit for the 1% threshold to keep it. Put variance
+      back to 2 afterwards. The rule is decisive
+      when your image is small and your agent is typed, and it decays exactly as
+      fast as your agent's process repertoire grows. Tetragon can hook the
+      <code>sched_process_exec</code> tracepoint, which is a clean
+      kernel-resident view of every <code>exec</code> on the box, taking the
+      <code>linux_binprm</code> the kernel has already assembled rather than a
+      path the caller can still rewrite.
+    </li>
+    <li>
+      <b>Reads of paths that are outside the job by construction</b> — a
+      credential file, another tenant's mount, the container runtime socket.
+      These are unambiguous for the same reason: no correct run of the agent
+      touches them, so refusing them costs nothing.
+    </li>
+    <li>
+      <b>DNS query names</b>, as the panel shows, because the name is an
+      argument the policy is given rather than a payload it would have to
+      interpret.
+    </li>
+  </ul>
+
+  <p>
+    The common property is not "important" or "dangerous". It is
+    <i>unambiguous regardless of intent</i>: the action is wrong no matter why it
+    happened, so the rule never has to know why. Every rule in this class is
+    worth having and eBPF enforces it beautifully. What none of them do is cover
+    the actions where the agent's own legitimate behaviour is the attacker's
+    cover, and for an agent those are most of the interesting ones.
+  </p>
+
+  <p>
+    There is a second, quieter cost the panel shows. Untick the injected
+    instruction box, leaving tightness at 1 and variance at 2. The hero number is
+    111 and the log says 9 of 120 tasks failed on a refusal with no attacker
+    present at all. Now push tightness to 6: 50 tasks fail. That is the price of
+    a policy in a world with no adversary in it, and in a real cluster every one
+    of those failures arrives as a retry, a page, or a human being asked to
+    approve something — which is how this turns into
+    [[agentsec-approval-fatigue|approval fatigue]]. Re-tick the box and put
+    tightness back to 1.
+  </p>
+</section>
+
+<section>
+  <h2>Where the working designs put the decision</h2>
+
+  <p>
+    Falco is the other name in this conversation and it makes the opposite
+    trade. Its documentation describes what it does as three steps: "Parsing
+    the Linux syscalls from the kernel at runtime", "Asserting the stream against
+    a powerful rules engine", "Alerting when a rule is violated". The assertion
+    happens in user space and the last step is an alert, not a refusal:
+    "Alerts are configurable downstream actions that can be as simple as logging
+    to stdout or as complex as delivering an HTTP request to an endpoint." That buys richer, more
+    contextual rules than a set of in-kernel selectors can express, and it costs
+    the ability to refuse: by the time the rule fires the syscall has returned.
+    Tetragon buys the refusal and pays with the expressiveness. Neither purchase
+    changes the semantic problem, because both are reading the same arguments.
+  </p>
+
+  <p>
+    So what does the layer buy? Three things, and they are worth paying for.
+    First, the decisive rules above: cheap, permanent, and unaffected by
+    behavioural variance. Second, a complete and tamper-resistant record of what
+    the agent actually did, which is the input to every investigation and to
+    every honest attempt at writing an allowlist in the first place. Third, a
+    hard floor under whatever the application layer gets wrong.
+  </p>
+
+  <p>
+    What it does not buy is a control that distinguishes an agent following its
+    instructions from an agent following somebody else's. The most convincing
+    evidence for that is not this simulation. It is that the two published
+    architectures which do this well both agree with it, and both solve it the
+    same way: use eBPF to see and to redirect, and put the decision somewhere
+    that has the nouns.
+  </p>
+
+  <h3>Design one: the kernel redirects, a proxy decides</h3>
+
+  <p>
+    Dan Finneran, Principal Community Advocate at Isovalent at Cisco, showed a
+    proof of concept at QCon London 2026 that starts from exactly this problem.
+    An eBPF program hooks the socket, and when the agent dials out to its model
+    endpoint the connection is transparently redirected to a userland proxy
+    running beside it — added, neatly, as an ephemeral container rather than a
+    sidecar, because "once the API server has started the workload, you can't add
+    sidecars to it". Everything interesting then happens in the proxy: reading
+    the request, swapping the model, capping tokens, rewriting the prompt,
+    blocking a response on a forbidden keyword.
+  </p>
+
+  <p>
+    Read why he attaches where he attaches, because it is this lesson in one
+    paragraph. He could go lower, and says so: at the network card "I'll just be
+    receiving raw frames, which is going to be very hard for me to manipulate and
+    understand that that is basically a bunch of JSON packets come out of order."
+    Traffic control has the same problem. So he goes up to the socket, where
+    "the kernel [takes] care of all of the actual data itself" — and then
+    immediately out of the kernel altogether, into a process that can parse JSON
+    and reason about a prompt. The eBPF half does redirection. <b>A design that
+    needs a proxy in order to read the prompt is a design that has already agreed
+    the kernel cannot.</b>
+  </p>
+
+  <p>
+    Note also what he leaves in the kernel: refusing <code>rm</code>, refusing
+    opens of <code>/etc/passwd</code>, refusing a privilege escalation through
+    <code>/proc</code>. "If anybody tries to run rm, just simply don't allow that
+    program to ever actually run." That is the decisive class from the section
+    above — unambiguous regardless of intent — sitting exactly where it belongs.
+  </p>
+
+  <p>
+    Two things the talk does not cover, which you need before copying it. The
+    first is that its model endpoint is Ollama, a local model runner, inside the
+    cluster, and the proxy can read the JSON because nothing has encrypted it.
+    The talk's one encryption passage is about <i>adding</i>
+    [[sec-mutual-tls|mutual TLS]] between internal applications that had none: "If you're running your LLM process
+    internally within the Kubernetes cluster, you typically will find that
+    there'll be no encryption between the two." Point the same setup at a hosted
+    model over HTTPS and the socket hook still redirects perfectly — but the
+    proxy, which "dialed out on behalf of the original process", is now
+    terminating your agent's TLS session, so the pod has to trust a certificate
+    you issue. That is the internal certificate authority from Cilium's
+    TLS-visibility guide quoted earlier, with the key management and the blast
+    radius that implies. The gateway's semantic power is a property of the
+    payload being readable, not a property of eBPF.
+  </p>
+
+  <p>
+    The second is the standards claim. He calls the demo "a proof of concept
+    based upon the AI egress working group as part of the Kubernetes project".
+    The body is <b>WG AI Gateway</b>, announced on 9 March 2026, and egress is
+    proposal 10 inside it — and that proposal puts this mechanism out of scope in
+    as many words: "Forward-proxy egress (dynamic routing to arbitrary external
+    hostnames), network-level egress (L3/L4 CIDR-based routing), and
+    mesh-attached egress (sidecar-enforced policy without a Gateway) are not
+    covered by this proposal." What is being standardised is an <i>explicit</i>
+    egress Gateway that workloads are configured to route through, with token
+    management so they never hold provider credentials. Transparent socket
+    capture is a different mechanism that shares a goal. The trade-offs of that
+    mechanism — what your hooks cover, what the proxy costs in the data path, and
+    what reaches a model by a path you never hooked — are a whole subject of
+    their own, and they are
+    [[agentsec-ai-gateway-interception|the AI gateway's own question]] rather
+    than this one.
+  </p>
+
+  <h3>Design two: the kernel is a detection feed</h3>
+
+  <p>
+    The second design is not a proof of concept. Willem Berroubache, Lead
+    Security Architect at Orange Innovation, has written up the real-time
+    security-operations platform his team is rolling out for Orange's 5G core, a
+    regulated production environment. eBPF is in it, and here is the whole of its
+    job: "Falco with eBPF intercepts every syscall on the workloads we monitor;
+    events flow through Kafka into an Isolation Forest classical anomaly model
+    that pre-filters in front of the LLM-driven agents."
+  </p>
+
+  <p>
+    Read that placement carefully. The kernel layer watches the estate the agents
+    defend, and what comes out of it is a feed — and a feed that a classical
+    anomaly model filters before any language model sees it. It is not the thing
+    that governs the agents. That job is split across three layers that each know
+    something the kernel does not:
+  </p>
+
+  <ul>
+    <li>
+      <b>Who the actor is.</b> "cert-manager issues per-agent identities; agents
+      perform mTLS directly at their gRPC/HTTP transport, with no sidecar." An
+      identity is the noun a five-tuple is missing.
+    </li>
+    <li>
+      <b>Which peer that actor may reach.</b> "Cilium provides the network
+      substrate and CiliumNetworkPolicy restricts which agent identities may
+      reach which MCP server" — MCP being the Model Context Protocol, the
+      interface the agents call tools through. A policy keyed on identity rather
+      than address is a policy that survives the pod being rescheduled, and one
+      that says something about who is asking.
+    </li>
+    <li>
+      <b>Whether this specific action is allowed.</b> Their third lesson is
+      headed "Agent safety constraints are policy-as-code, not LLM prompt
+      reasoning", and the mechanism is that the reviewing agent's constraints are
+      "OPA policies and Kyverno admission rules" — the Open Policy Agent for
+      request-time decisions, Kyverno for admission. "The reviewer calls into OPA
+      via MCP, gets a deterministic verdict, and acts."
+    </li>
+  </ul>
+
+  <p>
+    Their decision to skip a service mesh is theirs, for their threat model, not
+    general advice — they justify it on simplicity: "The combination (cert-manager
+    + agent-level mTLS + CiliumNetworkPolicy) is materially simpler than a mesh
+    and gives us what a mesh would have given us." Take the placement, not the
+    product list.
+  </p>
+
+  <p>
+    Put the two together and the shape is the same one twice. eBPF does what it
+    is unmatched at — seeing every syscall, and moving a connection somewhere
+    else without touching the application. The decision about whether an action
+    is legitimate is made one layer up, by something holding an identity, a
+    parsed request, or a policy about a named resource. Neither team argued the
+    kernel was unreliable. They just did not ask it a question it has no words
+    for.
+  </p>
+
+  <div class="dc-quiz" id="dc-ebpfquiz">
+    <p class="dc-quiz-q">
+      Your agent runs in a pod with a Tetragon <code>TracingPolicy</code>, a
+      default-deny egress policy, and a DNS query-name allowlist. Security asks
+      you to guarantee the agent cannot exfiltrate the customer table. Which
+      answer is honest?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-k="a">Yes, once we move the policy from kprobe to BPF LSM so the blocks cannot race.</button>
+      <button type="button" data-k="b">Yes, if we tighten the learned allowlist until nothing outside the core survives.</button>
+      <button type="button" data-k="c">No — not while the agent is allowed to reach any service it can also write to.</button>
+      <button type="button" data-k="d">Yes, if we add Layer 7 HTTP path rules so we can see what is being requested.</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="qf">Pick one.</p>
+  </div>
+
+  <script>
+  (function () {
+    var root = document.getElementById("dc-ebpfquiz");
+    if (!root || root.dataset.ready) return;
+    root.dataset.ready = "1";
+    var fb = root.querySelector('[data-out="qf"]');
+    var why = {
+      a: "No. Set the panel to tightness 1, variance 2 and switch 'how the policy " +
+         "blocks' from Sigkill to BPF LSM with Override: 'blocks that definitely " +
+         "prevented the operation' goes from 8 of 9 to 9 of 9 and 'action classes " +
+         "matched on a user-memory pointer' goes from 3 of 4 to 0 of 4, and the hero " +
+         "number stays at 111 with all four routes closed. Real correctness, zero " +
+         "change to the chain.",
+      b: "No, and the panel puts a number on it. At variance 6, tightness 4 does close " +
+         "all four routes — and task success is 48.3%, with 62 of 120 tasks dead on a " +
+         "refusal. The window readout says 0 of 11 because no setting does both.",
+      c: "Correct. Tick 'the agent has a general HTTP tool' at tightness 1 and variance " +
+         "2: route 4 opens on api.internal:443, a core destination in 100% of audited " +
+         "tasks, and the hero number goes from 111 to 0. Sweep tightness across its " +
+         "whole range with the box ticked and the window stays 0 of 11. The honest " +
+         "answer is a bound on damage, not a guarantee.",
+      d: "No. Switch the network policy selector to 'plus HTTP method and path rules' " +
+         "at tightness 1, variance 2: the log reports 0 of the 1,001 egress connections " +
+         "are cleartext, and the hero number does not move from 111. Reading a path " +
+         "means terminating TLS with a certificate you made the pod trust."
+    };
+    var btns = root.querySelectorAll("button");
+    for (var i = 0; i < btns.length; i++) {
+      (function (b) {
+        b.addEventListener("click", function () {
+          for (var j = 0; j < btns.length; j++) btns[j].setAttribute("data-state", "");
+          b.setAttribute("data-state", b.dataset.k === "c" ? "right" : "wrong");
+          fb.textContent = why[b.dataset.k];
+        });
+      })(btns[i]);
+    }
+  })();
+  </script>
+</section>
+
+<section>
+  <h2>Checking this on a system you actually run</h2>
+
+  <p>
+    Five things to measure this week, in order of how much they will change your
+    mind.
+  </p>
+
+  <ol>
+    <li>
+      <b>Measure your agent's behavioural variance before you write a policy.</b>
+      Run Tetragon in observe-only mode for a couple of weeks with a
+      <code>TracingPolicy</code> that has a <code>Post</code> action and no
+      enforcement, then, per action class, count distinct targets and plot how
+      many appeared in more than 1%, 10% and 50% of tasks. If the curve between
+      1% and 50% is steep, a threshold exists for you. If it is flat, the panel's
+      variance-6 case is your system and no threshold does both jobs. This one
+      measurement decides whether the rest is worth doing.
+    </li>
+    <li>
+      <b>Check you can actually enforce, not just alert.</b> Run
+      <code>cat /boot/config-$(uname -r) | grep BPF_LSM</code> and
+      <code>cat /sys/kernel/security/lsm</code>. If you do not see
+      <code>CONFIG_BPF_LSM=y</code> and <code>bpf</code> in the active list, an
+      <code>lsmhooks</code> policy will not load and you are on kprobes, with the
+      TOCTOU caveat and the <code>CONFIG_BPF_KPROBE_OVERRIDE</code> requirement
+      that go with them. Grep <code>/sys/kernel/debug/error_injection/list</code>
+      for the function you intended to override before you promise anybody it
+      will be refused.
+    </li>
+    <li>
+      <b>Audit any policy that uses <code>Signal</code> without
+      <code>Override</code>.</b> A <code>SIGKILL</code> on a write is not a
+      refusal; the documentation says the data may already be in the file. Every
+      such rule in your repository is an alert wearing an enforcement label.
+    </li>
+    <li>
+      <b>Enumerate your egress allowlist by writability, not by hostname.</b> For
+      each entry, ask one question: can somebody outside your organisation read
+      what a request to this host wrote? A package registry you only GET from is
+      one answer; anything the agent can POST into that a third party can then
+      fetch is another. That column, not the length of the list, tells you
+      whether route 4 in the panel is open in your cluster.
+    </li>
+    <li>
+      <b>Put the semantic check where the nouns are, and copy the placement from
+      someone who has done it.</b> The agent's database identity should be scoped
+      to the tables its job needs, so that the query the injected instruction
+      wants fails at the database with a permission error rather than succeeding
+      at the kernel with an allowed five-tuple. That is OWASP's "complete
+      mediation", it is a [[k8s-network-policy|NetworkPolicy]] and a database
+      grant rather than a <code>TracingPolicy</code>, and it is the only place in
+      the stack that knows which table is which. If you want a worked layout,
+      Orange Innovation's is three moves: a per-agent identity from cert-manager,
+      a network policy keyed on that identity rather than on an address, and the
+      action check itself as Open Policy Agent rules the agent has to call and
+      get a verdict from. Then keep the kernel layer, exactly as it is, for the
+      four decisive rule classes and for the record of what happened.
+    </li>
+  </ol>
+
+  <p>
+    The framing to retire is "kernel-level enforcement contains the agent". The
+    framing to adopt is narrower and survives contact: kernel-level enforcement
+    is a complete, fast, tamper-resistant decision point <i>about arguments</i>,
+    and it is decisive exactly where a legitimate action and a malicious one
+    differ in their arguments. For an agent, work out how large that set is
+    before you trust it — the panel's window readout is that question, asked once
+    per tightness setting.
+  </p>
+
+  <p>
+    And if the honest answer is "not large enough", that is not a reason to take
+    eBPF out. Both designs in the previous section keep it. They just stop asking
+    it the question it has no words for, and spend the effort one layer up
+    instead — on an identity, a parsed request, a policy about a named resource.
+    That is the move, and it is available today.
+  </p>
+</section>

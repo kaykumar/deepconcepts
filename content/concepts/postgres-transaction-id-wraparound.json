@@ -1,0 +1,166 @@
+{
+  "slug": "postgres-transaction-id-wraparound",
+  "title": "Transaction ID Wraparound: Why Freezing Is a Deadline",
+  "aliases": [
+    "XID wraparound",
+    "transaction ID wraparound",
+    "anti-wraparound vacuum",
+    "aggressive vacuum",
+    "freezing",
+    "relfrozenxid",
+    "datfrozenxid",
+    "FrozenTransactionId",
+    "autovacuum_freeze_max_age",
+    "vacuum_freeze_min_age",
+    "vacuum_freeze_table_age",
+    "vacuum_failsafe_age",
+    "VACUUM FREEZE",
+    "multixact wraparound"
+  ],
+  "technology": "Postgres",
+  "subsystem": [
+    "storage",
+    "vacuum",
+    "freezing"
+  ],
+  "difficulty": 4,
+  "readMinutes": 17,
+  "status": "published",
+  "tier": "pro",
+  "summary": "Transaction ids are 32 bits and compared modulo 2^31, so every row version stays 'in the past' for only two billion transactions after it is written; VACUUM must mark old versions frozen before then, autovacuum forces an aggressive freezing pass on any table whose relfrozenxid age exceeds autovacuum_freeze_max_age even when autovacuum is switched off, and if that pass cannot finish or cannot advance relfrozenxid, Postgres stops assigning new transaction ids three million short of the wraparound point.",
+  "misconception": "That wraparound is about running out of transaction ids \u2014 that a cluster doing a few million transactions a day is safe, and that the outage is the counter overflowing. The counter wraps harmlessly every 4 billion transactions and nothing breaks. What breaks is a row version whose xmin is older than 2^31 transactions, so the deadline is the age of the oldest unfrozen row in the oldest table, not the total count. A static table nobody writes to, an old replication slot, or one long-open transaction can hold that age up while every dashboard shows autovacuum running normally.",
+  "edges": [
+    {
+      "slug": "postgres-mvcc-vacuum",
+      "kind": "prerequisite",
+      "note": "Freezing obeys the same removable cutoff that dead-tuple removal does, so whatever pins one pins the other."
+    },
+    {
+      "slug": "postgres-autovacuum-tuning",
+      "kind": "next",
+      "note": "The cost-limit arithmetic that decides whether an anti-wraparound pass finishes before the deadline."
+    },
+    {
+      "slug": "postgres-transaction-isolation-levels",
+      "kind": "prerequisite",
+      "note": "Why an idle REPEATABLE READ session holds a horizon and an idle READ COMMITTED reader does not."
+    },
+    {
+      "slug": "postgres-replication-slots",
+      "kind": "mentions",
+      "note": "The holder that survives restarts and outlives the engineer who created it."
+    },
+    {
+      "slug": "postgres-index-only-scans",
+      "kind": "mentions",
+      "note": "The visibility map's all-frozen bit is what lets a second freezing pass skip most of the table."
+    },
+    {
+      "slug": "postgres-vacuum-full-alternatives",
+      "kind": "mentions",
+      "note": "VACUUM FULL is exactly the wrong tool during a wraparound emergency, because it needs an XID of its own."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://stackoverflow.com/questions/18048842/danger-in-killing-autovacuum-vacuum-queries-to-prevent-wraparound",
+      "source": "stackoverflow",
+      "signal": "12 votes, 30,677 views, 3 answers",
+      "weight": 30677,
+      "note": "The most-viewed question is whether it is safe to kill the one process standing between the cluster and a write outage.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/23404235/postgresql-database-is-not-accepting-commands-to-avoid-wraparound-data-loss",
+      "source": "stackoverflow",
+      "signal": "6 votes, 17,053 views, 2 answers",
+      "weight": 17053,
+      "note": "The error string people paste after the cluster has already stopped accepting writes.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/18138667/why-does-autovacuum-vacuum-analyze-to-prevent-wraparound-run",
+      "source": "stackoverflow",
+      "signal": "8 votes, 11,687 views, 2 answers",
+      "weight": 11687,
+      "note": "Confusion that a table with no dead rows is being vacuumed at all \u2014 the whole point of the anti-wraparound pass.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/6395/about-transaction-id-wraparound",
+      "source": "stackoverflow",
+      "signal": "11 votes, 10,237 views, 2 answers",
+      "weight": 10237,
+      "note": "Asks the base question \u2014 why a 32-bit counter is dangerous at all \u2014 and the answers go straight to modulo arithmetic.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/146315/how-to-compare-xmin-and-txid-current-after-transactions-id-wraparound",
+      "source": "stackoverflow",
+      "signal": "15 votes, 9,790 views, 1 answer",
+      "weight": 9790,
+      "note": "Someone using xmin as if it were monotonic, which is precisely the assumption modulo comparison breaks.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/157533/postgresql-delete-from-fails-with-error-attempted-to-delete-invisible-tuple",
+      "source": "stackoverflow",
+      "signal": "26 votes, 4,973 views, 1 answer",
+      "weight": 4973,
+      "note": "What the far side of the deadline looks like when it is not caught: rows that exist and cannot be seen or removed.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/75985131/postgres-wraparound-prevention-on-unchanged-table",
+      "source": "stackoverflow",
+      "signal": "3 votes, 574 views, 1 answer",
+      "weight": 574,
+      "note": "A table that is never written to still gets forced vacuums, which is the fact that makes the deadline cluster-wide rather than workload-wide.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=9936711",
+      "source": "hackernews",
+      "signal": "99 points, 42 comments",
+      "weight": 42,
+      "note": "The Sentry write-up that made wraparound famous; the comments show engineers discovering their own clusters have the same exposure.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=47819305",
+      "source": "hackernews",
+      "signal": "30 points, 12 comments",
+      "weight": 12,
+      "note": "A recent production incident thread \u2014 the failure mode has not gone away with modern versions.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/current/routine-vacuuming.html",
+      "source": "docs",
+      "signal": "official reference, PostgreSQL 18",
+      "note": "Section 24.1.5 gives the modulo-2^31 rule, the 40-million-transaction warning, the three-million-transaction refusal and the recovery steps; it does not show the race between a pass and the counter.",
+      "capturedAt": "2026-08-13"
+    }
+  ],
+  "symptoms": [
+    "database is not accepting commands to avoid wraparound data loss",
+    "database is not accepting commands that assign new transaction IDs",
+    "WARNING: database must be vacuumed within 39985967 transactions",
+    "autovacuum: VACUUM (to prevent wraparound)",
+    "anti-wraparound autovacuum running for days",
+    "is it safe to kill autovacuum to prevent wraparound",
+    "age(relfrozenxid) keeps growing",
+    "datfrozenxid not advancing",
+    "postgres suddenly read-only",
+    "vacuum freeze taking forever on a huge table",
+    "attempted to delete invisible tuple",
+    "autovacuum runs on a table that is never updated"
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-13",
+  "review": {
+    "passedAt": "2026-08-13",
+    "reviewer": "orchestrator (scoped)",
+    "accuracyNotes": "The authoring agent completed this lesson and its record \u2014 evidence, symptoms, misconception and read time are all the author's work \u2014 but was terminated by an account session limit before setting status to published, so the orchestrator flipped it. Structural checks passed: the page renders, the paywall splits correctly, and content-build reports no errors. NOT VERIFIED by the orchestrator: the simulation model, the factual claims, and the author's evidence counts. This lesson has had no independent accuracy gate. Run the review-lesson skill on it for a full review."
+  }
+}

@@ -1,0 +1,1118 @@
+<section>
+  <p class="dc-lede">
+    A CPU limit slows your container down. A memory limit kills it. There is no
+    middle setting, because there is nothing to slow down: the kernel cannot
+    give a process nine tenths of a page. When the container's memory charge
+    reaches the limit and the kernel cannot free enough to continue, it picks a
+    process inside that container and sends it SIGKILL. No exception, no stack
+    trace, no chance to shed load. Exit code 137, and the container starts again
+    from zero on the same node.
+  </p>
+
+  <p>
+    The Kubernetes documentation says this, in one sentence people read past:
+    memory limits "are enforced by the kernel with out of memory (OOM) kills"
+    and are "enforced reactively", while CPU limits are "a hard limit the kernel
+    enforces". Those two clauses describe opposite mechanisms.
+    [[k8s-cpu-limits-throttling|A CPU limit becomes a CFS quota]] — a budget
+    that refills every 100 milliseconds, and spending it early means being
+    stopped until it refills. A memory limit becomes one number in one file,
+    <code>memory.max</code>, and crossing it is terminal.
+  </p>
+
+  <p>
+    Below is a container running for five minutes against a 1 GiB limit. The
+    application holds 320 MiB of live data — the objects it genuinely needs at
+    any moment — and the JVM is started with <code>-Xmx960m</code>, which looks
+    like a sensible 64 MiB of margin. Watch it die anyway, then drag
+    <b>limits.memory</b> and see which failures the limit fixes and which it
+    only relocates.
+  </p>
+
+  <div class="dc-sim" id="dc-oom">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">resources.limits.memory<b data-out="lim">1024 MiB</b></span>
+          <input type="range" min="256" max="4096" value="1024" step="64" data-in="lim">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">resources.requests.memory<b data-out="req">512 MiB</b></span>
+          <input type="range" min="64" max="4096" value="512" step="64" data-in="req">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">live data the app holds<b data-out="live">320 MiB</b></span>
+          <input type="range" min="32" max="1400" value="320" step="8" data-in="live">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">-Xmx / GOMEMLIMIT<b data-out="xmx">960 MiB</b></span>
+          <input type="range" min="128" max="4096" value="960" step="32" data-in="xmx">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">threads / workers<b data-out="thr">48</b></span>
+          <input type="range" min="2" max="256" value="48" step="2" data-in="thr">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">file reads → page cache<b data-out="io">0 MiB/s</b></span>
+          <input type="range" min="0" max="40" value="0" step="1" data-in="io">
+        </label>
+      </div>
+
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">what is running in the container</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-oom-rt" value="jvm-xmx" checked> <span>JVM, <code>-Xmx</code> set by hand</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-oom-rt" value="jvm-auto"> <span>JVM, container default (<code>MaxRAMPercentage=25</code>)</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-oom-rt" value="go"> <span>Go, <code>GOGC=100</code></span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-oom-rt" value="python"> <span>Python, gunicorn master + workers</span></label>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="group" checked> <span><code>memory.oom.group</code> (kubelet default on cgroup v2)</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="qos"> <span>MemoryQoS — set <code>memory.high</code></span></label>
+        </div>
+      </fieldset>
+    </div>
+
+    <p class="dc-help">
+      Five minutes of wall clock at one-second steps. Each second the runtime
+      allocates, garbage collects if it has a collector, and the kernel charges
+      everything the container touches — anonymous pages plus page cache — to
+      one cgroup. When the charge reaches <code>memory.max</code> the kernel
+      reclaims what it can and then invokes the OOM killer inside the cgroup.
+      Component sizes are a plausible model of a real runtime, not a
+      measurement of one; the <em>decisions</em> — what is charged, what is
+      reclaimable, who gets killed, what the container does next — follow the
+      kernel's and the kubelet's actual rules.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="restarts">—</b><span>container restarts</span></div>
+      <div class="dc-readout"><b data-out="kills">—</b><span>memory.events oom_kill</span></div>
+      <div class="dc-readout"><b data-out="peak">—</b><span>peak charge vs limit</span></div>
+      <div class="dc-readout"><b data-out="head">—</b><span>headroom at peak</span></div>
+      <div class="dc-readout"><b data-out="first">—</b><span>first kill at</span></div>
+      <div class="dc-readout"><b data-out="qosout">—</b><span>QoS · oom_score_adj</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption data-out="cap">memory.current against memory.max — one bar per second</figcaption>
+      <div class="dc-bars dc-bars--fine" data-out="bars" role="img" aria-label="memory charge over time"></div>
+      <p class="dc-caption">
+        Bar height is the cgroup's charge as a fraction of the limit; the top of
+        the plot is <code>memory.max</code>.
+        <span class="dc-swatch dc-swatch--calm"></span> below the limit ·
+        <span class="dc-swatch dc-swatch--warm"></span> the kernel is reclaiming to stay under it ·
+        <span class="dc-swatch dc-swatch--hot"></span> reclaim failed, OOM killer ran ·
+        <span class="dc-swatch dc-swatch--idle"></span> container not running, waiting out its restart back-off
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption data-out="ledgercap">What was charged at the worst second</figcaption>
+      <div class="dc-ledger" data-out="ledger" aria-live="polite"></div>
+      <p class="dc-caption">
+        Everything on this list is charged to the same cgroup. The heap is one
+        line of it.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+  <p>
+    At the defaults the container is killed 51 seconds in, and again, and again:
+    four restarts in five minutes, with the gaps growing 10, 20, 40, 80 seconds.
+    The heap never overflowed. The JVM was given 960 MiB and its committed heap
+    peaked at 833, so <code>-Xmx</code> was never reached and no
+    <code>OutOfMemoryError</code> was thrown. What crossed the limit was the
+    sum: 833 MiB of heap, plus 48 thread stacks at a megabyte each, plus 72 MiB
+    of metaspace and code cache, plus 46 MiB of collector bookkeeping, plus 44
+    MiB of the VM's own native memory. That is 1043 MiB against a limit of 1024.
+    The ledger prints the arithmetic. Nothing in <code>-Xmx</code> covers the
+    lines below the first one.
+  </p>
+
+<style>
+  #dc-oom .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.45rem; }
+  #dc-oom .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  #dc-oom .dc-fieldset .dc-toggles { margin-top: 0.5rem; padding-top: 0.5rem; border-top: 1px solid var(--rule); }
+  #dc-oom .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+
+  .dc-swatch--idle { background: var(--rule); }
+
+  #dc-oom .dc-bars--fine { gap: 0; }
+  #dc-oom .dc-bars--fine .dc-bar { min-width: 0; transition: none; }
+  #dc-oom .dc-bars--fine .dc-bar[data-kind="idle"] { background: var(--rule); }
+
+  #dc-oom .dc-ledger { border: 1px solid var(--rule); font: 400 0.76rem/1.5 var(--mono); }
+  #dc-oom .dc-led-row {
+    display: grid;
+    grid-template-columns: minmax(9rem, 13rem) 5.5rem minmax(0, 1fr);
+    gap: 0.4rem 1.2rem;
+    padding: 0.45rem 0.9rem;
+    border-bottom: 1px solid var(--rule);
+  }
+  #dc-oom .dc-led-row:last-child { border-bottom: 0; }
+  #dc-oom .dc-led-k { color: var(--muted); }
+  #dc-oom .dc-led-v { text-align: right; font-variant-numeric: tabular-nums; }
+  #dc-oom .dc-led-n { color: var(--muted); }
+  #dc-oom .dc-led-row[data-kind="sum"] { border-top: 1px solid var(--ink); }
+  #dc-oom .dc-led-row[data-kind="sum"] .dc-led-k,
+  #dc-oom .dc-led-row[data-kind="sum"] .dc-led-v { color: var(--ink); font-weight: 600; }
+  #dc-oom .dc-led-row[data-kind="bad"] { background: var(--hot-wash); }
+  #dc-oom .dc-led-row[data-kind="bad"] .dc-led-k,
+  #dc-oom .dc-led-row[data-kind="bad"] .dc-led-v { color: var(--hot); font-weight: 600; }
+  #dc-oom .dc-led-row[data-kind="ok"] .dc-led-k,
+  #dc-oom .dc-led-row[data-kind="ok"] .dc-led-v { color: var(--calm); font-weight: 600; }
+
+  #dc-oom .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.76rem/1.55 var(--mono);
+    max-height: 24rem;
+    overflow-y: auto;
+  }
+  #dc-oom .dc-log-row {
+    display: grid;
+    grid-template-columns: 3.2rem 6.4rem 1fr;
+    gap: 0.7rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  #dc-oom .dc-log-t { color: var(--muted); font-variant-numeric: tabular-nums; padding-top: 0.15rem; }
+  #dc-oom .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.62rem;
+    padding-top: 0.25rem;
+  }
+  #dc-oom .dc-log-row[data-kind="kill"] .dc-log-tag { color: var(--hot); }
+  #dc-oom .dc-log-row[data-kind="reclaim"] .dc-log-tag { color: var(--warm); }
+  #dc-oom .dc-log-row[data-kind="throttle"] .dc-log-tag { color: var(--warm); }
+  #dc-oom .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  #dc-oom .dc-log-row[data-kind="note"] .dc-log-tag { color: var(--muted); }
+  #dc-oom .dc-log b { font-weight: 600; }
+  #dc-oom .dc-log code { white-space: pre-wrap; background: none; border: 0; padding: 0; }
+
+  @media (max-width: 640px) {
+    #dc-oom .dc-led-row { grid-template-columns: 1fr 5.5rem; }
+    #dc-oom .dc-led-n { grid-column: 1 / -1; }
+    #dc-oom .dc-log-row { grid-template-columns: 1fr; gap: 0.2rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-oom");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var TOTAL_S = 300;            // five minutes, one tick per second
+  var NODE_MIB = 16384;         // node capacity, for the kubelet's oom_score_adj formula
+  var MAX_EVENTS = 300;
+
+  // Illustrative component sizes for a 64-bit Linux container.
+  var METASPACE = 48;           // class metadata for a mid-sized service
+  var CODECACHE = 24;           // JIT-compiled code
+  var JVM_NATIVE = 32;          // the VM itself, malloc arenas, NIO bookkeeping
+  var JVM_GC_META = 0.055;      // card tables, remembered sets, mark bitmaps: share of committed heap
+  var JAVA_STACK = 1.0;         // -Xss default on 64-bit Linux
+  var JAVA_THREAD_NATIVE = 0.25;
+  var GO_STACK = 0.008;         // a goroutine starts at 8 KiB
+  var GO_OVERHEAD = 0.06;       // spans, heap bitmap, mcache
+  var GO_BASE = 14;
+  var PY_MASTER = 42;
+  var PY_WORKER_PRIVATE = 38;
+  var CACHE_CAP = 640;
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  function mib(v) { return Math.round(v) + " MiB"; }
+  function clock(s) {
+    var m = Math.floor(s / 60);
+    var r = s - m * 60;
+    return m + ":" + (r < 10 ? "0" : "") + r;
+  }
+
+  // --- the QoS class and the kubelet's oom_score_adj --------------------------
+  // pkg/kubelet/qos/policy.go: -997 for Guaranteed, 1000 for BestEffort, and
+  // 1000 - (1000 * containerMemReq)/memoryCapacity for Burstable, never below 3.
+  function qos(reqM, limM) {
+    if (reqM === limM) return { name: "Guaranteed", adj: -997 };
+    var adj = 1000 - Math.floor((1000 * reqM) / NODE_MIB);
+    if (adj < 3) adj = 3;
+    if (adj > 999) adj = 999;
+    return { name: "Burstable", adj: adj };
+  }
+
+  function config() {
+    var rt = root.querySelector('input[name="dc-oom-rt"]:checked');
+    return {
+      lim: +input("lim").value,
+      req: Math.min(+input("req").value, +input("lim").value),
+      live: +input("live").value,
+      xmx: +input("xmx").value,
+      thr: +input("thr").value,
+      io: +input("io").value,
+      rt: rt ? rt.value : "jvm-xmx",
+      group: input("group").checked,
+      memqos: input("qos").checked
+    };
+  }
+
+  // The application's live set: warms up over 45 s from container start, then
+  // takes a traffic surge from 2:30 to 3:30. Restarting resets the warm-up,
+  // which is why a crash loop dies at the same point every time.
+  function liveAt(age, absT, target) {
+    var warm = Math.min(1, (age + 1) / 45);
+    var surge = 1;
+    if (absT >= 150 && absT < 210) surge = 1 + 0.45 * Math.sin(((absT - 150) / 60) * Math.PI);
+    return target * warm * surge;
+  }
+
+  function simulate(c) {
+    var q = qos(c.req, c.lim);
+    var memHigh = c.memqos && c.req < c.lim ? c.req + 0.9 * (c.lim - c.req) : Infinity;
+
+    var ticks = [], log = [], overflowed = false;
+    var restarts = 0, oomKills = 0, firstKill = -1, javaOoms = 0, throttled = 0;
+    var peak = null;
+
+    var state = "running", bornAt = 0, resumeAt = 0, respawnUntil = -1;
+    var heapUsed = 0, heapCommitted = 0, heapSys = 0, cache = 0, gcs = 0;
+
+    function say(t, tag, kind, text) {
+      if (log.length >= MAX_EVENTS) { overflowed = true; return; }
+      log.push({ t: t, tag: tag, kind: kind, text: text });
+    }
+
+    function reset() { heapUsed = 0; heapCommitted = 0; heapSys = 0; gcs = 0; cache = 0; respawnUntil = -1; }
+
+    // Kernel oom_badness(): pages of rss + pagetables + swap, plus
+    // oom_score_adj scaled by totalpages/1000. For a cgroup OOM, totalpages is
+    // the cgroup's own limit — mem_cgroup_get_max() — not the node's memory.
+    function badness(rssMiB, adj, limMiB) {
+      return Math.round(rssMiB * 256) + Math.round(adj * ((limMiB * 256) / 1000));
+    }
+
+    say(0, "cgroup", "note",
+      "kubelet wrote <code>memory.max = " + (c.lim * 1048576) + "</code> (" + mib(c.lim) +
+      ") into the container cgroup. The <b>request</b> of " + mib(c.req) +
+      " was written to no kernel file at all: it set the QoS class <b>" + q.name +
+      "</b> and an <code>oom_score_adj</code> of <b>" + q.adj +
+      "</b>, and it told the scheduler how much room to find on a node." +
+      (c.memqos && memHigh < Infinity
+        ? " MemoryQoS is on, so <code>memory.high</code> is <b>" + mib(memHigh) +
+          "</b> = requests + 0.9 × (limits − requests)."
+        : " <code>memory.high</code> is <code>max</code>: nothing throttles before the limit."));
+
+    for (var t = 0; t < TOTAL_S; t++) {
+      if (state === "backoff") {
+        if (t >= resumeAt) {
+          state = "running"; bornAt = t; reset();
+          say(t, "restart", "note",
+            "kubelet started the container again — <b>on the same node</b>, in the same pod, " +
+            "with an empty heap. Restart count is now " + restarts + ".");
+        } else {
+          ticks.push({ kind: "idle", frac: 0 });
+          continue;
+        }
+      }
+
+      var age = t - bornAt;
+      var live = liveAt(age, t, c.live);
+      var allocRate = 6 + live * 0.05;
+
+      var anon = 0, procs = [], detail = {};
+
+      if (c.rt === "jvm-xmx" || c.rt === "jvm-auto") {
+        var heapMax = c.rt === "jvm-xmx" ? c.xmx : Math.floor((c.lim * 25) / 100);
+        var wanted = Math.max(heapUsed + allocRate, live);
+        if (wanted >= heapMax) {
+          gcs++;
+          if (live >= heapMax * 0.95) {
+            javaOoms++;
+            if (javaOoms <= 2) {
+              say(t, "java oom", "reclaim",
+                "<code>java.lang.OutOfMemoryError: Java heap space</code>. The live set of <b>" +
+                mib(live) + "</b> does not fit in a " + mib(heapMax) + " heap" +
+                (c.rt === "jvm-auto"
+                  ? ", which is <code>MaxRAMPercentage=25</code> of the " + mib(c.lim) + " limit."
+                  : ", which is what <code>-Xmx</code> asked for.") +
+                " This is <b>not</b> an OOMKill: the JVM is alive, the container is alive, " +
+                "the request failed and there is a stack trace in your logs.");
+            }
+            live = heapMax * 0.95;
+          }
+          heapUsed = live;
+        } else {
+          heapUsed = wanted;
+        }
+        var commit = Math.min(heapMax, heapUsed * 1.05);
+        if (commit > heapCommitted) heapCommitted = commit;
+        var gcMeta = heapCommitted * JVM_GC_META;
+        var stacks = c.thr * JAVA_STACK;
+        var native = JVM_NATIVE + c.thr * JAVA_THREAD_NATIVE;
+        anon = heapCommitted + gcMeta + stacks + native + METASPACE + CODECACHE;
+        detail = {
+          heap: heapCommitted, heapMax: heapMax, heapUsed: heapUsed,
+          stacks: stacks, meta: METASPACE + CODECACHE, gcMeta: gcMeta, native: native
+        };
+        procs = [{ pid: 1, name: "java", rss: anon }];
+
+      } else if (c.rt === "go") {
+        // GOGC=100 collects when the heap reaches twice the live set.
+        // GOMEMLIMIT, when it is lower than that, pulls the goal down instead —
+        // and it is a goal for the whole runtime, so the overhead comes out of
+        // it before the heap gets its share.
+        var goOverheadEst = live * GO_OVERHEAD + c.thr * GO_STACK + GO_BASE;
+        var goal = Math.min(live * 2, Math.max(live * 1.05, c.xmx - goOverheadEst));
+        var want = Math.max(heapUsed + allocRate, live);
+        if (want >= goal) { gcs++; heapUsed = live; } else { heapUsed = want; }
+        if (heapUsed > heapSys) heapSys = heapUsed;
+        var goOver = heapSys * GO_OVERHEAD;
+        var goStacks = c.thr * GO_STACK;
+        anon = heapSys + goOver + goStacks + GO_BASE;
+        detail = {
+          heap: heapSys, heapMax: goal, heapUsed: heapUsed,
+          stacks: goStacks, meta: 0, gcMeta: goOver, native: GO_BASE
+        };
+        procs = [{ pid: 1, name: "app", rss: anon }];
+
+      } else {
+        var workers = Math.max(1, Math.min(32, Math.round(c.thr / 6)));
+        var share = live / workers;
+        // A worker the kernel killed is forked again by the master and takes a
+        // few seconds to load its share back in.
+        var up = t < respawnUntil ? Math.max(1, workers - 1) : workers;
+        procs = [{ pid: 1, name: "gunicorn: master", rss: PY_MASTER }];
+        for (var w = 0; w < up; w++) {
+          procs.push({ pid: 10 + w, name: "gunicorn: worker " + w, rss: PY_WORKER_PRIVATE + share });
+        }
+        anon = procs.reduce(function (s, p) { return s + p.rss; }, 0);
+        detail = {
+          heap: up * share, heapMax: 0, heapUsed: live,
+          stacks: 0, meta: 0, gcMeta: 0,
+          native: PY_MASTER + up * PY_WORKER_PRIVATE, workers: up
+        };
+      }
+
+      cache = Math.min(CACHE_CAP, cache + c.io);
+      var charge = anon + cache;
+      var kind = "";
+
+      if (charge > memHigh) {
+        throttled++;
+        kind = "spill";
+        if (throttled === 1) {
+          say(t, "memory.high", "throttle",
+            "charge <b>" + mib(charge) + "</b> passed <code>memory.high</code> of " + mib(memHigh) +
+            ". The kernel puts the cgroup under heavy reclaim pressure and throttles its " +
+            "allocations. This never invokes the OOM killer — it buys time and costs latency.");
+        }
+      }
+
+      if (charge > c.lim) {
+        // Direct reclaim: clean page cache goes first, and it is genuinely free.
+        var need = charge - c.lim;
+        var freed = Math.min(cache, need);
+        if (freed > 0.5) {
+          cache -= freed;
+          charge -= freed;
+          kind = "spill";
+          if (log.length < 12) {
+            say(t, "reclaim", "reclaim",
+              "charge hit <code>memory.max</code>. The kernel reclaimed <b>" + mib(freed) +
+              "</b> of page cache and the allocation succeeded. Page cache is charged to the " +
+              "cgroup but it is <em>reclaimable</em>, so it raises your usage graph without " +
+              "ever being the thing that kills you.");
+          }
+        }
+      }
+
+      if (charge > c.lim) {
+        kind = "max";
+        if (firstKill < 0) firstKill = t;
+        var ranked = procs.slice().sort(function (a, b) {
+          return badness(b.rss, q.adj, c.lim) - badness(a.rss, q.adj, c.lim);
+        });
+        var victims = c.group ? procs.slice() : [ranked[0]];
+        oomKills += victims.length;
+        var top = ranked[0];
+
+        say(t, "oom kill", "kill",
+          "reclaim could not free enough: charge <b>" + mib(charge) + "</b> against a " +
+          mib(c.lim) + " limit. The OOM killer ran <em>inside this cgroup</em> — it will not " +
+          "touch anything outside it, however much the node has free. Highest badness: <b>" +
+          top.name + "</b> at " + mib(top.rss) + " (" + Math.round(top.rss * 256) +
+          " pages + " + q.adj + " × limit/1000).<br><code>Memory cgroup out of memory: Killed process " +
+          top.pid + " (" + top.name.split(":")[0] + ") total-vm:" + Math.round(top.rss * 1.9 * 1024) +
+          "kB, anon-rss:" + Math.round(top.rss * 1024) + "kB, file-rss:8192kB, oom_score_adj:" +
+          q.adj + "</code>");
+
+        var killedInit = victims.some(function (p) { return p.pid === 1; });
+        if (c.group) {
+          say(t, "group kill", "kill",
+            "<code>memory.oom.group</code> is set, so the kernel treats the container as " +
+            "an indivisible workload: all <b>" + victims.length +
+            (victims.length === 1 ? " process</b> was" : " processes</b> were") +
+            " killed together. The kubelet has set this on cgroup v2 container cgroups " +
+            "since v1.32 unless you set <code>singleProcessOOMKill: true</code>.");
+        }
+
+        if (killedInit) {
+          restarts++;
+          var wait = Math.min(300, 10 * Math.pow(2, restarts - 1));
+          resumeAt = t + wait;
+          state = "backoff";
+          say(t, "137", "kill",
+            "PID 1 is gone, so the container is gone. <code>kubectl describe pod</code> now reads " +
+            "<code>Last State: Terminated · Reason: OOMKilled · Exit Code: 137</code> — 128 + 9, " +
+            "the shell convention for death by SIGKILL. The kubelet will restart it <b>in place</b> " +
+            "after <b>" + wait + "s</b> of back-off. The pod is not rescheduled and the node is not " +
+            "consulted; there is no mechanism here that moves anything anywhere.");
+        } else {
+          respawnUntil = t + 10;
+          say(t, "survived", "kill",
+            "the victim was not PID 1. The gunicorn master notices the dead child and forks a " +
+            "replacement, so the container keeps running, <code>RESTARTS</code> stays at <b>" +
+            restarts + "</b>, and <code>kubectl describe</code> says nothing at all. The only " +
+            "record is the <code>oom_kill</code> counter in <code>memory.events</code> and a " +
+            "line in the node's kernel log.");
+        }
+        ticks.push({ kind: kind, frac: charge / c.lim });
+        if (!peak || charge > peak.charge) {
+          peak = { t: t, charge: charge, anon: anon, cache: cache, detail: detail, procs: procs };
+        }
+        continue;
+      }
+
+      if (!peak || charge > peak.charge) {
+        peak = { t: t, charge: charge, anon: anon, cache: cache, detail: detail, procs: procs };
+      }
+      if (!kind && charge > c.lim * 0.9) kind = "spill";
+      ticks.push({ kind: kind, frac: charge / c.lim });
+    }
+
+    if (!oomKills) {
+      say(TOTAL_S - 1, "survived", "ok",
+        "five minutes, no OOM kill. Peak charge was <b>" + mib(peak.charge) + "</b> of a " +
+        mib(c.lim) + " limit, leaving <b>" + mib(c.lim - peak.charge) + "</b> of headroom.");
+    }
+
+    return {
+      c: c, q: q, ticks: ticks, log: log, overflowed: overflowed,
+      restarts: restarts, oomKills: oomKills, firstKill: firstKill,
+      peak: peak, memHigh: memHigh, throttled: throttled, javaOoms: javaOoms
+    };
+  }
+
+  // --- rendering --------------------------------------------------------------
+
+  function bars(m) {
+    return m.ticks.map(function (x) {
+      var h = Math.max(2, Math.min(100, x.frac * 100));
+      return '<div class="dc-bar" data-kind="' + x.kind + '" style="height:' + h.toFixed(1) + '%"></div>';
+    }).join("");
+  }
+
+  function row(k, v, n, kind) {
+    return '<div class="dc-led-row"' + (kind ? ' data-kind="' + kind + '"' : "") + '>' +
+      '<span class="dc-led-k">' + k + "</span>" +
+      '<span class="dc-led-v">' + v + "</span>" +
+      '<span class="dc-led-n">' + n + "</span></div>";
+  }
+
+  function ledger(m) {
+    var p = m.peak, d = p.detail, c = m.c, r = [];
+    if (c.rt === "python") {
+      r.push(row("gunicorn master", mib(PY_MASTER), "PID 1 — forks the workers, holds almost nothing"));
+      r.push(row(d.workers + " worker processes", mib(d.native - PY_MASTER),
+        "interpreter and imports, " + mib(PY_WORKER_PRIVATE) + " of private pages each"));
+      r.push(row("live data across workers", mib(d.heap),
+        "each worker holds its own copy of its share — no shared heap"));
+    } else if (c.rt === "go") {
+      r.push(row("Go heap held from the OS", mib(d.heap),
+        "GC target is " + mib(d.heapMax) + " — live × (1 + GOGC/100). The runtime returns pages lazily, so this is a high-water mark"));
+      r.push(row("runtime overhead", mib(d.gcMeta), "spans, heap bitmap, per-P caches — about 6% of heap"));
+      r.push(row("goroutine stacks", (d.stacks).toFixed(1) + " MiB", c.thr + " goroutines × 8 KiB — this is why the thread slider barely moves the total"));
+      r.push(row("runtime and binary", mib(d.native), "the executable, the scheduler, malloc arenas"));
+    } else {
+      r.push(row("committed heap", mib(d.heap),
+        "-Xmx is " + mib(d.heapMax) + (c.rt === "jvm-auto" ? " — 25% of the limit, chosen by the JVM" : " — set by you") +
+        ", " + mib(d.heapUsed) + " of it occupied at this instant"));
+      r.push(row("thread stacks", mib(d.stacks), c.thr + " threads × 1 MiB (-Xss default on 64-bit Linux)"));
+      r.push(row("metaspace + code cache", mib(d.meta), "class metadata and JIT output — outside the heap, inside the limit"));
+      r.push(row("GC metadata", mib(d.gcMeta), "card tables, remembered sets, mark bitmaps — scales with committed heap"));
+      r.push(row("JVM native", mib(d.native), "the VM itself, malloc arenas, per-thread native structures"));
+    }
+    r.push(row("page cache", mib(p.cache),
+      p.cache > 1 ? "file pages this container read — charged here, but reclaimable" : "no file I/O in this run"));
+    r.push(row("memory.current", "<b>" + mib(p.charge) + "</b>", "at " + clock(p.t) + ", the worst second of the run", "sum"));
+    var over = p.charge > m.c.lim;
+    r.push(row("memory.max", mib(m.c.lim), over
+      ? "exceeded by " + mib(p.charge - m.c.lim) + " — the kernel had nothing left to reclaim"
+      : mib(m.c.lim - p.charge) + " of headroom, " + Math.round(((m.c.lim - p.charge) / m.c.lim) * 100) + "% of the limit",
+      over ? "bad" : "ok"));
+    if (m.memHigh < Infinity) {
+      r.push(row("memory.high", mib(m.memHigh),
+        m.throttled ? "crossed in " + m.throttled + " of 300 seconds — reclaim pressure, never a kill" : "never crossed"));
+    }
+    return r.join("");
+  }
+
+  function logHtml(m) {
+    return m.log.map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-t">' + clock(l.t) + "</span>" +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("") + (m.overflowed
+      ? '<div class="dc-log-row" data-kind="note"><span class="dc-log-t"></span>' +
+        '<span class="dc-log-tag">cut</span><span>further events suppressed.</span></div>'
+      : "");
+  }
+
+  var cache = null, cacheKey = "";
+
+  function render() {
+    var c = config();
+    var key = JSON.stringify(c);
+    if (key !== cacheKey) { cache = simulate(c); cacheKey = key; }
+    var m = cache;
+
+    out.lim.textContent = mib(c.lim);
+    out.req.textContent = mib(c.req);
+    out.live.textContent = mib(c.live);
+    out.xmx.textContent = mib(c.xmx) + (c.rt === "jvm-xmx" ? "" : " (unused)");
+    out.thr.textContent = c.rt === "python"
+      ? Math.max(1, Math.min(32, Math.round(c.thr / 6))) + " workers"
+      : c.thr;
+    out.io.textContent = c.io + " MiB/s";
+
+    out.restarts.textContent = m.restarts;
+    out.kills.textContent = m.oomKills;
+    out.peak.textContent = Math.round((m.peak.charge / c.lim) * 100) + "%";
+    var head = c.lim - m.peak.charge;
+    out.head.textContent = (head >= 0 ? "" : "−") + mib(Math.abs(head));
+    out.first.textContent = m.firstKill < 0 ? "never" : clock(m.firstKill);
+    out.qosout.textContent = m.q.name.slice(0, 4) + " · " + m.q.adj;
+
+    out.head.parentNode.dataset.state = head < 0 ? "warn" : "";
+    out.peak.parentNode.dataset.state = m.peak.charge > c.lim * 0.9 ? "warn" : "";
+    out.kills.parentNode.dataset.state = m.oomKills > 0 ? "warn" : "";
+
+    out.bars.innerHTML = bars(m);
+    out.bars.setAttribute("aria-label",
+      "Memory charge over five minutes against a " + mib(c.lim) + " limit. " +
+      (m.oomKills
+        ? m.oomKills + " OOM kills, first at " + clock(m.firstKill) + ", " + m.restarts + " container restarts."
+        : "No OOM kills; peak charge " + mib(m.peak.charge) + ".") +
+      (m.javaOoms ? " " + m.javaOoms + " Java heap OutOfMemoryErrors, which did not kill the container." : ""));
+    out.cap.textContent = "memory.current against memory.max — one bar per second, " +
+      (m.oomKills ? m.restarts + " restarts" : "no kills");
+
+    out.ledger.innerHTML = ledger(m);
+    out.ledgercap.textContent = "What was charged at " + clock(m.peak.t) + ", the worst second of the run";
+    out.log.innerHTML = logHtml(m);
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>The request is not a reservation</h2>
+
+  <p>
+    Drag <code>resources.requests.memory</code> across its entire range. Not one
+    number in the simulation moves except the QoS readout. That is not a
+    simplification — it is the whole behaviour of the field on a default
+    cluster.
+  </p>
+
+  <p>
+    The kubelet writes exactly one memory number into the container's cgroup:
+    the limit, as <code>memory.max</code> on cgroup v2 or
+    <code>memory.limit_in_bytes</code> on v1. The request is written nowhere.
+    There is no kernel file that says "this container is entitled to 512 MiB",
+    and no mechanism that keeps those 512 MiB available for you once the node
+    fills up. The request does three things, all of them outside the container:
+  </p>
+
+  <ul>
+    <li><b>It is what the scheduler adds up.</b> A node is full when the sum of
+      requests reaches allocatable, so the request decides
+      [[k8s-scheduling|which node you land on]] and nothing else about
+      placement.</li>
+    <li><b>It sets <code>oom_score_adj</code>,</b> which biases the
+      <em>node-level</em> OOM killer, the one that runs when the machine itself
+      is out of memory. The kubelet's formula is in
+      <code>pkg/kubelet/qos/policy.go</code>: −997 if the pod is Guaranteed,
+      1000 if BestEffort, and otherwise
+      <code>1000 − (1000 × containerMemoryRequest) / nodeMemoryCapacity</code>,
+      floored at 3. A 512 MiB request on a 16 GiB node gives 969.</li>
+    <li><b>It decides the QoS class</b> together with the limit, which is what
+      the eviction ranking uses. That is the subject of
+      [[k8s-qos-classes|the next lesson]], and it is a node-level mechanism, not
+      a container-level one.</li>
+  </ul>
+
+  <p>
+    None of those help the container in the simulation, because the kill in the
+    simulation is a <em>cgroup</em> OOM, not a node OOM. The kernel's
+    <code>oom_badness()</code> makes the distinction explicit. For a memory
+    cgroup OOM it sets <code>totalpages</code> to
+    <code>mem_cgroup_get_max()</code> — your own limit — rather than the
+    machine's memory, and every process in your container carries the same
+    <code>oom_score_adj</code>. An identical constant added to every candidate
+    changes no ranking. Your Guaranteed pod's −997 does not protect it from
+    itself.
+  </p>
+
+  <p>
+    There is one way to make the request mean something to the kernel, and
+    whether you already have it depends on your version. The
+    <code>MemoryQoS</code> feature gate was alpha and off by default from v1.22
+    through v1.36; in <code>pkg/features/kube_features.go</code> on
+    <code>release-1.37</code> it gains a second entry,
+    <code>{Version: 1.37, Default: true, PreRelease: Beta}</code>, so from v1.37
+    it is on unless you turn it off. Check yours rather than assuming — the
+    behaviour below is the same either way, but which of your clusters is doing
+    it is not. With the gate enabled the kubelet
+    sets <code>memory.high</code> for Burstable containers at
+    <code>requests + 0.9 × (limits − requests)</code>, and with
+    <code>memoryReservationPolicy: TieredReservation</code> it also sets
+    <code>memory.min</code> to the request for Guaranteed pods and
+    <code>memory.low</code> for Burstable ones. Tick <b>MemoryQoS</b> in the
+    simulation at the defaults: the container is still killed, at the same
+    second. <code>memory.high</code> throttles allocation and applies reclaim
+    pressure; the kernel documentation says plainly that going over it "never
+    invokes the OOM killer". It buys latency, not survival. It helps a container
+    with reclaimable pages and does nothing for one whose growth is anonymous
+    memory it is still using.
+  </p>
+</section>
+
+<section>
+  <h2>Your runtime does not know how big its container is, unless it was told</h2>
+
+  <p>
+    Select <b>JVM, container default</b> and leave everything else alone. The
+    kills stop. The log fills instead with
+    <code>java.lang.OutOfMemoryError: Java heap space</code>, and the container
+    keeps running the whole five minutes. You changed nothing about the
+    container, the limit or the data. You changed which of two completely
+    different deaths you get.
+  </p>
+
+  <p>
+    Since JDK 10, backported to 8u191, the JVM reads the cgroup limit under
+    <code>-XX:+UseContainerSupport</code>, which is on by default, and sizes the
+    heap as a percentage of it. That percentage is
+    <code>MaxRAMPercentage</code>, and its default in HotSpot is <b>25.0</b>. So
+    a 1 GiB limit means a 256 MiB maximum heap, and a live set of 320 MiB simply
+    does not fit. You get a Java exception with a stack trace, thrown by a
+    process that is alive and using a third of its container.
+  </p>
+
+  <p>
+    Now drag the limit to 2048 MiB. Everything is fine: the heap ceiling moves
+    to 512 MiB, the live set fits, peak charge is 696 MiB. Note what just
+    happened. <b>The limit is an input to your program's memory use, not only a
+    bound on it.</b> Keep dragging — at 4096 MiB the same 320 MiB of data sits
+    in a container whose peak charge is 1229 MiB, because the collector has been
+    told it may let the heap reach a gigabyte before collecting. Raising a limit
+    to stop OOM kills works, and it silently raises what every replica actually
+    consumes.
+  </p>
+
+  <p>
+    Switch back to <b>JVM, -Xmx set by hand</b>, which is what most teams do
+    precisely to avoid that. The default here is <code>-Xmx960m</code> against a
+    1024 MiB limit: 64 MiB of margin, which feels generous. The ledger shows
+    where it goes.
+  </p>
+
+  <ul>
+    <li><b>48 MiB of thread stacks.</b> One megabyte per thread is the
+      <code>-Xss</code> default on 64-bit Linux, and 48 threads is a small
+      servlet pool. Set the limit to 1536 and drag <b>threads / workers</b> from
+      48 to 256: headroom falls from 359 MiB to 99. Of the 260 MiB that
+      vanished, 208 is stack and the other 52 is per-thread native structures.
+      Nobody sizing that pool thought they were spending a quarter of a
+      gigabyte.</li>
+    <li><b>72 MiB of metaspace and code cache.</b> Class metadata and
+      JIT-compiled code live outside the heap and are not bounded by
+      <code>-Xmx</code> at all. Metaspace is unbounded by default; it is capped
+      only if you set <code>-XX:MaxMetaspaceSize</code>.</li>
+    <li><b>46 MiB of collector bookkeeping</b> at that heap size — card tables,
+      remembered sets, mark bitmaps — which grows with the heap you configured,
+      not the heap you use.</li>
+    <li><b>Native allocation</b> outside all of the above: the VM's own C heap,
+      glibc malloc arenas, direct byte buffers from any NIO or Netty code path.
+      Direct buffers are capped by <code>-XX:MaxDirectMemorySize</code>, whose
+      default is the maximum heap size all over again.</li>
+  </ul>
+
+  <p>
+    That is the arithmetic behind the most-upvoted version of this question on
+    Stack Overflow, "Java using much more memory than heap size", at 115,000
+    views. The rule that falls out of it: <code>-Xmx</code> is not a container
+    budget. It is one line of a container budget, and on a service with a large
+    thread pool it can be well under half of it. The same accounting problem
+    shows up one layer up in [[spark-executor-memory|a Spark executor]], where
+    the overhead fraction exists exactly because someone has to pay for these
+    lines.
+  </p>
+
+  <p>
+    Select <b>Go</b> and drag <b>threads / workers</b> from 2 to 256. The total
+    barely moves — a goroutine starts with an 8 KiB stack, so 256 of them cost
+    two megabytes where 256 Java threads cost 256. Go's exposure is the other
+    direction: with the default <code>GOGC=100</code> the collector runs when
+    the heap reaches twice the live set, so a container holding 320 MiB of live
+    data needs 640 MiB of heap plus overhead before a collection is even
+    attempted. The Go runtime does not read your cgroup limit for this.
+  </p>
+
+  <p>
+    <code>GOMEMLIMIT</code> exists to tell it, and the slider labelled
+    <code>-Xmx / GOMEMLIMIT</code> is that variable while Go is selected. Push
+    it to its maximum, 4096, so that it is far above the container limit and
+    therefore not binding — that is the same as not setting it at all — and
+    raise <b>live data</b> to 600 MiB. The container is killed at 0:43 and four
+    times over. Now bring <code>GOMEMLIMIT</code> back to 960: no kills, 56 MiB
+    of headroom, same data, same limit. The collector simply ran more often.
+  </p>
+
+  <p>
+    Two cautions on that. The garbage collector guide is explicit that the limit
+    is <em>soft</em>: "the Go runtime makes no guarantees that it will maintain
+    this memory limit under all circumstances; it only promises some reasonable
+    amount of effort." And its own recommendation is to leave 5–10% of headroom
+    below the container limit, because <code>GOMEMLIMIT</code> governs memory
+    the runtime knows about and there is always some it does not.
+  </p>
+
+  <p>
+    Note the asymmetry with CPU. Go 1.25 made <code>GOMAXPROCS</code> default to
+    the cgroup CPU limit, and the JVM has read the CPU quota since JDK 10. For
+    memory, only the JVM reads the limit, only for the heap, and only to a
+    quarter of it.
+  </p>
+</section>
+
+<section>
+  <h2>Who dies, and what survives</h2>
+
+  <p>
+    Select <b>Python, gunicorn</b>, set <b>threads / workers</b> to 96 — which
+    is 16 gunicorn workers — and untick <code>memory.oom.group</code>. The
+    kernel kills a process 26 times over the five minutes and
+    <code>RESTARTS</code> stays at zero. This is the failure that wastes the
+    most time, because every dashboard a team normally looks at says the pod is
+    healthy.
+  </p>
+
+  <p>
+    The kernel's OOM killer picks a <em>process</em>, not a container. Its
+    ranking function <code>oom_badness()</code> is resident pages plus page
+    tables plus swap, with <code>oom_score_adj</code> scaled by
+    <code>totalpages/1000</code> added on. In a gunicorn container the master
+    process holds almost nothing and each worker holds its own copy of its share
+    of the data, so the largest worker always outranks the master. The kernel
+    kills a worker. The master notices a dead child and forks a replacement.
+    PID 1 never died, so the container never exited, so the kubelet has nothing
+    to report — the pod's restart count does not move and there is no
+    <code>OOMKilled</code> anywhere in <code>kubectl describe</code>. The only
+    evidence is a counter in <code>memory.events</code> and a line in the node's
+    kernel log. This is the practical content of Kubernetes issue 69676, "Log
+    something about OOMKilled containers", open since 2018 with 123 reactions.
+  </p>
+
+  <p>
+    Tick <code>memory.oom.group</code> back on and the same run reports one
+    restart and 17 kills — one group kill, in which all sixteen workers and the
+    master died in the same second, and the container therefore exited and was
+    reported. <code>memory.oom.group</code> is a
+    [[k8s-cgroup-v2|cgroup v2]] file whose kernel documentation says the cgroup
+    is "treated as an indivisible workload by the OOM killer" and that all its
+    tasks "are killed together or not at all". Kubernetes 1.32 made the kubelet
+    set it on container cgroups by default; the escape hatch is the kubelet
+    option <code>singleProcessOOMKill: true</code>, which is the only permitted
+    value on cgroup v1 because v1 has no group kill. So the answer to "why did
+    my multi-process container get partially killed" is very often "because the
+    node is still on cgroup v1, or on a kubelet older than 1.32".
+  </p>
+
+  <p>
+    When PID 1 does die, watch what the kubelet does, because it is the opposite
+    of what the situation seems to call for. The container is restarted in
+    place: same pod, same node, same cgroup, same limit, empty heap. Nothing
+    reschedules. Nothing consults the node's free memory, which may be
+    enormous — this is the "OOMKilled with apparently plenty of memory left in
+    node" question, at 39,000 views, and the answer is that the limit is
+    enforced per-cgroup and the node was never involved.
+  </p>
+
+  <p>
+    So the loop is deterministic. The restart resets the warm-up, the
+    application reloads the same working set, and it crosses the same threshold
+    at roughly the same age. The gaps between attempts are the kubelet's crash
+    loop back-off, which starts at 10 seconds and doubles to a ceiling of 300;
+    the constants are <code>initialCrashLoopBackOff = 10s</code> and
+    <code>MaxCrashLoopBackOff</code> in <code>pkg/kubelet/kubelet.go</code>, and
+    the counter is forgotten after 600 seconds without a restart. An alpha gate,
+    <code>ReduceDefaultCrashLoopBackOffDecay</code>, lowers those to 1 second
+    and 60. Count the restarts in the simulation at the defaults: four in five
+    minutes, killed at 0:51, 1:52, 2:58 and 4:29, restarted at 1:01, 2:12 and
+    3:38, and the fifth attempt would not begin until 80 seconds after the last
+    one. What looks like a system slowly recovering is
+    a system taking longer and longer to fail the same way.
+  </p>
+
+  <p>
+    Contrast that with eviction, which is the other way a pod loses to memory
+    and behaves in the way people expect an OOMKill to. An eviction is the
+    kubelet's decision, not the kernel's; it fires when the <em>node</em> is
+    short of memory, it terminates every container in the pod, it sets the pod's
+    phase to <code>Failed</code>, and the replacement pod is usually created
+    somewhere else. Two mechanisms, two verdicts, and the word "OOM" is used for
+    both. If <code>kubectl describe pod</code> says <code>OOMKilled</code> with
+    exit code 137, that is the kernel and your limit. If it says
+    <code>Evicted</code> with a message about <code>memory.available</code>,
+    that is the kubelet and your node.
+  </p>
+</section>
+
+<section>
+  <h2>Where each fix stops working</h2>
+
+  <p>
+    <b>Raise the limit.</b> At the defaults, 1216 MiB is enough and the kills
+    stop. This works and is usually right, and it has two boundaries. The first
+    is the one above: if the runtime sizes itself from the limit, the limit is
+    not headroom, and raising it raises usage with it. The second is that you
+    have moved the failure from your container to the node — memory you are
+    permitted to use but did not request is memory that is not reserved for you
+    anywhere, so under node pressure you become an eviction candidate the moment
+    you exceed your request.
+  </p>
+
+  <p>
+    <b>Set requests equal to limits.</b> Drag <b>requests</b> up to 1024 with
+    the limit at 1024: the QoS readout flips to <code>Guaranteed</code> and
+    <code>oom_score_adj</code> to −997. The kill happens at exactly the same
+    second. Guaranteed protects you from other pods and from the node; it does
+    not protect you from your own arithmetic, because the constant is applied
+    equally to every process in your own cgroup and cancels out of the ranking.
+  </p>
+
+  <p>
+    <b>Read files and blame the cache.</b> Leave the limit at 1024, select
+    <b>JVM, container default</b>, and set <b>file reads</b> to 40 MiB/s. From
+    0:20 onward the charge sits at exactly 100% of the limit, the bars stay
+    amber for the rest of the run, and nothing is ever killed — the log shows
+    the kernel reclaiming a few tens of megabytes of page cache every second and
+    the allocation succeeding every time. Page cache is charged to your cgroup —
+    that is why
+    <code>memory.current</code> and every "container memory usage" graph run
+    hot on any container that touches a file — but clean page cache is
+    reclaimable, so the kernel drops it and the allocation proceeds. Your
+    dashboard shows 100% of the limit and your container is fine.
+  </p>
+
+  <p>
+    That is also why an alert on memory usage is close to useless and an alert
+    on the kill is exact. It is worth knowing where the exception is: page cache
+    that <em>cannot</em> be dropped — dirty pages waiting on a slow disk, pages
+    in a <code>tmpfs</code> or an <code>emptyDir: {medium: Memory}</code> volume,
+    or a file the container has locked — is charged like anonymous memory and
+    will kill you. An <code>emptyDir</code> memory volume in particular is a
+    RAM disk billed to your container's limit, and it is the most common
+    surprising line on this list.
+  </p>
+
+  <p>
+    The node-level version of the same confusion is Kubernetes issue 43916,
+    "kubelet counts active page cache against memory.available", the
+    most-reacted memory issue in the repository at 223 reactions and 144
+    comments, open since 2017. The eviction signal subtracts
+    <code>inactive_file</code> from the node's usage but not
+    <code>active_file</code>, so file pages that are recently touched and
+    perfectly droppable are counted as used, and the kubelet can start evicting
+    pods to reclaim memory the kernel would have handed back for free.
+  </p>
+
+  <p>
+    <b>Give the runtime the right number.</b> This is the fix that addresses the
+    mechanism. Put the limit back to 1024, keep <b>-Xmx set by hand</b>, and
+    drag <code>-Xmx</code> from 960 down. At 832 it still dies. At 768 the
+    container survives all five minutes with 50 MiB of headroom, and at 704 with
+    117. You did not give the container more memory. You stopped promising the
+    heap memory that the stacks, the metaspace and the collector had already
+    spent.
+  </p>
+
+  <p>
+    Its boundary is visible three drags away. Keep pulling <code>-Xmx</code>
+    down, to 320: now the heap is smaller than the live set and you are back to
+    <code>java.lang.OutOfMemoryError</code>. Between "the container dies with no
+    stack trace" and "the application dies with one" there is a window, and the
+    width of that window is the limit minus everything that is not heap. If that
+    window is negative — a large thread pool against a small limit — no value of
+    <code>-Xmx</code> works, and the honest answers are fewer threads, a smaller
+    <code>-Xss</code>, or a bigger limit.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real pod</h2>
+
+  <p>
+    Start with the verdict, because it is unambiguous and takes one command:
+  </p>
+
+  <pre class="dc-src"><code>kubectl describe pod api-7d9f -n prod | grep -A5 "Last State"
+    Last State:     Terminated
+      Reason:       OOMKilled
+      Exit Code:    137
+      Started:      Thu, 13 Aug 2026 09:14:02 +0000
+      Finished:     Thu, 13 Aug 2026 09:14:53 +0000</code></pre>
+
+  <p>
+    <code>Reason: OOMKilled</code> with exit code 137 means the kernel SIGKILLed
+    a process in that container's cgroup. Subtract <code>Started</code> from
+    <code>Finished</code>: if it is tens of seconds every time, you have a
+    working set that does not fit and no amount of restarting will change it. If
+    it is hours or days, you have a leak, and the limit is a detector rather
+    than a cause.
+  </p>
+
+  <p>
+    Then get the numbers the kubelet does not report, from inside the container
+    on cgroup v2:
+  </p>
+
+  <ul>
+    <li><code>cat /sys/fs/cgroup/memory.max</code> → the limit in bytes, or
+      <code>max</code>. On v1 it is
+      <code>/sys/fs/cgroup/memory/memory.limit_in_bytes</code>.</li>
+    <li><code>cat /sys/fs/cgroup/memory.current</code> → what is charged right
+      now, page cache included.</li>
+    <li><code>cat /sys/fs/cgroup/memory.stat</code> → the breakdown that makes
+      the ledger above real. <code>anon</code> is the part that can kill you,
+      <code>file</code> is mostly not, <code>slab</code> and
+      <code>kernel_stack</code> are charged to you as well and appear in no
+      language runtime's accounting.</li>
+    <li><code>cat /sys/fs/cgroup/memory.events</code> → <code>oom</code> counts
+      the times an allocation was about to fail; <code>oom_kill</code> counts
+      processes actually killed; <code>oom_group_kill</code> counts group kills.
+      A rising <code>oom_kill</code> with a flat pod restart count is the
+      silent-worker-death case exactly.</li>
+    <li><code>cat /proc/1/oom_score_adj</code> → confirms which QoS class the
+      kubelet actually assigned, without trusting the YAML you think you
+      applied.</li>
+  </ul>
+
+  <p>
+    In Prometheus the useful signal is the kill, not the usage:
+  </p>
+
+  <p><code>increase(kube_pod_container_status_restarts_total[1h])</code> joined against
+  <code>kube_pod_container_status_last_terminated_reason{reason="OOMKilled"}</code></p>
+
+  <p>
+    For sizing, the number to compare against the limit is
+    <code>container_memory_working_set_bytes</code>, which is cAdvisor's usage
+    minus <code>inactive_file</code> — that is, with the obviously-droppable
+    page cache removed. Do not use <code>container_memory_usage_bytes</code>,
+    which includes all page cache and will tell you that every container reading
+    a file is nearly full. Take the maximum, not the average:
+  </p>
+
+  <p><code>max_over_time(container_memory_working_set_bytes{container!=""}[7d]) / on(pod,container) kube_pod_container_resource_limits{resource="memory"}</code></p>
+
+  <p>
+    A ratio consistently above roughly 0.9 is a pod that will be killed by any
+    slightly unusual day. A ratio below 0.3 is a pod paying for memory it never
+    touches — and if it is Guaranteed, paying for it out of the scheduler's
+    allocatable pool as well.
+  </p>
+
+  <p>
+    Finally, read the node. The kernel writes a full report on every cgroup OOM
+    and it names the victim, which is the one thing
+    <code>kubectl</code> will not tell you:
+  </p>
+
+  <pre class="dc-src"><code>Memory cgroup out of memory: Killed process 4213 (java) total-vm:4192384kB,
+  anon-rss:1180416kB, file-rss:23044kB, shmem-rss:0kB, UID:1000
+  pgtables:2604kB oom_score_adj:969
+memory: usage 1048576kB, limit 1048576kB, failcnt 812</code></pre>
+
+  <p>
+    <code>anon-rss</code> is the process's own anonymous memory, and comparing
+    it to the limit on the next line tells you immediately whether one process
+    was the whole story or whether the container died of the sum of its parts.
+  </p>
+
+  <div class="dc-quiz" id="dc-oom-quiz">
+    <p class="dc-quiz-q">
+      A Java service has <code>requests.memory: 2Gi</code>,
+      <code>limits.memory: 2Gi</code> and <code>-Xmx1800m</code>. It is
+      OOMKilled every few hours. Heap dumps taken just before death show 900 MiB
+      of live objects and no leak. A colleague raises both requests and limits
+      to 4Gi. What happens?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="qos">Nothing — it was already Guaranteed, so oom_score_adj was already −997</button>
+      <button type="button" data-choice="fixed" data-correct="1">The kills stop for now, because -Xmx stayed at 1800m and the non-heap lines finally fit</button>
+      <button type="button" data-choice="worse">The kills get worse, because the JVM grows its heap to a quarter of the new limit</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: what <code>Guaranteed</code> actually guarantees, and why the class
+    that decides eviction order is not an input to the eviction decision —
+    [[k8s-qos-classes|QoS classes]].
+  </p>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-oom-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    qos: "True and irrelevant. It was Guaranteed and its oom_score_adj was already -997, and that number biases the node-level OOM killer. This is a cgroup OOM: the kernel sets totalpages to the cgroup's own limit and every process in the container carries the same adjustment, so it cancels out of the ranking. Guaranteed protects you from your neighbours, not from your own total.",
+    fixed: "Right, and note what did the work. -Xmx is an explicit number, so the heap ceiling did not move; the extra 2 GiB went entirely to the lines -Xmx does not cover — thread stacks, metaspace, code cache, GC metadata, direct buffers. The container now fits. It is also now reserving 4 GiB of node memory to hold 900 MiB of objects, and the cheaper fix was to find which of those non-heap lines is 1.2 GiB, most often a thread pool at 1 MiB of stack per thread.",
+    worse: "That is the container-default behaviour, and it does not apply here: MaxRAMPercentage only chooses the heap size when no explicit maximum is given. -Xmx1800m overrides it, so the heap ceiling stays at 1800 MiB on a 4 GiB limit. Had the flag been absent, you would be right that the heap would grow with the limit — to 1 GiB at 4Gi."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>
+
+</section>

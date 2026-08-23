@@ -1,0 +1,152 @@
+{
+  "slug": "k8s-pod-priority-preemption",
+  "title": "A High PriorityClass Does Not Get Your Pod Scheduled",
+  "aliases": [
+    "PriorityClass",
+    "preemptionPolicy",
+    "nominatedNodeName",
+    "system-cluster-critical",
+    "system-node-critical",
+    "PodDisruptionBudget",
+    "PostFilter",
+    "SelectVictimsOnNode",
+    "DefaultPreemption",
+    "DisruptionTarget",
+    "PreemptionByScheduler",
+    "globalDefault",
+    "minCandidateNodesPercentage",
+    "HighestUserDefinablePriority",
+    "pod preemption",
+    "Preemption is not helpful for scheduling",
+    "No preemption victims found for incoming pod"
+  ],
+  "technology": "Kubernetes",
+  "subsystem": [
+    "control plane",
+    "scheduling",
+    "preemption"
+  ],
+  "difficulty": 4,
+  "readMinutes": 16,
+  "status": "published",
+  "tier": "pro",
+  "summary": "Preemption is the scheduler's PostFilter phase and it works one node at a time: for each candidate node it deletes every lower-priority pod on that node, asks whether the incoming pod would now fit, and if the answer is no the node is discarded — so a pod larger than any single node's preemptible footprint is never rescued, however high its priority.",
+  "misconception": "That a high PriorityClass is a guarantee — the scheduler will evict whatever it must to run your pod. It is not, for two separate reasons that produce the same Pending pod. First, preemption is per-node and all-or-nothing: SelectVictimsOnNode removes every eligible victim from one node and re-runs the filters, and if the pod still does not fit, that node is dropped. Free capacity spread across several nodes is never combined, so a 6-core pod on 4-core nodes stays Pending with 'Preemption is not helpful for scheduling' while the cluster holds 20 cores of batch work. Second, preemption frees space, it does not reserve it: the successful result is a nominatedNodeName written to the pod's status, which is a hint for the next scheduling cycle, not a lock, and the victims still take their full terminationGracePeriodSeconds to leave. The related belief that a PodDisruptionBudget protects a pod from preemption is also false — the scheduler prefers victims that do not violate a PDB and prefers nodes with fewer violations, but it will violate one rather than give up, which the Kubernetes documentation states as 'PodDisruptionBudget is supported, but not guaranteed'.",
+  "symptoms": [
+    "pods pending but nodes have room",
+    "high priority pod not preempting",
+    "0/6 nodes are available: 6 Insufficient cpu, 6 Preemption is not helpful for scheduling",
+    "Preemption is not helpful for scheduling",
+    "priorityClassName set but pod still Pending",
+    "preemption violated my PodDisruptionBudget",
+    "nominatedNodeName is set but the pod never scheduled",
+    "the scheduler killed the wrong pods",
+    "Preempted by Pod ... on node ...",
+    "pod terminated with DisruptionTarget PreemptionByScheduler",
+    "system-cluster-critical pod stuck Pending",
+    "preemptionPolicy Never does nothing",
+    "my batch jobs get killed every time the web tier scales up",
+    "does PriorityClass protect a pod from eviction"
+  ],
+  "edges": [
+    {
+      "slug": "k8s-scheduling",
+      "kind": "prerequisite",
+      "note": "Preemption is the PostFilter phase of the same scheduling cycle. You need filtering, scoring and the requests-not-usage rule before any of this makes sense."
+    },
+    {
+      "slug": "k8s-qos-classes",
+      "kind": "contrasts-with",
+      "note": "Two different mechanisms with two different rankings: preemption is the scheduler making room on one node before a pod is bound; node-pressure eviction is the kubelet reclaiming a node that is already full."
+    },
+    {
+      "slug": "k8s-cluster-autoscaler",
+      "kind": "next",
+      "note": "When preemption reports 'Preemption is not helpful for scheduling', the only remaining fix is a new node — and the autoscaler has its own reasons for refusing to add one."
+    },
+    {
+      "slug": "k8s-deployments-replicasets",
+      "kind": "mentions",
+      "note": "A preempted pod is deleted, so what happens next is whatever its ReplicaSet does; preemption of a bare pod is permanent."
+    },
+    {
+      "slug": "k8s-cpu-limits-throttling",
+      "kind": "mentions",
+      "note": "Every number preemption reasons about is a request. Limits are as invisible here as they are in filtering."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://github.com/kubernetes/kubernetes/issues/91492",
+      "source": "github",
+      "signal": "41 comments, 17 reactions, open since 2020-05-27",
+      "weight": 41,
+      "note": "\"Priority-based preemption can easily violate PDBs even when unnecessary\" — a six-year-old open bug reported by someone who read the docs, expected PDBs to be respected, and lost availability on an unrelated workload.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/kubernetes/kubernetes/issues/133102",
+      "source": "github",
+      "signal": "8 comments, closed",
+      "weight": 8,
+      "note": "\"Lack of Graceful Rolling Eviction When Using PriorityClass Can Cause Downtime\" — preemption deletes its whole victim set at once, with no notion of rolling.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/kubernetes/kubernetes/issues/141227",
+      "source": "github",
+      "signal": "open issue, 2 comments",
+      "note": "\"Preemption victim selection has no signal for whether a victim's replacement can reschedule elsewhere\" — the scheduler's victim choice is local to one node and knows nothing about where the victims will land.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/kubernetes/kubernetes/blob/release-1.36/pkg/scheduler/framework/plugins/defaultpreemption/default_preemption.go",
+      "source": "github",
+      "signal": "primary source: SelectVictimsOnNode, reprievePod, filterPodsWithPDBViolation",
+      "note": "The remove-all-then-put-back algorithm the simulation in this lesson reimplements, including the rule that PDB-violating victims are reprieved first.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/kubernetes/kubernetes/blob/release-1.36/pkg/scheduler/framework/preemption/preemption.go",
+      "source": "github",
+      "signal": "primary source: pickOneNodeForPreemption's five ordered score functions",
+      "note": "How one node is chosen from the candidates, and where the PDB count enters as a preference rather than a constraint.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://kubernetes.io/docs/concepts/configuration/pod-priority-preemption/",
+      "source": "docs",
+      "signal": "primary source: the section heading is literally \"PodDisruptionBudget is supported, but not guaranteed\"",
+      "note": "The documentation says the quiet part, and issue 91492 exists because people read the first half of the heading.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/kubernetes/kubernetes/release-1.36/pkg/scheduler/framework/preemption/executor.go",
+      "source": "github",
+      "signal": "primary source for what happens to a victim",
+      "note": "The DisruptionTarget condition is set with Reason v1.PodReasonPreemptionByScheduler and Message fmt.Sprintf(\"%s: preempting to accommodate a higher priority %s\", preemptor.SchedulerName(), preemptor.Type()); victims are then removed with util.DeletePod inside fh.Parallelizer().Until(...), so all victims on the chosen node go at once.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/kubernetes/kubernetes/release-1.36/pkg/apis/scheduling/v1/helpers.go",
+      "source": "github",
+      "signal": "primary source for the reserved priority values",
+      "note": "system-node-critical is SystemCriticalPriority + 1000 = 2000001000 and system-cluster-critical is SystemCriticalPriority = 2000000000, where SystemCriticalPriority = 2 * HighestUserDefinablePriority (1000000000).",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/kubernetes/kubernetes/release-1.36/pkg/scheduler/metrics/metrics.go",
+      "source": "github",
+      "signal": "primary source for the two metric names",
+      "note": "preemption_victims is a Histogram and preemption_attempts_total is a Counter, both under the scheduler subsystem and both STABLE.",
+      "capturedAt": "2026-08-20"
+    }
+  ],
+  "discoveredAt": "2026-08-14",
+  "publishedAt": "2026-08-20",
+  "review": {
+    "passedAt": "2026-08-20",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "The simulation was extracted into Node and run at every setting the prose names; every figure reproduces exactly. At the defaults the pod is PENDING with 12.5 CPU preemptible cluster-wide, 2.5 CPU reachable on any one node and 0 of 5 candidate nodes, and the per-node log line is character-for-character the transcript the lesson quotes. At priority 10000 the pod is PREEMPTED, 5 pods die, cluster-wide preemptible goes 12.5 -> 20.0 and per-node 2.5 -> 4.0; the victim set is batch-20, batch-25 (both PDB-violated), web-5, web-10, batch-3 — three batch and two web, with two PDB violations, exactly as claimed. With the PDB unticked the same run kills six (five batch, one web) with zero violations, which is the lesson's central and counter-intuitive point. At priority 100 every node reports No preemption victims found and preemptible CPU reads 0.0. A sweep of 7,318,080 configurations produced no throw, no NaN/Infinity/undefined readout and no negative CSS geometry, and all three outcomes (SCHEDULED, PENDING, PREEMPTED) are reachable in large numbers. An initial grammatical-agreement check flagged 495,408 configurations; every one was a FALSE POSITIVE — the string is \"0/1 nodes are available\", and framework/types.go defines NoNodeAvailableMsg = \"0/%v nodes are available\", so the panel is faithfully reproducing Kubernetes' own pluralisation and correcting it would have made the text un-greppable. A re-sweep of 1,209,600 configurations with that exception carved out found zero problems. VERIFIED against kubernetes/kubernetes release-1.36. pickOneNodeForPreemption's five score functions match the panel in order and direction: minNumPDBViolating, minHighestPriority, minSumPriorities, minNumPods, latestStartTime, then first-node-wins — and the panel reproduces even the +math.MaxInt32+1 offset in the priority sum as the literal 2147483648. SelectVictimsOnNode removes all eligible pods, runs RunFilterPluginsWithNominatedPods, and on failure returns, discarding the node; it then sorts potentialVictims by MoreImportantPod and reprieves the PDB-VIOLATING victims first and the non-violating ones second, which is the mechanism behind the lesson's headline result. util.MoreImportantPod is higher priority first, then GetPodStartTime(pod1).Before(pod2). isPreemptionAllowed is quoted verbatim including the strict `<`. filterPodsWithPDBViolation copies pdb.Status.DisruptionsAllowed into a fresh local array on every call, confirming the per-node-from-scratch claim. findCandidates calls NodesForStatusCode(..., fwk.Unschedulable) only, so UnschedulableAndUnresolvable nodes are never preemption candidates. The strings \"Preemption is not helpful for scheduling\", \"No preemption victims found for incoming pod\", \"not eligible due to preemptionPolicy=Never.\" and \"not eligible due to a terminating pod on the nominated node.\" are all verbatim. NewPostFilterResultWithNominatedNode(bestCandidate.Name()) is the success return. MinCandidateNodesPercentage defaults to 10 and MinCandidateNodesAbsolute to 100. executor.go sets the DisruptionTarget / PreemptionByScheduler condition with the quoted message and deletes victims through fh.Parallelizer().Until, confirming both the condition and the all-at-once deletion. HighestUserDefinablePriority is int32(1000000000), SystemCriticalPriority is twice it, system-node-critical is that plus 1000 = 2000001000. Metric names scheduler_preemption_victims (Histogram) and scheduler_preemption_attempts_total (Counter) confirmed. The official docs supply \"PodDisruptionBudget is supported, but not guaranteed\" as a section heading, the nominatedNodeName caveat (\"Pod P is not necessarily scheduled to the nominated Node\") and \"After victim Pods are preempted, they get their graceful termination period\", all verbatim. CORRECTED: the lesson said the documentation heading \"says it in five words\"; \"PodDisruptionBudget is supported, but not guaranteed\" is six. Rephrased to drop the count. DELIBERATELY SIMPLIFIED, and stated in the panel's help text: CPU is the only resource modelled, the panel schedules one pod rather than a queue, and the existing pods are laid out round-robin rather than by the real scoring plugins — which does not affect the preemption algorithm, since it only ever reads the layout it is given. The candidate-node sampling (GetOffsetAndNumCandidates) is discussed in prose but not modelled; below 100 feasible nodes it is a no-op anyway, and the panel's maximum is 10 nodes."
+  }
+}

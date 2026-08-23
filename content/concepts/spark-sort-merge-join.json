@@ -1,0 +1,152 @@
+{
+  "slug": "spark-sort-merge-join",
+  "title": "Only One Side of a Sort-Merge Join Streams",
+  "aliases": [
+    "sort merge join",
+    "sort-merge join",
+    "SortMergeJoin",
+    "SortMergeJoinExec",
+    "SortMergeJoinScanner",
+    "spark.sql.join.preferSortMergeJoin",
+    "spark.sql.sortMergeJoinExec.buffer.in.memory.threshold",
+    "spark.sql.sortMergeJoinExec.buffer.spill.threshold",
+    "spark.sql.shuffledHashJoinFactor",
+    "ExternalAppendOnlyUnsafeRowArray",
+    "bufferedMatches",
+    "ClusteredDistribution",
+    "EnsureRequirements",
+    "ENSURE_REQUIREMENTS",
+    "ShuffledHashJoinExec",
+    "shuffled hash join",
+    "sortWithinPartitions",
+    "bucketBy",
+    "requiredChildDistribution",
+    "requiredChildOrdering"
+  ],
+  "technology": "Spark",
+  "subsystem": [
+    "execution",
+    "joins"
+  ],
+  "difficulty": 4,
+  "readMinutes": 16,
+  "status": "review",
+  "tier": "pro",
+  "summary": "A sort-merge join asks its children for ClusteredDistribution on the join keys and an ascending per-partition ordering, then walks two iterators in lockstep — streaming one side row by row and buffering, in an ExternalAppendOnlyUnsafeRowArray, every row of the current key from the other side, where which side is buffered is fixed by the join type and never by size.",
+  "misconception": "That a sort-merge join sorts both tables and then streams through them, so it costs a sort and uses bounded memory. All three parts are wrong. The Sort that EnsureRequirements inserts is written `SortExec(requiredOrdering, global = false, child)` — it sorts within each shuffle partition and produces no globally ordered result. The expensive part is the Exchange, not the Sort, and both disappear entirely when a child's outputPartitioning already satisfies ClusteredDistribution(keys), which is why a sort-merge join can legitimately have zero shuffles in its plan. And only the streamed side streams: SortMergeJoinScanner.bufferMatchingRows() copies every buffered-side row carrying the current join key into an ExternalAppendOnlyUnsafeRowArray, whose spark.sql.sortMergeJoinExec.buffer.in.memory.threshold defaults to ByteArrayMethods.MAX_ROUNDED_ARRAY_LENGTH — Integer.MAX_VALUE minus 15, or 2,147,483,632 rows — so the documented in-memory guarantee is no bound at all. Which side gets buffered is decided by joinType alone: right for inner and left outer, left for right outer.",
+  "symptoms": [
+    "why does spark add an exchange when my table is already bucketed",
+    "sort merge join OOM on one task",
+    "SortMergeJoin will OOM when join rows have lot of same keys",
+    "spark join spilling to disk on one key",
+    "how do I make spark use sort merge join instead of broadcast",
+    "spark.sql.join.preferSortMergeJoin what does it do",
+    "why is there a Sort in my plan when the data is already sorted",
+    "does sort merge join sort the whole table",
+    "sortWithinPartitions did not remove the Sort from the plan",
+    "one task in the join stage takes 40 minutes",
+    "spark join output is not sorted even though it used sort merge join",
+    "ENSURE_REQUIREMENTS exchange I did not ask for",
+    "left join vs right join performance difference in spark",
+    "spark.sql.sortMergeJoinExec.buffer.in.memory.threshold default",
+    "bucketed join still shuffles"
+  ],
+  "edges": [
+    {
+      "slug": "spark-shuffle",
+      "kind": "prerequisite",
+      "note": "The Exchange a sort-merge join asks for is an ordinary shuffle, and everything about how it distributes rows by key applies unchanged."
+    },
+    {
+      "slug": "spark-broadcast-join",
+      "kind": "contrasts-with",
+      "note": "The two ends of the same decision in JoinSelection. Broadcast hash join is tried first and only on a size test; sort-merge join is what you get when that test fails, which makes it the default rather than a choice."
+    },
+    {
+      "slug": "spark-statistics",
+      "kind": "prerequisite",
+      "note": "Every branch of the strategy choice reads plan.stats.sizeInBytes. If the estimate is wrong the plan is wrong, and the join you get is not the join you reasoned about."
+    },
+    {
+      "slug": "spark-aqe",
+      "kind": "next",
+      "note": "OptimizeSkewedJoin splits oversized shuffle partitions of a sort-merge join, which is the only automatic relief for the buffered side — and it cannot split a partition that is large because it holds one key."
+    },
+    {
+      "slug": "spark-executor-memory",
+      "kind": "mentions",
+      "note": "The buffered side's array lives in execution memory, so it is the pool that spills, and raising spark.executor.memory raises every task's ceiling rather than shrinking the one buffer that matters."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://issues.apache.org/jira/browse/SPARK-13450",
+      "source": "other",
+      "signal": "9 comments, Closed/Fixed, filed against the buffered side specifically",
+      "weight": 9,
+      "note": "\"SortMergeJoin will OOM when join rows have lot of same keys\" — the report that produced ExternalAppendOnlyUnsafeRowArray, and its description names the exact field: \"SortMergeJoin use a ArrayBuffer[InternalRow] to store bufferedMatches\".",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://issues.apache.org/jira/browse/SPARK-21492",
+      "source": "other",
+      "signal": "17 comments, 3 votes, Closed/Fixed",
+      "weight": 17,
+      "note": "\"Memory leak in SortMergeJoin\" — the buffered array is held until the task ends if the iterator is not exhausted, so the memory a join holds is not bounded by the join's own progress.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://issues.apache.org/jira/browse/SPARK-18067",
+      "source": "other",
+      "signal": "11 comments, Resolved/Incomplete",
+      "weight": 11,
+      "note": "\"SortMergeJoin adds shuffle if join predicates have non partitioned columns\" — a user with both sides repartitioned and sorted, watching Spark shuffle anyway, which is the distribution requirement being read literally.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://issues.apache.org/jira/browse/SPARK-24657",
+      "source": "other",
+      "signal": "6 comments, Closed/Duplicate",
+      "weight": 6,
+      "note": "\"SortMergeJoin may cause SparkOutOfMemory in execution memory\" — three tables of about 2 MB each, coalesced to one partition, out of memory. Small inputs are not a defence.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://issues.apache.org/jira/browse/SPARK-32806",
+      "source": "other",
+      "signal": "In Progress, open for years",
+      "weight": 2,
+      "note": "\"SortMergeJoin with partial hash distribution can be optimized to remove shuffle\" — the exchange is understood by the project itself as the removable part, not the sort.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/apache/spark/blob/v4.2.0/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/SortMergeJoinExec.scala",
+      "source": "github",
+      "signal": "primary source: bufferMatchingRows() and the streamedPlan/bufferedPlan match on joinType",
+      "note": "The whole algorithm in one file, including the fact that the buffered side is chosen by join type and the in-memory threshold is read from the session config.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/apache/spark/blob/v4.2.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala",
+      "source": "github",
+      "signal": "primary source: SORT_MERGE_JOIN_EXEC_BUFFER_IN_MEMORY_THRESHOLD defaults to ByteArrayMethods.MAX_ROUNDED_ARRAY_LENGTH; SHUFFLE_HASH_JOIN_FACTOR defaults to 3; PREFER_SORTMERGEJOIN defaults to true",
+      "note": "The defaults that decide which join you get and how much a single key may hold, none of which appear in the tuning guide.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/apache/spark/blob/v4.2.0/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala",
+      "source": "github",
+      "signal": "primary source: SortExec(requiredOrdering, global = false, child = child) is the only Sort a join requirement can produce",
+      "note": "The rule that inserts the Exchange and the Sort, and the literal `global = false` that makes the sort per-partition.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/apache/spark/blob/v4.2.0/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkStrategies.scala",
+      "source": "github",
+      "signal": "primary source: the JoinSelection comment lists the five rules in order, with sort-merge join third",
+      "note": "Sort-merge join is the fallback, reached only when the broadcast and shuffled-hash tests have both failed.",
+      "capturedAt": "2026-08-21"
+    }
+  ],
+  "discoveredAt": "2026-08-13"
+}

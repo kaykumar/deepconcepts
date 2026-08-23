@@ -1,0 +1,739 @@
+<section>
+  <p class="dc-lede">
+    Delta Lake advertises that multiple writers on multiple clusters can modify
+    the same table at once. Then two MERGE jobs that touch completely different
+    rows fail against each other, and the advice you find is "add a retry loop."
+    The retry loop is not the answer. The conflict checker is answering a
+    narrower question than you think it is.
+  </p>
+
+  <p>
+    A Delta write is optimistic: read the current snapshot, write new Parquet
+    files, then try to append one JSON commit to the log. If somebody else
+    committed the version you were aiming for, your transaction re-runs a
+    conflict check against their commit before retrying. The check that produces
+    <code>ConcurrentAppendException</code> asks exactly one thing:
+    <em>did the winner add any file that I should have read?</em>
+  </p>
+
+  <p>
+    And "should have read" is decided by <b>partition predicates only</b>. Not by
+    your join key. Not by row identity. Not by the min/max statistics sitting in
+    the log. Move the controls below and read the reason the checker gives.
+  </p>
+
+  <div class="dc-sim" id="dc-delta-occ">
+    <div class="dc-controls">
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">Target table layout</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-occ-layout" value="none" checked> <span>no partition columns</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-occ-layout" value="date"> <span>PARTITIONED BY (event_date)</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-occ-layout" value="both"> <span>PARTITIONED BY (event_date, country)</span></label>
+      </fieldset>
+
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">Your MERGE condition</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-occ-cond" value="c0" checked> <span>s.id = t.id</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-occ-cond" value="c1"> <span>… AND s.event_date = t.event_date</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-occ-cond" value="c2"> <span>… AND t.event_date = '2026-08-12'</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-occ-cond" value="c3"> <span>… AND t.event_date = '…' AND t.country = 'US'</span></label>
+      </fieldset>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">The commit that won<b data-out="oplabel">MERGE</b></span>
+          <select data-in="op">
+            <option value="insert">INSERT INTO … (no read of target)</option>
+            <option value="merge" selected>MERGE INTO … (reads the target)</option>
+            <option value="delete">DELETE FROM … WHERE …</option>
+            <option value="zorder">OPTIMIZE … ZORDER BY (id)</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">…writing into<b data-out="targetlabel">—</b></span>
+          <select data-in="target">
+            <option value="t0" selected>event_date=2026-08-12, country=DE</option>
+            <option value="t1">event_date=2026-08-12, country=US</option>
+            <option value="t2">event_date=2026-08-11, country=US</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">your source keys<b data-out="srclabel">—</b></span>
+          <input type="range" min="0" max="6000" value="1000" step="500" data-in="src">
+        </label>
+      </div>
+
+      <div class="dc-toggles">
+        <label class="dc-toggle"><input type="checkbox" data-in="serializable"> <span>delta.isolationLevel = Serializable</span></label>
+        <label class="dc-toggle"><input type="checkbox" data-in="rlc" checked> <span>deletion vectors on, DBR 14.3+</span></label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      Your transaction is <code>MERGE INTO events t USING batch s ON &lt;condition&gt;</code>,
+      aiming at event_date=2026-08-12, country=US. It loses the race and re-checks
+      itself against the commit that landed first.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="verdict">—</b><span>outcome of the retry check</span></div>
+      <div class="dc-readout"><b data-out="gran">—</b><span>conflict granularity</span></div>
+      <div class="dc-readout"><b data-out="cands">—</b><span>candidate files examined</span></div>
+      <div class="dc-readout"><b data-out="ppreds">—</b><span>usable partition predicates</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Files on storage — highlighted boxes are what the checker filters against</figcaption>
+      <div class="dc-parts" data-out="parts" role="img" aria-label="partition map"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> existing file ·
+        <span class="dc-swatch dc-swatch--warm"></span> added by the winning commit ·
+        <span class="dc-swatch dc-swatch--hot"></span> the file that matched your read predicate
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+  <p>
+    Start with the defaults: unpartitioned table, condition <code>s.id = t.id</code>,
+    a concurrent MERGE landing in a different country and rewriting rows your
+    batch never touches. It commits — row-level concurrency compared the row
+    keys and found them disjoint. Now switch the layout to
+    <b>PARTITIONED BY (event_date)</b>, the one change every blog post
+    recommends, and the identical transaction fails. Partitioning switched off
+    the thing that was protecting you, and your condition still contributes no
+    partition predicate to replace it.
+  </p>
+
+<style>
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-sim select {
+    width: 100%;
+    font: 400 0.78rem/1.3 var(--mono);
+    padding: 0.45rem 0.4rem;
+    border: 1px solid var(--rule);
+    background: var(--surface);
+    color: var(--ink);
+    border-radius: 2px;
+  }
+  .dc-parts {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 1px;
+    background: var(--rule);
+    border: 1px solid var(--rule);
+    margin-top: 0.75rem;
+  }
+  .dc-parts[data-cols="1"] { grid-template-columns: 1fr; }
+  .dc-part { background: var(--surface); padding: 0.55rem 0.6rem 0.65rem; }
+  .dc-part[data-scan="1"] { background: var(--hot-wash); }
+  .dc-part-name {
+    font: 500 0.62rem/1.3 var(--mono);
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    margin-bottom: 0.4rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .dc-part[data-scan="1"] .dc-part-name { color: var(--ink); font-weight: 600; }
+  .dc-chips { display: flex; flex-wrap: wrap; gap: 3px; }
+  .dc-chip { width: 11px; height: 11px; background: var(--calm); opacity: 0.45; }
+  .dc-chip[data-kind="new"] { background: var(--warm); opacity: 1; }
+  .dc-chip[data-kind="max"] { background: var(--hot); opacity: 1; }
+  .dc-readout--hero[data-state="ok"] b { color: var(--calm); }
+  .dc-log {
+    margin-top: 1.25rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+    color: var(--muted);
+  }
+  .dc-log-row[data-kind="pass"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="fail"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log b { font-weight: 600; }
+  .dc-log code { font-size: 0.95em; }
+  @media (max-width: 620px) {
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+    .dc-parts { grid-template-columns: 1fr; }
+  }
+</style><script>
+(function () {
+  var root = document.getElementById("dc-delta-occ");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var inp = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  var radio = function (name, dflt) {
+    var r = root.querySelector('input[name="' + name + '"]:checked');
+    return r ? r.value : dflt;
+  };
+
+  var DATES = ["2026-08-10", "2026-08-11", "2026-08-12"];
+  var COUNTRIES = ["US", "DE", "IN"];
+
+  // The winning commit's landing spot, and the row keys it modifies. Row keys
+  // only matter once row-level concurrency is active.
+  var TARGETS = {
+    t0: { date: "2026-08-12", country: "DE", lo: 4000, hi: 5000 },
+    t1: { date: "2026-08-12", country: "US", lo: 1000, hi: 2000 },
+    t2: { date: "2026-08-11", country: "US", lo: 1000, hi: 2000 }
+  };
+
+  // Literals the reader's MERGE condition pins on the *target* table. A join
+  // equality such as s.event_date = t.event_date pins nothing.
+  var CONDS = {
+    c0: { text: "s.id = t.id", lits: {} },
+    c1: { text: "s.id = t.id AND s.event_date = t.event_date", lits: {} },
+    c2: { text: "s.id = t.id AND s.event_date = t.event_date AND t.event_date = '2026-08-12'",
+          lits: { event_date: "2026-08-12" } },
+    c3: { text: "s.id = t.id AND s.event_date = t.event_date AND t.event_date = '2026-08-12' AND t.country = 'US'",
+          lits: { event_date: "2026-08-12", country: "US" } }
+  };
+
+  var LAYOUTS = { none: [], date: ["event_date"], both: ["event_date", "country"] };
+
+  function partitionKey(date, country) { return date + "|" + country; }
+
+  function build() {
+    var layout = radio("dc-occ-layout", "none");
+    var partCols = LAYOUTS[layout];
+    var cond = CONDS[radio("dc-occ-cond", "c0")];
+    var op = inp("op").value;
+    var target = TARGETS[inp("target").value];
+    var srcLo = +inp("src").value;
+    var srcHi = srcLo + 1000;
+    var serializable = inp("serializable").checked;
+    var dv = inp("rlc").checked;
+
+    var log = [];
+
+    // --- the table on storage -------------------------------------------
+    var files = [];
+    DATES.forEach(function (d) {
+      COUNTRIES.forEach(function (c) {
+        for (var i = 0; i < 3; i++) {
+          files.push({ date: d, country: c, kind: "old" });
+        }
+      });
+    });
+
+    // --- what the winner committed --------------------------------------
+    var added = [];
+    for (var i = 0; i < 3; i++) {
+      added.push({ date: target.date, country: target.country, kind: "new" });
+    }
+    // isBlindAppend is computed, not declared: only a commit that added files
+    // and recorded no reads qualifies.
+    var blind = op === "insert";
+
+    // --- read predicates: split into partition and data buckets ----------
+    var partPreds = [], dataPreds = [];
+    Object.keys(cond.lits).forEach(function (col) {
+      var pred = "t." + col + " = '" + cond.lits[col] + "'";
+      if (partCols.indexOf(col) >= 0) partPreds.push({ col: col, val: cond.lits[col], text: pred });
+      else dataPreds.push(pred);
+    });
+    dataPreds.push("s.id = t.id");
+
+    // --- row-level concurrency gate --------------------------------------
+    var rlc = dv && partCols.length === 0;
+    var rlcNote;
+    if (rlc) {
+      rlcNote = "active: DBR 14.3+, deletion vectors on, table unpartitioned. Conflicts are resolved by comparing modified rows.";
+    } else if (!dv) {
+      rlcNote = "off: the table has no deletion vectors, so there is no row-level identity to compare.";
+    } else {
+      rlcNote = "declined: the table is partitioned by " + partCols.join(", ") +
+        ". Partitioned tables do not get row-level concurrency on any runtime — the error reports <code>PARTITIONED_TABLE_WITHOUT_MERGE_SOURCE</code>.";
+    }
+    log.push({ kind: rlc ? "pass" : "warn", tag: "row-level", text: rlcNote });
+
+    var verdict, gran, why, hitFile = null, candidates;
+
+    if (rlc) {
+      gran = "row";
+      // Z-ordering physically relocates rows between files, so row identity
+      // does not save a concurrent writer from it.
+      if (op === "zorder") {
+        candidates = added.length;
+        verdict = "conflict";
+        hitFile = added[0];
+        why = "OPTIMIZE with ZORDER BY rewrites rows into different files. Row-level detection cannot help: every file this transaction read may have moved. The published matrix marks OPTIMIZE + MERGE as conflicting <b>only</b> when ZORDER BY is used.";
+      } else if (op === "insert" && !serializable) {
+        candidates = 0;
+        verdict = "commit";
+        why = "the winner is a blind append and the isolation level is WriteSerializable, so its rows are ordered after this transaction. Nothing to compare.";
+      } else {
+        candidates = added.length;
+        var overlap = srcLo < target.hi && target.lo < srcHi;
+        verdict = overlap ? "conflict" : "commit";
+        if (overlap) hitFile = added[0];
+        why = "the winner modified id &isin; [" + target.lo + ", " + target.hi + "); this transaction modifies id &isin; [" +
+          srcLo + ", " + srcHi + "). They " + (overlap ? "<b>overlap</b>, so the same rows are in play" : "are <b>disjoint</b>, so no row is contested") + ".";
+      }
+      log.push({ kind: verdict === "commit" ? "pass" : "fail", tag: "rows", text: why });
+    } else {
+      gran = partCols.length ? "partition" : "whole table";
+
+      // Isolation level decides whether the winner's blind appends are candidates.
+      var pool;
+      if (serializable) {
+        pool = added;
+        log.push({
+          kind: "warn", tag: "isolation",
+          text: "Serializable: <code>changedDataAddedFiles ++ blindAppendAddedFiles</code>. Every file the winner added is a candidate, blind append or not."
+        });
+      } else {
+        pool = blind ? [] : added;
+        log.push({
+          kind: blind ? "pass" : "warn", tag: "isolation",
+          text: "WriteSerializable (default): only <code>changedDataAddedFiles</code> are candidates. The winner is " +
+            (blind ? "a blind append (<code>isBlindAppend: true</code>), so its <b>" + added.length + " files are excluded</b>." :
+             "not a blind append — it read the target — so its <b>" + added.length + " files are candidates</b>.")
+        });
+      }
+      candidates = pool.length;
+
+      log.push({
+        kind: partPreds.length ? "pass" : "warn", tag: "predicates",
+        text: "<code>" + cond.text + "</code> splits into <b>" + partPreds.length +
+          "</b> partition predicate" + (partPreds.length === 1 ? "" : "s") +
+          (partPreds.length ? " (" + partPreds.map(function (p) { return "<code>" + p.text + "</code>"; }).join(", ") + ")" : "") +
+          " and <b>" + dataPreds.length + "</b> data predicate" + (dataPreds.length === 1 ? "" : "s") +
+          ". Only partition predicates reach the append check; the rest are recorded and ignored."
+      });
+
+      if (!candidates) {
+        verdict = "commit";
+        log.push({ kind: "pass", tag: "verdict", text: "no candidate files. <code>checkForAddedFilesThatShouldHaveBeenReadByCurrentTxn</code> has nothing to filter." });
+      } else if (partCols.length === 0) {
+        verdict = "conflict";
+        hitFile = pool[0];
+        log.push({
+          kind: "fail", tag: "granularity",
+          text: "the table has <b>no partition columns</b>, so the checker short-circuits: <code>if (readWholeTable || partitionColumns.isEmpty) return files.headOption</code>. The first candidate file matches by definition."
+        });
+      } else {
+        var matching = pool.filter(function (f) {
+          return partPreds.every(function (p) {
+            return (p.col === "event_date" ? f.date : f.country) === p.val;
+          });
+        });
+        if (!partPreds.length) {
+          verdict = "conflict";
+          hitFile = pool[0];
+          log.push({
+            kind: "fail", tag: "granularity",
+            text: "zero usable partition predicates means an unrestricted filter over the candidates — every partition of the table is in this transaction's read set."
+          });
+        } else if (matching.length) {
+          verdict = "conflict";
+          hitFile = matching[0];
+          log.push({
+            kind: "fail", tag: "granularity",
+            text: "filtering " + candidates + " candidates by " +
+              partPreds.map(function (p) { return "<code>" + p.text + "</code>"; }).join(" AND ") +
+              " leaves <b>" + matching.length + "</b>."
+          });
+        } else {
+          verdict = "commit";
+          log.push({
+            kind: "pass", tag: "granularity",
+            text: "filtering " + candidates + " candidates by " +
+              partPreds.map(function (p) { return "<code>" + p.text + "</code>"; }).join(" AND ") +
+              " leaves <b>0</b>. The two file sets are provably disjoint at directory granularity."
+          });
+        }
+      }
+    }
+
+    if (verdict === "conflict") {
+      var where = partCols.length
+        ? "[" + partCols.map(function (c) { return c + "=" + (c === "event_date" ? hitFile.date : hitFile.country); }).join(", ") + "]"
+        : "the root of the table";
+      log.push({
+        kind: "fail", tag: "throws",
+        text: "<code>ConcurrentAppendException: Files were added to " + where +
+          " by a concurrent update. Please try the operation again.</code>"
+      });
+    } else {
+      log.push({ kind: "pass", tag: "commits", text: "conflict check passes. The transaction rebases onto the winner's version and appends its own commit." });
+    }
+
+    return {
+      files: files, added: added, layout: layout, partCols: partCols,
+      partPreds: partPreds, verdict: verdict, gran: gran,
+      candidates: candidates, hitFile: hitFile, log: log, rlc: rlc, target: target
+    };
+  }
+
+  function chip(kind) { return '<span class="dc-chip"' + (kind ? ' data-kind="' + kind + '"' : "") + "></span>"; }
+
+  function render() {
+    var m = build();
+
+    out.oplabel.textContent = { insert: "blind append", merge: "reads target", delete: "reads target", zorder: "rewrites files" }[inp("op").value];
+    out.targetlabel.textContent = m.target.date.slice(5) + " / " + m.target.country;
+    var srcLo = +inp("src").value;
+    out.srclabel.textContent = "id " + srcLo + "–" + (srcLo + 1000);
+
+    out.verdict.textContent = m.verdict === "commit" ? "COMMITS" : "CONFLICT";
+    out.verdict.parentNode.dataset.state = m.verdict === "commit" ? "ok" : "";
+    out.gran.textContent = m.gran;
+    out.cands.textContent = m.candidates;
+    out.ppreds.textContent = m.rlc ? "n/a" : m.partPreds.length;
+    out.ppreds.parentNode.dataset.state = (!m.rlc && !m.partPreds.length) ? "warn" : "";
+
+    // Partition map. Unpartitioned tables get one box, which is the point.
+    var boxes = [];
+    if (!m.partCols.length) {
+      var chips = m.files.map(function () { return chip(""); }).join("") +
+        m.added.map(function (f, i) {
+          return chip(m.verdict === "conflict" && i === 0 ? "max" : "new");
+        }).join("");
+      boxes.push('<div class="dc-part" data-scan="1"><div class="dc-part-name">(root of table) — no partition columns</div><div class="dc-chips">' + chips + "</div></div>");
+      out.parts.dataset.cols = "1";
+    } else {
+      out.parts.dataset.cols = "3";
+      DATES.forEach(function (d) {
+        COUNTRIES.forEach(function (c) {
+          var inRead = m.partPreds.every(function (p) {
+            return (p.col === "event_date" ? d : c) === p.val;
+          });
+          var own = m.files.filter(function (f) { return f.date === d && f.country === c; });
+          var news = m.added.filter(function (f) { return f.date === d && f.country === c; });
+          var s = own.map(function () { return chip(""); }).join("");
+          news.forEach(function (f, i) {
+            var isHit = m.hitFile && m.verdict === "conflict" && i === 0 && f.date === m.hitFile.date && f.country === m.hitFile.country;
+            s += chip(isHit ? "max" : "new");
+          });
+          var name = m.partCols.length === 1
+            ? "event_date=" + d + " · " + c
+            : "event_date=" + d + ", country=" + c;
+          boxes.push('<div class="dc-part" data-scan="' + (inRead ? "1" : "0") + '"><div class="dc-part-name">' +
+            name + '</div><div class="dc-chips">' + s + "</div></div>");
+        });
+      });
+    }
+    out.parts.innerHTML = boxes.join("");
+    out.parts.setAttribute("aria-label",
+      "Partition map. Conflict granularity is " + m.gran + ". Outcome: " +
+      (m.verdict === "commit" ? "the transaction commits." : "ConcurrentAppendException."));
+
+    out.log.innerHTML = m.log.map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '"><span class="dc-log-tag">' +
+        l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>What the checker actually compares</h2>
+
+  <p>
+    Every Delta write goes through three phases: read the snapshot, stage new
+    files, then validate-and-commit. Validation is the only place conflicts
+    exist. It runs against each commit that landed between the version you read
+    and the version you are trying to write, one at a time, in order.
+  </p>
+
+  <p>
+    The append check in <code>ConflictChecker</code> takes the winner's
+    <code>AddFile</code> actions and filters them by your transaction's read
+    predicates. If even one file survives the filter, you get
+    <code>ConcurrentAppendException</code>. It stops at the first match — the
+    exception names one partition because the code literally takes
+    <code>head(1)</code>.
+  </p>
+
+  <p>
+    The filter is the part nobody expects. When your transaction records a read,
+    Delta splits the predicates into two buckets: those that reference
+    <em>only partition columns</em>, and everything else. Only the first bucket
+    reaches the conflict check. A predicate on <code>id</code> is stored, and
+    then ignored. So is a min/max range that would have made the answer obvious —
+    the checker does no data skipping at all, which the Delta project has an open
+    issue to change.
+  </p>
+
+  <p>
+    One line in <code>OptimisticTransaction.scala</code> settles the whole
+    question:
+  </p>
+
+  <pre><code>val partitionPredicate: Expression =
+  partitionPredicates.reduceLeftOption(And).getOrElse(Literal.TrueLiteral)</code></pre>
+
+  <p>
+    An empty list of partition predicates does not mean "filter nothing out." It
+    collapses to <code>TRUE</code>, which matches every file the winner wrote.
+    Contributing no partition predicate and contributing a predicate that matches
+    everything are the same thing to this code.
+  </p>
+
+  <p>
+    Two consequences follow, and they are the whole lesson:
+  </p>
+
+  <ul>
+    <li>
+      <b>An equality between two tables is not a filter.</b>
+      <code>s.event_date = t.event_date</code> mentions the partition column but
+      constrains nothing on its own — the value comes from the source at runtime.
+      Select condition <code>c1</code> in the panel with the table partitioned by
+      date: the predicate count stays at zero and you still conflict. Only
+      <code>t.event_date = '2026-08-12'</code>, a literal against the target,
+      becomes a usable partition predicate.
+    </li>
+    <li>
+      <b>On an unpartitioned table there is nothing to filter with.</b> The code
+      short-circuits: no partition columns means the first candidate file is
+      returned unconditionally. Any concurrent modification anywhere in the table
+      conflicts with any transaction that read the table. This is why the error
+      so often reads <code>Files were added to the root of the table by a
+      concurrent update</code> — "the root of the table" is what Delta prints
+      when there are no partition values to name.
+    </li>
+  </ul>
+
+  <p>
+    That second point is why "just partition the table" became folklore. It works
+    for the reason the docs give: partitioning by the columns your conditions
+    filter on makes the two file sets provably disjoint at
+    <em>directory</em> granularity. Note that this is Hive-style partitioning —
+    directories on object storage — and not
+    [[spark-partitioning|Spark's in-memory partitioning]], which shares the word
+    and nothing else.
+  </p>
+</section>
+
+<section>
+  <h2>Serializable is the opposite of a fix</h2>
+
+  <p>
+    The most common wrong turn is reaching for
+    <code>delta.isolationLevel = 'Serializable'</code>, because stronger sounds
+    safer. Tick the box in the panel with the winning commit set to
+    <code>INSERT INTO</code>: a scenario that could not conflict now does.
+  </p>
+
+  <p>
+    Delta's default is <code>WriteSerializable</code>, and the concession it makes
+    is precise. When a commit only adds files and never read the table — Delta
+    marks it <code>isBlindAppend: true</code> — those files are excluded from
+    everyone else's append check. A blind append cannot invalidate anybody's read,
+    because the serial order can simply be rewritten to put the append last. Under
+    <code>Serializable</code>, that reordering is not allowed, so blind appends
+    become candidates like everything else and your MERGE starts colliding with
+    plain inserts.
+  </p>
+
+  <p>
+    The flag is computed, not declared: a transaction is a blind append only if it
+    added no read predicates and read no files. An
+    <code>INSERT INTO … SELECT</code> whose subquery reads the target table is not
+    a blind append, and neither is a MERGE, however simple. This is the same
+    read-set-versus-write-set reasoning as
+    [[postgres-transaction-isolation-levels|Postgres isolation levels]], with one
+    structural difference: Postgres detects conflicts against live transaction
+    state, while Delta detects them against committed JSON files in
+    [[databricks-transaction-log|the transaction log]], after both sides have
+    already done all their work.
+  </p>
+
+  <p>
+    Notice also who fails. The exception is always raised by the transaction that
+    <em>read</em> the data — your MERGE — never by the INSERT that appended it.
+    Retry logic belongs on the MERGE. Wrapping the ingest job in retries changes
+    nothing.
+  </p>
+</section>
+
+<section>
+  <h2>Row-level concurrency, and the trap in enabling it</h2>
+
+  <p>
+    Since Databricks Runtime 14.3 LTS, conflict detection can drop from partition
+    granularity to row granularity. Two MERGEs that modify different rows of the
+    same file no longer conflict. It is not a setting you turn on; it activates
+    when three conditions hold at once:
+  </p>
+
+  <ul>
+    <li>Databricks Runtime 14.3 LTS or above,</li>
+    <li>[[databricks-deletion-vectors|deletion vectors]] enabled on the table, and</li>
+    <li><b>the table is not partitioned.</b></li>
+  </ul>
+
+  <p>
+    That third condition is the trap, and the panel is built to make you walk into
+    it. Partitioning is the classic remedy for
+    <code>ConcurrentAppendException</code>. Row-level concurrency is the modern
+    one. They are mutually exclusive. A table partitioned by
+    <code>event_date</code> gets partition-granularity conflict detection and
+    nothing finer, no matter which runtime you are on — you can see it in the
+    error itself, which grows a
+    <code>PARTITIONED_TABLE_WITHOUT_MERGE_SOURCE</code> sub-condition when
+    row-level resolution was attempted and declined.
+  </p>
+
+  <p>
+    Row-level detection has its own boundary. Set the winning commit to
+    <code>OPTIMIZE … ZORDER BY</code> on the unpartitioned table with deletion
+    vectors on, and the conflict comes back regardless of where your keys are.
+    Plain bin-packing OPTIMIZE on a deletion-vector table is invisible to
+    concurrent writers, because it changes no rows; Z-ordering shuffles rows
+    between files, so every concurrent writer's file set moves under it. If your
+    nightly [[databricks-zorder-data-skipping|ZORDER job]] overlaps your streaming
+    MERGE window, that is your conflict, and no amount of predicate tightening
+    will help.
+  </p>
+
+  <p>
+    Databricks also declines row-level resolution for conditions it cannot
+    evaluate — struct, array and map comparisons, non-deterministic expressions,
+    correlated subqueries — reporting
+    <code>PREDICATES_NEED_REWRITE</code>, and it gives up under load with
+    <code>ALLOTTED_TIME_EXCEEDED</code> rather than blocking the commit. The
+    guarantee is best-effort narrowing, not an absence of conflicts.
+    [[databricks-liquid-clustering|Liquid clustering]] is the way out of the
+    partitioning fork: it gives you data locality on chosen keys while leaving the
+    table unpartitioned, so row-level concurrency stays available.
+  </p>
+</section>
+
+<section>
+  <h2>The other exceptions, and what each one means</h2>
+
+  <p>
+    <code>ConcurrentAppendException</code> is one of six, and reading the class
+    name tells you which side lost:
+  </p>
+
+  <ul>
+    <li><code>ConcurrentAppendException</code> — the winner <em>added</em> files matching your read set. Narrow your read predicate.</li>
+    <li><code>ConcurrentDeleteReadException</code> — the winner <em>removed</em> a file you had already read. Typical of a MERGE racing an OPTIMIZE. Not fixable by predicates; the file is gone.</li>
+    <li><code>ConcurrentDeleteDeleteException</code> — you and the winner both removed the same file. Two compactions on the same range.</li>
+    <li><code>MetadataChangedException</code> — someone changed schema, table properties or protocol. This can fail <em>every</em> concurrent write, including blind inserts. Schedule DDL away from your write windows.</li>
+    <li><code>ConcurrentTransactionException</code> — two streaming queries share a checkpoint location. This is a bug in your job configuration, not a tuning problem.</li>
+    <li><code>ProtocolChangedException</code> — the table's reader or writer version moved, or several writers tried to create the same table at once.</li>
+  </ul>
+
+  <p>
+    Retries are still legitimate — Delta's own commit loop retries internally, and
+    a conflict is by definition a signal that the world moved. What retries cannot
+    do is fix a workload whose conflict probability is near one. If twenty
+    notebooks MERGE into one unpartitioned table with join-key-only conditions,
+    every one of them re-reads and re-writes its files on each attempt, and the
+    job gets slower in proportion to how much work it wasted. Cut the conflict
+    rate first; retry the residue.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it yourself</h2>
+
+  <p>
+    Run <code>DESCRIBE HISTORY my_table</code> and read three columns on the
+    commit that beat you. <code>operation</code> tells you which side it was.
+    <code>isBlindAppend</code> tells you whether
+    <code>WriteSerializable</code> would have excluded it — if that is
+    <code>false</code> on something you assumed was a plain insert, look for a
+    subquery reading the target. <code>operationParameters.predicate</code> shows
+    the predicate Delta actually extracted from your statement; if it is
+    <code>[]</code> or mentions no partition column, your condition contributed
+    nothing to conflict avoidance.
+  </p>
+
+  <p>
+    On Databricks the exception carries SQLSTATE <code>2D521</code> and an error
+    sub-condition. <code>WHOLE_TABLE_READ</code> means your transaction tainted
+    the entire table. <code>ROW_LEVEL_CHANGES</code> means row-level detection
+    ran and found a genuine overlap — that one is real contention, and the answer
+    is to partition the <em>work</em>, not the table. In open-source Delta the
+    equivalent evidence is the driver log line
+    <code>Partition predicate is matching a file changed by the winning
+    transaction</code>, which prints both the predicate and the offending path.
+  </p>
+
+  <div class="dc-quiz" id="dc-delta-occ-quiz">
+    <p class="dc-quiz-q">
+      An unpartitioned Delta table on DBR 15.4 with deletion vectors enabled.
+      A streaming job appends with <code>INSERT INTO</code> every minute. An hourly
+      job runs <code>MERGE … ON s.id = t.id</code>. The MERGE fails with
+      <code>ConcurrentAppendException</code>. Which change fixes it?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="part">Partition the table by ingest date</button>
+      <button type="button" data-choice="ser">Set delta.isolationLevel = 'Serializable'</button>
+      <button type="button" data-choice="dv" data-correct="1">Neither — check why row-level concurrency is not active</button>
+      <button type="button" data-choice="retry">Wrap the streaming append in a retry loop</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: the layout decision underneath all of this,
+    [[databricks-zorder-data-skipping|Z-ordering and per-file statistics]], and the
+    log structure the whole protocol rests on,
+    [[databricks-transaction-log|Delta's transaction log]]. For the version of
+    this problem in a system with real locks, see
+    [[postgres-mvcc-vacuum|Postgres MVCC and vacuum]].
+  </p>
+<script>
+(function () {
+  var root = document.getElementById("dc-delta-occ-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    part: "Partitioning would give the MERGE a usable partition predicate — but only if you also add a literal filter on the partition column, and it switches row-level concurrency off permanently. You would be trading a mechanism that already handles this for one that needs hand-tuning.",
+    ser: "Serializable makes it worse. Under WriteSerializable a blind INSERT is excluded from your append check; under Serializable it becomes a candidate. This is the single most common wrong move.",
+    dv: "Right. The described setup should already be conflict-free: INSERT + MERGE cannot conflict under WriteSerializable with row-level concurrency. Something is disabling it — the INSERT reads the target in a subquery, the MERGE condition uses a struct or a subquery and reports PREDICATES_NEED_REWRITE, or deletion vectors were never actually enabled. Check DESCRIBE HISTORY and the error sub-condition before changing the layout.",
+    retry: "Retries go on the transaction that fails, and that is the MERGE, never the INSERT — the reader is always the loser. And a retry does not reduce the conflict rate, it just pays for it again."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>
+</section>
+
+
+
+

@@ -1,0 +1,171 @@
+{
+  "slug": "databricks-liquid-clustering",
+  "title": "Databricks Liquid Clustering",
+  "aliases": [
+    "liquid clustering",
+    "CLUSTER BY",
+    "CLUSTER BY AUTO",
+    "OPTIMIZE FULL",
+    "clustering keys",
+    "ZCube",
+    "clusteringProvider"
+  ],
+  "technology": "Databricks",
+  "subsystem": [
+    "delta lake",
+    "data layout",
+    "optimize"
+  ],
+  "difficulty": 4,
+  "readMinutes": 15,
+  "status": "published",
+  "tier": "pro",
+  "summary": "Clustering keys are recorded in a domainMetadata action rather than in directory names, and OPTIMIZE on a clustered table only rewrites files that are unclustered or sit in a ZCube below the minimum cube size — so maintenance cost tracks the data you added, not the size of the table.",
+  "misconception": "That CLUSTER BY is PARTITIONED BY without the directories, and that OPTIMIZE on a clustered table is OPTIMIZE ZORDER under a new name. The incremental part is a candidate-selection rule, not a better sort: OPTIMIZE ZORDER makes every file in a partition a candidate on every run, while clustering excludes files already sealed into a full-size ZCube. The same rule is why changing clustering keys silently stops improving your layout until you run OPTIMIZE FULL, and why very small OPTIMIZE batches rewrite the same bytes several times over.",
+  "symptoms": [
+    "changed CLUSTER BY keys but the data layout never improved",
+    "OPTIMIZE on a clustered table says numFilesAdded 0",
+    "does liquid clustering replace partitioning",
+    "nightly OPTIMIZE ZORDER job takes longer every week",
+    "OPTIMIZE FULL takes hours",
+    "Clustering and partitioning cannot both be specified",
+    "ALTER TABLE CLUSTER BY cannot be applied to a partitioned table",
+    "OPTIMIZE command for Delta table with clustering doesn't support partition predicates",
+    "CLUSTER BY supports up to 4 clustering columns",
+    "how do I tell whether a table is actually clustered",
+    "liquid clustering not improving query performance",
+    "should I run OPTIMIZE hourly on a clustered table"
+  ],
+  "edges": [
+    {
+      "slug": "databricks-zorder-data-skipping",
+      "kind": "prerequisite",
+      "note": "Clustering exists to feed the same per-file min/max statistics that drive data skipping; the skipping mechanism comes first."
+    },
+    {
+      "slug": "databricks-transaction-log",
+      "kind": "prerequisite",
+      "note": "Clustering keys live in a domainMetadata action and the clusteringProvider field of add actions, both of which are log concepts."
+    },
+    {
+      "slug": "databricks-delta-concurrency",
+      "kind": "next",
+      "note": "Leaving the table unpartitioned is what keeps row-level concurrency available, which is the other half of the case for clustering."
+    },
+    {
+      "slug": "databricks-deletion-vectors",
+      "kind": "mentions",
+      "note": "Deletion vectors are enabled by default alongside clustering and change which files OPTIMIZE considers."
+    },
+    {
+      "slug": "databricks-delta-small-files",
+      "kind": "contrasts-with",
+      "note": "Bin-packing OPTIMIZE solves file count; clustering solves locality. They use the same command and different candidate rules."
+    },
+    {
+      "slug": "spark-partitioning",
+      "kind": "contrasts-with",
+      "note": "Hive-style table partitioning and Spark's in-memory partitioning share a word and nothing else."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://github.com/delta-io/delta/issues/1874",
+      "source": "github",
+      "signal": "closed issue opened 2023-06-28, 31 comments, 63 reactions",
+      "weight": 63,
+      "note": "The most-reacted feature request in the Delta repository's clustering area; the thread is people asking what liquid clustering actually does differently from ZORDER.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/78751348/pyspark-with-liquid-clustering",
+      "source": "stackoverflow",
+      "signal": "4 votes, 1,356 views, 1 answer",
+      "weight": 1356,
+      "note": "Asker expects clusterBy to behave like partitionBy in the DataFrame writer and cannot work out why append mode ignores it.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/79052012/implications-of-hilbert-curve-for-liquid-clustering",
+      "source": "stackoverflow",
+      "signal": "3 votes, 855 views, 1 answer, accepted",
+      "weight": 855,
+      "note": "Direct evidence that the curve difference between ZORDER and clustering is visible to users but undocumented in the product docs.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/77229141/liquid-clustering-retrigger-clustering-based-on-new-keys",
+      "source": "stackoverflow",
+      "signal": "0 votes, 878 views, 1 answer, not accepted",
+      "weight": 878,
+      "note": "Exactly the boundary case this lesson ends on: keys were changed, OPTIMIZE ran, nothing was reclustered, and the asker cannot find out why.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/79485189/changing-databricks-liquid-clustering-keys",
+      "source": "stackoverflow",
+      "signal": "1 vote, 120 views, 1 answer, accepted",
+      "weight": 120,
+      "note": "Recent restatement of the same question, which shows the answer has not become discoverable.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/78014612/how-can-i-query-or-check-for-a-list-of-tables-using-liquid-clustering-in-azure-d",
+      "source": "stackoverflow",
+      "signal": "0 votes, 1,482 views, 1 answer, accepted",
+      "weight": 1482,
+      "note": "High view count for a zero-vote question: people cannot tell from the outside whether a table is clustered, because there are no directories to look at.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/79416930/syntax-error-at-or-near-cluster-when-altering-clustered-column-in-delta-table",
+      "source": "stackoverflow",
+      "signal": "1 vote, 189 views, 1 answer, accepted",
+      "weight": 189,
+      "note": "CLUSTER BY is parsed by the Databricks SQL dialect, not by open-source Spark SQL, which surprises people using external engines.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/delta-io/delta/blob/master/spark/src/main/scala/org/apache/spark/sql/delta/commands/OptimizeTableStrategy.scala",
+      "source": "github",
+      "signal": "primary implementation of ClusteringStrategy and ZOrderStrategy",
+      "note": "applyMinZCube is the candidate-selection rule the simulation models; ZOrderStrategy.maxBinSize = Long.MaxValue is why ZORDER is not incremental.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/delta-io/delta/blob/master/spark/src/main/scala/org/apache/spark/sql/delta/skipping/clustering/ZCube.scala",
+      "source": "github",
+      "signal": "primary implementation of ZCube filtering",
+      "note": "filterOutLargeZCubes and filterOutSingleZCubes are the two rules that make OPTIMIZE do less work than the table size.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/delta-io/delta/blob/master/PROTOCOL.md#clustered-table",
+      "source": "docs",
+      "signal": "Delta transaction log protocol, Clustered Table section",
+      "note": "States that clustering columns live in a domainMetadata action, that clustered and partitioned tables cannot both be defined, and that a clustering implementation only reclusters files carrying its own clusteringProvider.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://docs.databricks.com/aws/en/delta/clustering",
+      "source": "docs",
+      "signal": "official liquid clustering reference, page updated 2026-07-10",
+      "note": "Source for the four-key limit, the clustering-on-write size thresholds, OPTIMIZE FULL semantics, and the statement that OPTIMIZE does not rewrite files whose clustering keys do not match.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/delta-io/delta/blob/master/spark/src/main/scala/org/apache/spark/sql/delta/skipping/MultiDimClustering.scala",
+      "source": "github",
+      "signal": "primary implementation of the space-filling curves",
+      "note": "Shows hilbert falling back to Z-order for a single column, which is the answer to the Hilbert-curve question above.",
+      "capturedAt": "2026-08-13"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-13",
+  "review": {
+    "passedAt": "2026-08-13",
+    "reviewer": "self-verified (author)",
+    "accuracyNotes": "Self-verified by the author; no independent quality gate ran on this lesson. VERIFIED AGAINST PRIMARY SOURCES: (1) delta-io/delta master, spark/.../commands/OptimizeTableStrategy.scala — ZOrderStrategy sets curve = \"zorder\" and maxBinSize = Long.MaxValue with the comment 'to have single BIN for each partition'; ClusteringStrategy sets curve = \"hilbert\" and maxBinSize = max(DELTA_OPTIMIZE_CLUSTERING_TARGET_CUBE_SIZE, DELTA_OPTIMIZE_CLUSTERING_MIN_CUBE_SIZE); applyMinZCube implements, in order, the different-clustering-columns filter (bypassed when isFull), ZCube.filterOutLargeZCubes at the minimum cube size, and ZCube.filterOutSingleZCubes. The three-filter list in the lesson is that method's own doc comment. (2) OptimizeTableCommand.scala — 'Select all files in case of multi-dimensional clustering / if (isMultiDimClustering) return files' is quoted verbatim from filterCandidateFileList. (3) DeltaSQLConf.scala — optimize.maxFileSize defaults to 1024*1024*1024; minCubeSize.threshold defaults to 100 * that; targetCubeSize defaults to 1.5 * the minimum; clusteredTable.numClusteringColumnsLimit defaults to 4. (4) MultiDimClustering.scala — 'case \"hilbert\" if colNames.size == 1 => ZOrderClustering' is the single-key fallback the lesson describes. (5) PROTOCOL.md, Clustered Table section — the domainMetadata example with domain delta.clustering, the rule that a clustering implementation only reclusters files whose clusteringProvider matches its own, the clusteringProvider field on add actions, and 'Writers must not define clustered and partitioned table at the same time'. (6) delta-error-classes.json on master — DELTA_CLUSTER_BY_WITH_PARTITIONED_BY, DELTA_ALTER_TABLE_CLUSTER_BY_ON_PARTITIONED_TABLE_NOT_ALLOWED, DELTA_CLUSTERING_WITH_PARTITION_PREDICATE, DELTA_CLUSTER_BY_INVALID_NUM_COLUMNS and DELTA_CLUSTERING_COLUMN_MISSING_STATS are quoted from their message templates. (7) docs.databricks.com/aws/en/delta/clustering (page dated 2026-07-10) — the four-key limit and the under-10-TB caveat, the first-32-columns statistics requirement, the clustering-on-write thresholds (64 MB to 1 GB for Unity Catalog managed tables, 4x for other Delta tables), OPTIMIZE FULL from DBR 16.4 LTS and the advice to run it when keys change, CLUSTER BY NONE not rewriting data, CLUSTER BY AUTO on UC managed tables from DBR 15.4 LTS with cost-aware key selection, the writer-7/reader-3 protocol bump, and the statement that liquid clustering is GA from DBR 15.4 LTS. (8) ClusteringStats.scala — inputZCubeFiles, inputOtherFiles, inputNumZCubes and numOutputZCubes are the real field names with the meanings given. DELIBERATE SIMPLIFICATIONS, all illustrative rather than benchmarked: the simulation replays whole days with a constant ingest rate; it models the open-source OPTIMIZE planner only, so Databricks clustering-on-write and predictive optimization are described in prose but not simulated, and the caption says so. Files are modelled as a uniform 1 GB. The 'files a customer_id lookup opens' metric assumes each independently sorted unit covers the key range once and that a file which is not sorted on the current keys must be opened — this reproduces the direction and rough magnitude of the effect, not a real skipping calculation. ZCube identity is modelled as a per-run identifier with no partial-cube merging beyond the size rule, and bin packing is modelled as an even split at the target cube size. TESTING: the simulation script was executed under a DOM shim across all 1,152 combinations of the five controls with zero exceptions and no NaN, undefined or Infinity in any rendered output; every specific number quoted in the prose (30.5x, 3.0x, 2.0x, 5.5x, 17.2x, 1.0x, 2.3 TB, 71 TB, 120 GB, 40 GB, 60 files, 20 files, 360 files, 1,171 files) was read back from that harness rather than computed by hand."
+  }
+}

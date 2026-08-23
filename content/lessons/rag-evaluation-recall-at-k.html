@@ -1,0 +1,840 @@
+<section>
+  <p class="dc-lede">
+    Recall@k does not measure how much of the relevant material you found. It
+    measures how much of a list somebody wrote down you found. In trec_eval — the
+    program that defines these metrics for the whole field — recall is
+    <code>rel_so_far / num_rel</code>, and <code>num_rel</code> is the number of
+    documents a human labelled, not the number that are relevant. Everything
+    confusing about retrieval evaluation starts there.
+  </p>
+
+  <p>
+    That would be a footnote if the label sets were nearly complete. They are
+    not. MS MARCO, the collection almost every retrieval model is trained and
+    ranked on, has <b>exactly one</b> labelled passage for 94% of its
+    development queries, out of 8.8 million passages. A chunk that answers the
+    question perfectly and was never shown to an annotator is scored as a
+    mistake, forever, by every system that finds it.
+  </p>
+
+  <p>
+    Underneath that there is a second problem, and it is the one that bites RAG
+    specifically. These metrics score a <em>ranking</em>. A generator does not
+    read a ranking. It reads the k chunks you paste into the prompt, all at once,
+    as a pile of facts — and it can only answer if the facts it needs are
+    somewhere in the pile. A ranking metric has no way to express "these two
+    chunks together answer the question and either one alone does not."
+  </p>
+
+  <p>
+    Below is a 22-chunk API documentation corpus and six questions. Each chunk
+    states a set of facts; each question needs a set of facts. The panel computes
+    recall@k, MRR@10 and nDCG@k exactly as trec_eval does, alongside the thing
+    you actually care about: whether the retrieved chunks contain everything
+    needed to answer. Move <b>relevance versus novelty</b> from 0.50 to 1.00 and
+    watch the two disagree.
+  </p>
+
+  <div class="dc-sim" id="dc-ev">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">relevance versus novelty &lambda;<b data-out="lam">0.50</b></span>
+          <input type="range" min="0" max="100" value="50" step="5" data-in="lam">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">chunks passed to the model, k<b data-out="k">3</b></span>
+          <input type="range" min="1" max="8" value="3" step="1" data-in="k">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">how the labels were made</span>
+          <select data-in="policy" class="dc-select">
+            <option value="complete" selected>complete — every relevant chunk is labelled</option>
+            <option value="pool">pooled — judge the top 5 of one baseline system</option>
+            <option value="single">one answer per query — the MS MARCO shape</option>
+          </select>
+        </label>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="expgain"> <span>nDCG with exponential gain, 2<sup>rel</sup> &minus; 1</span></label>
+        </div>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      <b>&lambda;</b> is maximal marginal relevance, from Carbonell and
+      Goldstein's 1998 paper: pick the chunk maximising
+      <code>&lambda;&middot;sim(q,d) &minus; (1&minus;&lambda;)&middot;max sim(d,
+      already picked)</code>. At <b>&lambda; = 1</b> that is ordinary
+      relevance ranking and nothing stops it returning the same fact five times.
+      At <b>&lambda; = 0</b> it ignores your query completely. The interesting
+      part is not the ends.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="ans">&mdash;</b><span>questions answerable</span></div>
+      <div class="dc-readout"><b data-out="recall">&mdash;</b><span>recall@k</span></div>
+      <div class="dc-readout"><b data-out="mrr">&mdash;</b><span>MRR@10</span></div>
+      <div class="dc-readout"><b data-out="ndcg">&mdash;</b><span>nDCG@k</span></div>
+      <div class="dc-readout"><b data-out="cov">&mdash;</b><span>facts covered</span></div>
+      <div class="dc-readout"><b data-out="nrel">&mdash;</b><span>labels per query</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Six questions, what came back, and what the metrics said about it</figcaption>
+      <div class="dc-rows" data-out="rows" role="img" aria-label="Per-query retrieval results and metric values"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> the question can be
+        answered from these chunks &middot;
+        <span class="dc-swatch dc-swatch--hot"></span> a needed fact is missing
+        from every retrieved chunk. The metric columns are computed against the
+        label set, the verdict against the corpus.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>The denominator: which relevant chunks got labelled</figcaption>
+      <div class="dc-lbl" data-out="lbl" role="img" aria-label="Grid of labelled and unlabelled relevant chunks per query"></div>
+      <p class="dc-caption">
+        One row per question, one cell per chunk.
+        <span class="dc-swatch dc-swatch--calm"></span> relevant and labelled —
+        these are the whole of <code>num_rel</code> &middot;
+        <span class="dc-swatch dc-swatch--warm"></span> relevant and unlabelled —
+        finding one of these scores exactly the same as finding nothing &middot;
+        <span class="dc-swatch dc-swatch--merged"></span> not relevant.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      <b>The corpus is synthetic; the metrics are the real ones.</b> Eleven facts
+      are declared, each with a weight, and a chunk is the set of facts it
+      states; that declaration is the synthetic part, and it exists so the page
+      can know ground truth, which no real evaluation ever does. Everything after
+      it is computed. Similarity is the cosine between weighted fact vectors,
+      ranking is Carbonell and Goldstein's MMR run over the whole corpus, and the
+      three metrics follow trec_eval's C source line for line: recall is
+      <code>rel_so_far / num_rel</code> from <code>m_recall.c</code>, reciprocal
+      rank is <code>1 / (rank of the first labelled hit)</code> from
+      <code>m_recip_rank.c</code>, and nDCG accumulates
+      <code>gain / log<sub>2</sub>(rank + 1)</code> over an ideal ranking from
+      <code>m_ndcg.c</code>, with gain equal to the relevance level unless you
+      tick the exponential box. Graded relevance is assigned the obvious way: 2
+      if a chunk states every fact the question needs, 1 if it states some, 0
+      otherwise.
+    </p>
+  </div>
+
+  <p>
+    At the defaults the panel reports nDCG@3 of 0.719, recall@3 of 0.365, MRR@10
+    of 1.000 — and all six questions are answerable. Now drag <b>&lambda;</b> to
+    1.00, which is plain relevance ranking, the thing every vector database does
+    by default. nDCG@3 goes to <b>1.000</b>. Recall@3 goes to <b>0.673</b>. MRR
+    stays at 1.000. Every metric on the panel got better or held.
+  </p>
+
+  <p>
+    Three of the six questions can no longer be answered.
+  </p>
+
+  <p>
+    Look at the first row. The question needs two facts: the rate limit, and
+    whether it is counted per key or per IP address. Five chunks in the corpus
+    state the rate limit; two state the per-key rule. At &lambda; = 1 the top
+    three are <code>quickstart#limits</code>, <code>help#rate-limit</code> and
+    <code>onboarding#limits</code> — three chunks that say the same number. All
+    three are genuinely relevant, so recall@3 rises to 0.429 and nDCG@3 reaches a
+    perfect <b>1.000</b>, because the ideal top-3 is also three relevant
+    documents and this ranking is one. The prompt now contains "100 requests per
+    minute" three times and no answer to half the question.
+  </p>
+
+  <p>
+    Set &lambda; back to 0.70 and compare carefully. Recall@3 is 0.673, MRR@10 is
+    1.000 and nDCG@3 is 1.000 — <em>identical to &lambda; = 1.00 on all three</em>.
+    Every question is answerable. Two rankings, indistinguishable to every metric
+    in standard use, and one of them answers twice as many questions.
+  </p>
+
+<style>
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-sim .dc-select {
+    width: 100%;
+    font: 500 0.72rem/1.3 var(--mono);
+    color: var(--ink);
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.35rem 0.4rem;
+  }
+
+  .dc-rows { display: flex; flex-direction: column; gap: 0.5rem; }
+  .dc-qrow {
+    display: grid;
+    grid-template-columns: minmax(0, 1.6fr) minmax(0, 2fr) 10rem;
+    gap: 1rem;
+    padding: 0.55rem 0.7rem;
+    border-left: 2px solid var(--calm);
+    background: var(--calm-wash);
+    font: 400 0.72rem/1.45 var(--mono);
+  }
+  .dc-qrow[data-kind="max"] { border-left-color: var(--hot); background: var(--hot-wash); }
+  .dc-qrow-q { color: var(--ink); }
+  .dc-qrow-need { display: block; color: var(--muted); margin-top: 0.2rem; }
+  .dc-qrow-hits { color: var(--muted); }
+  .dc-qrow-hits b { color: var(--ink); font-weight: 500; }
+  .dc-qrow-m { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .dc-qrow-m b { color: var(--ink); font-weight: 600; }
+  .dc-fact {
+    display: inline-block;
+    padding: 0 0.28rem;
+    margin: 0 0.15rem 0.15rem 0;
+    border: 1px solid var(--rule);
+    font-size: 0.66rem;
+  }
+  .dc-fact[data-kind="have"] { border-color: var(--calm); color: var(--ink); }
+  .dc-fact[data-kind="max"] { border-color: var(--hot); color: var(--hot); }
+
+  .dc-lbl { display: flex; flex-direction: column; gap: 3px; }
+  .dc-lbl-row { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.7rem; align-items: center; }
+  .dc-lbl-name { font: 400 0.66rem/1.3 var(--mono); color: var(--muted); text-align: right; }
+  .dc-lbl-cells { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px; }
+  .dc-lbl-cell { height: 0.85rem; background: var(--ink); opacity: 0.14; }
+  .dc-lbl-cell[data-kind="labelled"] { background: var(--calm); opacity: 1; }
+  .dc-lbl-cell[data-kind="unlabelled"] { background: var(--warm); opacity: 1; }
+
+  .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 7rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="blocked"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="info"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+
+  @media (max-width: 720px) {
+    .dc-qrow { grid-template-columns: minmax(0, 1fr); gap: 0.35rem; }
+    .dc-qrow-m { text-align: left; }
+    .dc-lbl-row { grid-template-columns: 5rem 1fr; gap: 0.4rem; }
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+  }
+</style><script>
+(function () {
+  var root = document.getElementById("dc-ev");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  // Eleven declared facts with weights. Declaring them is the synthetic part:
+  // it is what lets this page know ground truth, which no real evaluation does.
+  var FACT = {
+    A: { w: 1.00, t: "steady limit is 100 req/min" },
+    B: { w: 0.70, t: "counted per API key, not per IP" },
+    C: { w: 0.95, t: "429 carries a Retry-After header" },
+    D: { w: 0.72, t: "burst capacity is 20 above steady" },
+    E: { w: 0.80, t: "the window slides, it does not reset" },
+    F: { w: 0.90, t: "enterprise plans get 1000 req/min" },
+    G: { w: 0.55, t: "webhook deliveries are not limited" },
+    H: { w: 0.62, t: "enforced separately per region" },
+    X: { w: 0.50, t: "SDK install instructions" },
+    Y: { w: 0.45, t: "changelog entries" },
+    Z: { w: 0.40, t: "support contact details" }
+  };
+  var KEYS = Object.keys(FACT);
+
+  var DOCS = [
+    ["quickstart#limits",  "A"],
+    ["faq#how-many",       "AX"],
+    ["blog#rate-limits",   "AY"],
+    ["help#rate-limit",    "A"],
+    ["onboarding#limits",  "AZ"],
+    ["reference#counting", "B"],
+    ["faq#per-key",        "BZ"],
+    ["errors#429",         "C"],
+    ["runbook#backoff",    "CE"],
+    ["reference#window",   "E"],
+    ["reference#burst",    "D"],
+    ["guide#burst-tuning", "DY"],
+    ["pricing#enterprise", "F"],
+    ["sales#plans",        "FZ"],
+    ["reference#regions",  "H"],
+    ["status#regions",     "HY"],
+    ["guide#webhooks",     "G"],
+    ["faq#webhooks",       "GX"],
+    ["sdk#install",        "X"],
+    ["changelog#2026-04",  "Y"],
+    ["support#contact",    "Z"],
+    ["handbook#misc",      "XYZ"]
+  ];
+
+  var QUERIES = [
+    ["what is the rate limit, and is it per key or per IP", "AB"],
+    ["what do I do when I get a 429",                       "CE"],
+    ["how much burst do I get above the steady limit",      "AD"],
+    ["do enterprise plans get a higher limit",              "FA"],
+    ["are webhook deliveries rate limited",                 "G"],
+    ["is the quota shared across regions",                  "HB"]
+  ];
+
+  function vecOf(fs) {
+    return KEYS.map(function (k) { return fs.indexOf(k) >= 0 ? FACT[k].w : 0; });
+  }
+  function dot(a, b) { var s = 0; for (var i = 0; i < a.length; i++) s += a[i] * b[i]; return s; }
+  function cos(a, b) {
+    var n = Math.sqrt(dot(a, a)) * Math.sqrt(dot(b, b));
+    return n === 0 ? 0 : dot(a, b) / n;
+  }
+
+  var INDEX = DOCS.map(function (d) { return { id: d[0], fs: d[1].split(""), vec: vecOf(d[1]) }; });
+  var QS = QUERIES.map(function (q) { return { text: q[0], need: q[1].split(""), vec: vecOf(q[1]) }; });
+
+  // Graded relevance: 2 if the chunk states every fact the question needs.
+  function grade(doc, q) {
+    var hit = q.need.filter(function (f) { return doc.fs.indexOf(f) >= 0; }).length;
+    return hit === 0 ? 0 : (hit === q.need.length ? 2 : 1);
+  }
+
+  // Maximal marginal relevance, Carbonell & Goldstein 1998.
+  function rank(q, lam, kMax) {
+    var pool = INDEX.slice(), chosen = [];
+    while (chosen.length < kMax && pool.length) {
+      var best = -1, bestScore = -Infinity;
+      for (var i = 0; i < pool.length; i++) {
+        var rel = cos(q.vec, pool[i].vec), red = 0;
+        for (var j = 0; j < chosen.length; j++) {
+          var c = cos(pool[i].vec, chosen[j].vec);
+          if (c > red) red = c;
+        }
+        var sc = lam * rel - (1 - lam) * red;
+        if (sc > bestScore + 1e-12) { bestScore = sc; best = i; }
+      }
+      chosen.push(pool.splice(best, 1)[0]);
+    }
+    return chosen;
+  }
+
+  function qrels(q, policy) {
+    var all = INDEX.filter(function (d) { return grade(d, q) > 0; })
+      .map(function (d) { return { id: d.id, g: grade(d, q) }; });
+    if (policy === "complete") return all;
+    var base = rank(q, 1, 5).map(function (x) { return x.id; });
+    var pooled = all.filter(function (r) { return base.indexOf(r.id) >= 0; });
+    if (policy === "pool") return pooled;
+    pooled.sort(function (a, b) {
+      return (b.g - a.g) || (base.indexOf(a.id) - base.indexOf(b.id));
+    });
+    return pooled.slice(0, 1);
+  }
+
+  // trec_eval, line for line.
+  function metrics(ranked, rel, k, expGain) {
+    var byId = {};
+    rel.forEach(function (r) { byId[r.id] = r.g; });
+    var gainOf = function (g) { return expGain ? Math.pow(2, g) - 1 : g; };
+    var top = ranked.slice(0, k);
+
+    var hits = 0;
+    top.forEach(function (d) { if (byId[d.id]) hits++; });
+    var recall = rel.length ? hits / rel.length : null;   // m_recall.c
+
+    var rr = 0;                                            // m_recip_rank.c
+    for (var i = 0; i < ranked.length && i < 10; i++) {
+      if (byId[ranked[i].id]) { rr = 1 / (i + 1); break; }
+    }
+
+    var dcg = 0;                                           // m_ndcg.c
+    top.forEach(function (d, i) { dcg += gainOf(byId[d.id] || 0) / Math.log(i + 2) * Math.LN2; });
+    var ideal = rel.map(function (r) { return r.g; }).sort(function (a, b) { return b - a; });
+    var idcg = 0;
+    ideal.slice(0, k).forEach(function (g, i) { idcg += gainOf(g) / Math.log(i + 2) * Math.LN2; });
+    var ndcg = idcg > 0 ? dcg / idcg : null;
+
+    return { recall: recall, rr: rr, ndcg: ndcg, hits: hits, nrel: rel.length };
+  }
+
+  function coverage(ranked, q, k) {
+    var got = {};
+    ranked.slice(0, k).forEach(function (d) { d.fs.forEach(function (f) { got[f] = 1; }); });
+    var have = q.need.filter(function (f) { return got[f]; });
+    return { ok: have.length === q.need.length, have: have.length, need: q.need.length,
+             got: got, missing: q.need.filter(function (f) { return !got[f]; }) };
+  }
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  function f(x, n) { return x === null ? "—" : x.toFixed(n); }
+
+  function compute() {
+    var lam = +input("lam").value / 100;
+    var k = +input("k").value;
+    var policy = input("policy").value;
+    var expGain = input("expgain").checked;
+
+    var rows = QS.map(function (q) {
+      var r = rank(q, lam, Math.max(k, 10));
+      var rel = qrels(q, policy);
+      return { q: q, r: r, rel: rel, m: metrics(r, rel, k, expGain), a: coverage(r, q, k) };
+    });
+    var mean = function (g) {
+      var xs = rows.map(g).filter(function (x) { return x !== null; });
+      return xs.length ? xs.reduce(function (s, x) { return s + x; }, 0) / xs.length : 0;
+    };
+    var nOk = rows.filter(function (r) { return r.a.ok; }).length;
+
+    var log = [];
+    log.push({ kind: "info", tag: "setup",
+      text: "22 chunks, 6 questions, &lambda; = " + lam.toFixed(2) + ", k = " + k +
+        ". Labels: <b>" + (policy === "complete" ? "every relevant chunk"
+          : policy === "pool" ? "whatever a pure-relevance baseline showed in its top 5"
+          : "one per question") + "</b>, " +
+        f(mean(function (r) { return r.m.nrel; }), 1) + " per question on average against " +
+        f(mean(function (r) { return INDEX.filter(function (d) { return grade(d, r.q) > 0; }).length; }), 1) +
+        " actually relevant." });
+
+    if (lam >= 0.98) {
+      log.push({ kind: "warn", tag: "&lambda; = 1",
+        text: "pure relevance ranking. Nothing in the objective penalises returning the same fact " +
+          "twice, so the top k fills with near-duplicates of the strongest match. Every one of them " +
+          "is genuinely relevant, which is why the metrics reward it." });
+    } else if (lam <= 0.02) {
+      log.push({ kind: "blocked", tag: "&lambda; = 0",
+        text: "the relevance term is multiplied by zero, so the ranking ignores your question " +
+          "entirely and picks the most mutually dissimilar chunks in the corpus. Both ends of this " +
+          "slider are degenerate; the argument is about the middle." });
+    }
+
+    var broken = rows.filter(function (r) { return !r.a.ok; });
+    if (broken.length) {
+      log.push({ kind: "blocked", tag: "unanswerable",
+        text: broken.length + " of " + rows.length + " questions are missing a required fact: " +
+          broken.map(function (r) {
+            return "<b>" + r.q.need.join("+") + "</b> has no chunk stating " +
+              r.a.missing.map(function (x) { return "&ldquo;" + FACT[x].t + "&rdquo;"; }).join(" or ");
+          }).join("; ") + ". Their mean nDCG@" + k + " is " +
+          f(broken.reduce(function (s, r) { return s + (r.m.ndcg || 0); }, 0) / broken.length, 3) + "." });
+    } else {
+      log.push({ kind: "ok", tag: "answerable",
+        text: "all " + rows.length + " questions have every required fact somewhere in the top " + k + "." });
+    }
+
+    var unlab = rows.reduce(function (s, r) {
+      return s + INDEX.filter(function (d) { return grade(d, r.q) > 0; }).length - r.m.nrel;
+    }, 0);
+    if (unlab > 0) {
+      log.push({ kind: "warn", tag: "labels",
+        text: "<b>" + unlab + "</b> relevant chunks across the six questions are not in the label set. " +
+          "Retrieving one of them scores exactly as well as retrieving a support-contact page. " +
+          "recall@" + k + " divides by the labels, not by the truth." });
+    }
+
+    log.push({ kind: "info", tag: "ndcg",
+      text: "gain is <b>" + (expGain ? "2^rel − 1" : "the relevance level") + "</b>, discount is " +
+        "1/log2(rank+1), and the ideal ranking is the best arrangement of the <em>labelled</em> " +
+        "documents truncated at k. With " + f(mean(function (r) { return r.m.nrel; }), 1) +
+        " labels per question and k = " + k + ", any " + k + " relevant chunks reach the ideal, " +
+        "which is why nDCG@" + k + " saturates before answer quality does." });
+
+    return {
+      rows: rows, lam: lam, k: k, policy: policy, expGain: expGain, nOk: nOk,
+      recall: mean(function (r) { return r.m.recall; }),
+      mrr: mean(function (r) { return r.m.rr; }),
+      ndcg: mean(function (r) { return r.m.ndcg; }),
+      cov: mean(function (r) { return r.a.have / r.a.need; }),
+      nrel: mean(function (r) { return r.m.nrel; }),
+      log: log
+    };
+  }
+
+  function render() {
+    var s = compute();
+
+    out.lam.textContent = s.lam.toFixed(2);
+    out.k.textContent = s.k;
+
+    out.ans.textContent = s.nOk + "/" + s.rows.length;
+    out.ans.parentNode.dataset.state = s.nOk < s.rows.length ? "warn" : "";
+    out.recall.textContent = f(s.recall, 3);
+    out.mrr.textContent = f(s.mrr, 3);
+    out.ndcg.textContent = f(s.ndcg, 3);
+    out.cov.textContent = f(s.cov * 100, 0) + "%";
+    out.cov.parentNode.dataset.state = s.cov < 1 ? "warn" : "";
+    out.nrel.textContent = f(s.nrel, 1);
+
+    out.rows.innerHTML = s.rows.map(function (r) {
+      var facts = r.q.need.map(function (fk) {
+        return '<span class="dc-fact" data-kind="' + (r.a.got[fk] ? "have" : "max") + '">' +
+          fk + " · " + FACT[fk].t + "</span>";
+      }).join("");
+      var hits = r.r.slice(0, s.k).map(function (d) {
+        return "<b>" + d.id + "</b> [" + d.fs.join("") + "]";
+      }).join("<br>");
+      return '<div class="dc-qrow" data-kind="' + (r.a.ok ? "" : "max") + '">' +
+        '<span class="dc-qrow-q">' + r.q.text +
+          '<span class="dc-qrow-need">' + facts + "</span></span>" +
+        '<span class="dc-qrow-hits">' + hits + "</span>" +
+        '<span class="dc-qrow-m">recall ' + f(r.m.recall, 3) + " of " + r.m.nrel + " labels<br>" +
+          "nDCG <b>" + f(r.m.ndcg, 3) + "</b><br>RR " + f(r.m.rr, 2) + "<br>" +
+          (r.a.ok ? "answerable" : "missing " + r.a.missing.join(", ")) + "</span>" +
+        "</div>";
+    }).join("");
+    out.rows.setAttribute("aria-label",
+      s.nOk + " of " + s.rows.length + " questions have every required fact in the top " + s.k +
+      "; mean nDCG at " + s.k + " is " + f(s.ndcg, 3) + " and mean recall is " + f(s.recall, 3) + ".");
+
+    out.lbl.innerHTML = s.rows.map(function (r) {
+      var labelled = {};
+      r.rel.forEach(function (x) { labelled[x.id] = 1; });
+      var cells = INDEX.map(function (d) {
+        var g = grade(d, r.q);
+        var kind = g === 0 ? "" : (labelled[d.id] ? "labelled" : "unlabelled");
+        return '<i class="dc-lbl-cell" data-kind="' + kind + '"></i>';
+      }).join("");
+      return '<div class="dc-lbl-row"><span class="dc-lbl-name">' + r.q.need.join("+") +
+        " · " + r.m.nrel + " labels</span>" +
+        '<span class="dc-lbl-cells">' + cells + "</span></div>";
+    }).join("");
+    out.lbl.setAttribute("aria-label",
+      "Across the six questions the label set holds " +
+      s.rows.reduce(function (a, r) { return a + r.m.nrel; }, 0) + " chunks, out of " +
+      s.rows.reduce(function (a, r) {
+        return a + INDEX.filter(function (d) { return grade(d, r.q) > 0; }).length; }, 0) +
+      " that are relevant.");
+
+    out.log.innerHTML = s.log.map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>What the denominator actually is</h2>
+
+  <p>
+    Switch <b>how the labels were made</b> to "one answer per query" and read the
+    label grid. Every row now has one green cell and as many as six amber ones. The
+    amber chunks are relevant — they state facts the question needs — and the
+    metric cannot see them. Then drag &lambda; across its whole range. recall@3,
+    MRR@10 and nDCG@3 sit at 1.000 for every value from 0.10 upward while the
+    answerable count falls from six to three. The metrics are a flat line through
+    a 50% collapse in the product.
+  </p>
+
+  <p>
+    That is not a contrived setting. It is the shape of MS MARCO. Arabzadeh,
+    Vtyurina, Yan and Clarke measured it: "94% of the nearly seven thousand
+    queries in the MS MARCO passage ranking development set have only a single
+    known relevant passage, and no query has more than four." The passages were
+    produced by extracting ten candidates from Bing results and asking an
+    assessor to pick one containing an answer. Assessors were not asked to find
+    every passage that answers, and not asked to find the best one.
+  </p>
+
+  <p>
+    So they went and checked. They put a modern neural ranker's top passage
+    side by side with the official label and asked crowd workers which better
+    answered the question. On the queries where the two differed, workers
+    preferred <b>the unlabelled passage 59% of the time</b> — 43% against 30%,
+    with the rest ties. Their conclusion is the title of the section: a real
+    ranker can be "better than perfect", because a hypothetical ranker scoring
+    MRR of 1.0 by always returning the official label would be returning the
+    worse passage. Three runs near the top of the leaderboard significantly
+    outperformed that perfect ranking under preference judgements. The RocketQA
+    authors independently found that 70% of unlabelled top-ranked passages "are
+    actually positives or highly relevant."
+  </p>
+
+  <p>
+    Two more clauses in trec_eval's source are worth knowing because they change
+    what your averages mean.
+  </p>
+
+  <p>
+    <b>Queries with no labels disappear.</b> <code>m_recall.c</code> opens with
+    <code>if (0 == res_rels.num_rel) return (0)</code> — the query contributes
+    nothing and is not counted. If your evaluation set has queries whose answer
+    nobody labelled, your reported recall is the recall over the easy subset, and
+    adding hard queries to the set will not lower it.
+  </p>
+
+  <p>
+    <b>Recall can be capped below 1.0 by arithmetic.</b> BEIR ran into this and
+    documented it: "consider a hypothetical dataset with 500 relevant documents
+    for a query. Retrieving all relevant documents would produce a maximum R@100
+    score = 0.2, which is quite low and unintuitive." Their fix is capped recall,
+    dividing by <code>min(k, |relevant|)</code>. If you report recall@10 on a
+    corpus where a typical question has thirty relevant chunks, your ceiling is
+    0.33 and a number like 0.31 is excellent, not terrible. BEIR's own table
+    shows average relevant documents per query ranging from 1.0 on ArguAna to
+    38.2 on DBPedia — the same metric name means different things across those
+    two rows.
+  </p>
+
+  <p>
+    Now switch the label policy to "pooled". The labels come from judging the
+    top 5 of one baseline system, which is how TREC-style collections are built
+    and how most teams build their first internal set: run what you have, label
+    what it returns. Rows one, three and four drop from seven labels to five,
+    because the baseline's top 5 was full of chunks stating the same fact and
+    never surfaced the per-key rule at all. A different system that finds that
+    chunk gets no credit for it. Pooling does not merely undercount; it
+    undercounts <em>in the direction of the system that built the pool</em>.
+  </p>
+</section>
+
+<section>
+  <h2>What MRR can and cannot see</h2>
+
+  <p>
+    trec_eval documents reciprocal rank in its own help string: "Reciprocal Rank
+    of the first relevant retrieved doc. Measure is most useful for tasks in
+    which there is only one relevant doc, or the user only wants one relevant
+    doc." That is an honest statement of scope, and it is the opposite of the RAG
+    case, where you deliberately retrieve several chunks because you expect to
+    need several.
+  </p>
+
+  <p>
+    Watch MRR in the panel while you move &lambda;. From 0.10 to 1.00 it does not
+    move at all. MMR's first pick is always the highest-relevance chunk
+    regardless of &lambda; — at the first step there is nothing selected yet, so
+    the redundancy term is zero — and the first chunk is always labelled
+    relevant. MRR is measuring a decision that none of the settings change. Ranks
+    2 through k, which is where the entire difference between an answerable and
+    an unanswerable prompt lives, contribute nothing to it by construction.
+  </p>
+
+  <p>
+    MRR is the right metric for a navigational query: one correct answer exists,
+    the user will click one result, and how far down they had to look is the
+    cost. It is the wrong metric for a question whose answer is assembled from
+    several documents, which is most questions worth building a RAG system for,
+    and it is especially wrong for
+    [[graphrag-global-search-fanout|questions that need evidence from across a
+    whole corpus]].
+  </p>
+</section>
+
+<section>
+  <h2>nDCG, and which nDCG</h2>
+
+  <p>
+    nDCG — normalised discounted cumulative gain — is the metric BEIR chose as
+    its single headline number, for a stated reason worth repeating: "Decision
+    support metrics such as Precision and Recall which are both rank unaware are
+    not suitable. Binary rank-aware metrics such as MRR and MAP fail to evaluate
+    tasks with graded relevance judgements." nDCG is rank-aware and handles
+    grades. It is the best of the three. It is also the one most likely to read
+    1.000 while your product is broken.
+  </p>
+
+  <p>
+    The discount is <code>1 / log<sub>2</sub>(rank + 1)</code>, straight out of
+    <code>m_ndcg.c</code>, where the accumulation is
+    <code>results_gain / log2(i + 2)</code> with <code>i</code> counting from
+    zero. Rank 1 is worth 1.000, rank 2 is 0.631, rank 3 is 0.500, rank 5 is
+    0.387 and rank 10 is 0.289. Then the whole thing is divided by the same sum
+    computed over the best possible ranking of the labelled documents.
+  </p>
+
+  <p>
+    That normalisation is where nDCG stops measuring what you think. If a
+    question has seven labelled relevant chunks and you are computing nDCG@3, the
+    ideal top-3 is three relevant chunks — so <em>any</em> three relevant chunks
+    score 1.000. Three copies of the same fact score 1.000. This is the answer to
+    "why is NDCG high even for wrongly ranked predictions", which is sitting
+    unanswered on Data Science Stack Exchange: with binary or near-binary
+    judgements and more relevant documents than your cutoff, nDCG@k saturates and
+    stops discriminating. Drag <b>k</b> from 1 to 8 with &lambda; at 1.00 and
+    watch nDCG@k read 1.000 the entire way while the answerable count climbs from
+    two questions to six.
+  </p>
+
+  <p>
+    And there are two nDCGs. trec_eval's gain is the relevance level itself —
+    its help text says "Gain values are set to the appropriate relevance level by
+    default" — so a grade-2 document is worth twice a grade-1. The
+    learning-to-rank tradition uses <code>2<sup>rel</sup> &minus; 1</code>
+    instead, making grade 2 worth three times grade 1. Tick the exponential box
+    and the panel's nDCG@3 moves from 0.719 to 0.733 on the same ranking, the
+    same labels and the same cutoff. Fourteen thousandths is not much here
+    because this corpus has few grade-2 chunks; on a collection with a real
+    graded scale the gap is large. The point is not the size of the gap. The
+    point is that "nDCG@10 = 0.412" is not a comparable number unless you also
+    know the gain function, the cutoff, how ties were broken and how the ideal
+    ranking was constructed.
+  </p>
+</section>
+
+<section>
+  <h2>Why the metric and the answer disagree</h2>
+
+  <p>
+    Collect the mechanism in one place. Retrieval metrics were designed for a
+    user scanning a result list, where a second document saying the same thing as
+    the first is a mild redundancy and the cost of a miss is one more scroll. A
+    generator is not scanning. It gets k chunks in one context window and either
+    the facts are there or they are not. So:
+  </p>
+
+  <ul>
+    <li><b>Redundancy is free credit under every ranking metric and pure cost
+      in a prompt.</b> A near-duplicate of a relevant chunk is relevant, so it
+      raises recall@k, holds nDCG at its ceiling, and consumes one of your k
+      slots along with its share of the
+      [[llm-kv-cache|context you have to prefill]].</li>
+    <li><b>The metrics are computed per query and then averaged, which hides the
+      shape.</b> At &lambda; = 1 the panel's mean nDCG is 1.000 and three
+      individual questions are unanswerable. Any single number over a query set
+      can move up while a subpopulation collapses; the per-query rows are the
+      only place that is visible.</li>
+    <li><b>Chunking changes the metric without changing the retriever.</b> If
+      the rate limit and the per-key rule had landed in one chunk instead of two,
+      that question would be answerable at k = 1 under every setting here. Half
+      of what a retrieval metric reports is a fact about
+      [[rag-chunking-boundaries|where you cut the documents]].</li>
+  </ul>
+
+  <p>
+    None of this means the metrics are useless. Two of them have a job that
+    nothing else does. <b>Recall at your candidate depth is a hard ceiling</b> on
+    everything downstream — it is the number that tells you whether
+    [[rag-reranking|a reranker]] can possibly help, because a reranker only
+    reorders what recall already delivered. And <b>comparing recall for two
+    retrievers separately, before fusion</b>, is the only way to find the queries
+    where [[rag-hybrid-retrieval-fusion|fusing two lists]] is worse than the
+    better of its inputs. Use them as ceilings and as diagnostics. Do not use
+    them as the thing you optimise.
+  </p>
+</section>
+
+<section>
+  <h2>Building an evaluation you can act on</h2>
+
+  <p>
+    <b>Label by fact, not by document.</b> For each question write down the
+    facts required to answer it, then mark which chunks state each fact. This is
+    more work than picking a relevant document and it is the only labelling that
+    survives a chunking change, a reranker, or a duplicate page. Your headline
+    metric becomes coverage: the fraction of required facts present anywhere in
+    the top k. It is the hero readout in the panel and it is the one that tracks
+    whether the generator can do its job.
+  </p>
+
+  <p>
+    <b>Fifty queries, chosen adversarially, beats five hundred sampled.</b>
+    Deliberately include: questions whose answer is split across two documents;
+    questions with an exact identifier in them; questions where the corpus
+    contains a near-duplicate page and a canonical page; questions the corpus
+    genuinely cannot answer, so you can measure whether the system says so. A
+    uniform sample of production traffic is mostly easy queries and will report a
+    high number that does not move when you change anything.
+  </p>
+
+  <p>
+    <b>Report the distribution, never only the mean.</b> Publish the count of
+    queries at coverage 0, the count at partial coverage, and the count at full
+    coverage, as three numbers that must each be watched. A change that moves ten
+    queries from partial to full and three from full to zero is a regression, and
+    it is invisible in any average.
+  </p>
+
+  <p>
+    <b>Deduplicate before you evaluate, and again before you prompt.</b> Near
+    identical chunks are the single largest source of the gap this lesson is
+    about. Cluster your chunks by
+    [[rag-cosine-similarity-relevance|embedding similarity]] above about 0.95, look at
+    what falls out, and either merge them in the index or drop duplicates from
+    the retrieved set before it reaches the model. MMR with &lambda; around 0.7
+    is the cheap version of the same idea; the panel shows it costing nothing on
+    any metric and buying three answerable questions.
+  </p>
+
+  <p>
+    <b>Record recall at several depths, not one.</b> Report it at your rerank
+    depth, at your retrieval depth, and at a depth far beyond both. The gap
+    between the first two is what reranking can win. The gap between the second
+    and third is what widening retrieval can win. And the residual at the largest
+    depth is what only fixing the index, the chunking or the query can win — some
+    of which is [[rag-ann-recall-hnsw|candidates the approximate index dropped
+    before anything else ran]].
+  </p>
+
+  <p>
+    <b>Check your labels the way the shallow-pooling authors did.</b> Once a
+    quarter, take the queries where your system's top result is not the labelled
+    one, put the two side by side, and have a human pick. If your system wins
+    more than it loses, your labels are stale and every number you have reported
+    since the last check is understated. That is a cheap experiment and almost
+    nobody runs it.
+  </p>
+
+  <div class="dc-quiz" id="dc-ev-quiz">
+    <p class="dc-quiz-q">
+      You deduplicate your index, removing four near-identical copies of a
+      popular page. Your recall@10 drops from 0.71 to 0.48 and nDCG@10 from 0.83
+      to 0.66 against your existing labels. What happened?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="regress">Deduplication removed relevant documents, so retrieval genuinely got worse</button>
+      <button type="button" data-choice="denom" data-correct="1">The labels still count the removed duplicates, and the top 10 now holds distinct chunks instead of five copies of one</button>
+      <button type="button" data-choice="k">The cutoff of 10 is now too large for the smaller index</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+</section>
+
+
+
+
+
+<script>
+(function () {
+  var root = document.getElementById("dc-ev-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    regress: "Check the denominator before you believe the drop. Those four duplicates were labelled relevant, because they were relevant — they said the same true thing as the page you kept. num_rel still counts all five, so recall@10 is now dividing by a number that includes documents no longer in the index, and it cannot reach 1.0 by construction. Meanwhile the freed slots are filled by distinct chunks, which is what the generator wanted.",
+    denom: "Right. Two things happened at once and both are label artefacts. recall@10 divides by num_rel, which still includes four documents you deleted, so the ceiling moved and the score cannot recover. And nDCG@10's ideal ranking was previously satisfiable by five copies of one page; now the top 10 holds distinct chunks, some of which are unlabelled because nobody ever pooled them. Re-derive the labels against the deduplicated index, and separately measure whether the answers got better — that is the only number here that means anything.",
+    k: "The cutoff is not the issue; k = 10 is well-defined for any index size and neither metric depends on the corpus count. The change is in the label set, which still describes the old index: it counts the deleted duplicates in num_rel and in the ideal ranking, so both metrics are being scored against a world that no longer exists."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

@@ -1,0 +1,902 @@
+<section>
+  <p class="dc-lede">
+    The cluster autoscaler is two programs wearing one name, and they do not
+    speak to each other. Scale-up looks only at pods the scheduler has already
+    given up on, and decides by simulating a machine that does not exist.
+    Scale-down looks only at how much is <i>requested</i> on the nodes that do
+    exist, and never once asks whether anything is pending. Both can be right at
+    the same time, which is how a cluster ends up deleting a node while it has
+    pods it cannot place.
+  </p>
+
+  <p>
+    Neither loop reads a usage metric, but that half is inherited rather than
+    special: the scheduler does not either, and
+    [[k8s-scheduling|why a request is a reservation and usage is invisible]] is
+    that lesson's subject. Take it as given here. What is specific to the
+    autoscaler is the asymmetry — two different algorithms, two different
+    inputs, two different failure modes, and no shared state between them beyond
+    a timer that only one of them can arm.
+  </p>
+
+  <p>
+    Below is one hour in a cluster, scanned every ten seconds as the real thing
+    is. Four nodes, a DaemonSet taking 400m on each of them, and at minute five
+    a burst of replicas arrives. The panel runs both loops independently and
+    draws what each decided, minute by minute. Watch the two lanes in the
+    timeline, and specifically watch for the stretch where both are lit.
+  </p>
+
+  <div class="dc-sim" id="dc-ca">
+    <div class="dc-controls">
+      <div class="dc-ca-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">node group instance size</span>
+          <select data-in="nodecpu" class="dc-ca-select">
+            <option value="2">2 vCPU</option>
+            <option value="4" selected>4 vCPU</option>
+            <option value="8">8 vCPU</option>
+            <option value="16">16 vCPU</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">CPU request per replica<b data-out="podlab">3800m</b></span>
+          <input type="range" min="200" max="8000" value="3800" step="100" data-in="podcpu"
+                 aria-label="CPU request of each replica in the burst, in millicores">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">replicas arriving at minute 5<b data-out="burstlab">4</b></span>
+          <input type="range" min="1" max="12" value="4" step="1" data-in="burst"
+                 aria-label="how many replicas arrive at minute five">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">requests already on node-4<b data-out="idlelab">20%</b></span>
+          <input type="range" min="0" max="100" value="20" step="5" data-in="idlereq"
+                 aria-label="pod requests already placed on node-4, as a percentage of its schedulable capacity">
+        </label>
+      </div>
+
+      <div class="dc-ca-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">--scale-down-utilization-threshold<b data-out="thrlab">50%</b></span>
+          <input type="range" min="0" max="100" value="50" step="5" data-in="threshold"
+                 aria-label="scale down utilization threshold, as a percentage">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">--scale-down-unneeded-time<b data-out="unlab">10 min</b></span>
+          <input type="range" min="1" max="30" value="10" step="1" data-in="unneeded"
+                 aria-label="how long a node must be unneeded before it is eligible for deletion, in minutes">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">cloud provisioning time<b data-out="provlab">4 min</b></span>
+          <input type="range" min="1" max="20" value="4" step="1" data-in="provision"
+                 aria-label="how long the cloud provider takes to deliver a new node, in minutes">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">what else is on node-4</span>
+          <select data-in="blocker" class="dc-ca-select">
+            <option value="none" selected>nothing unusual</option>
+            <option value="local">a pod with an emptyDir volume</option>
+            <option value="bare">a pod with no controller</option>
+            <option value="system">a kube-system pod with no PDB</option>
+            <option value="unsafe">a pod annotated safe-to-evict: "false"</option>
+          </select>
+        </label>
+        <fieldset class="dc-ca-fieldset">
+          <legend class="dc-ctl-label">flags</legend>
+          <label class="dc-toggle"><input type="checkbox" data-in="skipflags" checked>
+            <span>the three <code>--skip-nodes-with-*</code> flags at their defaults</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="ignoreds">
+            <span><code>--ignore-daemonsets-utilization</code></span></label>
+        </fieldset>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      Allocatable is capacity minus a reservation; this panel uses an
+      illustrative one and the real numbers come from your kubelet flags. PDB is
+      a PodDisruptionBudget, the object that caps how many of a workload's pods
+      may be evicted at once. <code>--scale-down-delay-after-add</code> is fixed
+      at its default of 10 minutes and is armed only by a scale-up.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="overlap">—</b><span>minutes with pods it could not place and a node it was preparing to delete</span></div>
+      <div class="dc-readout"><b data-out="pendmin">—</b><span>minutes with at least one pod Pending</span></div>
+      <div class="dc-readout"><b data-out="added">—</b><span>nodes added</span></div>
+      <div class="dc-readout"><b data-out="removed">—</b><span>nodes removed</span></div>
+      <div class="dc-readout"><b data-out="endnodes">—</b><span>nodes at minute 60</span></div>
+      <div class="dc-readout"><b data-out="tfree">—</b><span>schedulable CPU on a fresh node</span></div>
+      <div class="dc-readout"><b data-out="util4">—</b><span>node-4 utilisation, as the autoscaler computes it</span></div>
+      <div class="dc-readout"><b data-out="event">—</b><span>what the scale-up loop keeps emitting</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>One hour, one column per minute — the two loops, drawn separately</figcaption>
+      <div class="dc-ca-lanes" data-out="lanes" role="img" aria-label="timeline"></div>
+      <p class="dc-caption">
+        Top lane: <span class="dc-swatch dc-swatch--hot"></span> at least one pod
+        is Pending. Middle lane: <span class="dc-swatch dc-swatch--warm"></span>
+        a node is under the threshold and counting down,
+        <span class="dc-swatch dc-swatch--merged"></span> a node was deleted this
+        minute. Bottom lane: <span class="dc-swatch dc-swatch--calm"></span> a
+        node the autoscaler ordered is still being provisioned. The hero number
+        counts the minutes where the top and middle lanes are lit together —
+        nothing in the autoscaler notices that state, because the loop that could
+        see the pending pods is not the loop deciding to delete.
+      </p>
+    </figure>
+
+    <div class="dc-ca-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      <b>What is real and what is a model.</b> The two decision procedures are
+      real and follow the 1.36 source: scale-up forks the snapshot, adds one
+      template node and runs the scheduler's predicates on one sample pod;
+      scale-down takes the larger of the CPU and memory request ratios over
+      allocatable and then walks the ordered drainability rules. The flag
+      defaults are the real ones. Invented: the cluster, the reservation
+      arithmetic, the burst, and how long the cloud takes to deliver a machine.
+      Placement here is first-fit, where the real scheduler scores as well as
+      filters, so which node a pod lands on is illustrative. No timing here is a
+      benchmark.
+    </p>
+  </div>
+
+  <style>
+    .dc-ca-stack { display: flex; flex-direction: column; gap: 1.1rem; }
+    .dc-ca-select {
+      width: 100%;
+      font: 500 0.78rem/1.3 var(--mono);
+      padding: 0.4rem 0.5rem;
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--rule);
+      border-radius: 2px;
+    }
+    .dc-ca-fieldset { border: 1px solid var(--rule); padding: 0.8rem 0.9rem; margin: 0; }
+    .dc-ca-fieldset legend { padding: 0 0.4rem; }
+    .dc-ca-lanes { display: flex; flex-direction: column; gap: 0.55rem; }
+    .dc-ca-lanerow { display: grid; grid-template-columns: 11rem 1fr; gap: 0.7rem; align-items: center; }
+    .dc-ca-lanelabel { font: 500 0.66rem/1.2 var(--mono); color: var(--muted); text-align: right; }
+    .dc-ca-track { display: flex; gap: 1px; height: 16px; background: var(--rule); }
+    .dc-ca-tick { flex: 1 1 0; background: var(--surface); }
+    .dc-ca-tick[data-kind="max"] { background: var(--hot); }
+    .dc-ca-tick[data-kind="spill"] { background: var(--warm); }
+    .dc-ca-tick[data-kind="calm"] { background: var(--calm); }
+    .dc-ca-tick[data-kind="merged"] { background: var(--ink); }
+    .dc-ca-axis {
+      display: grid;
+      grid-template-columns: 11rem 1fr;
+      gap: 0.7rem;
+      font: 500 0.6rem/1 var(--mono);
+      color: var(--muted);
+      margin-top: 0.25rem;
+    }
+    .dc-ca-axis span { display: flex; justify-content: space-between; }
+    .dc-ca-log {
+      margin-top: 1.5rem;
+      border: 1px solid var(--rule);
+      font: 500 0.74rem/1.5 var(--mono);
+    }
+    .dc-ca-head {
+      padding: 0.5rem 0.8rem;
+      background: var(--rule);
+      color: var(--ink);
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      font-size: 0.62rem;
+    }
+    .dc-ca-note { padding: 0.5rem 0.8rem; border-top: 1px solid var(--rule); color: var(--muted); font-weight: 400; }
+    .dc-ca-note b { color: var(--ink); font-weight: 600; }
+  </style>
+
+  <script>
+  (function () {
+    var root = document.getElementById("dc-ca");
+    if (!root || root.dataset.ready) return;
+    root.dataset.ready = "1";
+
+    function IN(n) { return root.querySelector('[data-in="' + n + '"]'); }
+    function OUT(n) { return root.querySelector('[data-out="' + n + '"]'); }
+    function plural(n, one, many) { return n === 1 ? one : many; }
+
+    var MINUTES = 60, BURST_AT = 5, DS = 400, DELAY_AFTER_ADD = 10, MAX_NODES = 10, MIN_NODES = 1;
+    // Illustrative reservation. Real allocatable comes from the kubelet's
+    // --kube-reserved / --system-reserved / --eviction-hard.
+    function allocOf(cores) { return cores * 1000 - (50 + 100 * cores); }
+    var BUSY = [0.83, 0.76, 0.70];
+
+    // The five blocking drainability rules, in the order rules.Default() builds
+    // them. Only the ones the flags switch on can actually block.
+    var BLOCKERS = {
+      none:   { label: "nothing unusual", rule: null },
+      bare:   { label: "a pod with no controller", rule: "replicated",
+                why: "the replicated rule blocks a pod not backed by a controller object" },
+      system: { label: "a kube-system pod with no PDB", rule: "system",
+                why: "the system rule blocks a kube-system pod with no PodDisruptionBudget" },
+      unsafe: { label: 'a pod annotated safe-to-evict: "false"', rule: "notsafetoevict",
+                why: "the notsafetoevict rule honours the annotation and is not behind any flag" },
+      local:  { label: "a pod with an emptyDir volume", rule: "localstorage",
+                why: "the localstorage rule blocks any pod with an emptyDir or hostPath volume" }
+    };
+    // notsafetoevict has no --skip-nodes-with-* flag; the other three do.
+    function blockerActive(key, skipflags) {
+      var b = BLOCKERS[key];
+      if (!b.rule) return false;
+      if (b.rule === "notsafetoevict") return true;
+      return !!skipflags;
+    }
+
+    function simulate(o) {
+      var alloc = allocOf(o.nodecpu), sched = alloc - DS;
+      var nodes = [], i;
+      for (i = 0; i < 3; i++) nodes.push({ id: "node-" + (i + 1), placed: Math.round(BUSY[i] * sched), quiet: false });
+      nodes.push({ id: "node-4", placed: Math.round((o.idlereq / 100) * sched), quiet: true });
+      for (i = 0; i < nodes.length; i++) { nodes[i].unneededSince = null; nodes[i].alive = true; }
+
+      var pending = [], provisioning = [], added = 0, removed = 0;
+      var lastAddMinute = -999, event = "nothing — no pod is Pending";
+      var lanePend = [], laneDown = [], laneProv = [];
+      var overlap = 0, pendMin = 0;
+
+      function liveNodes() { return nodes.filter(function (n) { return n.alive; }); }
+      function place(reqs) {                     // first-fit onto live nodes
+        var left = [];
+        for (var k = 0; k < reqs.length; k++) {
+          var put = false, ls = liveNodes();
+          for (var j = 0; j < ls.length && !put; j++) {
+            if (sched - ls[j].placed >= reqs[k]) { ls[j].placed += reqs[k]; put = true; }
+          }
+          if (!put) left.push(reqs[k]);
+        }
+        return left;
+      }
+
+      for (var m = 0; m < MINUTES; m++) {
+        var deletedThisMinute = false;
+
+        if (m === BURST_AT) {
+          var arriving = [];
+          for (i = 0; i < o.burst; i++) arriving.push(o.podcpu);
+          pending = pending.concat(place(arriving));
+        }
+        // nodes finishing provisioning
+        var stillProv = [];
+        for (i = 0; i < provisioning.length; i++) {
+          if (provisioning[i] <= m) {
+            nodes.push({ id: "node-" + (nodes.length + 1), placed: 0, quiet: false,
+                         unneededSince: null, alive: true });
+            added++;
+            pending = place(pending);
+          } else stillProv.push(provisioning[i]);
+        }
+        provisioning = stillProv;
+
+        // ---- loop one: scale up. Reads unschedulable pods and a template node.
+        if (pending.length > 0) {
+          var sample = pending[0];                       // eg.Pods[0]
+          if (sample > sched) {
+            event = "NotTriggerScaleUp — the sample pod does not fit the template node";
+          } else if (liveNodes().length + provisioning.length >= MAX_NODES) {
+            event = "NotTriggerScaleUp — max node group size reached";
+          } else {
+            var perNode = Math.floor(sched / sample);
+            // Nodes already on order are in the snapshot as upcoming capacity,
+            // so they are subtracted before deciding how many more to buy.
+            var want = Math.ceil(pending.length / perNode) - provisioning.length;
+            var room = MAX_NODES - (liveNodes().length + provisioning.length);
+            var order = Math.max(0, Math.min(want, room));
+            if (order > 0) {
+              for (i = 0; i < order; i++) provisioning.push(m + o.provision);
+              lastAddMinute = m;
+              event = "TriggeredScaleUp — ordered " + order + " " + plural(order, "node", "nodes");
+            }
+          }
+        } else if (m >= BURST_AT) {
+          event = "nothing — no pod is Pending";
+        }
+
+        // ---- loop two: scale down. Reads requests on real nodes. Never reads pending.
+        var candidateExists = false;
+        var delayed = (m - lastAddMinute) < DELAY_AFTER_ADD;
+        var ls2 = liveNodes();
+        for (i = 0; i < ls2.length; i++) {
+          var n = ls2[i];
+          var num = n.placed + (o.ignoreds ? 0 : DS);
+          var den = alloc - (o.ignoreds ? DS : 0);
+          var util = den > 0 ? num / den : 1;
+          if (util < o.threshold / 100) {
+            if (n.unneededSince === null) n.unneededSince = m;
+            candidateExists = true;
+          } else n.unneededSince = null;
+        }
+        if (!delayed) {
+          for (i = 0; i < ls2.length; i++) {
+            var nd = ls2[i];
+            if (nd.unneededSince === null) continue;
+            if (m - nd.unneededSince < o.unneeded) continue;
+            if (liveNodes().length <= MIN_NODES) continue;
+            var blocked = nd.quiet && blockerActive(o.blocker, o.skipflags);
+            if (blocked) continue;
+            nd.alive = false; removed++; deletedThisMinute = true;
+            pending = pending.concat(place(nd.placed > 0 ? [nd.placed] : []));
+            break;                                   // one non-empty node at a time
+          }
+        }
+
+        if (pending.length > 0) pendMin++;
+        if (pending.length > 0 && candidateExists) overlap++;
+        lanePend.push(pending.length > 0 ? "max" : "");
+        laneDown.push(deletedThisMinute ? "merged" : (candidateExists ? "spill" : ""));
+        laneProv.push(provisioning.length > 0 ? "calm" : "");
+      }
+
+      var n4 = nodes[3];
+      var n4num = n4.placed + (o.ignoreds ? 0 : DS);
+      var n4den = alloc - (o.ignoreds ? DS : 0);
+      return { alloc: alloc, sched: sched, added: added, removed: removed,
+               endNodes: liveNodes().length, pending: pending.length,
+               overlap: overlap, pendMin: pendMin, event: event,
+               util4: 100 * n4num / n4den, lanePend: lanePend, laneDown: laneDown,
+               laneProv: laneProv, delayed: lastAddMinute > -999 };
+    }
+
+    function lane(label, arr) {
+      var h = '<div class="dc-ca-lanerow"><span class="dc-ca-lanelabel">' + label +
+              '</span><span class="dc-ca-track">';
+      for (var i = 0; i < arr.length; i++)
+        h += '<span class="dc-ca-tick"' + (arr[i] ? ' data-kind="' + arr[i] + '"' : "") + "></span>";
+      return h + "</span></div>";
+    }
+
+    function render() {
+      var o = {
+        nodecpu: +IN("nodecpu").value, podcpu: +IN("podcpu").value,
+        burst: +IN("burst").value, idlereq: +IN("idlereq").value,
+        threshold: +IN("threshold").value, unneeded: +IN("unneeded").value,
+        provision: +IN("provision").value, blocker: IN("blocker").value,
+        skipflags: IN("skipflags").checked, ignoreds: IN("ignoreds").checked
+      };
+      var r = simulate(o);
+
+      OUT("podlab").textContent = o.podcpu + "m";
+      OUT("burstlab").textContent = String(o.burst);
+      OUT("idlelab").textContent = o.idlereq + "%";
+      OUT("thrlab").textContent = o.threshold + "%";
+      OUT("unlab").textContent = o.unneeded + " min";
+      OUT("provlab").textContent = o.provision + " min";
+
+      OUT("overlap").textContent = String(r.overlap);
+      OUT("pendmin").textContent = String(r.pendMin);
+      OUT("added").textContent = String(r.added);
+      OUT("removed").textContent = String(r.removed);
+      OUT("endnodes").textContent = String(r.endNodes);
+      OUT("tfree").textContent = r.sched + "m";
+      OUT("util4").textContent = (Math.round(r.util4 * 10) / 10).toFixed(1) + "%";
+      OUT("event").textContent = r.event;
+      OUT("overlap").parentNode.setAttribute("data-state", r.overlap > 0 ? "warn" : "");
+
+      OUT("lanes").innerHTML =
+        lane("pods Pending", r.lanePend) +
+        lane("node unneeded / deleted", r.laneDown) +
+        lane("node provisioning", r.laneProv) +
+        '<div class="dc-ca-axis"><span></span><span><i>minute 0</i><i>30</i><i>60</i></span></div>';
+      OUT("lanes").setAttribute("aria-label",
+        "One hour in three lanes. Pods were Pending for " + r.pendMin + " " +
+        plural(r.pendMin, "minute", "minutes") + ". The autoscaler added " + r.added + " " +
+        plural(r.added, "node", "nodes") + " and removed " + r.removed + ". For " + r.overlap + " " +
+        plural(r.overlap, "minute", "minutes") + " it had a pod it could not place and a node " +
+        "under the deletion threshold at the same time. It ended the hour with " + r.endNodes + " " +
+        plural(r.endNodes, "node", "nodes") + " and " + r.pending + " still Pending.");
+
+      var L = "";
+      L += '<div class="dc-ca-head">Loop one &mdash; scale up, reading unschedulable pods</div>';
+      L += '<div class="dc-ca-note">A fresh node from this group has <b>' + r.alloc +
+           "m</b> allocatable, and the DaemonSet takes " + DS + "m of it before any of your pods " +
+           "land, leaving <b>" + r.sched + "m</b>. The loop forks its snapshot, adds one node built " +
+           "from that template, and runs the scheduler's predicates on the first pod of each " +
+           "equivalence group.</div>";
+      if (o.podcpu > r.sched) {
+        L += '<div class="dc-ca-note"><b>' + o.podcpu + "m does not fit in " + r.sched +
+             "m.</b> Every scan for the rest of the hour reaches the same conclusion and emits " +
+             "NotTriggerScaleUp. It will not order two nodes to hold one pod: there is exactly one " +
+             "test node in the forked snapshot, so \"would this fit across two new machines\" is not " +
+             "a question the code can ask.</div>";
+      } else if (r.added > 0) {
+        L += '<div class="dc-ca-note">' + o.podcpu + "m fits in " + r.sched + "m, so " +
+             Math.floor(r.sched / o.podcpu) + " " +
+             plural(Math.floor(r.sched / o.podcpu), "replica goes", "replicas go") +
+             " on each new node. The order went out and the machines took " + o.provision +
+             " " + plural(o.provision, "minute", "minutes") + " to arrive; the pods stayed Pending " +
+             "for all of it, because nothing schedules onto a node that does not exist yet.</div>";
+      } else {
+        L += '<div class="dc-ca-note">Nothing went Pending that the existing nodes could not take, ' +
+             "so the scale-up loop had no input and did nothing.</div>";
+      }
+
+      L += '<div class="dc-ca-head">Loop two &mdash; scale down, reading requests on real nodes</div>';
+      L += '<div class="dc-ca-note">node-4 carries ' + Math.round((o.idlereq / 100) * r.sched) +
+           "m of pod requests plus the " + DS + "m DaemonSet. The autoscaler computes <b>" +
+           (Math.round(r.util4 * 10) / 10).toFixed(1) + "%</b>" +
+           (o.ignoreds
+             ? " — with --ignore-daemonsets-utilization the DaemonSet comes off the numerator and " +
+               "off the denominator, so the divisor is " + (r.alloc - DS) + "m rather than " + r.alloc + "m"
+             : " — requests over full allocatable, DaemonSet included, which is the default") +
+           ". That is compared with the threshold, and it is the larger of the CPU and memory " +
+           "ratios that counts; the flag's own help text says so.</div>";
+      if (r.util4 < o.threshold) {
+        var b = BLOCKERS[o.blocker];
+        if (blockerActive(o.blocker, o.skipflags)) {
+          L += '<div class="dc-ca-note">It is under the ' + o.threshold + "% threshold, so it is a " +
+               "candidate — and it is never deleted, because " + b.why + ". The node stays marked " +
+               "unneeded for the rest of the hour. Being a candidate forever is not a state anything " +
+               "alerts on.</div>";
+        } else if (o.blocker !== "none" && !o.skipflags) {
+          L += '<div class="dc-ca-note">It is under the threshold, and ' + b.label +
+               " would normally block it — but the three --skip-nodes-with-* flags are switched off " +
+               "here, so the rule is not even loaded. Those flags default to <b>true</b>; turning " +
+               "them off is a deliberate decision to evict things the autoscaler would otherwise " +
+               "leave alone.</div>";
+        } else {
+          L += '<div class="dc-ca-note">It is under the ' + o.threshold + "% threshold and every pod " +
+               "on it is drainable, so after " + o.unneeded + " " +
+               plural(o.unneeded, "minute", "minutes") + " it is drained and deleted.</div>";
+        }
+      } else {
+        L += '<div class="dc-ca-note">That is at or above the ' + o.threshold + "% threshold, so " +
+             "node-4 is not a candidate at all and the drainability rules are never consulted.</div>";
+      }
+
+      L += '<div class="dc-ca-head">What neither loop knows</div>';
+      if (r.overlap > 0) {
+        L += '<div class="dc-ca-note">For <b>' + r.overlap + "</b> " +
+             plural(r.overlap, "minute", "minutes") + " this cluster had a pod it could not place " +
+             "and a node it was counting down to delete. No component reconciles those two facts. " +
+             (r.delayed
+               ? "--scale-down-delay-after-add did pause scale-down here, because a scale-up armed it."
+               : "--scale-down-delay-after-add is the usual answer to this, and it did nothing: it is " +
+                 "armed by a scale-up, and the scale-up loop never fired.") + "</div>";
+      } else {
+        L += '<div class="dc-ca-note">The two loops did not contradict each other this hour. That is ' +
+             "a property of these inputs, not a guarantee — nothing in the design prevents it.</div>";
+      }
+      OUT("log").innerHTML = L;
+    }
+
+    root.addEventListener("input", render);
+    root.addEventListener("change", render);
+    render();
+  })();
+  </script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>The hour at the defaults</h2>
+
+  <p>
+    Reset the panel: 4 vCPU node group, 3800m per replica, 4 replicas at minute
+    five, node-4 at 20% requested, threshold 50%, unneeded-time 10 minutes,
+    provisioning 4 minutes, nothing unusual on node-4, both flag rows as shown —
+    the three <code>--skip-nodes-with-*</code> flags ticked,
+    <code>--ignore-daemonsets-utilization</code> unticked. Every figure below
+    assumes that unless a paragraph moves something.
+  </p>
+
+  <p>
+    Read the two loops separately, because that is how they run.
+  </p>
+
+  <p>
+    <b>Loop one.</b> A fresh 4 vCPU node has 3550m allocatable, and the
+    DaemonSet takes 400m of it before any of your pods land, so the template
+    offers 3150m. Each replica asks for 3800m. The loop forks its snapshot, adds
+    one node built from that template, and asks the scheduler's own predicates
+    whether the sample pod fits. It does not. So it emits
+    <code>NotTriggerScaleUp</code> and does nothing — and repeats that
+    identically every ten seconds for the remaining 55 minutes. The event
+    readout shows the message it keeps producing. Nodes added: <b>0</b>.
+  </p>
+
+  <p>
+    The detail worth pausing on is that it will not order two machines. There is
+    exactly one test node in the forked snapshot, so "would this pod fit if I
+    added two nodes" is not a question the code is shaped to ask. A pod larger
+    than one node's schedulable capacity is not slow to schedule; it is
+    permanently unschedulable, and the cluster will keep telling you so in
+    ten-second increments.
+  </p>
+
+  <p>
+    <b>Loop two.</b> node-4 carries 630m of pod requests plus the 400m
+    DaemonSet, over 3550m allocatable. The autoscaler computes <b>29.0%</b>,
+    which is under the 50% threshold, so node-4 becomes a candidate at minute
+    zero. Ten minutes later it is drained and deleted. Nodes removed: <b>1</b>.
+    The hour ends with <b>3</b> nodes and 4 pods still Pending.
+  </p>
+
+  <p>
+    Now look at the timeline. The top lane lights at minute five and never goes
+    out. The middle lane is lit from minute zero, and at minute ten it turns dark
+    for the deletion. The hero number is <b>6</b>: for six minutes this cluster
+    simultaneously had pods it could not place and a node it was counting down to
+    remove, and then it removed it. Neither loop is malfunctioning. Loop one saw
+    a pod that does not fit any possible new node and correctly declined to buy
+    one. Loop two saw a node under the threshold with nothing pinning it and
+    correctly deleted it. There is no component whose job is to notice that these
+    two facts are in the same cluster.
+  </p>
+</section>
+
+<section>
+  <h2>The safety valve that was never armed</h2>
+
+  <p>
+    State: unchanged from the reset. Overlap 6, added 0, removed 1.
+  </p>
+
+  <p>
+    The usual answer to "it deleted a node while I had pending pods" is
+    <code>--scale-down-delay-after-add</code>, which is exactly what it sounds
+    like and defaults to 10 minutes. Read its description in the autoscaler's
+    own flag definitions: "How long after scale up that scale down evaluation
+    resumes."
+  </p>
+
+  <p>
+    After scale up. It is armed by a scale-up completing, and in this hour the
+    scale-up loop never fired — it spent the whole time emitting
+    <code>NotTriggerScaleUp</code>. The delay is a cooldown on a thing that did
+    not happen. The log says so in the last block, and the general shape is worth
+    holding on to: the guard rails on scale-down are all keyed to scale-down's
+    own history and to scale-up <i>events</i>, never to the existence of pending
+    pods.
+  </p>
+
+  <p>
+    Watch it work when it does apply. Drag the CPU request per replica from
+    3800m down to <b>3000m</b>. Now the sample pod fits the 3150m template, so
+    loop one orders nodes: added goes to <b>4</b>, and the hour ends with
+    <b>7</b> nodes and nothing Pending. The deletion that used to happen at
+    minute ten does not: a scale-up at minute five armed the ten-minute delay,
+    and scale-down evaluation is suspended through it. Overlap falls from 6 to
+    <b>4</b>, and pending minutes collapse from 55 to <b>4</b>.
+  </p>
+
+  <p>
+    Removed is still <b>1</b>, and that is worth not glossing over. Later in the
+    hour, once the delay has lapsed and the burst has been absorbed across seven
+    nodes, one of them is quiet enough to go. That is the autoscaler working
+    exactly as intended — the delay is a cooldown, not a veto, and it expires.
+    What changed is that the deletion no longer happens while pods are waiting.
+    Note too that the pods were Pending for four minutes even in the good case:
+    the machines take four minutes to arrive, and nothing schedules onto a node
+    that does not exist yet.
+  </p>
+
+  <p>
+    Put the request back to 3800m before the next section.
+  </p>
+</section>
+
+<section>
+  <h2>What "utilisation" means in the threshold flag</h2>
+
+  <p>
+    State: back at the reset — 3800m per replica, everything else as it was.
+    Overlap 6, node-4 utilisation 29.0%.
+  </p>
+
+  <p>
+    The flag is called <code>--scale-down-utilization-threshold</code> and its
+    own help text is the clearest definition anywhere: "The maximum value between
+    the sum of cpu requests and sum of memory requests of all pods running on the
+    node divided by node's corresponding allocatable resource, below which a node
+    can be considered for scale down." Three things are packed in there.
+  </p>
+
+  <ul>
+    <li>
+      <b>Requests, not usage.</b> Inherited from the scheduler and taken as read
+      here, but it bites differently on this side: a node whose pods request
+      600m and burn 3 cores reads as quiet and gets deleted.
+    </li>
+    <li>
+      <b>The maximum of the two ratios.</b> Not CPU, not an average — whichever
+      of CPU and memory is higher. A node at 20% CPU and 70% memory is a 70%
+      node to this check and will never be a candidate. This panel models the CPU
+      side only, which is a simplification the caption declares.
+    </li>
+    <li>
+      <b>Over allocatable</b>, which is smaller than capacity, so the ratio is
+      always higher than the one you would compute from the instance type.
+    </li>
+    </ul>
+
+  <p>
+    Now the part that is not in the docs. Tick
+    <code>--ignore-daemonsets-utilization</code>. Node-4's utilisation drops from
+    29.0% to <b>20.0%</b>, and it is worth being precise about why, because the
+    obvious reading is wrong. The flag does not merely stop counting the
+    DaemonSet's 400m in the numerator. In
+    <code>CalculateUtilizationOfResource</code> those millicores are subtracted
+    from the denominator as well: the sum becomes 630m over 3150m rather than
+    630m over 3550m. The flag makes nodes look emptier by two mechanisms at once,
+    which matters if you turn it on expecting a small correction.
+  </p>
+
+  <p>
+    Untick it again. There is a second special case in the same function worth
+    knowing about even though this panel does not model it: on a node with a GPU,
+    the function returns the GPU utilisation and skips CPU and memory entirely.
+    The sibling flag says it outright —
+    <code>--scale-down-gpu-utilization-threshold</code>, whose help text reads
+    "Utilization calculation only cares about gpu resource for accelerator node.
+    cpu and memory utilization will be ignored." An expensive GPU node with idle
+    accelerators and busy CPUs is a scale-down candidate.
+  </p>
+</section>
+
+<section>
+  <h2>Under the threshold is not the same as removable</h2>
+
+  <p>
+    State: reset, with <code>--ignore-daemonsets-utilization</code> unticked
+    again. Overlap 6, removed 1.
+  </p>
+
+  <p>
+    Getting under the threshold only makes a node a <i>candidate</i>. What
+    happens next is a separate ordered gate, and it is where most "why is my
+    cluster not scaling down" tickets actually live. Set "what else is on node-4"
+    to <b>a pod with an emptyDir volume</b>.
+  </p>
+
+  <p>
+    Removed goes to <b>0</b>, the hour ends with <b>4</b> nodes, and the hero
+    number goes from 6 to <b>55</b>. node-4 is still under the threshold, still a
+    candidate, and now stays marked unneeded for every minute of the hour without
+    ever being deleted. Being permanently a candidate is not a state anything
+    alerts on: the node is not unhealthy, the autoscaler is not erroring, and the
+    only symptom is a machine you are paying for.
+  </p>
+
+  <p>
+    Move the selector through the other options and the outcome is the same with
+    a different reason each time, which is the point — these are five separate
+    rules evaluated in a fixed order, not one check:
+  </p>
+
+  <ul>
+    <li><b>a pod with no controller</b> — the <code>replicated</code> rule.</li>
+    <li><b>a kube-system pod with no PDB</b> — the <code>system</code> rule.</li>
+    <li><b>safe-to-evict: "false"</b> — the <code>notsafetoevict</code> rule.</li>
+    <li><b>an emptyDir volume</b> — the <code>localstorage</code> rule.</li>
+  </ul>
+
+  <p>
+    In <code>rules.Default()</code> the blocking checks are built in the order
+    <code>replicated</code>, <code>system</code>, <code>notsafetoevict</code>,
+    <code>localstorage</code>, <code>pdbrule</code>, after a set of interrupting
+    checks that let DaemonSet, terminal and already-safe-to-evict pods through.
+  </p>
+
+  <p>
+    With any blocker selected, untick <b>the three
+    <code>--skip-nodes-with-*</code> flags at their defaults</b>. For the
+    controller, kube-system and emptyDir cases, removed returns to <b>1</b> and
+    the overlap falls back to 6: those three rules are only built when their flag
+    is true, and all three default to true. Select <b>safe-to-evict: "false"</b>
+    and untick the flags again — removed stays <b>0</b>. That annotation is not
+    behind any flag, which makes it the only one of the four a workload author
+    can set unilaterally and be sure of.
+  </p>
+
+  <p>
+    Set "what else is on node-4" back to <b>nothing unusual</b> and re-tick the
+    flags before the next section.
+  </p>
+</section>
+
+<section>
+  <h2>Where the timers actually put you</h2>
+
+  <p>
+    State: reset — nothing unusual on node-4, flags ticked, 3800m per replica.
+    Overlap 6, removed 1.
+  </p>
+
+  <p>
+    <code>--scale-down-unneeded-time</code> is the control people reach for when
+    a cluster is churning, and its effect on the contradiction is the opposite of
+    what you would guess. Drag it from 10 minutes to <b>30</b>. The node is still
+    removed — the deletion just moves from minute ten to minute thirty. And the
+    hero number goes <i>up</i>, from 6 to <b>26</b>: node-4 now spends twenty-six
+    minutes marked unneeded while pods are pending, instead of six, and is
+    deleted at the end of them anyway. Lengthening the timer did not prevent the
+    contradiction, it extended it.
+  </p>
+
+  <p>
+    Now drag it the other way, to <b>1 minute</b>. Removed is still <b>1</b> and
+    the deletion happens at minute one — four minutes <i>before</i> the burst
+    arrives. Overlap drops to <b>0</b>, and the reason is not that anything got
+    smarter: the cluster simply finished shrinking before it had a reason not to.
+    Pending minutes stay at 55, and the hour still ends with 4 pods unplaced on
+    3 nodes.
+  </p>
+
+  <p>
+    That is the honest shape of this control. It moves when the deletion happens.
+    It has no term for whether the deletion is a good idea. Set it back to
+    <b>10</b>.
+  </p>
+
+  <p>
+    The provisioning slider is the other timer worth a minute. Set the CPU
+    request to <b>3000m</b> so scale-up can fire, then drag cloud provisioning
+    time from 4 minutes to <b>20</b>. The pods are Pending for the whole wait —
+    pending minutes climb — and the autoscaler is not stuck; it is waiting, and
+    it waits up to <code>--max-node-provision-time</code>, 15 minutes by default,
+    before giving up on those nodes and considering a different group. Pending
+    minutes go from 4 to <b>20</b> and the overlap from 4 to <b>11</b>, purely
+    because the machines were slower. Put provisioning back to <b>4</b> and the
+    request back to <b>3800m</b>.
+  </p>
+</section>
+
+<section>
+  <h2>The one that fixes it</h2>
+
+  <p>
+    State: reset. Overlap 6, added 0, removed 1, 4 pods Pending at minute 60.
+  </p>
+
+  <p>
+    Nothing in the last three sections fixed anything — the timers moved the
+    symptom around and the drainability rules changed which node survived. The
+    fix is upstream of both loops. Change the node group instance size from 4
+    vCPU to <b>8</b>.
+  </p>
+
+  <p>
+    A fresh node now offers 7150m allocatable and 6750m after the DaemonSet, so
+    3800m fits — one replica per node, since two would need 7600m. One of the
+    four lands on node-4 straight away, which is now busy enough at <b>77.6%</b>
+    to stop being a scale-down candidate at all. The other three each get a node.
+    Added <b>3</b>, removed <b>0</b>, the hour ends with <b>7</b> nodes and
+    <b>0</b> Pending, and the hero number is <b>0</b>. Pods were Pending for the
+    4 minutes the machines took to arrive, and that is all.
+  </p>
+
+  <p>
+    This is the actionable version of the whole lesson. Scale-up is a predicate
+    check against a template node, so the only things that change its answer are
+    the pod's requests and the template's schedulable capacity. Not the number of
+    pending pods, not how long they have waited, not how busy the cluster is.
+    When a pod will not trigger a scale-up, there are exactly two levers: make
+    the pod smaller, or make the template bigger.
+  </p>
+
+  <div class="dc-quiz" id="dc-caquiz">
+    <p class="dc-quiz-q">
+      Your cluster has pods stuck Pending with
+      <code>NotTriggerScaleUp</code>, and over the same period the autoscaler
+      deleted two nodes. Which explanation fits?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-k="a">A bug — scale-down should be suppressed while pods are unschedulable.</button>
+      <button type="button" data-k="b">Both loops working correctly on their own inputs: the pending pods fit no template, and the deleted nodes were under the request threshold.</button>
+      <button type="button" data-k="c">The node group hit its maximum size, which also enables scale-down.</button>
+      <button type="button" data-k="d">Scale-down ran because the pending pods were not counted in any node's utilisation.</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="qf">Pick one.</p>
+  </div>
+
+  <script>
+  (function () {
+    var root = document.getElementById("dc-caquiz");
+    if (!root || root.dataset.ready) return;
+    root.dataset.ready = "1";
+    var fb = root.querySelector('[data-out="qf"]');
+    var why = {
+      a: "No, and it is worth being precise about why not. There is no suppression rule to be " +
+         "buggy: the only cooldown on scale-down is --scale-down-delay-after-add, which is armed " +
+         "by a scale-up completing. At the panel's reset state no scale-up ever fires, the delay " +
+         "is never armed, and node-4 is deleted at minute ten with four pods Pending.",
+      b: "Correct, and the panel's reset state is exactly this in miniature: overlap 5, added 0, " +
+         "removed 1. Loop one declined to buy a node for a 3800m pod that does not fit a 3150m " +
+         "template; loop two deleted node-4 for sitting at 29.0% against a 50% threshold. Both " +
+         "answers are right on their own inputs and no component compares them.",
+      c: "No, and you can see both halves at once. Set the node group to 2 vCPU with 12 " +
+         "replicas of 1200m: the group fills to its maximum of 10 and the event readout changes " +
+         "to 'NotTriggerScaleUp — max node group size reached'. That is a scale-up message. It " +
+         "has no bearing on scale-down, which reads node utilisation and drainability and nothing " +
+         "else — the two are unrelated code paths, and hitting a ceiling in one does not enable " +
+         "the other.",
+      d: "No, and this one is a real misreading of the mechanism rather than a guess. Utilisation " +
+         "is computed per node from the requests of the pods already assigned to it. A Pending pod " +
+         "is assigned to no node, so it could not appear in any node's figure under any design. " +
+         "Scale-down did not run in spite of the pending pods; it never had a way to see them."
+    };
+    var btns = root.querySelectorAll("button");
+    for (var i = 0; i < btns.length; i++) {
+      (function (b) {
+        b.addEventListener("click", function () {
+          for (var j = 0; j < btns.length; j++) btns[j].setAttribute("data-state", "");
+          b.setAttribute("data-state", b.dataset.k === "b" ? "right" : "wrong");
+          fb.textContent = why[b.dataset.k];
+        });
+      })(btns[i]);
+    }
+  })();
+  </script>
+</section>
+
+<section>
+  <h2>Reading this on a cluster you actually run</h2>
+
+  <ol>
+    <li>
+      <b>Get the scale-up refusal from the pod, not the autoscaler.</b>
+      <code>kubectl describe pod</code> on anything Pending shows a
+      <code>NotTriggerScaleUp</code> event with the reason per node group —
+      "1 Insufficient cpu", "2 node(s) didn't match node selector". That string
+      names the predicate that failed against the <i>template</i>, which is the
+      one piece of information the autoscaler logs that you cannot reconstruct
+      from anywhere else.
+    </li>
+    <li>
+      <b>Compute the template's schedulable capacity by hand, once per node
+      group.</b> Take allocatable from <code>kubectl describe node</code> on an
+      existing member — not capacity, and not the instance type's advertised
+      cores — then subtract every DaemonSet's request. That number is the largest
+      pod the group can ever accept. Any workload whose request exceeds it is
+      permanently unschedulable, and no amount of waiting or replica count
+      changes that.
+    </li>
+    <li>
+      <b>Check whether your largest pod fits your smallest node group.</b> With
+      several groups, the autoscaler picks between them with an expander, and the
+      default is <code>least-waste</code> — not <code>random</code>, which is
+      the value most blog posts quote. Least-waste picks the group leaving the
+      least idle CPU, which for a big pod is the group that barely fits it.
+    </li>
+    <li>
+      <b>Audit for permanent scale-down candidates.</b> A node under the
+      threshold that never gets deleted produces no event and no alert. Find
+      them by listing nodes with low request sums and cross-checking for the four
+      blockers: pods with no owner reference, kube-system pods without a PDB,
+      pods with emptyDir or hostPath volumes, and the
+      <code>cluster-autoscaler.kubernetes.io/safe-to-evict: "false"</code>
+      annotation. A service-mesh or logging sidecar with a scratch volume will
+      pin every node it runs on, which means every node.
+    </li>
+    <li>
+      <b>Read utilisation the way the autoscaler does before arguing with it.</b>
+      Sum <code>requests</code> across the pods on the node, take the larger of
+      the CPU and memory ratios against allocatable, and compare that with your
+      threshold. If that number and your dashboard disagree, the autoscaler is
+      using the first one and your dashboard is not wrong about anything it
+      claims to measure.
+    </li>
+    <li>
+      <b>Do not reach for the timers to fix a contradiction.</b> As the panel
+      shows, raising <code>--scale-down-unneeded-time</code> extends the window
+      where both loops are active rather than closing it, and
+      <code>--scale-down-delay-after-add</code> only helps once a scale-up has
+      actually happened. If pods are Pending and nodes are going away, the thing
+      to change is whether the pods fit a template.
+    </li>
+  </ol>
+
+  <p>
+    The sentence to keep is that this component has no opinion about the size of
+    your cluster. It has one procedure for turning unschedulable pods into node
+    orders and a different procedure for turning quiet nodes into deletions, and
+    the only thing they share is the process they run in. Every surprising thing
+    it does is a consequence of that, and every diagnosis starts by asking which
+    of the two loops you are actually looking at.
+  </p>
+</section>

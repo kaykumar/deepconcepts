@@ -1,0 +1,158 @@
+{
+  "slug": "llm-grouped-query-attention",
+  "title": "Grouped-Query Attention",
+  "aliases": [
+    "grouped-query attention",
+    "GQA",
+    "multi-query attention",
+    "MQA",
+    "num_key_value_heads",
+    "kv heads",
+    "n_kv_heads",
+    "kv head sharing"
+  ],
+  "technology": "LLM internals",
+  "subsystem": [
+    "inference",
+    "attention",
+    "architecture"
+  ],
+  "difficulty": 4,
+  "readMinutes": 13,
+  "status": "published",
+  "publishedAt": "2026-08-13",
+  "review": {
+    "passedAt": "2026-08-13",
+    "reviewer": "self-verified (author)",
+    "accuracyNotes": "Architecture: every model in the simulation was read field-by-field from its own published config.json — Qwen/Qwen3-8B (36 layers, hidden 4096, head_dim 128, 32 q / 8 kv, ffn 12288, vocab 151936, tie_word_embeddings false), mistralai/Mistral-7B-v0.3 (32, 4096, 128 derived, 32/8, 14336, 32768, sliding_window null so the cache is not window-capped, which is why v0.3 is used rather than v0.1) and Qwen/Qwen2.5-72B (80, 8192, 128 derived, 64/8, 29568, 152064). Derived parameter counts reproduce the published sizes: 8.19B, 7.25B, 72.70B. tiiuae/falcon-7b is quoted only from its config (multi_query true, num_attention_heads 71) and is not in the simulation, so no parameter claim is made about it. Formula: cache is 2 x layers x num_key_value_heads x head_dim x bytes; query heads appear nowhere in it, and the attention FLOP count 4 x layers x q_heads x head_dim x context appears with no kv term, which is the lesson's central claim. Hardware: A100 80GB 2,039 GB/s and 312 TFLOPS dense BF16, H100 SXM 3.35 TB/s, H200 4.8 TB/s and 141 GB, both Hopper parts 989 TFLOPS dense — taken from NVIDIA's own spec tables by halving the 1,979 with-sparsity figure the table prints, which was re-checked against nvidia.com for H100 and H200 during this write. Capacities are driver-reported binary units (H200 reports about 140 GiB). Paper claims: the T5-XXL row (MHA 1.51 s / 47.2, MQA 0.24 s / 46.6, GQA-8 0.28 s / 47.1), the 5% uptraining compute, mean pooling of the key/value projections, the training-instability sentence and the sharding-replication sentence are all quoted from Ainslie et al. 2305.13245; the 'minor quality degradation' phrasing is from Shazeer 1911.02150. Both are labelled in the prose as measured by the papers rather than modelled here. The replication rule is quoted verbatim from vLLM main, vllm/model_executor/models/llama.py, including the max(1, total // tp) floor. Numbers: every figure quoted in the prose was reproduced twice, once by executing the lesson's own script against a DOM shim and once from an independent Python implementation written before the JavaScript — 144 KiB vs 576 KiB per token, 49 vs 11 resident sequences, 1,738 vs 413 tokens/sec, 4.83 GFLOP of attention at every stop on the dial, 9.10B / 8.19B / 7.93B parameters, the 791-sequence pool and the 13.3 ms to 7.6 ms step at 512 tokens of context, and the identical 18 KiB per rank at 8, 4, 2 and 1 kv heads under tensor-parallel 8. Deliberately simplified and disclosed in the caption: 80% of peak bandwidth and 55% MFU as flat efficiency factors, every resident sequence held at full context in one block rather than paged, a 1 GiB runtime plus a 2048-token activation reserve, a fixed scheduler cap of 256 sequences, and all-reduce and kernel-launch cost ignored. The compute-bound case the lesson points at (multi-query, 512-token contexts, batch 256) is reachable from the controls and was checked by hand: 4.14 TFLOP against 17.01 GiB, 7.61 ms of arithmetic against 6.81 ms of traffic. Absolute milliseconds are a sketch; the byte and FLOP counts are exact."
+  },
+  "tier": "pro",
+  "summary": "Grouped-query attention keeps every query head and gives each group of them one shared key/value head, so the KV cache shrinks by the group ratio while the attention arithmetic, the query heads and almost all of the parameters stay exactly where they were; multi-head attention and multi-query attention are the two ends of that same dial.",
+  "misconception": "That GQA is a compute optimisation — fewer heads, less math, a smaller and slightly dumber model. Every one of those is wrong. Query heads are untouched, the attention FLOPs of a decode step are identical at 32 kv heads and at 1 because the shared keys are broadcast to every query head rather than skipped, and the parameter saving is about 1% of the model. The entire win is bytes of KV cache per token, which is why it shows up as concurrent sequences and not as a faster single stream. The second half of the misconception is that fewer kv heads is monotonically better: below the tensor-parallel degree the serving engine replicates the kv heads across ranks, so aggregate cache stops falling entirely, and the quality cost of the last step from 8 heads to 1 is the one step that actually hurt in the paper.",
+  "edges": [
+    {
+      "slug": "llm-attention",
+      "kind": "prerequisite",
+      "note": "GQA changes how many key/value projections exist; you need the query-key-value step first."
+    },
+    {
+      "slug": "llm-kv-cache",
+      "kind": "prerequisite",
+      "note": "The thing GQA shrinks. Without the cache formula the win is invisible."
+    },
+    {
+      "slug": "llm-multi-head-attention",
+      "kind": "contrasts-with",
+      "note": "MHA is this dial at one extreme: one kv head per query head."
+    },
+    {
+      "slug": "llm-tensor-parallelism",
+      "kind": "next",
+      "note": "Below the TP degree the engine replicates kv heads, which is where the shrinking stops."
+    },
+    {
+      "slug": "llm-arithmetic-intensity",
+      "kind": "mentions",
+      "note": "GQA raises the arithmetic intensity of the attention kernel: each loaded kv byte feeds more query heads."
+    },
+    {
+      "slug": "llm-flash-attention",
+      "kind": "mentions",
+      "note": "Commonly confused with GQA. It removes the score matrix, not the cache."
+    },
+    {
+      "slug": "llm-quantization",
+      "kind": "mentions",
+      "note": "The other linear lever on cache bytes, and it composes with this one."
+    },
+    {
+      "slug": "llm-paged-attention",
+      "kind": "mentions",
+      "note": "Stops the smaller cache being wasted on over-reservation."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://news.ycombinator.com/item?id=42858741",
+      "source": "hackernews",
+      "signal": "292 points, 72 comments",
+      "weight": 292,
+      "note": "A long front-page argument about which KV-cache trick does what, with GQA, MQA and MLA repeatedly conflated in the comments.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=47558733",
+      "source": "hackernews",
+      "signal": "157 points, 10 comments",
+      "weight": 157,
+      "note": "Front-page piece framing architecture choices purely as bytes of KV cache per token — the framing this lesson makes operational.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=37675496",
+      "source": "hackernews",
+      "signal": "884 points, 618 comments",
+      "weight": 884,
+      "note": "The Mistral 7B launch thread: the model that put GQA in front of a general audience, discussed at length with almost no agreement on what GQA costs.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/76378844/multi-query-attention-implementation",
+      "source": "stackoverflow",
+      "signal": "0 votes, 2,381 views, 1 answer, no accepted answer",
+      "weight": 2381,
+      "note": "Thousands of arrivals looking for what multi-query attention actually does to the tensors, and no accepted answer.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/ml-explore/mlx/issues/3837",
+      "source": "github",
+      "signal": "7 comments, open",
+      "weight": 7,
+      "note": "A kernel bug report whose title states the mechanism in passing: GQA attention reaching only ~25% of memory bandwidth, because bandwidth is what GQA is spending.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/79254007/why-does-running-llama-3-1-70b-model-underutilises-the-gpu",
+      "source": "stackoverflow",
+      "signal": "0 votes, 1,919 views, 2 answers, accepted answer",
+      "weight": 1919,
+      "note": "The downstream symptom: a GQA model on a big GPU showing low utilisation, with the asker expecting compute to be the constraint.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://arxiv.org/abs/2305.13245",
+      "source": "other",
+      "signal": "primary source: Ainslie et al., GQA (EMNLP 2023)",
+      "note": "Defines GQA, gives the T5-XXL quality/speed table, and states that sharding replicates a single kv head per partition — the boundary this lesson makes reachable.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://arxiv.org/abs/1911.02150",
+      "source": "other",
+      "signal": "primary source: Shazeer, Fast Transformer Decoding (MQA)",
+      "note": "The original argument: keys and values shared across heads to cut 'the memory-bandwidth cost of repeatedly loading the large keys and values tensors'.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/models/llama.py",
+      "source": "github",
+      "signal": "primary source: vLLM main, LlamaAttention.__init__",
+      "note": "The replication rule in code: when total_num_kv_heads < tp_size each rank keeps max(1, ...) heads, so aggregate cache stops shrinking below the TP degree.",
+      "capturedAt": "2026-08-13"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "symptoms": [
+    "what is num_key_value_heads in config.json",
+    "does GQA reduce model size",
+    "difference between MHA MQA and GQA",
+    "why is my kv cache still huge with GQA",
+    "grouped query attention speedup",
+    "num_key_value_heads must be divisible by tensor parallel size",
+    "kv heads less than tensor parallel size",
+    "GQA vs MQA quality loss",
+    "how many kv heads should I use",
+    "why did throughput not improve after switching model"
+  ]
+}

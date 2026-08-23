@@ -1,0 +1,909 @@
+<section>
+  <p class="dc-lede">
+    Grouped-query attention does not remove any query heads, does not make the
+    attention arithmetic smaller, and does not make the model meaningfully
+    smaller. It removes copies of the keys and values. That is a memory
+    decision, and it is worth four to eight times as many concurrent users on
+    the same card.
+  </p>
+
+  <p>
+    Some vocabulary first, because this area is thick with three-letter names
+    for the same dial. A transformer layer projects each token into a
+    <b>query</b>, a <b>key</b> and a <b>value</b>, several times over in
+    parallel — each parallel copy is a <b>head</b>. In
+    <b>multi-head attention (MHA)</b>, the original 2017 arrangement, every
+    query head gets its own key head and its own value head. In
+    <b>multi-query attention (MQA)</b>, proposed by Shazeer in 2019, all the
+    query heads share <em>one</em> key head and one value head. <b>Grouped-query
+    attention (GQA)</b>, from Ainslie et al. in 2023, is the setting in between:
+    the query heads are divided into groups, and each group shares one key head
+    and one value head. Every model config you will read states this as
+    <code>num_attention_heads</code> and <code>num_key_value_heads</code>. They
+    are the two ends and the middle of a single dial.
+  </p>
+
+  <p>
+    Only the second number is charged to memory, because only keys and values
+    are kept between tokens — that stored tensor is the
+    [[llm-kv-cache|KV cache]], and it costs:
+  </p>
+
+  <p class="dc-formula">
+    bytes per token = 2 (K and V) × layers × <b>kv_heads</b> × head_dim × bytes_per_element
+  </p>
+
+  <p>
+    Query heads are absent from that formula. A query is used once, in the step
+    that created it, and then thrown away. So halving the key/value heads halves
+    the cache, exactly, with no effect on how many queries are computed.
+  </p>
+
+  <p>
+    Below is one card running one model. The dial marked <b>kv heads</b> sweeps
+    from multi-head attention on the right to multi-query attention on the left.
+    Move it and watch three numbers that most people expect to move together
+    come apart: the cache, the parameters, and the arithmetic.
+  </p>
+
+  <div class="dc-sim" id="dc-gqa">
+    <div class="dc-controls">
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">Model — shipped configs, verbatim</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-gqa-model" value="qwen3-8b" checked> <span>Qwen3-8B — 36 layers, 32 q / 8 kv</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-gqa-model" value="mistral-7b"> <span>Mistral-7B-v0.3 — 32 layers, 32 q / 8 kv</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-gqa-model" value="qwen25-72b"> <span>Qwen2.5-72B — 80 layers, 64 q / 8 kv</span></label>
+      </fieldset>
+
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">GPU — dense BF16, one node</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-gqa-gpu" value="a100"> <span>A100 80GB — 2.04 TB/s, 312 TF</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-gqa-gpu" value="h100" checked> <span>H100 80GB — 3.35 TB/s, 989 TF</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-gqa-gpu" value="h200"> <span>H200 141GB — 4.8 TB/s, 989 TF</span></label>
+      </fieldset>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">kv heads<b data-out="kv">8</b></span>
+          <input type="range" min="0" max="5" value="3" step="1" data-in="kv">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">context tokens<b data-out="ctx">8,192</b></span>
+          <input type="range" min="9" max="15" value="13" step="1" data-in="ctx">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">tensor parallel size</span>
+          <select data-in="tp" class="dc-select">
+            <option value="1" selected>1 GPU</option>
+            <option value="2">2 GPUs</option>
+            <option value="4">4 GPUs</option>
+            <option value="8">8 GPUs</option>
+          </select>
+        </label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      The <b>kv heads</b> dial only stops on divisors of this model's query-head
+      count, because a group has to be a whole number of query heads. Its
+      leftmost stop is multi-query attention (1 kv head) and its rightmost stop
+      is multi-head attention (kv heads = query heads). Everything else about
+      the model is held fixed.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="resident">—</b><span>sequences resident</span></div>
+      <div class="dc-readout"><b data-out="kvtok">—</b><span>kv cache / token / gpu</span></div>
+      <div class="dc-readout"><b data-out="tput">—</b><span>decode tokens / sec</span></div>
+      <div class="dc-readout"><b data-out="attn">—</b><span>attention flops / seq / step</span></div>
+      <div class="dc-readout"><b data-out="intensity">—</b><span>attention flops per byte</span></div>
+      <div class="dc-readout"><b data-out="params">—</b><span>parameters</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Who shares what — one layer, all ranks</figcaption>
+      <div class="dc-heads" data-out="heads" role="img" aria-label="Head grouping"></div>
+      <p class="dc-caption">
+        Each box is one key/value head that must be stored and re-read on every
+        token. The small cells inside it are the query heads it serves, and they
+        cost nothing to keep. <span class="dc-swatch dc-swatch--hot"></span> A
+        magenta box is a <em>replica</em>: the same key/value head duplicated
+        onto another rank because there were fewer kv heads than GPUs. It
+        occupies memory and bandwidth without holding anything new.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>This setting against both ends of the dial</figcaption>
+      <div class="dc-cmp" data-out="cmp" role="img" aria-label="Comparison against multi-head and multi-query attention"></div>
+      <p class="dc-caption">
+        Same model, same GPU, same context length; only <code>num_key_value_heads</code>
+        differs. Bars are scaled to the largest value in each row.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      Layer counts, head counts, head_dim, vocabulary and feed-forward widths
+      are read from each model's published <code>config.json</code>; the
+      bandwidth and dense BF16 tensor-core rates are NVIDIA's published
+      figures — 989 TFLOP/s for Hopper, which is the 1,979 on the datasheet
+      halved, because that one is the with-sparsity number. Timings are
+      <em>illustrative, not benchmarked</em>: 80% of peak bandwidth, 55% of peak
+      dense FLOP/s, every resident sequence held at full context, all-reduce
+      cost and kernel launch overhead ignored. The byte counts and FLOP counts
+      are exact; the milliseconds are a sketch.
+    </p>
+  </div>
+
+  <p>
+    Start at the defaults — Qwen3-8B, H100, 8k tokens of context — and drag
+    <b>kv heads</b> from 8 up to 32, which is what this model would have been
+    before 2023. The cache goes from 144 KiB per token to 576 KiB, and the
+    number of sequences the card can hold falls from 49 to 11. Throughput falls
+    with it, 1,738 tokens per second to 413. Now look at what did
+    <em>not</em> change: attention still does 4.83 GFLOP per sequence per step
+    at every stop on the dial, because the shared key head is broadcast to all
+    four of its query heads rather than skipped. The parameter count moves by
+    about a tenth, 8.19B to 9.10B. A 10% change in one number and a 4× change in
+    the other, from the same dial.
+  </p>
+
+<style>
+  .dc-formula {
+    font: 500 0.86rem/1.6 var(--mono);
+    background: var(--surface);
+    border-left: 2px solid var(--calm);
+    padding: 0.7rem 0.9rem;
+    margin: 1.2rem 0;
+  }
+  .dc-formula b { color: var(--hot); font-weight: 600; }
+  .dc-code {
+    font: 400 0.78rem/1.6 var(--mono);
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.7rem 0.9rem;
+    margin: 1.2rem 0;
+    overflow-x: auto;
+  }
+  .dc-code code { font: inherit; background: none; padding: 0; }
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-sim .dc-select {
+    width: 100%;
+    font: 500 0.76rem/1.3 var(--mono);
+    color: var(--ink);
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.35rem 0.4rem;
+  }
+
+  .dc-heads { display: flex; flex-wrap: wrap; gap: 6px; }
+  .dc-group {
+    border: 1px solid var(--calm);
+    padding: 3px 3px 2px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 30px;
+  }
+  .dc-group[data-kind="replica"] { border-color: var(--hot); }
+  .dc-group-tag {
+    font: 500 0.54rem/1 var(--mono);
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    text-align: center;
+  }
+  .dc-group[data-kind="replica"] .dc-group-tag { color: var(--hot); }
+  .dc-group-cells { display: flex; gap: 2px; }
+  .dc-qhead { width: 7px; height: 14px; background: var(--calm); opacity: 0.55; }
+  .dc-group[data-kind="replica"] .dc-qhead { background: var(--hot); opacity: 0.4; }
+
+  .dc-cmp { display: flex; flex-direction: column; gap: 1.1rem; }
+  .dc-cmp-block { display: flex; flex-direction: column; gap: 0.35rem; }
+  .dc-cmp-title {
+    font: 600 0.66rem/1 var(--mono);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink);
+  }
+  .dc-cmp-row { display: grid; grid-template-columns: 9.5rem 1fr 7rem; gap: 0.7rem; align-items: center; }
+  .dc-cmp-name { font: 500 0.7rem/1.3 var(--mono); color: var(--muted); }
+  .dc-cmp-track { height: 13px; background: var(--rule); }
+  .dc-cmp-fill { height: 100%; background: var(--calm); opacity: 0.5; transition: width 140ms ease; }
+  .dc-cmp-fill[data-kind="max"] { background: var(--hot); opacity: 1; }
+  .dc-cmp-fill[data-kind="here"] { background: var(--calm); opacity: 1; }
+  .dc-cmp-val {
+    font: 500 0.72rem/1.3 var(--mono);
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+
+  .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="blocked"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="info"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+
+  @media (max-width: 640px) {
+    .dc-cmp-row { grid-template-columns: 7rem 1fr 5.5rem; }
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-gqa");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var GiB = 1073741824;
+
+  // Straight from each model's published config.json.
+  var MODELS = {
+    "qwen3-8b":   { name: "Qwen3-8B", L: 36, hidden: 4096, headDim: 128, q: 32, kv: 8, ffn: 12288, vocab: 151936 },
+    "mistral-7b": { name: "Mistral-7B-v0.3", L: 32, hidden: 4096, headDim: 128, q: 32, kv: 8, ffn: 14336, vocab: 32768 },
+    "qwen25-72b": { name: "Qwen2.5-72B", L: 80, hidden: 8192, headDim: 128, q: 64, kv: 8, ffn: 29568, vocab: 152064 }
+  };
+
+  // Nominal capacity as the driver reports it, quoted HBM bandwidth, dense
+  // BF16 tensor-core rate.
+  var GPUS = {
+    a100: { name: "A100 80GB", cap: 80 * GiB, bw: 2.039e12, flops: 312e12 },
+    h100: { name: "H100 80GB", cap: 80 * GiB, bw: 3.35e12, flops: 989e12 },
+    h200: { name: "H200 141GB", cap: 140 * GiB, bw: 4.8e12, flops: 989e12 }
+  };
+
+  var BW_EFF = 0.80;      // fraction of peak HBM bandwidth a real kernel reaches
+  var MFU = 0.55;         // fraction of peak dense FLOP/s a real matmul reaches
+  var UTIL = 0.90;        // gpu_memory_utilization
+  var RUNTIME = 1 * GiB;  // CUDA context, allocator, engine
+  var CHUNK = 2048;       // token budget the activation reserve is sized for
+  var MAX_SEQS = 256;     // scheduler cap, the max_num_seqs default territory
+  var KV_BYTES = 2;       // BF16 cache
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  var radio = function (name, fallback) {
+    var r = root.querySelector('input[name="dc-gqa-' + name + '"]:checked');
+    return r ? r.value : fallback;
+  };
+
+  function bytes(b) {
+    if (b >= GiB) return (b / GiB).toFixed(b >= 10 * GiB ? 1 : 2) + " GiB";
+    if (b >= 1048576) return (b / 1048576).toFixed(b >= 100 * 1048576 ? 0 : 1) + " MiB";
+    return Math.round(b / 1024) + " KiB";
+  }
+  function num(n) { return Math.round(n).toLocaleString("en-US"); }
+  function ms(s) {
+    var v = s * 1000;
+    if (v >= 1000) return (v / 1000).toFixed(2) + " s";
+    return (v >= 100 ? Math.round(v) : v.toFixed(1)) + " ms";
+  }
+
+  // The dial stops only where a group is a whole number of query heads.
+  function divisors(n) {
+    var d = [];
+    for (var i = 1; i <= n; i++) if (n % i === 0) d.push(i);
+    return d;
+  }
+
+  // One evaluation of the whole machine at a given kv head count.
+  function evaluate(m, gpu, kvHeads, ctx, tp) {
+    var kvPerRank = Math.max(1, Math.floor(kvHeads / tp));
+    var effKv = kvPerRank * tp;              // kv heads actually stored, all ranks
+    var replicas = effKv / kvHeads;          // 1 when nothing is duplicated
+    var qPerRank = Math.max(1, Math.floor(m.q / tp));
+
+    // Per-rank parameters. Replicated kv projections are paid on every rank,
+    // which is exactly why replication is not free.
+    var perLayer = m.hidden * qPerRank * m.headDim          // q_proj shard
+      + 2 * m.hidden * kvPerRank * m.headDim                // k_proj, v_proj shard
+      + qPerRank * m.headDim * m.hidden                     // o_proj shard
+      + 3 * m.hidden * Math.floor(m.ffn / tp);              // gate, up, down
+    var paramsRank = m.L * perLayer + Math.floor(2 * m.vocab * m.hidden / tp);
+    var paramsTotal = paramsRank * tp;
+    var weights = paramsRank * 2;                            // BF16 weights
+
+    var kvTok = 2 * m.L * kvPerRank * m.headDim * KV_BYTES;  // per token, per rank
+    var perSeq = kvTok * ctx;
+
+    var usable = gpu.cap * UTIL;
+    var reserve = RUNTIME + CHUNK * Math.floor(m.ffn / tp) * 2 * 2;
+    var pool = usable - weights - reserve;
+    var fits = pool > 0 ? Math.floor(pool / perSeq) : 0;
+    var batch = Math.min(fits, MAX_SEQS);
+
+    var stepBytes = weights + batch * perSeq;
+    var stepFlops = 2 * paramsRank * batch
+      + 4 * m.L * qPerRank * m.headDim * ctx * batch;
+    var tBw = stepBytes / (gpu.bw * BW_EFF);
+    var tFl = stepFlops / (gpu.flops * MFU);
+    var itl = Math.max(tBw, tFl);
+
+    // Attention arithmetic for one sequence, one step, summed over all ranks.
+    // Note what is missing from it: kv head count.
+    var attnFlops = 4 * m.L * m.q * m.headDim * ctx;
+    // Bytes of cache that one sequence's attention must read, all ranks.
+    var attnBytes = 2 * m.L * effKv * m.headDim * KV_BYTES * ctx;
+
+    return {
+      kvHeads: kvHeads, kvPerRank: kvPerRank, effKv: effKv, replicas: replicas,
+      qPerRank: qPerRank, paramsTotal: paramsTotal, weights: weights, kvTok: kvTok,
+      kvTokAgg: kvTok * tp, perSeq: perSeq, pool: pool, fits: fits, batch: batch,
+      stepBytes: stepBytes, stepFlops: stepFlops, tBw: tBw, tFl: tFl, itl: itl,
+      tput: batch > 0 ? batch / itl : 0, attnFlops: attnFlops,
+      intensity: attnFlops / attnBytes, reserve: reserve, usable: usable
+    };
+  }
+
+  function read() {
+    var m = MODELS[radio("model", "qwen3-8b")];
+    var gpu = GPUS[radio("gpu", "h100")];
+    var tp = +input("tp").value;
+    var ctx = Math.pow(2, +input("ctx").value);
+    var divs = divisors(m.q);
+    var slider = input("kv");
+    slider.max = String(divs.length - 1);
+    var idx = Math.min(+slider.value, divs.length - 1);
+    return { m: m, gpu: gpu, tp: tp, ctx: ctx, divs: divs, kvHeads: divs[idx] };
+  }
+
+  function log(c, s, mha, mqa) {
+    var m = c.m, rows = [];
+    var groupOf = m.q / s.kvHeads;
+
+    rows.push({
+      kind: "info", tag: "grouping",
+      text: m.name + " has <b>" + m.q + " query heads</b>. At " + s.kvHeads +
+        " kv head" + (s.kvHeads > 1 ? "s" : "") + ", each key/value head is shared by <b>" +
+        groupOf + " query head" + (groupOf > 1 ? "s" : "") + "</b>. " +
+        (s.kvHeads === m.q
+          ? "That is multi-head attention: one private key and value per query."
+          : s.kvHeads === 1
+            ? "That is multi-query attention: one key and one value for the whole layer."
+            : "That is grouped-query attention with " + s.kvHeads + " groups.")
+    });
+
+    rows.push({
+      kind: "info", tag: "kv/token",
+      text: "2 (K and V) × " + m.L + " layers × <b>" + s.kvPerRank + " kv head" +
+        (s.kvPerRank > 1 ? "s" : "") + " per rank</b> × " + m.headDim +
+        " head_dim × 2 bytes = <b>" + bytes(s.kvTok) + " per token per GPU</b>" +
+        (c.tp > 1 ? ", " + bytes(s.kvTokAgg) + " across all " + c.tp + " ranks" : "") +
+        ". At " + num(c.ctx) + " tokens that is <b>" + bytes(s.perSeq) +
+        "</b> for one sequence."
+    });
+
+    rows.push({
+      kind: "info", tag: "arithmetic",
+      text: "one decode step does <b>" + (s.attnFlops / 1e9).toFixed(2) +
+        " GFLOP of attention per sequence</b>: 4 × " + m.L + " layers × " + m.q +
+        " query heads × " + m.headDim + " × " + num(c.ctx) +
+        " context. The kv head count does not appear. " +
+        (groupOf === 1
+          ? "Every query head already has its own key and value, so there is nothing to share."
+          : "Each shared key is read once and broadcast to all " + groupOf +
+            " of its query heads, so every one of those dot products is still computed in full") +
+        " — <b>GQA moves bytes, not FLOPs</b>."
+    });
+
+    rows.push({
+      kind: "info", tag: "intensity",
+      text: "which means the attention kernel gets <b>" + s.intensity.toFixed(1) +
+        " FLOP per byte</b> of cache it loads — exactly the number of query heads " +
+        "sharing one stored kv head on a rank, " + s.qPerRank + " ÷ " + s.kvPerRank +
+        ". Multi-head attention scores 1.0, the worst number available on a machine " +
+        "that can do " + (c.gpu.flops / c.gpu.bw).toFixed(0) +
+        " FLOPs in the time it fetches one byte."
+    });
+
+    var dParam = mha.paramsTotal - s.paramsTotal;
+    rows.push({
+      kind: "info", tag: "weights",
+      text: "<b>" + (s.paramsTotal / 1e9).toFixed(2) + "B parameters</b>" +
+        (s.kvHeads === m.q
+          ? " — this is the multi-head model, the widest k_proj and v_proj get."
+          : ", against " + (mha.paramsTotal / 1e9).toFixed(2) + "B at full multi-head. " +
+            "Narrower k_proj and v_proj saved <b>" + (dParam / 1e9).toFixed(2) +
+            "B</b>, " + (100 * dParam / mha.paramsTotal).toFixed(0) +
+            "% of the model. Compare that with the " +
+            (mha.kvTokAgg / s.kvTokAgg).toFixed(0) + "× cut in cache per token: " +
+            "the parameters are a rounding error, the cache is the point.")
+    });
+
+    if (s.replicas > 1) {
+      rows.push({
+        kind: "blocked", tag: "replicated",
+        text: "<b>" + s.kvHeads + " kv heads across " + c.tp + " ranks means each rank " +
+          "keeps a full copy.</b> A tensor-parallel rank cannot hold a fraction of a " +
+          "head, so vLLM sets num_kv_heads = max(1, total ÷ tp) and duplicates. " +
+          s.effKv + " kv heads are now stored where the model has " + s.kvHeads +
+          " — " + s.replicas + "× the cache the config implies, and the same " +
+          bytes(s.kvTokAgg) + " per token as " + s.effKv +
+          " kv heads would have cost. <b>Below " + c.tp +
+          " kv heads this dial does nothing at all.</b>"
+      });
+    } else if (c.tp > 1) {
+      rows.push({
+        kind: "ok", tag: "sharded",
+        text: s.kvHeads + " kv heads divide evenly across " + c.tp + " ranks, " +
+          s.kvPerRank + " each. Nothing is duplicated, so the cache per token is " +
+          "split " + c.tp + " ways and the pool grows accordingly."
+      });
+    }
+
+    if (s.pool <= 0) {
+      rows.push({
+        kind: "blocked", tag: "no pool",
+        text: "weights (" + bytes(s.weights) + ") plus the runtime and activation " +
+          "reserve (" + bytes(s.reserve) + ") fill the " + bytes(s.usable) +
+          " budget on each rank. There is no KV pool and nothing can be admitted. " +
+          "Shard further or quantise the weights."
+      });
+    } else if (s.batch === 0) {
+      rows.push({
+        kind: "blocked", tag: "capacity",
+        text: "the pool is " + bytes(s.pool) + " per rank and one sequence at " +
+          num(c.ctx) + " tokens needs " + bytes(s.perSeq) +
+          ". Not one request fits. Fewer kv heads, shorter context, or more ranks."
+      });
+    } else if (s.fits > MAX_SEQS) {
+      rows.push({
+        kind: "warn", tag: "cap",
+        text: "the pool would hold <b>" + num(s.fits) + "</b> sequences at this context, " +
+          "but the scheduler is capped at " + MAX_SEQS +
+          ". <b>Memory has stopped being the constraint</b>, so cutting kv heads " +
+          "further buys no extra concurrency — only a cheaper decode step, because " +
+          "there is less cache to re-read per token."
+      });
+    } else {
+      rows.push({
+        kind: s.fits > MAX_SEQS * 0.8 ? "ok" : "warn", tag: "resident",
+        text: "pool " + bytes(s.pool) + " ÷ " + bytes(s.perSeq) + " per sequence = <b>" +
+          num(s.fits) + " sequences</b>. That is your concurrency ceiling, and the only " +
+          "term in it that architecture controls is the kv head count."
+      });
+    }
+
+    if (s.batch > 0) {
+      rows.push({
+        kind: s.tBw >= s.tFl ? "warn" : "ok", tag: "decode",
+        text: "one step moves <b>" + bytes(s.stepBytes) + "</b> (" + bytes(s.weights) +
+          " of weights + " + bytes(s.batch * s.perSeq) + " of cache) and does " +
+          (s.stepFlops / 1e9).toFixed(0) + " GFLOP. " + ms(s.tBw) + " of HBM traffic against " +
+          ms(s.tFl) + " of arithmetic, so the step costs <b>" + ms(s.itl) + "</b> and is " +
+          (s.tBw >= s.tFl ? "bandwidth-bound" : "<b>compute-bound</b> — rare, and only " +
+            "reachable with a big batch of short contexts") + ". " + s.batch +
+          " sequences ÷ " + ms(s.itl) + " = <b>" + num(s.tput) + " tokens/sec</b>."
+      });
+    }
+
+    var gain = mqa.tput > 0 && s.tput > 0 ? mqa.tput / s.tput : 0;
+    rows.push({
+      kind: "info", tag: "the dial",
+      text: "multi-head here would hold " + num(mha.batch) + " sequences at " +
+        num(mha.tput) + " tokens/sec; multi-query would hold " + num(mqa.batch) +
+        " at " + num(mqa.tput) + ". You are at " + num(s.batch) + " and " +
+        num(s.tput) + "." +
+        (gain > 1.05
+          ? " Going all the way to one kv head would add " + gain.toFixed(2) +
+            "× more — and that last step is the one Ainslie et al. measured a quality " +
+            "cost for."
+          : " There is nothing left to gain from cutting further here.")
+    });
+
+    return rows;
+  }
+
+  function heads(c, s) {
+    var html = "";
+    var perGroup = Math.max(1, Math.floor(c.m.q / s.effKv));
+    var shown = Math.min(s.effKv, 64);
+    for (var i = 0; i < shown; i++) {
+      var rank = c.tp > 1 ? Math.floor(i / s.kvPerRank) : 0;
+      var source = s.replicas > 1 ? Math.floor(rank / (c.tp / s.kvHeads)) : i;
+      var isReplica = s.replicas > 1 && (rank % (c.tp / s.kvHeads)) !== 0;
+      var cells = "";
+      for (var j = 0; j < perGroup; j++) cells += '<span class="dc-qhead"></span>';
+      html += '<div class="dc-group" data-kind="' + (isReplica ? "replica" : "kv") + '">' +
+        '<span class="dc-group-cells">' + cells + "</span>" +
+        '<span class="dc-group-tag">' +
+        (c.tp > 1 ? "r" + rank + "·" : "") + "k" + source +
+        (isReplica ? " copy" : "") + "</span></div>";
+    }
+    if (s.effKv > shown) {
+      html += '<div class="dc-group"><span class="dc-group-tag">+' +
+        (s.effKv - shown) + " more</span></div>";
+    }
+    return html;
+  }
+
+  function cmpRow(name, width, kind, value) {
+    return '<div class="dc-cmp-row"><span class="dc-cmp-name">' + name +
+      '</span><span class="dc-cmp-track"><span class="dc-cmp-fill" data-kind="' + kind +
+      '" style="width:' + width.toFixed(1) + '%"></span></span>' +
+      '<span class="dc-cmp-val">' + value + "</span></div>";
+  }
+
+  function cmp(c, s, mha, mqa) {
+    var rows = [
+      { label: "multi-head (" + c.m.q + " kv)", v: mha },
+      { label: "here (" + s.kvHeads + " kv)", v: s, here: true },
+      { label: "multi-query (1 kv)", v: mqa }
+    ];
+    // "worst" means most bytes for the cache row and fewest sequences or tokens
+    // for the others. When every row is equal — which is the point of the
+    // arithmetic row — nothing is marked, because nothing is hurting.
+    function block(title, pick, fmt, bigIsBad) {
+      var vals = rows.map(function (r) { return pick(r.v); });
+      var top = Math.max.apply(null, vals.concat([1e-9]));
+      var lo = Math.min.apply(null, vals);
+      var hi = Math.max.apply(null, vals);
+      var flat = hi - lo < 1e-9;
+      var worst = bigIsBad ? hi : lo;
+      var html = '<div class="dc-cmp-block"><span class="dc-cmp-title">' + title + "</span>";
+      rows.forEach(function (r, i) {
+        var kind = "";
+        if (!flat && vals[i] === worst) kind = "max";
+        else if (r.here) kind = "here";
+        html += cmpRow(r.label, vals[i] / top * 100, kind, fmt(vals[i]));
+      });
+      return html + "</div>";
+    }
+    return block("KV cache per token, per GPU", function (v) { return v.kvTok; }, bytes, true) +
+      block("Sequences resident", function (v) { return v.batch; }, num, false) +
+      block("Decode tokens / sec", function (v) { return v.tput; }, num, false) +
+      block("Attention FLOP per sequence per step", function (v) { return v.attnFlops; },
+        function (x) { return (x / 1e9).toFixed(2) + " GF"; }, false);
+  }
+
+  function render() {
+    var c = read();
+    var s = evaluate(c.m, c.gpu, c.kvHeads, c.ctx, c.tp);
+    var mha = evaluate(c.m, c.gpu, c.m.q, c.ctx, c.tp);
+    var mqa = evaluate(c.m, c.gpu, 1, c.ctx, c.tp);
+
+    out.kv.textContent = c.kvHeads + (c.kvHeads === c.m.q ? " (MHA)" : c.kvHeads === 1 ? " (MQA)" : "");
+    out.ctx.textContent = num(c.ctx);
+
+    out.resident.textContent = num(s.batch);
+    out.resident.parentNode.dataset.state = s.batch === 0 ? "warn" : "";
+    out.kvtok.textContent = bytes(s.kvTok);
+    out.tput.textContent = num(s.tput);
+    out.attn.textContent = (s.attnFlops / 1e9).toFixed(2) + " GF";
+    out.intensity.textContent = s.intensity.toFixed(1);
+    out.intensity.parentNode.dataset.state = s.intensity < 2 ? "warn" : "";
+    out.params.textContent = (s.paramsTotal / 1e9).toFixed(2) + "B";
+
+    out.heads.innerHTML = heads(c, s);
+    out.heads.setAttribute("aria-label",
+      c.m.name + " holds " + s.effKv + " key/value heads across " + c.tp + " rank" +
+      (c.tp > 1 ? "s" : "") + ", each serving " + Math.floor(c.m.q / s.effKv) +
+      " query heads" +
+      (s.replicas > 1
+        ? ". " + (s.effKv - s.kvHeads) + " of them are duplicates of the model's " +
+          s.kvHeads + " real kv heads."
+        : ", with no duplication."));
+
+    out.cmp.innerHTML = cmp(c, s, mha, mqa);
+    out.cmp.setAttribute("aria-label",
+      "At " + s.kvHeads + " kv heads the cache is " + bytes(s.kvTok) + " per token and " +
+      num(s.batch) + " sequences are resident at " + num(s.tput) +
+      " tokens per second. Multi-head attention would hold " + num(mha.batch) +
+      " at " + num(mha.tput) + "; multi-query attention " + num(mqa.batch) + " at " +
+      num(mqa.tput) + ". Attention arithmetic is " + (s.attnFlops / 1e9).toFixed(2) +
+      " GFLOP per sequence in all three cases.");
+
+    out.log.innerHTML = log(c, s, mha, mqa).map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Three numbers that people expect to move together</h2>
+
+  <p>
+    The reason GQA is misread is that "fewer heads" sounds like "smaller model,
+    less work, worse quality" — one lever with three consequences. It is not.
+    The dial you just moved separates them.
+  </p>
+
+  <p>
+    <b>The cache is linear in kv heads.</b> Every kv head you remove removes its
+    bytes from every token of every resident sequence, forever. Qwen3-8B at 8k
+    context: 576 KiB per token at 32 kv heads, 144 KiB at 8, 18 KiB at 1. That
+    term is multiplied by context length and by concurrency, so it is the term
+    that decides how many users fit.
+  </p>
+
+  <p>
+    <b>The parameters barely move.</b> Only <code>k_proj</code> and
+    <code>v_proj</code> get narrower. On Qwen3-8B that is 9.10B parameters at
+    multi-head down to 8.19B at 8 kv heads — 10% — and only 8.19B to 7.93B for
+    the whole rest of the journey to multi-query. Nobody adopts GQA to save
+    parameters.
+  </p>
+
+  <p>
+    <b>The arithmetic does not move at all.</b> This is the part that surprises
+    people. A shared key head is not computed once and used once; it is read
+    once and <em>broadcast</em> to every query head in its group, and each of
+    those query heads still does a full dot product against it. The readout
+    proves it: 4.83 GFLOP per sequence per step on Qwen3-8B at 8k context, at
+    every stop on the dial. Some kernels literally materialise the repeat —
+    PyTorch's reference path calls <code>repeat_interleave</code> on the key and
+    value tensors before the matmul; a GQA-aware kernel keeps the shared head in
+    registers instead. Either way the FLOP count is the same and the byte count
+    is not.
+  </p>
+
+  <p>
+    That is the whole mechanism, and it has a compact statement. The attention
+    part of a decode step reads
+    <code>2 × layers × kv_heads × head_dim × 2 bytes</code> per token of context
+    and does <code>4 × layers × q_heads × head_dim</code> FLOPs on it. Divide:
+  </p>
+
+  <p class="dc-formula">
+    attention FLOPs per byte of cache = q_heads ÷ kv_heads = <b>the group size</b>
+  </p>
+
+  <p>
+    The readout labelled "attention flops per byte" is that number, and it is
+    the reason this lesson exists.
+    [[llm-arithmetic-intensity|Arithmetic intensity]] — FLOPs performed per byte
+    moved from memory — is what decides whether a kernel waits on the memory
+    system or on the tensor cores. An H100 can do about 295 FLOPs in the time it
+    takes to fetch one byte from HBM (High Bandwidth Memory, the DRAM stacked
+    next to the GPU die). Multi-head attention during decode achieves
+    <b>1.0</b>. It is not close, it is not marginal: the tensor cores are idle
+    for 99.7% of that kernel. GQA with 8 groups gets 4.0, multi-query gets 32.
+    Still bandwidth-bound, but each byte now does eight or thirty-two times as
+    much useful work, and the cache it has to fetch is that many times smaller.
+  </p>
+</section>
+
+<section>
+  <h2>Why nobody ships one kv head</h2>
+
+  <p>
+    If the cache is linear in kv heads and the arithmetic is free, the dial
+    should obviously go to 1. Almost no current model does. There are two
+    reasons, and the simulation makes the second one visible.
+  </p>
+
+  <p>
+    <b>Quality.</b> Ainslie et al. uptrained a T5-XXL checkpoint into each
+    variant using 5% of the original pre-training compute — the key and value
+    projection matrices of each group are mean-pooled into one, which they found
+    works better than picking one head or starting from random. Their measured
+    result across summarisation, translation and question answering: multi-head
+    scored 47.2 with 1.51 s per sample of inference, multi-query scored 46.6 at
+    0.24 s, and GQA with 8 groups scored 47.1 at 0.28 s. Read those two rows
+    against each other. Almost the entire speed win of multi-query is already
+    there at 8 groups, and almost the entire quality loss is in the last step
+    from 8 groups to 1. Shazeer's original multi-query paper reported "only
+    minor quality degradation"; the GQA paper adds that multi-query "can lead to
+    training instability during fine-tuning, in particular combined with long
+    input tasks". Those are measured results from the papers, not something this
+    simulation models.
+  </p>
+
+  <p>
+    <b>Tensor parallelism, which is the boundary you can reach here.</b> Set
+    <b>tensor parallel size</b> to 8 and then sweep the kv dial from 8 down to
+    1. Nothing happens. The cache per token stays at 18 KiB per rank, the
+    resident sequence count stays put, throughput does not move. The head
+    diagram shows why: the boxes turn magenta and start repeating themselves.
+  </p>
+
+  <p>
+    [[llm-tensor-parallelism|Tensor parallelism]] splits each weight matrix
+    across GPUs by head, so a rank owns some query heads and the kv heads that
+    go with them. A rank cannot own a third of a kv head. When there are fewer
+    kv heads than ranks, the engine gives every rank its own full copy —
+    literally, in vLLM's <code>LlamaAttention</code>:
+  </p>
+
+  <pre class="dc-code"><code>if self.total_num_kv_heads &gt;= tp_size:
+    # Number of KV heads is greater than TP size, so we partition
+    # the KV heads across multiple tensor parallel GPUs.
+    assert self.total_num_kv_heads % tp_size == 0
+else:
+    # Number of KV heads is less than TP size, so we replicate
+    # the KV heads across multiple tensor parallel GPUs.
+    assert tp_size % self.total_num_kv_heads == 0
+self.num_kv_heads = max(1, self.total_num_kv_heads // tp_size)</code></pre>
+
+  <p>
+    <code>max(1, …)</code> is the floor. Eight ranks each holding one replica of
+    a single kv head store exactly as many kv bytes in total as eight distinct
+    kv heads would have, so a multi-query model on eight GPUs has the aggregate
+    cache footprint of a GQA-8 model — and the quality of a multi-query model.
+    This is stated plainly in the GQA paper: "standard sharding for large models
+    replicates the single key and value head by the number of model partitions;
+    GQA removes the waste from such partitioning." Eight groups is not a
+    coincidence, and neither is the fact that Qwen3-8B, Qwen3-32B, Qwen2.5-72B
+    and Mistral-7B all ship exactly 8. It is the largest tensor-parallel degree
+    people commonly deploy on a single node.
+  </p>
+
+  <p>
+    Real multi-query models do exist and their configs say so out loud:
+    Falcon-7B sets <code>multi_query: true</code> with
+    <code>num_attention_heads: 71</code>, so 71 query heads share one key and
+    one value head. Seventy-one is prime, incidentally, which means that model
+    has no grouped middle ground available at all — the only whole-number
+    options are 1 and 71.
+  </p>
+
+  <p>
+    <b>The other place the dial stops paying.</b> Set context to 512 tokens and
+    leave everything else alone. At 8 kv heads the pool would hold 791 sequences
+    and the scheduler cap of 256 binds first: memory is no longer the
+    constraint, so removing kv heads adds no concurrency. It still speeds up the
+    step — 13.3 ms to 7.6 ms, because there is less cache to re-read — and at
+    one kv head the decode step on this model finally becomes
+    <em>compute</em>-bound, which is the only regime in this entire lesson where
+    buying a GPU with more FLOPs would help. Short contexts and big batches are
+    exactly where GQA matters least.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    Read it off the config before you benchmark anything. In
+    <code>config.json</code>:
+  </p>
+
+  <pre class="dc-code"><code>"num_attention_heads": 32,
+"num_key_value_heads": 8,
+"head_dim": 128,
+"num_hidden_layers": 36</code></pre>
+
+  <p>
+    If <code>num_key_value_heads</code> is absent, the model is multi-head and
+    the value equals <code>num_attention_heads</code>. If <code>head_dim</code>
+    is absent, it is <code>hidden_size ÷ num_attention_heads</code> — but check
+    rather than assume, because Qwen3-32B states 128 explicitly while that
+    division gives 80. Then the cache per token is
+    <code>2 × num_hidden_layers × num_key_value_heads × head_dim × dtype_bytes</code>:
+    for the config above, 2 × 36 × 8 × 128 × 2 = 147,456 bytes, 144 KiB per
+    token, 1.13 GiB for an 8k-token request. Use kv heads. Using query heads is
+    the single most common arithmetic error in capacity planning, and it
+    overstates the cache by the group size — a factor of four here, eight on a
+    64-head model.
+  </p>
+
+  <p>
+    Then check what your serving engine actually built. vLLM prints its pool at
+    boot as one line:
+  </p>
+
+  <pre class="dc-code"><code>GPU KV cache size: 1,048,576 tokens, Maximum concurrency
+for 32,768 tokens per request: 32.00x</code></pre>
+
+  <p>
+    Divide that token count by your real p95 context length to get your true
+    concurrency ceiling — vLLM's own division uses the model's maximum context,
+    which is usually far longer than what you serve. If the number is a factor
+    of two to eight below what you expected, compare
+    <code>num_key_value_heads</code> against your
+    <code>--tensor-parallel-size</code> first. Any deployment where kv heads is
+    less than the TP degree is paying for replicas: 8 kv heads on 16 ranks
+    stores twice the cache the config implies. The fix is fewer ranks, or
+    tensor-parallel 8 combined with pipeline or data parallelism for the rest,
+    not a scheduler knob.
+  </p>
+
+  <p>
+    To confirm on the hardware that you are still bandwidth-bound after all
+    this — you almost certainly are — sample DCGM's
+    <code>DCGM_FI_PROF_DRAM_ACTIVE</code> against
+    <code>DCGM_FI_PROF_PIPE_TENSOR_ACTIVE</code> during steady-state
+    generation. High DRAM activity with tensor-pipe activity in the low single
+    digits is the signature, and it is what "attention flops per byte = 4" looks
+    like from the outside.
+  </p>
+
+  <p>
+    One last trap worth naming, because it costs people a week: you cannot
+    convert an existing multi-head checkpoint to GQA by dropping heads at load
+    time. The mean-pooled projections have to be uptrained, which is what the 5%
+    of pre-training compute in the paper buys. GQA is an architecture decision
+    made before training, not a serving flag. The serving-time levers on the
+    same bytes are [[llm-quantization|KV cache quantization]], which halves them
+    again, and [[llm-paged-attention|paged attention]], which stops you wasting
+    the ones you have. What is <em>not</em> a lever on them is
+    [[llm-flash-attention|FlashAttention]]: it removes the N × N score matrix
+    from HBM, not the cache.
+  </p>
+
+  <div class="dc-quiz" id="dc-gqa-quiz">
+    <p class="dc-quiz-q">
+      You serve Qwen2.5-72B (64 query heads, 8 kv heads) on eight H200s with
+      tensor-parallel size 8. A colleague proposes retraining with 4 kv heads to
+      halve the KV cache and double concurrency. What actually happens to the
+      aggregate cache per token?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="half">It halves, as predicted — 4 kv heads is half of 8</button>
+      <button type="button" data-choice="same" data-correct="1">It does not change at all</button>
+      <button type="button" data-choice="quarter">It falls, but by less than half, because of the o_proj</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: the general form of the bandwidth-versus-arithmetic argument this
+    lesson keeps leaning on,
+    [[llm-arithmetic-intensity|arithmetic intensity]]; what the cache costs and
+    why decode re-reads all of it, [[llm-kv-cache|the KV cache]]; and the other
+    thing people believe shrinks it,
+    [[llm-flash-attention|FlashAttention]]. The head-splitting arrangement GQA
+    modifies is [[llm-multi-head-attention|multi-head attention]], and the step
+    it performs is [[llm-attention|scaled dot-product attention]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-gqa-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    half: "That is the config-file answer, and it is wrong on eight ranks. A rank cannot hold half a kv head, so with 4 kv heads and 8 ranks vLLM gives each rank one replica: 8 kv heads are stored, exactly as many as before. Set tensor parallel size to 8 in the simulation and sweep from 8 down to 1 — the cache readout does not move.",
+    same: "Right. num_kv_heads = max(1, 8 // 8) = 1 either way, so eight ranks store eight kv heads either way. The retraining would buy nothing but a quality regression. Below the tensor-parallel degree, the dial is disconnected.",
+    quarter: "o_proj is not involved — it takes the concatenated query-head outputs and never touches the cache. The real reason is replication: with 4 kv heads on 8 ranks each rank keeps its own copy, so 8 heads are stored regardless."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

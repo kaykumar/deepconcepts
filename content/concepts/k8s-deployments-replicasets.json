@@ -1,0 +1,138 @@
+{
+  "slug": "k8s-deployments-replicasets",
+  "title": "maxUnavailable Counts Available Pods, Not Working Ones",
+  "aliases": [
+    "Deployment controller",
+    "ReplicaSet",
+    "maxSurge",
+    "maxUnavailable",
+    "pod-template-hash",
+    "ResolveFenceposts",
+    "rolling update",
+    "RollingUpdate strategy",
+    "progressDeadlineSeconds",
+    "ProgressDeadlineExceeded",
+    "revisionHistoryLimit",
+    "minReadySeconds",
+    "availableReplicas",
+    "readinessProbe",
+    "proportional scaling",
+    "kubectl rollout status",
+    "kubectl rollout undo",
+    "reconcileOldReplicaSets",
+    "NewRSNewReplicas"
+  ],
+  "technology": "Kubernetes",
+  "subsystem": [
+    "workloads",
+    "rollout"
+  ],
+  "difficulty": 4,
+  "readMinutes": 15,
+  "status": "review",
+  "tier": "pro",
+  "summary": "A Deployment owns ReplicaSets and never touches a Pod; a rolling update is a loop that alternately scales the new ReplicaSet up to replicas + maxSurge and scales the old ones down to replicas - maxUnavailable, where both fenceposts are computed from .spec.replicas with maxSurge rounded up and maxUnavailable rounded down, and where the availability the loop counts is .status.availableReplicas — Ready plus minReadySeconds — which for a Pod with no readinessProbe is true the moment its containers are running.",
+  "misconception": "That `maxUnavailable: 25%` guarantees at least 75% of your capacity is serving traffic throughout a rollout. It guarantees nothing about traffic. The Deployment controller's scale-down arithmetic is `minAvailable := *(deployment.Spec.Replicas) - maxUnavailable` compared against `GetAvailableReplicaCountForReplicaSets(allRSs)`, and a Pod counts as available when it has been Ready for minReadySeconds, which defaults to 0. The Kubernetes probe documentation states that \"If a container does not provide a particular probe, the kubelet always considers the result as Success\" — so a Pod with no readinessProbe is Ready as soon as its containers are running, and the controller will delete old Pods to make room for new ones that are not yet serving anything. Two smaller errors ride along: the fenceposts round in opposite directions (`ResolveFenceposts` calls `GetScaledValueFromIntOrPercent(maxSurge, desired, true)` and the same for maxUnavailable with `false`), so 25% of 3 replicas is a maxSurge of 1 and a maxUnavailable of 0; and if both round to zero the controller silently forces maxUnavailable to 1.",
+  "symptoms": [
+    "502 errors during every deploy",
+    "rolling update drops traffic even with maxUnavailable 25%",
+    "kubectl rollout status hangs forever",
+    "Waiting for deployment rollout to finish: 1 old replicas are pending termination",
+    "why are there two replicasets for my deployment",
+    "old replicaset still exists after rollout",
+    "deployment has minimum availability but the app is down",
+    "ProgressDeadlineExceeded what do I do",
+    "deployment stuck does not roll back automatically",
+    "maxSurge 25% with 1 replica what happens",
+    "maxUnavailable 0 and maxSurge 0 is invalid",
+    "kubectl rollout undo went to the wrong revision",
+    "changing replicas created a new replicaset",
+    "hpa scaled during a rollout and pods went everywhere",
+    "pods terminating count against replicas"
+  ],
+  "edges": [
+    {
+      "slug": "k8s-hpa",
+      "kind": "contrasts-with",
+      "note": "The HorizontalPodAutoscaler writes .spec.replicas; the Deployment controller reads it and splits the change across every active ReplicaSet by proportional scaling. Scaling during a rollout is the one case where both controllers are editing the same number."
+    },
+    {
+      "slug": "k8s-scheduling",
+      "kind": "next",
+      "note": "Every Pod a ReplicaSet creates still has to pass the scheduler's filters. A rollout that is not progressing is very often a rollout whose new Pods are Pending."
+    },
+    {
+      "slug": "k8s-pod-priority-preemption",
+      "kind": "mentions",
+      "note": "During a surge the cluster is briefly over its steady-state size, which is when priority and preemption decide whose Pod loses."
+    },
+    {
+      "slug": "k8s-cluster-autoscaler",
+      "kind": "mentions",
+      "note": "Having a ReplicaSet as a controller is a drainability requirement: a Pod created by hand blocks its node from ever being removed."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://github.com/kubernetes/kubernetes/issues/107920",
+      "source": "github",
+      "signal": "21 comments, 30 reactions, still open",
+      "weight": 21,
+      "note": "\"Option for acknowledging terminating Pods in Deployment rolling update\" — the gap between the Pods the controller counts and the Pods still holding connections, open since 2022.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/kubernetes/kubernetes/issues/23211",
+      "source": "github",
+      "signal": "36 comments, 20 reactions, closed; opened 2016-03-18",
+      "weight": 36,
+      "note": "\"Automatic rollback for failed deployments\" — a decade of people discovering that a Deployment which has exceeded its progress deadline simply stays there.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/kubernetes/kubernetes/issues/124264",
+      "source": "github",
+      "signal": "10 comments, closed; opened 2024-04-11",
+      "weight": 10,
+      "note": "\"Deployment rollout status not reliable when using status.conditions\" — the conditions people build their deploy gates on do not mean what the names suggest.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=43320024",
+      "source": "hackernews",
+      "signal": "203 points, 115 comments",
+      "weight": 203,
+      "note": "\"Zero-Downtime Kubernetes Deployments on AWS with EKS\" — the thread is a list of things you have to add on top of a Deployment before a rollout stops dropping requests, none of which are maxUnavailable.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/kubernetes/kubernetes/blob/master/pkg/controller/deployment/rolling.go",
+      "source": "github",
+      "signal": "primary source: rolloutRolling, reconcileNewReplicaSet, reconcileOldReplicaSets and scaleDownOldReplicaSetsForRollingUpdate",
+      "note": "The whole rolling update in one file, including the worked ten-replica example in the comment above the scale-down arithmetic.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/kubernetes/kubernetes/blob/master/pkg/controller/deployment/util/deployment_util.go",
+      "source": "github",
+      "signal": "primary source: ResolveFenceposts rounds maxSurge up and maxUnavailable down, and forces maxUnavailable to 1 when both resolve to zero",
+      "note": "Fourteen lines that decide the shape of every rollout in the cluster, and the comment explaining why the zero case is patched rather than rejected.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://kubernetes.io/docs/concepts/workloads/controllers/deployment/",
+      "source": "docs",
+      "signal": "primary source: the Max Surge and Max Unavailable field definitions, the Failed Deployment note, and the terminating-Pods note on availableReplicas",
+      "note": "The documentation states the opposite rounding rules and the fact that Kubernetes takes no action on a stalled Deployment, both of which surprise people.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://kubernetes.io/docs/concepts/workloads/pods/probes/",
+      "source": "docs",
+      "signal": "primary source: \"If a container does not provide a particular probe, the kubelet always considers the result as Success\"",
+      "note": "The sentence that makes maxUnavailable meaningless for anyone who has not written a readiness probe.",
+      "capturedAt": "2026-08-21"
+    }
+  ],
+  "discoveredAt": "2026-08-14"
+}

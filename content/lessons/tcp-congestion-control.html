@@ -1,0 +1,1086 @@
+<section>
+  <p class="dc-lede">
+    Upgrading a link from 1 Gbps to 10 Gbps usually does nothing at all for a
+    single transfer. Not a little — nothing. The sender was never waiting for
+    the link; it was waiting for acknowledgements.
+  </p>
+
+  <p>
+    A TCP sender may have at most one window of unacknowledged data outstanding
+    at a time. That window divided by the round trip time is the entire
+    throughput of the flow. Bandwidth appears nowhere in that expression. It
+    enters only indirectly, as the ceiling on how large the window is allowed
+    to grow before the path starts dropping packets — and there are three
+    other things that cap the window long before the link does.
+  </p>
+
+  <p>
+    The panel below is a packet-conservation model of one flow crossing one
+    bottleneck. The sender injects packets while its window has room, the
+    bottleneck serves them at exactly the link rate and tail-drops what will
+    not fit, and acknowledgements return one propagation delay after service.
+    Every number underneath is measured from that, not computed from a formula.
+    Start by raising <b>bottleneck bandwidth</b> and watching the hero number
+    refuse to move.
+  </p>
+
+  <div class="dc-sim" id="dc-tcp-cc">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Bottleneck bandwidth<b data-out="bw">100 Mbps</b></span>
+          <input type="range" min="0" max="8" value="3" step="1" data-in="bw">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Propagation RTT<b data-out="rtt">80 ms</b></span>
+          <input type="range" min="2" max="320" value="80" step="2" data-in="rtt">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Bottleneck buffer<b data-out="buf">100 ms</b></span>
+          <input type="range" min="2" max="500" value="100" step="2" data-in="buf">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Loss unrelated to congestion<b data-out="loss">0 %</b></span>
+          <input type="range" min="0" max="7" value="0" step="1" data-in="loss">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <fieldset class="dc-fieldset">
+          <legend class="dc-ctl-label">Sender algorithm</legend>
+          <label class="dc-toggle"><input type="radio" name="dc-tcp-algo" value="reno"> <span>Reno — AIMD, halve on loss</span></label>
+          <label class="dc-toggle"><input type="radio" name="dc-tcp-algo" value="cubic" checked> <span>CUBIC — cubic growth, &times;0.7 on loss</span></label>
+          <label class="dc-toggle"><input type="radio" name="dc-tcp-algo" value="bbr"> <span>BBR — model of rate &times; delay</span></label>
+        </fieldset>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Receive window</span>
+          <select data-in="rwnd" class="dc-select">
+            <option value="0" selected>auto-tuned, no cap</option>
+            <option value="64">64 KB — window scaling off</option>
+            <option value="256">256 KB</option>
+            <option value="1024">1 MB</option>
+            <option value="4096">4 MB</option>
+            <option value="16384">16 MB</option>
+          </select>
+        </label>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="aqm"> <span>AQM at the bottleneck (CoDel + ECN)</span></label>
+        </div>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      Forty seconds of one bulk transfer, 1500-byte packets, measured over the
+      second half so [[tcp-slow-start|slow start]] is excluded from the
+      averages.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="thr">—</b><span>throughput achieved</span></div>
+      <div class="dc-readout"><b data-out="util">—</b><span>link utilisation</span></div>
+      <div class="dc-readout"><b data-out="ertt">—</b><span>RTT the sender sees</span></div>
+      <div class="dc-readout"><b data-out="qdel">—</b><span>of that, queueing</span></div>
+      <div class="dc-readout"><b data-out="wnd">—</b><span>window / BDP</span></div>
+      <div class="dc-readout"><b data-out="ev">—</b><span>congestion events</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Where the window sits relative to the pipe</figcaption>
+      <div data-out="c1"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> below the [[tcp-bandwidth-delay-product|bandwidth-delay product]]: data genuinely in transit ·
+        <span class="dc-swatch dc-swatch--warm"></span> inside the bottleneck buffer: pure added delay ·
+        <span class="dc-swatch dc-swatch--hot"></span> beyond the buffer: dropped
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Round-trip time the sender measures</figcaption>
+      <div data-out="c2"></div>
+      <p class="dc-caption">
+        The dashed line is the propagation delay — the part physics charges you
+        for. Everything above it is a queue you are filling yourself.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption dc-caption--model">
+      This is a deliberately small model of a very large system. One flow, one
+      bottleneck, tail-drop FIFO, fast retransmit with no timeouts, no SACK
+      accounting, no competing traffic, no ACK compression, no delayed ACKs,
+      and propagation lumped into a single constant. The pieces it does model —
+      window over RTT, the Reno and CUBIC increase and decrease laws, BBR's
+      rate-and-delay estimate, tail drop, CoDel's control law — follow their
+      specifications. Treat the shapes as real and the absolute milliseconds as
+      illustrative.
+    </p>
+  </div>
+
+  <p>
+    Three things to do, in order. <b>One:</b> drag bandwidth from 100 Mbps to
+    10 Gbps. Throughput follows, because nothing else is binding yet — so now
+    set <b>loss unrelated to congestion</b> to 0.01% and drag bandwidth up
+    again. From 25 Mbps onwards the hero number sticks at about 24 Mbps for the
+    rest of the drag: a hundredfold more link, from 100 Mbps to 10 Gbps, moves
+    it by nothing at all while utilisation falls from 24% to 0.24%.
+    <b>Two:</b> put the loss back to none and set the receive window to 64 KB
+    instead. The same shape for a completely different reason — the number is
+    now 6.55 Mbps and it too ignores the whole bandwidth slider. The log will
+    tell you which limit is binding in each case.
+    <b>Three:</b> put bandwidth back at 100 Mbps, RTT at 20 ms, and drag the
+    <b>bottleneck buffer</b> from 20 ms to 500 ms. Throughput stays pinned at
+    100 Mbps for the entire drag while the measured RTT goes past a quarter of
+    a second. That is [[tcp-bufferbloat|bufferbloat]], and you just built it.
+  </p>
+<style>
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-stack { display: flex; flex-direction: column; gap: 1rem; }
+  .dc-select {
+    width: 100%;
+    font: 500 0.78rem/1.4 var(--mono);
+    color: var(--ink);
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.35rem 0.4rem;
+  }
+  .dc-trace { display: block; width: 100%; height: auto; }
+  .dc-caption--model { margin-top: 1.5rem; color: var(--muted); }
+  .dc-readout[data-state="bad"] b { color: var(--hot); }
+  .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.45rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.62rem;
+    padding-top: 0.3rem;
+    color: var(--muted);
+  }
+  .dc-log-row[data-kind="verdict"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="verdict-warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="verdict-ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="overflow"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="random"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="ecn"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="bbr"] .dc-log-tag { color: var(--calm); }
+  .dc-log b { font-weight: 600; }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-tcp-cc");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var PKT = 1500;                                   // bytes on the wire
+  var BETA = 0.7, CC = 0.4;                         // RFC 9438 beta_cubic, C
+  var ALPHA = 3 * (1 - BETA) / (1 + BETA);          // RFC 9438 alpha_cubic
+  var GAINS = [1.25, 0.75, 1, 1, 1, 1, 1, 1];       // BBR ProbeBW pacing gains
+  var TARGET = 5, INTERVAL = 100;                   // RFC 8289 CoDel defaults
+  var BWS = [10, 25, 50, 100, 250, 500, 1000, 2500, 10000];
+  var LOSSES = [0, 0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 1];
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  // ---- formatting ---------------------------------------------------------
+  function rate(m) {
+    if (m >= 1000) return (m / 1000).toFixed(m >= 10000 ? 1 : 2) + " Gbps";
+    return m.toFixed(m < 10 ? 2 : m < 100 ? 1 : 0) + " Mbps";
+  }
+  function pk(n) { return Math.round(n).toLocaleString("en-US"); }
+  function ms(n) { return (n < 10 ? n.toFixed(1) : Math.round(n)) + " ms"; }
+  function secs(n) { return (n / 1000).toFixed(2) + " s"; }
+  function dur(n) {
+    if (n < 90000) return "about " + (n / 1000).toFixed(1) + " s";
+    if (n < 5400000) return "about " + Math.round(n / 60000) + " minutes";
+    return "about " + (n / 3600000).toFixed(1) + " hours";
+  }
+
+  // ---- the model ----------------------------------------------------------
+  // One flow, one bottleneck. The sender injects while its window has room and
+  // its pacer allows; the bottleneck is a FIFO served at exactly the link rate
+  // that tail-drops what does not fit; an acknowledgement returns one
+  // propagation delay after the packet is served. Nothing here is a curve fit.
+  function simulate(cfg) {
+    var T = 40000, half = T >> 1;
+    var linkPps = cfg.bw * 1e6 / 8 / PKT;
+    var perMs = linkPps / 1000;
+    var bufPkts = Math.max(4, perMs * cfg.buf);
+    var bdp = linkPps * cfg.rtt / 1000;
+    var rwndPkts = cfg.rwnd ? cfg.rwnd * 1024 / PKT : Infinity;
+    var p = cfg.loss / 100;
+    var algo = cfg.algo;
+
+    var L = Math.ceil(cfg.rtt + cfg.buf) + 8;
+    var ackN = new Float64Array(L), ackR = new Float64Array(L), qAt = new Float64Array(L);
+    var relN = new Float64Array(L);
+    var dp = 0;
+
+    var cwnd = 10, ssthresh = Infinity;              // RFC 6928 initial window
+    var inflight = 0, queue = 0;
+    var srtt = cfg.rtt, lastRtt = cfg.rtt;
+    var wMax = 0, cwndPrior = 0, tEpoch = 0, wEst = 0, K = 0;
+    var pendAt = -1, pendCause = "", pendQ = 0, recoverUntil = -1;
+    var lossAcc = 0, ovAcc = 0;
+    var above = 0, codelCount = 0, nextMark = INTERVAL;
+
+    var mode = "startup", btl = new Float64Array(10), btlIdx = 0;
+    var rtB = new Float64Array(10), roundEnd = 0, roundStart = 0, roundAcked = 0;
+    var gi = 0, fullBw = 0, fullCnt = 0, probeUntil = -1, rtStamp = 0;
+    var rtprop = cfg.rtt, btlBw = 0;
+    for (var z = 0; z < 10; z++) rtB[z] = Infinity;
+
+    var served = 0, rttSum = 0, rttN = 0, qSum = 0, cwndSum = 0, cwndN = 0;
+    var drops = 0, marks = 0, events = 0;
+    var log = [], trace = [], every = Math.max(1, Math.floor(T / 720));
+    var now = 0;
+
+    function note(kind, tag, text) {
+      if (log.length < 60) log.push({ t: now, kind: kind, tag: tag, text: text });
+    }
+    function signal(cause) {
+      if (pendAt >= 0 || now < recoverUntil) return;
+      pendAt = now + Math.max(1, Math.round(srtt));
+      pendCause = cause;
+      pendQ = queue;
+    }
+    // A dropped packet still occupies the window until the sender finds out
+    // about it, one round trip later. That reclaim has to happen whether or not
+    // this drop also triggers a congestion event — a loss inside an existing
+    // recovery window is not a second event, but the sender does stop counting
+    // it against cwnd. Without this the window fills with packets that will
+    // never be acknowledged and the flow stalls with no timeout to rescue it.
+    function lose(n, cause) {
+      drops += n;
+      inflight += n;
+      relN[(now + Math.max(1, Math.round(srtt))) % L] += n;
+      signal(cause);
+    }
+
+    function send(want) {
+      if (!(want > 0)) return;
+      var space = Math.max(0, bufPkts - queue);
+      var accept = want < space ? want : space;
+      var over = want - accept;
+      if (over > 0) {                                // tail drop, buffer full
+        ovAcc += over;
+        var n = Math.floor(ovAcc);
+        if (n > 0) { ovAcc -= n; lose(n, "overflow"); }
+      }
+      if (p > 0 && accept > 0) {                     // loss that is not congestion
+        lossAcc += accept * p;
+        var n2 = Math.min(Math.floor(lossAcc), Math.floor(accept));
+        if (n2 > 0) { lossAcc -= n2; accept -= n2; lose(n2, "random"); }
+      }
+      queue += accept;
+      inflight += accept;
+      qAt[now % L] += accept;
+    }
+
+    // The link is the only thing that empties the queue, and it does so at
+    // exactly its own rate. A packet's round trip is the time it waited behind
+    // the packets ahead of it plus the fixed propagation delay.
+    function drain() {
+      var budget = perMs;
+      while (budget > 1e-9 && dp <= now) {
+        var s = dp % L, have = qAt[s];
+        if (have <= 1e-9) { qAt[s] = 0; dp++; continue; }
+        var take = have < budget ? have : budget;
+        qAt[s] = have - take; budget -= take; queue -= take;
+        if (now >= half) served += take;
+        var r = (now - dp) + cfg.rtt;
+        var ai = (now + Math.max(1, Math.round(r))) % L;
+        ackN[ai] += take; ackR[ai] += take * r;
+        if (qAt[s] <= 1e-9) { qAt[s] = 0; dp++; }
+      }
+      if (queue < 1e-9) queue = 0;
+    }
+
+    for (; now < T; now++) {
+      var slot = now % L;
+      var rel = relN[slot];
+      if (rel > 0) { relN[slot] = 0; inflight = Math.max(0, inflight - rel); }
+      var acked = ackN[slot];
+      if (acked > 0) {
+        lastRtt = ackR[slot] / acked;
+        ackN[slot] = 0; ackR[slot] = 0;
+        inflight = Math.max(0, inflight - acked);
+        srtt += (lastRtt - srtt) * 0.125;
+        if (now >= half) { rttSum += lastRtt * acked; rttN += acked; }
+
+        if (algo === "bbr") {
+          roundAcked += acked;
+        } else if (now >= recoverUntil) {
+          if (cwnd < ssthresh) {
+            cwnd += acked;                                     // RFC 5681 (2)
+          } else if (algo === "reno") {
+            cwnd += acked / cwnd;                              // RFC 5681 (3)
+          } else {
+            var t = (now - tEpoch) / 1000;                     // RFC 9438 4.2-4.5
+            var wCubic = CC * Math.pow(t - K, 3) + wMax;
+            var tgt = CC * Math.pow(t + srtt / 1000 - K, 3) + wMax;
+            if (tgt < cwnd) tgt = cwnd;
+            else if (tgt > 1.5 * cwnd) tgt = 1.5 * cwnd;
+            wEst += (wEst >= cwndPrior ? 1 : ALPHA) * acked / cwnd;
+            if (wCubic < wEst) cwnd = wEst;
+            else cwnd += (tgt - cwnd) / cwnd * acked;
+          }
+          // RFC 9438 4.6: an implementation must stop cwnd running away past
+          // the receive window, or the next decrease reduces from a fantasy.
+          if (cwnd > rwndPkts) cwnd = rwndPkts;
+        }
+      }
+
+      // Active queue management: CoDel's control law over the standing sojourn
+      // time, signalling with an ECN mark rather than a discard.
+      if (cfg.aqm) {
+        if (queue / perMs > TARGET) {
+          above += 1;
+          if (above >= nextMark) {
+            codelCount++;
+            nextMark = INTERVAL / Math.sqrt(codelCount);
+            above = 0; marks++;
+            signal("ecn");
+          }
+        } else { above = 0; codelCount = 0; nextMark = INTERVAL; }
+      }
+
+      if (algo === "bbr") {
+        var bi = Math.floor(now / 1000) % 10;
+        if (now % 1000 === 0) rtB[bi] = Infinity;
+        if (lastRtt < rtB[bi]) rtB[bi] = lastRtt;
+        var mn = Infinity;
+        for (var a = 0; a < 10; a++) if (rtB[a] < mn) mn = rtB[a];
+        var prev = rtprop;
+        rtprop = isFinite(mn) ? mn : srtt;
+        if (rtprop < prev - 0.001) rtStamp = now;
+
+        if (now >= roundEnd) {
+          btl[btlIdx % 10] = roundAcked / (Math.max(1, now - roundStart) / 1000);
+          btlIdx++;
+          btlBw = 0;
+          for (var b = 0; b < 10; b++) if (btl[b] > btlBw) btlBw = btl[b];
+          roundAcked = 0; roundStart = now;
+          roundEnd = now + Math.max(1, Math.round(rtprop));
+          if (mode === "startup") {
+            if (btlBw > fullBw * 1.25) { fullBw = btlBw; fullCnt = 0; }
+            else if (++fullCnt >= 3) {
+              mode = "drain";
+              note("bbr", "startup", "three rounds without a 25% gain in delivery rate, so the pipe is full. BtlBw estimate <b>" +
+                rate(btlBw * PKT * 8 / 1e6) + "</b>, RTprop <b>" + ms(rtprop) +
+                "</b>. Draining the queue that probing built.");
+            }
+          } else if (mode === "probe_bw") gi = (gi + 1) % 8;
+        }
+
+        var pg = 1, cg = 2;
+        if (mode === "startup") { pg = 2.885; }
+        else if (mode === "drain") {
+          pg = 1 / 2.885;
+          if (inflight <= btlBw * rtprop / 1000) {
+            mode = "probe_bw"; gi = 0; rtStamp = now;
+            note("bbr", "cruise", "queue drained. cwnd is now pinned at 2 &times; BtlBw &times; RTprop = <b>" +
+              pk(2 * btlBw * rtprop / 1000) + " pkts</b>, with the pacing gain cycling 1.25, 0.75, then 1.0 six times. " +
+              "Note what does not appear in that expression: the buffer size, and the loss rate.");
+          }
+        } else if (mode === "probe_rtt") {
+          cg = 0;
+          if (now >= probeUntil) { mode = "probe_bw"; rtStamp = now; }
+        } else {
+          pg = GAINS[gi];
+          if (now - rtStamp > 10000) {
+            mode = "probe_rtt"; probeUntil = now + 200;
+            note("bbr", "probertt", "10 s with no new RTT minimum, so RTprop may be stale. cwnd clamped to 4 packets for 200 ms " +
+              "to empty every queue on the path and re-measure the propagation delay.");
+          }
+        }
+        cwnd = mode === "probe_rtt" ? 4
+          : (btlBw > 0 ? Math.max(4, cg * btlBw * rtprop / 1000) : 10);
+        send(Math.min(Math.min(cwnd, rwndPkts) - inflight,
+                      btlBw > 0 ? pg * btlBw / 1000 : 1e9));
+      } else {
+        // Linux paces at tcp_pacing_ss_ratio (200%) in slow start and
+        // tcp_pacing_ca_ratio (120%) in congestion avoidance.
+        var ratio = cwnd < ssthresh ? 2.0 : 1.2;
+        send(Math.min(Math.min(cwnd, rwndPkts) - inflight,
+                      ratio * cwnd / Math.max(1, srtt)));
+      }
+
+      if (pendAt >= 0 && now >= pendAt) {
+        events++;
+        var before = cwnd, after = cwnd, wasFirst = ssthresh === Infinity, k2 = 0;
+        if (algo === "reno") {
+          ssthresh = Math.max(inflight / 2, 2);                // RFC 5681 (4)
+          after = cwnd = ssthresh;
+        } else if (algo === "cubic") {
+          cwndPrior = cwnd;
+          wMax = cwnd < wMax ? cwnd * (1 + BETA) / 2 : cwnd;   // fast convergence
+          ssthresh = Math.max(inflight * BETA, 2);
+          after = cwnd = Math.max(ssthresh, 2);
+          tEpoch = now; wEst = cwnd;
+          K = Math.cbrt(Math.max(0, wMax - cwnd) / CC);
+          k2 = K;
+        }
+        if (events <= 24) {
+          log.push({ t: now, kind: pendCause, algo: algo, before: before, after: after,
+                     q: pendQ, qms: pendQ / perMs, first: wasFirst, K: k2,
+                     srtt: srtt, ev: events });
+        }
+        recoverUntil = now + Math.round(srtt);
+        pendAt = -1;
+      }
+
+      drain();
+
+      if (now >= half) { qSum += queue; cwndSum += Math.min(cwnd, rwndPkts); cwndN++; }
+      if (now % every === 0) {
+        trace.push([Math.min(cwnd, rwndPkts), inflight, lastRtt, queue]);
+      }
+    }
+
+    var thr = served * PKT * 8 / (T / 2 / 1000) / 1e6;
+    return {
+      thr: thr, util: thr / cfg.bw,
+      rtt: rttN ? rttSum / rttN : cfg.rtt,
+      qdel: qSum / (T - half) / perMs,
+      cwnd: cwndN ? cwndSum / cwndN : 0,
+      bdp: bdp, bufPkts: bufPkts, drops: drops, marks: marks, events: events,
+      log: log, trace: trace, T: T, every: every,
+      rwndPkts: rwndPkts, btlBw: btlBw
+    };
+  }
+
+  // ---- charts -------------------------------------------------------------
+  var W = 1000, H = 210;
+
+  function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;"); }
+
+  function poly(series, xs, y, kind, dash) {
+    var pts = [], i;
+    for (i = 0; i < series.length; i++) pts.push((i * xs).toFixed(1) + "," + y(series[i]).toFixed(1));
+    return '<polyline points="' + pts.join(" ") + '" fill="none" stroke="' + kind +
+      '" stroke-width="2" stroke-linejoin="round"' + (dash ? ' stroke-dasharray="6 5"' : "") + " />";
+  }
+
+  function windowChart(m, cfg) {
+    var top = m.bdp + m.bufPkts, i;
+    for (i = 0; i < m.trace.length; i++) if (m.trace[i][0] > top) top = m.trace[i][0];
+    top *= 1.06;
+    var y = function (v) { return H - Math.max(0, Math.min(1, v / top)) * H; };
+    var xs = W / Math.max(1, m.trace.length - 1);
+    var s = '<svg class="dc-trace" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' +
+      esc("Congestion window over 40 seconds. Bandwidth-delay product " + pk(m.bdp) +
+          " packets, bottleneck buffer " + pk(m.bufPkts) + " packets, mean window " +
+          pk(m.cwnd) + " packets.") + '">';
+    s += '<rect x="0" y="' + y(m.bdp) + '" width="' + W + '" height="' + (H - y(m.bdp)) + '" fill="var(--calm-wash)"/>';
+    s += '<rect x="0" y="' + y(m.bdp + m.bufPkts) + '" width="' + W + '" height="' +
+         (y(m.bdp) - y(m.bdp + m.bufPkts)) + '" fill="var(--warm-wash)"/>';
+    s += '<rect x="0" y="0" width="' + W + '" height="' + y(m.bdp + m.bufPkts) + '" fill="var(--hot-wash)"/>';
+    s += '<line x1="0" y1="' + y(m.bdp) + '" x2="' + W + '" y2="' + y(m.bdp) +
+         '" stroke="var(--calm)" stroke-width="1.5" stroke-dasharray="7 5"/>';
+    s += '<line x1="0" y1="' + y(m.bdp + m.bufPkts) + '" x2="' + W + '" y2="' + y(m.bdp + m.bufPkts) +
+         '" stroke="var(--warm)" stroke-width="1.5" stroke-dasharray="7 5"/>';
+    if (isFinite(m.rwndPkts) && m.rwndPkts < top) {
+      s += '<line x1="0" y1="' + y(m.rwndPkts) + '" x2="' + W + '" y2="' + y(m.rwndPkts) +
+           '" stroke="var(--hot)" stroke-width="2"/>';
+      s += label(6, y(m.rwndPkts) - 8, "receive window " + pk(m.rwndPkts) + " pkts", "var(--hot)");
+    }
+    if (H - y(m.bdp) > 26) s += label(6, H - 10, "BDP " + pk(m.bdp) + " pkts", "var(--calm)");
+    if (y(m.bdp) - y(m.bdp + m.bufPkts) > 26) {
+      s += label(6, y(m.bdp) - 9, "+ buffer " + pk(m.bufPkts) + " pkts", "var(--warm)");
+    }
+    s += poly(m.trace.map(function (r) { return r[1]; }), xs, y, "var(--muted)", true);
+    s += poly(m.trace.map(function (r) { return r[0]; }), xs, y, "var(--ink)", false);
+    s += "</svg>";
+    return s;
+  }
+
+  function rttChart(m, cfg) {
+    var top = cfg.rtt, i;
+    for (i = 0; i < m.trace.length; i++) if (m.trace[i][2] > top) top = m.trace[i][2];
+    top = Math.max(top * 1.12, cfg.rtt * 1.4);
+    var y = function (v) { return H - Math.max(0, Math.min(1, v / top)) * H; };
+    var xs = W / Math.max(1, m.trace.length - 1);
+    var pts = [], j;
+    for (j = 0; j < m.trace.length; j++) pts.push((j * xs).toFixed(1) + "," + y(m.trace[j][2]).toFixed(1));
+    var fill = "0," + y(cfg.rtt).toFixed(1) + " " + pts.join(" ") + " " + W + "," + y(cfg.rtt).toFixed(1);
+    var bloat = m.qdel > cfg.rtt;
+    var s = '<svg class="dc-trace" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' +
+      esc("Round-trip time over 40 seconds. Propagation delay " + ms(cfg.rtt) +
+          ", mean measured " + ms(m.rtt) + ", of which " + ms(m.qdel) + " is queueing.") + '">';
+    s += '<polygon points="' + fill + '" fill="' + (bloat ? "var(--hot-wash)" : "var(--warm-wash)") + '"/>';
+    s += '<line x1="0" y1="' + y(cfg.rtt) + '" x2="' + W + '" y2="' + y(cfg.rtt) +
+         '" stroke="var(--calm)" stroke-width="1.5" stroke-dasharray="7 5"/>';
+    s += poly(m.trace.map(function (r) { return r[2]; }), xs, y,
+              bloat ? "var(--hot)" : "var(--ink)", false);
+    s += label(6, y(cfg.rtt) + 22, "propagation " + ms(cfg.rtt), "var(--calm)");
+    s += "</svg>";
+    return s;
+  }
+
+  function label(x, y, text, colour) {
+    return '<text x="' + x + '" y="' + y + '" font-size="19" font-family="var(--mono)" fill="' +
+      colour + '">' + esc(text) + "</text>";
+  }
+
+  // ---- the decision log ---------------------------------------------------
+  function verdict(m, cfg) {
+    var rows = [];
+    var rwndCap = isFinite(m.rwndPkts) ? m.rwndPkts * PKT * 8 / (cfg.rtt / 1000) / 1e6 : Infinity;
+    var lossCap = cfg.loss > 0 && cfg.algo !== "bbr"
+      ? 1.2 / Math.sqrt(cfg.loss / 100) * PKT * 8 / (cfg.rtt / 1000) / 1e6 : Infinity;
+
+    var why, name;
+    if (rwndCap <= lossCap && rwndCap < cfg.bw * 0.9) {
+      name = "receive window";
+      why = "the receiver has advertised <b>" + pk(m.rwndPkts * PKT / 1024) + " KB</b>, so at most that much " +
+        "can be outstanding. " + pk(m.rwndPkts * PKT / 1024) + " KB every " + ms(cfg.rtt) + " is <b>" +
+        rate(rwndCap) + "</b>. The link could carry " + rate(cfg.bw) + "; the sender is idle waiting for ACKs " +
+        "for most of every round trip. Raising bandwidth changes nothing.";
+    } else if (lossCap < cfg.bw * 0.9) {
+      name = "loss rate";
+      why = "at " + cfg.loss + "% loss the standard response function <code>1.2/sqrt(p)</code> puts the average " +
+        "window at <b>" + pk(1.2 / Math.sqrt(cfg.loss / 100)) + " packets</b>, which over " + ms(cfg.rtt) +
+        " is <b>" + rate(lossCap) + "</b>" +
+        (cfg.algo === "reno"
+          ? ". Measured here: " + rate(m.thr) + ", from a window of " + pk(m.cwnd) + ". That function describes Reno exactly, because it is derived from Reno's AIMD."
+          : " — that function describes Reno's AIMD, and it is the floor CUBIC's cubic growth is built to beat. Measured here: " +
+            rate(m.thr) + ", from a window of " + pk(m.cwnd) + ".") +
+        " Either way the window is set by how often the sender is forced to back off, not by the link, " +
+        "so bandwidth is not the variable to change.";
+    } else if (m.util > 0.9) {
+      name = "the link";
+      why = "the window is large enough to keep the link busy, so throughput is the line rate. " +
+        "What you are paying for that is <b>" + ms(m.qdel) + "</b> of standing queue on top of " + ms(cfg.rtt) +
+        " of propagation" + (m.qdel > cfg.rtt * 0.5 ? " — that is the cost, and it is charged to every other flow behind this queue." : ".");
+    } else {
+      name = "the window";
+      why = "the window averages <b>" + pk(m.cwnd) + " packets</b> against a bandwidth-delay product of <b>" +
+        pk(m.bdp) + "</b>, so the link idles between acknowledgements. " +
+        (cfg.algo === "reno" ? "Reno needs about one BDP of buffer to stay busy after halving; " : "") +
+        "throughput is " + rate(m.thr) + " of a possible " + rate(cfg.bw) + ".";
+    }
+    // Colour follows the state, not the row type: teal when the link is the
+    // only thing in the way and the queue is small, amber when you are paying
+    // for it in delay, magenta when something other than capacity is costing
+    // you throughput.
+    var health = name !== "the link" ? "verdict"
+      : m.qdel > cfg.rtt ? "verdict"
+      : m.qdel > cfg.rtt * 0.4 ? "verdict-warn" : "verdict-ok";
+    rows.push({ kind: health, tag: "binding", html:
+      "<b>" + name + "</b> — measured <b>" + rate(m.thr) + "</b> on a " + rate(cfg.bw) +
+      " link (" + (m.util * 100).toFixed(m.util < 0.1 ? 2 : 1) + "% utilisation). " + why });
+    return rows;
+  }
+
+  function eventRow(e, cfg) {
+    var when = "t=" + secs(e.t) + " — ";
+    if (e.kind === "ecn") {
+      return { kind: "ecn", tag: "ecn mark", html: when +
+        "the standing queue held above CoDel's " + TARGET + " ms target for a full interval, so the bottleneck set the CE " +
+        "codepoint on a packet instead of discarding it. The sender reduced the window " + pk(e.before) + " &rarr; " +
+        pk(e.after) + ", exactly as it would for a drop — but the packet arrived and nothing was retransmitted." };
+    }
+    var observed = e.kind === "overflow"
+      ? "the bottleneck buffer was full (<b>" + pk(e.q) + " pkts</b> queued = " + ms(e.qms) +
+        " of standing delay) and a packet was tail-dropped"
+      : "a packet was lost while the buffer still had room (" + pk(e.q) + " pkts, " + ms(e.qms) +
+        "). Nothing overflowed, so <b>this was not congestion</b> — but a drop is the only signal the " +
+        "sender has, and it cannot tell the difference";
+    var reaction;
+    if (e.algo === "reno") {
+      var rtts = Math.max(1, e.before - e.after);
+      reaction = "Reno set ssthresh to half the flight size and cut cwnd <b>" + pk(e.before) + " &rarr; " + pk(e.after) +
+        "</b>. At one segment per round trip it needs <b>" + pk(rtts) + " round trips</b> — " +
+        dur(rtts * e.srtt) + " — to get back.";
+    } else {
+      reaction = "CUBIC recorded W_max = <b>" + pk(e.before) + "</b>, multiplied cwnd by beta_cubic = 0.7 to <b>" + pk(e.after) +
+        "</b>, and set K = <b>" + e.K.toFixed(2) + " s</b>: that is how long its cubic curve will take to climb " +
+        "back to W_max, flattening as it approaches.";
+    }
+    return { kind: e.kind, tag: e.kind === "overflow" ? "tail drop" : "random loss",
+             html: when + "3 duplicate ACKs reached the sender one RTT after " + observed + ". " + reaction };
+  }
+
+  function buildLog(m, cfg) {
+    var rows = verdict(m, cfg);
+    var evs = m.log.filter(function (e) { return !e.text; });
+    var notes = m.log.filter(function (e) { return e.text; });
+
+    if (cfg.algo === "bbr") {
+      notes.slice(0, 3).forEach(function (n) {
+        rows.push({ kind: "bbr", tag: n.tag, html: "t=" + secs(n.t) + " — " + n.text });
+      });
+      if (m.drops >= 1) {
+        rows.push({ kind: "bbr", tag: "loss", html:
+          "<b>" + pk(m.drops) + " packets were dropped and the window never moved.</b> BBR derives cwnd from " +
+          "BtlBw &times; RTprop, and the drop rate is not a term in it. Throughput held at " + rate(m.thr) +
+          ". Whatever else shares this bottleneck absorbs the queue and the retransmissions — this is the " +
+          "fairness complaint against this version of the algorithm, and why later revisions added a loss response." });
+      } else {
+        rows.push({ kind: "bbr", tag: "loss", html:
+          "No packets dropped. cwnd is sitting at about twice the bandwidth-delay product, which fits inside a " +
+          "buffer of " + pk(m.bufPkts) + " packets. Shrink the buffer below one BDP and this line changes." });
+      }
+      return rows;
+    }
+
+    if (m.marks > 0) {
+      rows.push({ kind: "ecn", tag: "aqm", html:
+        "CoDel signalled <b>" + pk(m.marks) + " times</b> in 40 s and " + pk(m.drops) +
+        " packets were dropped. The queue is now held near the " + TARGET + " ms target instead of near the buffer " +
+        "size, so the buffer slider no longer controls your latency." });
+    }
+    if (!evs.length) {
+      rows.push({ kind: "verdict", tag: "no events", html:
+        "The window never reached the drop point, so the congestion controller never acted. " +
+        "cwnd is not what is limiting this transfer — look at the row above." });
+      return rows;
+    }
+    var picked = evs.length <= 4 ? evs : [evs[0], evs[1], evs[evs.length - 2], evs[evs.length - 1]];
+    picked.forEach(function (e, i) {
+      if (evs.length > 4 && i === 2) {
+        rows.push({ kind: "skip", tag: "…", html:
+          "<b>" + pk(m.events - 4) + " further congestion events</b> between t=" + secs(evs[1].t) +
+          " and t=" + secs(evs[evs.length - 2].t) + ", all the same shape." });
+      }
+      rows.push(eventRow(e, cfg));
+    });
+    return rows;
+  }
+
+  // ---- wiring -------------------------------------------------------------
+  function config() {
+    var algoEl = root.querySelector('input[name="dc-tcp-algo"]:checked');
+    return {
+      bw: BWS[+input("bw").value],
+      rtt: +input("rtt").value,
+      buf: +input("buf").value,
+      loss: LOSSES[+input("loss").value],
+      rwnd: +input("rwnd").value,
+      aqm: input("aqm").checked,
+      algo: algoEl ? algoEl.value : "cubic"
+    };
+  }
+
+  function render() {
+    var cfg = config();
+    out.bw.textContent = rate(cfg.bw);
+    out.rtt.textContent = ms(cfg.rtt);
+    out.buf.textContent = ms(cfg.buf);
+    out.loss.textContent = cfg.loss === 0 ? "none" : cfg.loss + " %";
+
+    var m = simulate(cfg);
+
+    out.thr.textContent = rate(m.thr);
+    out.util.textContent = (m.util * 100).toFixed(m.util < 0.1 ? 2 : 1) + " %";
+    out.util.parentNode.dataset.state = m.util < 0.3 ? "bad" : m.util < 0.8 ? "warn" : "";
+    out.ertt.textContent = ms(m.rtt);
+    out.qdel.textContent = ms(m.qdel);
+    out.qdel.parentNode.dataset.state = m.qdel > cfg.rtt ? "bad" : m.qdel > cfg.rtt * 0.4 ? "warn" : "";
+    out.wnd.textContent = pk(m.cwnd) + " / " + pk(m.bdp);
+    out.ev.textContent = pk(m.events) + (m.marks ? " (marks)" : m.drops >= 1 ? " (drops)" : "");
+    out.ev.parentNode.dataset.state = m.events > 60 ? "warn" : "";
+
+    out.c1.innerHTML = windowChart(m, cfg);
+    out.c2.innerHTML = rttChart(m, cfg);
+    out.log.innerHTML = buildLog(m, cfg).map(function (r) {
+      return '<div class="dc-log-row" data-kind="' + r.kind + '"><span class="dc-log-tag">' +
+        r.tag + '</span><span>' + r.html + "</span></div>";
+    }).join("");
+  }
+
+  var queued = false;
+  function schedule() {
+    if (queued) return;
+    queued = true;
+    (window.requestAnimationFrame || function (f) { setTimeout(f, 16); })(function () {
+      queued = false;
+      render();
+    });
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", schedule);
+    n.addEventListener("change", schedule);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>The window is the whole story</h2>
+
+  <p>
+    TCP is a sliding window protocol, so the sender's rate is not a rate at
+    all. It is a quantity divided by a delay: at most one window of
+    unacknowledged bytes may be outstanding, and each byte is released only
+    when its acknowledgement arrives, one round trip after it was sent.
+  </p>
+
+  <p>
+    So throughput = window / RTT, and the window in force is the smallest of
+    three separate limits:
+  </p>
+
+  <ul>
+    <li><code>cwnd</code>, the congestion window — the sender's own estimate of
+      what the path will carry, which is what a congestion control algorithm
+      computes.</li>
+    <li><code>rwnd</code>, the receive window — how much the receiver has
+      promised to buffer.</li>
+    <li>the send buffer — you cannot have unacknowledged data outstanding that
+      you have not got memory to retransmit.</li>
+  </ul>
+
+  <p>
+    The window that fills the pipe exactly is
+    [[tcp-bandwidth-delay-product|the bandwidth-delay product]]: bandwidth
+    times round trip time. At 10 Gbps and 100 ms that is 125 MB in flight, or
+    about 83,000 packets. Below it you underrun the link; above it the excess
+    is not in flight at all, it is sitting in a queue, adding delay and nothing
+    else. That is the single most useful line in this lesson: <b>the bytes
+    above the BDP buy you latency, not throughput.</b>
+  </p>
+
+  <p>
+    The receive window is where this bites people first, and it is the reason
+    for experiment two. The window field in the TCP header is 16 bits, so
+    without the window scale option a receiver can never advertise more than
+    65,535 bytes. RFC 7323 adds [[tcp-window-scaling|a scale factor]], capped
+    at a shift of 14, which
+    raises the ceiling to 1 GiB — but it is negotiated in the SYN, so if either
+    end has scaling disabled, or a middlebox strips the option, you are back to
+    64 KB. Over an 80 ms path, 64 KB per round trip is 6.55 Mbps, and that is
+    what you get on a 10 Gbps link. The simulation reproduces that number
+    exactly, because it is not an approximation; it is arithmetic.
+  </p>
+
+  <p>
+    Linux ships <code>net.ipv4.tcp_rmem</code> with a default of 131072 bytes,
+    which the kernel documentation notes "results in initial window of 65535",
+    and grows it by auto-tuning up to <code>tcp_rmem[2]</code> as the path
+    demands. The footgun is in the same paragraph: calling
+    <code>setsockopt(SO_RCVBUF)</code> <em>disables</em> auto-tuning for that
+    socket. A well-meaning line of code that sets an 8 MB receive buffer is
+    fine; the one that sets 256 KB has silently capped every long-haul transfer
+    the process will ever make at 256 KB / RTT.
+  </p>
+</section>
+
+<section>
+  <h2>Loss-based control needs loss</h2>
+
+  <p>
+    Set the algorithm to <b>Reno</b> with a clean path and watch the first
+    panel. The window climbs one packet per round trip, crosses the top of the
+    buffer, loses a packet, and halves. This is AIMD, and RFC 5681 states it in
+    two lines: in congestion avoidance the window grows by
+    <code>SMSS*SMSS/cwnd</code> per acknowledgement, which is one segment per
+    RTT; on the third duplicate ACK, <code>ssthresh</code> becomes
+    <code>max(FlightSize/2, 2*SMSS)</code>.
+  </p>
+
+  <p>
+    Read that as a control loop and the problem is obvious. Reno's only sensor
+    is a dropped packet. It has no way to know the pipe is full until it has
+    already overfilled it, so it must overfill it, repeatedly, forever. The
+    sawtooth is not a defect; it is the algorithm searching for a boundary it
+    can only find by crossing.
+  </p>
+
+  <p>
+    That search costs more the larger the pipe gets. RFC 3649 gives the
+    steady-state response function for standard TCP as an average window of
+    roughly <code>1.2/sqrt(p)</code> segments at loss rate <code>p</code>, and
+    then works the example: to hold 10 Gbps with 1500-byte packets on a 100 ms
+    path, a sender needs an average window of 83,333 segments, which requires
+    at most one congestion event per five billion packets — the RFC puts it at
+    one event every hour and forty minutes. No real path is that
+    clean. This is why experiment one works. Select <b>Reno</b>, turn on a
+    hundredth of a percent of loss, and the window settles at 122 packets
+    against the 120 that <code>1.2/sqrt(0.0001)</code> predicts: the model is
+    landing on the response function, not being told to. That is 18 Mbps over an
+    80 ms path whether the link underneath it is 100 Mbps or 10 Gbps. CUBIC,
+    the default in the panel, sits above the standard-TCP curve by design and
+    settles around 161 packets, or 24 Mbps — a better constant in front of the
+    same brick wall.
+  </p>
+
+  <p>
+    CUBIC attacks exactly that, and it is what your Linux machine is running:
+    it has been the kernel default since 2.6.19 in November 2006, when commit
+    <code>597811e</code> switched <code>net/ipv4/Kconfig</code> over from BIC,
+    and <code>DEFAULT_CUBIC</code> is still the default choice there today.
+    RFC 9438 replaces the linear
+    increase with
+    <code>W_cubic(t) = C(t − K)³ + W_max</code>, where <code>W_max</code> is
+    the window at the last congestion event, <code>C</code> is 0.4, and
+    <code>K</code> is the time
+    needed to climb back to it. The window returns to its previous operating
+    point quickly, flattens as it approaches it — that is the concave region,
+    where CUBIC is being careful near a level it knows caused loss — and then
+    accelerates past it to probe for more. Its decrease is gentler too: it
+    multiplies the window by <code>beta_cubic</code> = 0.7 where Reno multiplies
+    by 0.5, so it gives up 30% rather than 50% on each event.
+  </p>
+
+  <p>
+    Both properties are visible in the log. Switch between Reno and CUBIC on a
+    1 Gbps, 100 ms path with 0.01% loss: same path, same loss rate, and CUBIC
+    delivers roughly 60% more — 23 Mbps against 14. But note what did not
+    change. CUBIC is still
+    loss-based, still cannot distinguish a full buffer from a flaky
+    transceiver, and still reduces on both. Set the loss slider to 0.1% and
+    both algorithms are on the floor.
+  </p>
+</section>
+
+<section>
+  <h2>Bufferbloat: the buffer <em>is</em> the operating point</h2>
+
+  <p>
+    Experiment three is the one that changes how people design networks. A
+    loss-based sender grows its window until the path drops something. The path
+    drops something when the bottleneck buffer is full. Therefore the sender's
+    steady-state window is not the bandwidth-delay product — it is the
+    bandwidth-delay product <em>plus the entire bottleneck buffer</em>, minus
+    whatever the last multiplicative decrease took off.
+  </p>
+
+  <p>
+    Whoever sized that buffer chose your latency. Drag the buffer slider and
+    watch the warm band in the first panel grow while the calm band stays
+    exactly the same size. The window rides on top of the warm band because
+    that is where the drops are. Every one of those packets is queued, not in
+    flight, and contributes delay and nothing else. Throughput does not move,
+    because throughput was already the link rate — there is nothing above 100%
+    to win.
+  </p>
+
+  <p>
+    Two consequences follow, and the simulation will show you both. The first:
+    the delay is paid by everything sharing that queue. A 300 ms standing queue
+    on your upload does not slow your upload down at all; it adds 300 ms to
+    every DNS lookup, every SSH keystroke and every video call behind the same
+    link. This is why "my connection is fine, I ran a speed test" and "video
+    calls are unusable" are consistent statements. A speed test measures the
+    quantity bufferbloat does not damage.
+  </p>
+
+  <p>
+    The second: shrinking the buffer is not a free fix. Select <b>Reno</b>, set
+    the path to 100 Mbps and 20 ms, and walk the buffer down. At 6 ms Reno
+    holds 96% utilisation while CUBIC on the same path holds 100%; at the 2 ms
+    minimum Reno is down to 81% and even CUBIC manages only 92%. When a
+    decrease takes the window below the BDP the
+    link idles until the window climbs back, and that gives you the buffer you
+    need in one line. The window at the drop is BDP + buffer; after the cut it
+    is <code>beta</code> × (BDP + buffer); requiring that to still be at least
+    the BDP gives <b>buffer ≥ BDP × (1 − beta) / beta</b>. For Reno's beta of
+    0.5 that is one whole BDP, which is where the old "buffer = one BDP" rule
+    of thumb comes from; for CUBIC's 0.7 it is 0.43. The rule is that
+    arithmetic, not a law of nature, and it was derived for one flow rather
+    than for a thousand — with many flows desynchronised the requirement falls
+    by roughly the square root of their number.
+  </p>
+
+  <p>
+    The real fix is not a buffer size, because there is no size that is right
+    for both 10 Mbps and 10 Gbps, both 2 ms and 300 ms. It is to make the queue
+    signal congestion by <em>time</em> rather than by overflowing. Tick <b>AQM
+    at the bottleneck</b> and drag the buffer across its whole range: the
+    measured RTT stops responding to it entirely. CoDel watches how long
+    packets have been sitting — RFC 8289 sets its default target sojourn time
+    at 5 ms and its interval at 100 ms — and signals once the standing queue
+    exceeds the target for longer than the interval, at a rate that increases
+    as the inverse square root of how many times it has had to signal.
+  </p>
+
+  <p>
+    With [[tcp-ecn|ECN]], that signal costs nothing. RFC 3168 lets the router set the CE
+    codepoint instead of discarding the packet; the receiver echoes it, and the
+    sender reduces the window exactly as it would for a drop, no more than once
+    per window — but the packet arrives, and no retransmission is needed. The
+    log distinguishes the two cases so you can watch a congestion event happen
+    with zero packets lost.
+  </p>
+</section>
+
+<section>
+  <h2>Where a model-based sender changes the answer, and where it does not</h2>
+
+  <p>
+    [[tcp-bbr|BBR]] asks a different question. Instead of inferring the
+    operating point
+    from failures, it measures the path directly. The comment at the top of the
+    Linux implementation is the whole algorithm:
+    <code>bottleneck_bandwidth = windowed_max(delivered/elapsed, 10 round
+    trips)</code>, <code>min_rtt = windowed_min(rtt, 10 seconds)</code>,
+    <code>pacing_rate = pacing_gain × bottleneck_bandwidth</code>,
+    <code>cwnd = max(cwnd_gain × bottleneck_bandwidth × min_rtt, 4)</code>,
+    with <code>cwnd_gain</code> of 2.
+  </p>
+
+  <p>
+    Look at what is absent. Neither the buffer size nor the loss rate appears
+    anywhere in that expression, and the source says so explicitly: "the core
+    algorithm does not react directly to packet losses or delays." Read the
+    rest of that sentence before you take it as an absolute — it continues
+    "although BBR may adjust the size of next send per ACK when loss is
+    observed, or adjust the sending rate if it estimates there is a traffic
+    policer, in order to keep the drop rate reasonable." Loss is a guard rail
+    at the edges, not a term in the window. That is why
+    BBR's line in the first panel is flat at roughly twice the BDP whatever you
+    do to the buffer, and why its throughput barely notices the loss slider.
+    Every ten seconds without a new RTT minimum it enters ProbeRTT and clamps
+    the window to four packets for 200 ms, deliberately emptying every queue on
+    the path so its delay estimate cannot drift upwards — you can see those
+    notches in the RTT trace.
+  </p>
+
+  <p>
+    Now find its boundary, because it has a sharp one. Select BBR, set the path
+    to 100 Mbps and 20 ms, and walk the buffer down from 40 ms. At 40 ms BBR
+    drops nothing at all. At 10 ms it takes over five hundred congestion events
+    and discards more than thirty thousand packets in forty seconds, and its
+    throughput does not change by a megabit. A window of two BDPs
+    cannot fit in a buffer holding less than one BDP, so BBR overruns it
+    continuously and does not care, because loss does not enter the window
+    calculation.
+    Everything else queued behind it pays for the retransmissions. Fairness
+    against loss-based flows sharing that bottleneck is the well-known
+    complaint about this version of the algorithm — BBRv1 is what is modelled
+    here and what <code>tcp_bbr.c</code> implements — and the later BBRv2 and
+    v3 revisions add an explicit loss and ECN response precisely to address it.
+  </p>
+
+  <p>
+    And BBR does not repeal arithmetic. Set the receive window to 64 KB with
+    BBR selected on a 10 Gbps path: 6.2 Mbps, against CUBIC's 6.55 on the same
+    path, and 0.06% of the link. A model of the path is no help at all when the
+    binding constraint is a promise the receiver made.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    The single most useful command is <code>ss -ti</code> against the live
+    socket while the transfer is running. It prints the sender's actual state:
+  </p>
+
+  <ul>
+    <li><code>cwnd:</code> and <code>ssthresh:</code> — the congestion window
+      in segments. Multiply by <code>mss:</code> and divide by
+      <code>rtt:</code> to get the ceiling this flow can reach. If that number
+      matches your measured throughput, bandwidth is not your problem.</li>
+    <li><code>rtt:</code> is smoothed RTT and variance;
+      <code>minrtt:</code> is the lowest ever seen. <b>The gap between them is
+      your standing queue.</b> A socket showing <code>minrtt:12</code> and
+      <code>rtt:190</code> is telling you 178 ms of bufferbloat, in one line.</li>
+    <li><code>rcv_space:</code> is the receiver's auto-tuned buffer, and
+      <code>wscale:</code> shows the negotiated send and receive shifts. A
+      <code>wscale:0,0</code> on a long path is your whole diagnosis.</li>
+    <li><code>delivery_rate</code>, <code>pacing_rate</code> and
+      <code>send</code> — when <code>delivery_rate</code> sits far below
+      <code>send</code>, the flow is not application-limited.</li>
+    <li><code>retrans:</code> and <code>bytes_retrans:</code> — divide by
+      <code>bytes_sent</code> for the loss rate to put into the response
+      function above.</li>
+  </ul>
+
+  <p>
+    To reproduce any point in the simulation on real hardware, impose the path
+    with netem on the sender:
+    <code>tc qdisc add dev eth0 root netem delay 40ms loss 0.01%</code>, then
+    run <code>iperf3 -c host -t 40</code> single-stream. Compare against
+    <code>iperf3 -P 10</code>: if ten streams get ten times the throughput of
+    one, the bottleneck is per-flow window, not capacity, and the whole
+    diagnosis is settled in one command. Switch algorithms without recompiling
+    anything using <code>sysctl -w net.ipv4.tcp_congestion_control=bbr</code>,
+    or per-socket with <code>setsockopt(TCP_CONGESTION)</code>.
+  </p>
+
+  <p>
+    For bufferbloat specifically, never measure it with an idle ping. Saturate
+    the link and ping at the same time; the difference between loaded and
+    unloaded latency is the number. Then put
+    <code>fq_codel</code> or <code>cake</code> on the egress qdisc, shaped a few
+    percent below the real line rate so the queue you control is the one that
+    fills, and measure again. Moving the queue from a device you cannot
+    configure to one you can is the entire fix.
+  </p>
+
+  <div class="dc-quiz" id="dc-tcp-quiz">
+    <p class="dc-quiz-q">
+      A nightly backup pushes 400 GB from London to Singapore, RTT 180 ms, over
+      a link the provider has just upgraded from 1 Gbps to 10 Gbps. Throughput
+      before and after: 46 Mbps. <code>ss -ti</code> shows
+      <code>cwnd:718 ssthresh:702 mss:1448 minrtt:180 rtt:181/2</code> and a
+      steady trickle of retransmits. What is the constraint?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="bw">Still bandwidth — 10 Gbps is shared and they are being shaped</button>
+      <button type="button" data-choice="loss" data-correct="1">Loss: the window has settled where the response function puts it</button>
+      <button type="button" data-choice="bloat">Bufferbloat — the buffer along the path is oversized</button>
+      <button type="button" data-choice="rwnd">The receive window is capped at 64 KB</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: [[tcp-bandwidth-delay-product|sizing the window against the pipe]],
+    the ramp that decides how a short transfer performs in
+    [[tcp-slow-start|slow start]], why small writes stall on
+    [[tcp-nagle-delayed-ack|Nagle and delayed ACK]], and the marking scheme
+    that makes congestion signalling free, [[tcp-ecn|ECN]].
+  </p>
+</section>
+
+
+
+<script>
+(function () {
+  var root = document.getElementById("dc-tcp-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    bw: "The link is not the constraint, and the socket proves it: 718 segments of 1448 bytes is 1.04 MB, and 1.04 MB every 180 ms is 46 Mbps — exactly what they measure. The flow is using every byte its window allows.",
+    loss: "Right. cwnd has settled at 718 with ssthresh just below it, which is a flow living on the response function rather than filling a pipe. 1.2/sqrt(p) = 718 puts p near 0.0003%, and the retransmits confirm it. More bandwidth does nothing; fewer drops, a larger MSS, or several parallel streams would.",
+    bloat: "rtt 181 against minrtt 180 means one millisecond of queueing across the whole path. There is no standing queue here — bufferbloat inflates rtt far above minrtt, and this socket shows the opposite.",
+    rwnd: "A 64 KB receive window would cap cwnd near 45 segments and the sender would show no retransmits at all, because it would never reach the drop point. cwnd:718 rules it out."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

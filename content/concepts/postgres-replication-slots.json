@@ -1,0 +1,144 @@
+{
+  "slug": "postgres-replication-slots",
+  "title": "Replication Slots: WAL Kept for a Consumer That Left",
+  "aliases": [
+    "replication slot",
+    "restart_lsn",
+    "max_slot_wal_keep_size",
+    "wal_keep_size",
+    "wal_status",
+    "catalog_xmin",
+    "inactive replication slot",
+    "hot_standby_feedback",
+    "logical decoding slot",
+    "pg_replication_slots"
+  ],
+  "technology": "Postgres",
+  "subsystem": [
+    "replication",
+    "wal",
+    "vacuum"
+  ],
+  "difficulty": 4,
+  "readMinutes": 16,
+  "status": "published",
+  "tier": "pro",
+  "summary": "A replication slot pins restart_lsn — the oldest write-ahead log position its consumer still needs — so checkpoints stop removing WAL the moment the consumer stops confirming, and the same slot can pin an xmin that stops vacuum removing dead rows in every database until it is dropped.",
+  "misconception": "That a slot only matters while its consumer is connected, so a decommissioned standby or a stopped change-data-capture job is harmless. Holding WAL for an absent consumer is exactly what a slot is for: restart_lsn freezes, every checkpoint removes nothing, and pg_wal grows at the full WAL rate until the disk fills and the server PANICs. Separately, the slot's xmin or catalog_xmin holds the vacuum horizon still cluster-wide, so the disk fills from both ends at once.",
+  "symptoms": [
+    "pg_wal keeps growing and never shrinks",
+    "PANIC:  could not write to file \"pg_wal/xlogtemp.1234\": No space left on device",
+    "postgres disk full pg_wal",
+    "can I delete files from pg_wal",
+    "ERROR:  requested WAL segment 000000010000002A000000FF has already been removed",
+    "replication slot wal_status lost",
+    "pg_replication_slots shows active = false",
+    "checkpoint runs but WAL is not recycled",
+    "autovacuum not removing dead rows, replication slot xmin is old",
+    "hot_standby_feedback causing bloat on the primary",
+    "logical replication subscriber down and the publisher's disk is filling",
+    "dropped the subscription but the slot is still there"
+  ],
+  "edges": [
+    {
+      "slug": "postgres-mvcc-vacuum",
+      "kind": "prerequisite",
+      "note": "What the xmin horizon is and what happens to a table when it stops moving."
+    },
+    {
+      "slug": "postgres-transaction-id-wraparound",
+      "kind": "next",
+      "note": "A slot that holds the horizon long enough turns a disk problem into a shutdown."
+    },
+    {
+      "slug": "postgres-autovacuum-tuning",
+      "kind": "mentions",
+      "note": "Vacuum keeps running on schedule and removing nothing, which is what makes this hard to see."
+    },
+    {
+      "slug": "postgres-index-only-scans",
+      "kind": "mentions",
+      "note": "A held horizon also stops vacuum setting all-visible bits, so query plans degrade at the same time."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://dba.stackexchange.com/questions/248863/postgresql-11-logical-replication-stuck-in-catchup-state",
+      "source": "stackoverflow",
+      "signal": "7 votes, 11,096 views, 2 answers",
+      "weight": 11096,
+      "note": "A slot whose consumer never confirms, with the reporter watching the lag grow and reading it as a network problem.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/209281/patroni-how-to-handle-a-replica-which-has-been-disconnected-from-primary-for-l",
+      "source": "stackoverflow",
+      "signal": "4 votes, 9,161 views, 2 answers",
+      "weight": 9161,
+      "note": "The decision this lesson is really about: keep the slot and keep the WAL, or drop it and rebuild the replica.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/262444/could-not-start-wal-streaming-replication-slot-is-active",
+      "source": "stackoverflow",
+      "signal": "4 votes, 8,665 views, 1 answer",
+      "weight": 8665,
+      "note": "Slot lifecycle confusion — active, inactive, and orphaned are three different states and are routinely conflated.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/296289/rds-postgres-oldest-replication-lag-increases-during-inactivity-even-though-five",
+      "source": "stackoverflow",
+      "signal": "3 votes, 6,593 views, 1 answer",
+      "weight": 6593,
+      "note": "A managed-service CDC connector whose slot lag grows while the database is idle, which is the counterintuitive half of restart_lsn.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/130622/for-a-standby-workload-of-long-running-analytical-queries-is-it-better-to-turn",
+      "source": "stackoverflow",
+      "signal": "5 votes, 3,339 views, 2 answers",
+      "weight": 3339,
+      "note": "The vacuum half: hot_standby_feedback trades query cancellations on the standby for bloat on the primary, and nobody can quantify the trade.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/67715164/how-to-free-space-on-server-when-pg-wal-of-postgresql-12-dramatically-increase-s",
+      "source": "stackoverflow",
+      "signal": "0 votes, 3,163 views, 1 answer",
+      "weight": 3163,
+      "note": "Asked from inside the incident, with the tempting and destructive answer — delete the files — one step away.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/168750/wal-segment-still-exists-on-master-but-logs-on-slave-and-master-say-its-been-r",
+      "source": "stackoverflow",
+      "signal": "2 votes, 6,475 views, 1 answer",
+      "weight": 6475,
+      "note": "The other end of the same story: a consumer asking for a segment that retention already removed.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=24346319",
+      "source": "hackernews",
+      "signal": "10 points, 2 comments",
+      "weight": 2,
+      "note": "The arrival of max_slot_wal_keep_size framed as 'don't let replication slots kill your primary', which is how the feature is understood.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/18/view-pg-replication-slots.html",
+      "source": "docs",
+      "signal": "official reference, PostgreSQL 18",
+      "note": "Defines restart_lsn, xmin, catalog_xmin and the four wal_status values, which together are the whole diagnosis, spread over one table nobody reads until an incident.",
+      "capturedAt": "2026-08-13"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-13",
+  "review": {
+    "passedAt": "2026-08-13",
+    "reviewer": "self-verified (author)",
+    "accuracyNotes": "Verified against PostgreSQL 18 documentation and REL_18_STABLE source. RETENTION: restart_lsn described verbatim from view-pg-replication-slots.html — 'the address (LSN) of oldest WAL which still might be required by the consumer of this slot and thus won't be automatically removed during checkpoints unless this LSN gets behind more than max_slot_wal_keep_size from the current LSN'. All four wal_status values (reserved / extended / unreserved / lost) and the note that unreserved can return to reserved or extended are quoted from the same page, as is safe_wal_size being NULL when max_slot_wal_keep_size is -1. invalidation_reason values (wal_removed, rows_removed, wal_level_insufficient, idle_timeout) are the documented set; inactive_since and invalidation_reason were checked against the PG 17 docs and are present there, so the lesson's 'added in PostgreSQL 17' is right, and the observation that inactive_since stops updating once the slot is invalid is the documentation's own note. DEFAULTS from runtime-config-replication.html and runtime-config-wal.html for PG 18: max_slot_wal_keep_size -1, wal_keep_size 0, max_replication_slots 10, hot_standby_feedback off, idle_replication_slot_timeout 0 (new in 18, invalidation happens at a checkpoint so it can lag by up to checkpoint_timeout — also the documentation's own caveat), checkpoint_timeout 5min, max_wal_size 1GB, min_wal_size 80MB, wal_level replica, and the 16 MB default WAL segment. THE HORIZON CLAIM, which is the part most secondary sources get wrong, was verified in src/backend/storage/ipc/procarray.c ComputeXidHorizons(): h->slot_xmin backs up both shared_oldest_nonremovable and data_oldest_nonremovable, while h->slot_catalog_xmin backs up only the shared and catalog horizons, with the source comment 'The only difference between catalog / data horizons is that the slot's catalog xmin is applied to the catalog one'. So a logical slot's catalog_xmin does NOT block vacuum of ordinary user tables, only of catalog and shared-catalog relations — the lesson states this explicitly and the quiz tests it, against the common folklore that any slot blocks all vacuuming. The claim that a physical slot keeps the standby's feedback xmin after the connection drops was verified in walsender.c ProcessStandbyHSFeedbackMessage(): with a slot the feedback goes to PhysicalReplicationSlotNewXmin() and lives in the slot, without one it goes to MyProc->xmin and dies with the connection; the source comment states exactly that distinction. The pg_replication_slots.xmin and catalog_xmin sentences quoted in the prose are verbatim from the docs. MODELLED AND DISCLOSED in the panel caption: constant WAL generation, checkpoints exactly 5 minutes apart, baseline no-slot retention taken as a flat max_wal_size, and transaction ids consumed at the full transaction rate where in reality only writing transactions consume one — so the xid-age readout is an upper bound. Slot invalidation is modelled as happening at the checkpoint where restart_lsn first falls past the cap, which matches the documented behaviour for a consumer that is not catching up; the recoverable unreserved-to-extended path for a live consumer is described in prose rather than simulated. NOT MODELLED: archiving lag, checkpoint spreading, segment recycling, wal_keep_size, and standbys reading from an archive. No timings or throughput figures are invented — every quantity is either a configured rate the reader set or arithmetic on it. Quoted figures checked against the shipped code: 338 GB in 21,600 segments after 12 hours at 8 MB/s, 675 GB per day, 5.3 TB per day and a 500 GB volume filling in 2.2 hours at 64 MB/s, a 100 GB cap invalidating the slot after 3.6 hours, and 201 million XIDs after 7 hours at 8,000 transactions per second against the 200,000,000 autovacuum_freeze_max_age default. All six controls, including the slot-type select, were swept through their full ranges in a DOM harness with no runtime errors."
+  }
+}

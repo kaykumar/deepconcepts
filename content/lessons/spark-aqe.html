@@ -1,0 +1,464 @@
+<section>
+  <p class="dc-lede">
+    Adaptive query execution is the most over-trusted setting in Spark. Teams
+    turn it on, see no change, and conclude it is broken. It is usually working
+    exactly as designed — and declining to act, for reasons it will not tell you.
+  </p>
+
+  <p>
+    AQE waits until a shuffle write has finished, reads the <em>map output
+    statistics</em> — the real byte size of every shuffle partition — and then
+    rewrites the rest of the plan using numbers instead of estimates. Three rules
+    matter in practice: coalesce partitions that came out too small, split
+    partitions that came out too large, and switch a sort-merge join to a
+    broadcast join if a side turned out to be tiny.
+  </p>
+
+  <p>
+    Every one of those rules is guarded by a threshold. The panel below is the
+    decision itself: set the statistics, set the thresholds, and read why AQE
+    did or did not act on each partition.
+  </p>
+
+  <div class="dc-sim" id="dc-aqe">
+    <div class="dc-controls">
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">Map output statistics</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-shape" value="even" checked> <span>Even — 24 × ~200 MB</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-shape" value="tiny"> <span>Over-partitioned — 24 × ~9 MB</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-shape" value="tail"> <span>Long tail — a few fat partitions</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-shape" value="hot"> <span>One hot key — 2.4 GB in one key</span></label>
+      </fieldset>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">advisoryPartitionSizeInBytes<b data-out="advisory">64 MB</b></span>
+          <input type="range" min="8" max="256" value="64" step="8" data-in="advisory">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">skewedPartitionFactor<b data-out="factor">5</b></span>
+          <input type="range" min="2" max="10" value="5" step="1" data-in="factor">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">skewedPartitionThresholdInBytes<b data-out="threshold">256 MB</b></span>
+          <input type="range" min="64" max="1024" value="256" step="64" data-in="threshold">
+        </label>
+      </div>
+      <div class="dc-toggles">
+        <label class="dc-toggle"><input type="checkbox" data-in="coalesce" checked> <span>coalescePartitions.enabled</span></label>
+        <label class="dc-toggle"><input type="checkbox" data-in="skewjoin" checked> <span>skewJoin.enabled</span></label>
+      </div>
+    </div>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="after">—</b><span>tasks AQE launches</span></div>
+      <div class="dc-readout"><b data-out="before">—</b><span>partitions before</span></div>
+      <div class="dc-readout"><b data-out="largest">—</b><span>largest task</span></div>
+      <div class="dc-readout"><b data-out="fired">—</b><span>skew rule</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Shuffle partitions as written — what AQE reads</figcaption>
+      <div class="dc-bars" data-out="before-bars"></div>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Tasks as launched — what AQE decided</figcaption>
+      <div class="dc-bars" data-out="after-bars"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> unchanged ·
+        <span class="dc-swatch dc-swatch--split"></span> split by the skew rule ·
+        <span class="dc-swatch dc-swatch--merged"></span> coalesced together ·
+        <span class="dc-swatch dc-swatch--hot"></span> still oversized
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+  <p>
+    Start with <b>One hot key</b> and defaults. The skew rule reports that it
+    fired and then that it could not help, because the partition is one key and
+    a key cannot be divided across reducers — the same wall described in
+    [[spark-shuffle|the shuffle lesson]]. Now switch to <b>Long tail</b>: same
+    settings, and the rule works, because those partitions are many medium keys
+    that can be sliced apart.
+  </p>
+
+<style>
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-log {
+    margin-top: 1.25rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 5.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="split"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="merge"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="blocked"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="skip"] .dc-log-tag { color: var(--muted); }
+  .dc-log-row[data-kind="off"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+</style><script>
+(function () {
+  var root = document.getElementById("dc-aqe");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  // Sizes in MB. `keys` is how many distinct keys landed in the partition, which
+  // is what decides whether the skew rule can actually slice it.
+  function statistics(shape) {
+    var p = [], i;
+    var rnd = seeded(shape.length * 977);
+    if (shape === "even") {
+      for (i = 0; i < 24; i++) p.push({ mb: 180 + rnd() * 45, keys: 900 });
+    } else if (shape === "tiny") {
+      for (i = 0; i < 24; i++) p.push({ mb: 7 + rnd() * 5, keys: 40 });
+    } else if (shape === "tail") {
+      for (i = 0; i < 24; i++) {
+        var fat = i === 4 || i === 11 || i === 19;
+        p.push(fat ? { mb: 1500 + rnd() * 600, keys: 3200 } : { mb: 40 + rnd() * 90, keys: 300 });
+      }
+    } else {
+      for (i = 0; i < 24; i++) {
+        p.push(i === 9 ? { mb: 2400, keys: 1 } : { mb: 100 + rnd() * 45, keys: 600 });
+      }
+    }
+    return p;
+  }
+
+  function seeded(s) {
+    var x = s || 1;
+    return function () { x = (x * 1103515245 + 12345) % 2147483648; return x / 2147483648; };
+  }
+
+  function mb(v) {
+    return v >= 1024 ? (v / 1024).toFixed(1) + " GB" : Math.round(v) + " MB";
+  }
+
+  function shape() {
+    var r = root.querySelector('input[name="dc-shape"]:checked');
+    return r ? r.value : "even";
+  }
+
+  function compute() {
+    var parts = statistics(shape());
+    var advisory = +input("advisory").value;
+    var factor = +input("factor").value;
+    var threshold = +input("threshold").value;
+    var coalesceOn = input("coalesce").checked;
+    var skewOn = input("skewjoin").checked;
+
+    var sorted = parts.map(function (p) { return p.mb; }).sort(function (a, b) { return a - b; });
+    var median = sorted[Math.floor(sorted.length / 2)];
+
+    var log = [];
+    var tasks = [];
+    var fired = false;
+
+    // Rule 1: split partitions the statistics show as skewed.
+    parts.forEach(function (p, i) {
+      var qualifies = p.mb > factor * median && p.mb > threshold;
+      if (!skewOn) {
+        tasks.push({ mb: p.mb, kind: p.mb > factor * median ? "hot" : "plain", index: i });
+        return;
+      }
+      if (!qualifies) {
+        tasks.push({ mb: p.mb, kind: "plain", index: i });
+        return;
+      }
+      if (p.keys <= 1) {
+        fired = true;
+        tasks.push({ mb: p.mb, kind: "hot", index: i });
+        log.push({
+          kind: "blocked",
+          tag: "blocked",
+          text: "partition " + i + " is <b>" + mb(p.mb) + "</b> and qualifies (" +
+            factor + "x median of " + mb(median) + ", over " + mb(threshold) +
+            "), but holds <b>one key</b>. Every row of that key must reach the same reducer, so it cannot be sliced. Launched whole."
+        });
+        return;
+      }
+      fired = true;
+      var n = Math.max(2, Math.round(p.mb / Math.max(advisory, median)));
+      for (var j = 0; j < n; j++) tasks.push({ mb: p.mb / n, kind: "split", index: i });
+      log.push({
+        kind: "split",
+        tag: "split",
+        text: "partition " + i + " is <b>" + mb(p.mb) + "</b>, over " + factor +
+          "x the median (" + mb(median) + ") and over the " + mb(threshold) +
+          " floor. Sliced into <b>" + n + " tasks</b> of about " + mb(p.mb / n) + "."
+      });
+    });
+
+    // Rule 2: coalesce contiguous small partitions up to the advisory size.
+    if (coalesceOn) {
+      var merged = [], run = null, mergedCount = 0;
+      tasks.forEach(function (t) {
+        if (t.kind === "split" || t.kind === "hot" || t.mb >= advisory) {
+          if (run) { merged.push(run); run = null; }
+          merged.push(t);
+          return;
+        }
+        if (run && run.mb + t.mb <= advisory) {
+          run.mb += t.mb;
+          run.count++;
+          run.kind = "merged";
+          mergedCount++;
+        } else {
+          if (run) merged.push(run);
+          run = { mb: t.mb, kind: "plain", count: 1, index: t.index };
+        }
+      });
+      if (run) merged.push(run);
+      if (mergedCount) {
+        log.push({
+          kind: "merge",
+          tag: "coalesce",
+          text: "merged <b>" + (mergedCount + merged.filter(function (t) { return t.kind === "merged"; }).length) +
+            "</b> contiguous partitions into " +
+            merged.filter(function (t) { return t.kind === "merged"; }).length +
+            " tasks of up to " + mb(advisory) + ". Only neighbouring partitions can combine, so a fat partition blocks merging across it."
+        });
+      } else {
+        log.push({
+          kind: "skip",
+          tag: "coalesce",
+          text: "nothing to merge — no run of contiguous partitions fits under " + mb(advisory) + "."
+        });
+      }
+      tasks = merged;
+    } else {
+      log.push({ kind: "off", tag: "coalesce", text: "disabled." });
+    }
+
+    if (!skewOn) {
+      log.unshift({ kind: "off", tag: "skew join", text: "disabled." });
+    } else if (!fired) {
+      var biggest = Math.max.apply(null, parts.map(function (p) { return p.mb; }));
+      var whyFactor = biggest <= factor * median;
+      log.unshift({
+        kind: "skip",
+        tag: "skew join",
+        text: "no partition qualified. Largest is <b>" + mb(biggest) + "</b>; it " +
+          (whyFactor
+            ? "is under " + factor + "x the median of " + mb(median) + "."
+            : "clears the factor test but is under the " + mb(threshold) + " floor.")
+      });
+    }
+
+    return { parts: parts, tasks: tasks, log: log, median: median, fired: fired };
+  }
+
+  function bars(list, max, kindOf) {
+    return list.map(function (t) {
+      return '<div class="dc-bar" data-kind="' + kindOf(t) + '" style="height:' +
+        Math.max(1, (t.mb / max) * 100) + '%" title="' + mb(t.mb) + '"></div>';
+    }).join("");
+  }
+
+  function render() {
+    var m = compute();
+    out.advisory.textContent = mb(+input("advisory").value);
+    out.factor.textContent = input("factor").value;
+    out.threshold.textContent = mb(+input("threshold").value);
+
+    var maxBefore = Math.max.apply(null, m.parts.map(function (p) { return p.mb; }));
+    var maxAfter = Math.max.apply(null, m.tasks.map(function (t) { return t.mb; }));
+    var scale = Math.max(maxBefore, maxAfter);
+
+    out["before-bars"].innerHTML = bars(m.parts, scale, function (p) {
+      return p.mb > +input("factor").value * m.median ? "max" : "";
+    });
+    out["after-bars"].innerHTML = bars(m.tasks, scale, function (t) {
+      return t.kind === "hot" ? "max" : t.kind === "split" ? "split" : t.kind === "merged" ? "merged" : "";
+    });
+
+    out.before.textContent = m.parts.length;
+    out.after.textContent = m.tasks.length;
+    out.largest.textContent = mb(maxAfter);
+    out.largest.parentNode.dataset.state = maxAfter > 3 * m.median ? "warn" : "";
+    out.fired.textContent = m.fired ? "fired" : "declined";
+    out.fired.parentNode.dataset.state = m.fired ? "" : "warn";
+
+    out.log.innerHTML = m.log.map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>The two conditions, and why both matter</h2>
+
+  <p>
+    A partition is treated as skewed only when <em>both</em> of these are true:
+  </p>
+
+  <ul>
+    <li>it is larger than <code>skewedPartitionFactor</code> × the
+      <b>median</b> partition size, and</li>
+    <li>it is larger than <code>skewedPartitionThresholdInBytes</code>.</li>
+  </ul>
+
+  <p>
+    The median condition is the one that surprises people. Choose <b>Long tail</b>
+    and drag <code>skewedPartitionFactor</code> from 5 down to 2: more partitions
+    qualify. Drag it to 10 and the rule goes quiet, even though the data has not
+    changed. Skew here is defined <em>relative to your own job</em> — a job where
+    everything is large has no skew by this definition, and AQE will leave a
+    900 MB partition alone if the median is 400 MB.
+  </p>
+
+  <p>
+    The absolute threshold exists so AQE does not shatter a small job into
+    hundreds of tiny tasks. Its default of 256 MB is also why AQE looks inert on
+    modest datasets: with a 2 GB shuffle across 200 partitions, nothing is close
+    to 256 MB, so no matter how lopsided the job feels, the rule never arms.
+    Set the shape to <b>Even</b> and drag the threshold down to 64 MB to watch
+    a job that was fine start getting split for no benefit.
+  </p>
+</section>
+
+<section>
+  <h2>Coalescing only merges neighbours</h2>
+
+  <p>
+    Choose <b>Over-partitioned</b>. Twenty-four 9 MB partitions become a handful
+    of tasks, each near <code>advisoryPartitionSizeInBytes</code>. This is the
+    rule that quietly earns AQE its keep: it means
+    <code>spark.sql.shuffle.partitions</code> can be set generously high and
+    trimmed at runtime, instead of guessed per job.
+  </p>
+
+  <p>
+    The constraint that catches people is that coalescing merges only
+    <em>contiguous</em> partition ranges. It cannot gather partition 3 and
+    partition 17 into one task, because a task reads a contiguous slice of the
+    reducer id space from each mapper — that contiguity is what keeps the read
+    sequential. So a shuffle that alternates tiny, huge, tiny, huge coalesces
+    poorly no matter how much slack the advisory size gives it. Choose
+    <b>Long tail</b> and watch how few merges happen: the fat partitions are
+    walls between the small ones.
+  </p>
+
+  <p>
+    Coalescing also does not reduce the amount of data read. It reduces the
+    number of tasks reading it. If your problem is total shuffle volume, this
+    rule does nothing for you, and you want
+    [[spark-broadcast-join|a plan with no shuffle]] instead.
+  </p>
+</section>
+
+<section>
+  <h2>Why AQE cannot see the problem before it happens</h2>
+
+  <p>
+    Everything above happens <em>after</em> the shuffle write. The map tasks have
+    already serialised, sorted, compressed and written every byte to local disk
+    before AQE knows anything. That is the whole design: statistics instead of
+    estimates, at the cost of only being able to act on the read side.
+  </p>
+
+  <p>
+    So AQE never prevents a skewed <em>write</em>. If one map task is producing
+    most of the output — a skewed source partition rather than a skewed join key
+    — AQE has nothing to say, and you are back to
+    [[spark-partitioning|fixing the input layout]]. It also cannot undo a shuffle
+    that should not have happened; a missing broadcast hint costs you the whole
+    write, and the runtime switch to a broadcast join only applies at a stage
+    boundary where a side turned out small enough.
+  </p>
+
+  <p>
+    The honest summary: AQE converts <em>partition-size</em> problems into
+    non-problems, automatically and well. It does not convert
+    <em>key-distribution</em> problems into non-problems, and the two look
+    identical in the Spark UI until you check whether the fat partition holds
+    one key or many.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it yourself</h2>
+
+  <p>
+    In the Spark UI, an AQE plan shows <code>AQEShuffleRead</code> nodes with
+    labels like <code>coalesced</code> and <code>skewed</code>, and the number of
+    partitions after the rewrite. If you see <code>AQEShuffleRead</code> with no
+    <code>skewed</code> label on a stage you believe is skewed, the rule declined
+    — and now you know it was one of the two thresholds, or a single key.
+  </p>
+
+  <div class="dc-quiz" id="dc-aqe-quiz">
+    <p class="dc-quiz-q">
+      A job has 200 shuffle partitions. 199 are ~180 MB. One is 700 MB and holds
+      about 4,000 distinct keys. Defaults everywhere. Does the skew rule fire?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="yes">Yes — 700 MB is clearly the outlier</button>
+      <button type="button" data-choice="no" data-correct="1">No — it fails the factor test</button>
+      <button type="button" data-choice="cant">No — a single partition can never be split</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next, the mechanism AQE is compensating for:
+    [[spark-shuffle|how the shuffle assigns rows to partitions]], and the setting
+    people reach for first, [[spark-partitioning|repartition and coalesce]].
+  </p>
+<script>
+(function () {
+  var root = document.getElementById("dc-aqe-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    yes: "It is the outlier, but AQE does not rank partitions — it applies two absolute tests. The median here is 180 MB, so the factor test needs 900 MB. 700 MB fails it and the rule declines.",
+    no: "Right. 5 x 180 MB is 900 MB, and the partition is 700 MB, so it never reaches the second test. Lower skewedPartitionFactor to 3 and it would qualify.",
+    cant: "A partition can be split — this one holds 4,000 keys, so there is plenty to slice. What stops it is the factor test: 700 MB is under 5 x the 180 MB median."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>
+</section>
+
+
+
+

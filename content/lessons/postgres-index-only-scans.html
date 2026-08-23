@@ -1,0 +1,700 @@
+<section>
+  <p class="dc-lede">
+    An index-only scan reads the table. It reads it once per matching row whose
+    heap page is not marked all-visible, which on a table taking ordinary write
+    traffic is most of them. The plan node is not a promise that the heap was
+    avoided — it is a statement that the heap <em>could</em> be avoided, and
+    <code>Heap Fetches</code> in <code>EXPLAIN (ANALYZE)</code> is the count of
+    times it was not.
+  </p>
+
+  <p>
+    The reason is one design decision: a B-tree entry stores the indexed values
+    and a tuple identifier, and nothing about visibility. There is no
+    <code>xmin</code> and no <code>xmax</code> in an index entry, so the index
+    alone cannot tell you whether the row it points at exists as far as your
+    snapshot is concerned. The visibility map — a separate fork of the table
+    holding two bits per 8&nbsp;kB heap page, one of which means "every row on
+    this page is visible to every transaction, present and future" — is the way
+    out. An index-only scan checks that bit for each candidate row. If it is set,
+    the row is returned straight from the index. If it is clear, the executor
+    reads the heap page and checks the row's <code>xmin</code> and
+    <code>xmax</code> itself, which is exactly what a plain index scan does.
+  </p>
+
+  <p>
+    And the bit is set by one thing only: <code>VACUUM</code>. Every
+    <code>INSERT</code>, <code>UPDATE</code> and <code>DELETE</code> clears it for
+    the page it touches. So the speed of this query is a function of how long ago
+    the table was vacuumed, which makes vacuum a query-performance feature rather
+    than housekeeping.
+  </p>
+
+  <p>
+    The panel runs one query — <code>SELECT customer_id, amount FROM orders
+    WHERE customer_id BETWEEN $1 AND $2</code>, served by
+    <code>CREATE INDEX ON orders (customer_id) INCLUDE (amount)</code> — against
+    a 20-million-row table of 312,500 heap pages. The slider that carries the
+    lesson is <b>minutes since the last vacuum</b>. Drag it from 0 to 60 and
+    watch <code>Heap Fetches</code>.
+  </p>
+
+  <div class="dc-sim" id="dc-ios">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">minutes since the last vacuum<b data-out="mins">20</b></span>
+          <input type="range" min="0" max="60" value="20" step="1" data-in="mins">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">writes to the table<b data-out="upd">1,000/s</b></span>
+          <input type="range" min="0" max="5000" value="1000" step="100" data-in="upd">
+        </label>
+      </div>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">rows the query returns<b data-out="rows">10,000</b></span>
+          <input type="range" min="500" max="50000" value="10000" step="500" data-in="rows">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">matching rows per heap page<b data-out="clus">1</b></span>
+          <input type="range" min="1" max="64" value="1" step="1" data-in="clus">
+        </label>
+      </div>
+      <div class="dc-toggles">
+        <label class="dc-toggle">
+          <input type="checkbox" data-in="pin">
+          <span>an old transaction is pinning the xmin horizon</span>
+        </label>
+        <label class="dc-toggle">
+          <input type="checkbox" data-in="fresh">
+          <span>ANALYZE has run since, so <code>relallvisible</code> is current</span>
+        </label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      Rows average 128&nbsp;bytes, so 64 fit in an 8&nbsp;kB page and the heap is
+      2.4&nbsp;GB. Writes land on uniformly random pages. "Matching rows per heap
+      page" is physical correlation: 1 means the query's rows are scattered one
+      to a page, 64 means they are packed together as they would be after a
+      <code>CLUSTER</code>.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="fetches">—</b><span>Heap Fetches</span></div>
+      <div class="dc-readout"><b data-out="av">—</b><span>pages all-visible, actually</span></div>
+      <div class="dc-readout"><b data-out="snap">—</b><span>relallvisible says</span></div>
+      <div class="dc-readout"><b data-out="pages">—</b><span>heap pages read</span></div>
+      <div class="dc-readout"><b data-out="planned">—</b><span>heap fetches the planner expected</span></div>
+      <div class="dc-readout"><b data-out="cost">—</b><span>cost estimated vs incurred</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>The heap pages this query's index entries point at — 384 sampled</figcaption>
+      <div class="dc-grid dc-grid--vm" data-out="map" role="img" aria-label="visibility map state of the pages this query touches"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> all-visible bit set: answered from the index ·
+        <span class="dc-swatch dc-swatch--hot"></span> bit clear: heap page read and every matching row on it checked
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>The same query, run at each minute after a vacuum</figcaption>
+      <div class="dc-bars" data-out="bars" role="img" aria-label="heap fetches against minutes since the last vacuum"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--hot"></span> the minute currently selected ·
+        <span class="dc-swatch dc-swatch--calm"></span> the other 60. Each bar is a separate
+        execution against the map as it stood at that minute; the scale is fixed to the
+        number of rows the query returns.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      A model, not a benchmark. Writes are spread uniformly and each clears one
+      page's bit, where a real non-HOT update clears two — the old row's page and
+      the new one's — so the decay here is optimistic. Index leaf density is a
+      flat 180 entries per page and the planner's page estimate is simplified to
+      the uncorrelated case rather than the full Mackert–Lohman interpolation.
+      The visibility rule, the fact that only vacuum sets the bit, the
+      <code>Heap Fetches</code> counter's per-row semantics, the
+      <code>relallvisible / relpages</code> discount and the cost constants are
+      PostgreSQL&nbsp;18's real ones.
+    </p>
+  </div>
+
+  <p>
+    At minute 0 the answer is 0 heap fetches and the query is what the covering
+    index promised. Twenty minutes and 1.2&nbsp;million writes later, 97.9% of
+    the pages this query needs have had their bit cleared and it does 9,760 heap
+    fetches for 10,000 rows. Nothing about the plan changed. Nothing about the
+    index changed. The table was written to.
+  </p>
+
+<style>
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-grid--vm {
+    aspect-ratio: auto;
+    max-height: none;
+    height: 132px;
+    grid-template-rows: repeat(8, 1fr);
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+  }
+  .dc-grid--vm .dc-cell { opacity: 1; }
+  .dc-grid--vm .dc-cell[data-kind="fetch"] { background: var(--hot); }
+  .dc-log {
+    margin-top: 1.25rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 7.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="good"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="bad"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="plain"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+  .dc-trace { display: block; padding-left: 1.1rem; text-indent: -1.1rem; }
+  .dc-trace[data-kind="fetch"] { color: var(--hot); }
+  .dc-code {
+    border: 1px solid var(--rule);
+    background: var(--surface);
+    border-radius: 2px;
+    padding: 0.85rem 0.95rem;
+    overflow-x: auto;
+    font-size: 0.78rem;
+    line-height: 1.6;
+  }
+  .dc-code code {
+    background: none;
+    border: 0;
+    padding: 0;
+    font-size: 1em;
+    white-space: pre;
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-ios");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var PAGES = 312500;          // 20M rows at 64 rows per 8 kB page
+  var ROWS = 20000000;
+  var IDX_PER_PAGE = 180;      // index leaf entries per page
+  var SHOWN = 384;
+  // PostgreSQL's default planner cost constants.
+  var RANDOM_PAGE = 4.0, CPU_TUPLE = 0.01, CPU_INDEX_TUPLE = 0.005, CPU_OPERATOR = 0.0025;
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  function num(v) {
+    return Math.round(v).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  }
+  function pct(v) { return (100 * v).toFixed(1) + "%"; }
+  function seeded(s) {
+    var x = s || 1;
+    return function () { x = (x * 1103515245 + 12345) % 2147483648; return x / 2147483648; };
+  }
+
+  // Fraction of heap pages whose all-visible bit survives `mins` of writes.
+  // Writes land uniformly, so the chance a given page was never touched is
+  // exp(-writes / pages).
+  function allVisible(cfg) {
+    if (cfg.pin) return 0;
+    var writes = cfg.upd * cfg.mins * 60;
+    return Math.exp(-writes / PAGES);
+  }
+
+  function runQuery(cfg, av) {
+    var perPage = cfg.clus;
+    var nPages = Math.ceil(cfg.rows / perPage);
+    var rnd = seeded(20261 + cfg.rows);
+    var fetches = 0, pagesRead = 0, states = [], trace = [];
+    for (var i = 0; i < nPages; i++) {
+      var here = Math.min(perPage, cfg.rows - i * perPage);
+      var visible = rnd() < av;
+      if (!visible) { fetches += here; pagesRead++; }
+      if (states.length < SHOWN) states.push(visible);
+      if (trace.length < 6) {
+        trace.push({
+          blk: 1 + Math.floor(rnd() * PAGES),
+          off: 1 + Math.floor(rnd() * 64),
+          visible: visible,
+          rowsHere: here
+        });
+      }
+    }
+    return { fetches: fetches, pagesRead: pagesRead, nPages: nPages, states: states, trace: trace };
+  }
+
+  function costs(cfg, heapPages) {
+    var leaf = Math.ceil(cfg.rows / IDX_PER_PAGE) + 3;
+    return leaf * RANDOM_PAGE +
+      heapPages * RANDOM_PAGE +
+      cfg.rows * (CPU_INDEX_TUPLE + CPU_OPERATOR + CPU_TUPLE);
+  }
+
+  function buildLog(cfg, av, snap, q, plannedPages) {
+    var log = [];
+    var writes = cfg.upd * cfg.mins * 60;
+    var cleared = Math.round(PAGES * (1 - av));
+
+    log.push({
+      kind: "plain", tag: "the map",
+      text: cfg.pin
+        ? "an open transaction is holding the xmin horizon back, so the last vacuum could not certify a single page as visible-to-everyone. <b>0 of " +
+          num(PAGES) + "</b> pages are all-visible, and no amount of vacuuming will change that until the transaction ends."
+        : "the last vacuum ran <b>" + cfg.mins + " minute(s) ago</b> and set the all-visible bit on all " +
+          num(PAGES) + " pages. The <b>" + num(writes) + "</b> writes since then landed on " +
+          num(cleared) + " distinct pages and cleared each one, leaving <b>" + pct(av) +
+          "</b> of the table all-visible. Only vacuum can set the bit back; every write clears it."
+    });
+
+    var lines = q.trace.map(function (e, i) {
+      return '<span class="dc-trace" data-kind="' + (e.visible ? "ok" : "fetch") + '">entry ' + (i + 1) +
+        " → tid (" + num(e.blk) + "," + e.off + "): visibility map bit is " +
+        (e.visible
+          ? "<b>set</b> — row returned from the index, heap untouched"
+          : "<b>clear</b> — heap page " + num(e.blk) + " read, xmin/xmax checked for " +
+            (e.rowsHere > 1 ? "all " + e.rowsHere + " matching rows on it" : "this row")) +
+        "</span>";
+    }).join("");
+    log.push({
+      kind: "plain", tag: "per entry",
+      text: "the executor walks the index and asks the same question of every entry it finds:" + lines +
+        "… and so on for all " + num(q.nPages) + " page(s) the " + num(cfg.rows) + " matching rows sit on."
+    });
+
+    log.push({
+      kind: q.fetches > cfg.rows * 0.5 ? "bad" : q.fetches > 0 ? "warn" : "good",
+      tag: "result",
+      text: "<b>Heap Fetches: " + num(q.fetches) + "</b> out of " + num(cfg.rows) +
+        " rows returned, from <b>" + num(q.pagesRead) + "</b> heap pages read at random offsets. " +
+        (q.fetches === 0
+          ? "The index answered the whole query."
+          : q.fetches >= cfg.rows * 0.95
+            ? "That is essentially every row, so this scan did the work of a plain index scan and paid for the visibility map lookups on top."
+            : "Every one of those is a random page access the covering index was supposed to remove.")
+    });
+
+    var estCost = costs(cfg, plannedPages), realCost = costs(cfg, q.pagesRead);
+    log.push({
+      kind: Math.abs(estCost - realCost) > estCost * 0.5 ? "bad" : "plain",
+      tag: "the planner",
+      text: "chose this plan from <code>pg_class.relallvisible</code> ÷ <code>relpages</code> = <b>" +
+        pct(snap) + "</b>" +
+        (cfg.fresh
+          ? ", which ANALYZE refreshed a moment ago and is therefore accurate."
+          : ", which is the value the last vacuum wrote and has not been updated since — the map has been decaying, the catalogue has not.") +
+        " It discounts the heap pages by that fraction, expecting <b>" + num(plannedPages) +
+        "</b> page fetches and costing the scan at <b>" + estCost.toFixed(0) +
+        "</b> units. The work actually done costs <b>" + realCost.toFixed(0) + "</b>" +
+        (realCost > estCost * 1.5 ? " — it was " + (realCost / Math.max(estCost, 1)).toFixed(1) + "× more expensive than the plan it beat was estimated to be." : ".")
+    });
+
+    log.push({
+      kind: "plain", tag: "alternative",
+      text: "a Bitmap Heap Scan on the same index gets no visibility-map discount and would read all " +
+        num(q.nPages) + " pages — but in ascending block order, not in index order. At " +
+        num(q.pagesRead) + " pages read this index-only scan is doing " +
+        (q.pagesRead >= q.nPages * 0.9 ? "the same amount of I/O in a worse order" :
+          "less I/O, which is why it is still the right plan") + ". The crossover is not a tuning constant; it moves every minute after a vacuum."
+    });
+
+    log.push({
+      kind: "good", tag: "if you vacuum",
+      text: cfg.pin
+        ? "nothing. Vacuum can only mark a page all-visible when every row on it is older than the oldest snapshot anyone holds, which is the same test that decides whether a dead row can be removed. Find the transaction first."
+        : "a vacuum right now re-reads the " + num(cleared) +
+          " pages whose bits are clear, sets them, and takes Heap Fetches for this query back to 0 — until the next " +
+          num(Math.round(PAGES * 0.05)) + " writes have undone 5% of it again, which at " +
+          num(cfg.upd) + " writes/s takes " +
+          (cfg.upd > 0 ? Math.max(1, Math.round(PAGES * 0.05 / cfg.upd)) + " seconds." : "forever, because nothing is writing.")
+    });
+
+    return log;
+  }
+
+  function render() {
+    var cfg = {
+      mins: +input("mins").value,
+      upd: +input("upd").value,
+      rows: +input("rows").value,
+      clus: +input("clus").value,
+      pin: input("pin").checked,
+      fresh: input("fresh").checked
+    };
+
+    out.mins.textContent = cfg.mins + " min";
+    out.upd.textContent = num(cfg.upd) + "/s";
+    out.rows.textContent = num(cfg.rows);
+    out.clus.textContent = cfg.clus;
+
+    var av = allVisible(cfg);
+    var snap = cfg.fresh ? av : (cfg.pin ? 0 : 1);
+    var q = runQuery(cfg, av);
+    var plannedPages = Math.ceil(q.nPages * (1 - snap));
+
+    out.fetches.textContent = num(q.fetches);
+    out.av.textContent = pct(av);
+    out.av.parentNode.dataset.state = av < 0.5 ? "warn" : "";
+    out.snap.textContent = pct(snap);
+    out.pages.textContent = num(q.pagesRead);
+    out.planned.textContent = num(Math.round(cfg.rows * (1 - snap)));
+    var estCost = costs(cfg, plannedPages), realCost = costs(cfg, q.pagesRead);
+    out.cost.textContent = estCost.toFixed(0) + " → " + realCost.toFixed(0);
+    out.cost.parentNode.dataset.state = realCost > estCost * 1.5 ? "warn" : "";
+
+    out.map.innerHTML = q.states.map(function (v) {
+      return '<i class="dc-cell" data-kind="' + (v ? "ok" : "fetch") + '"></i>';
+    }).join("");
+    out.map.setAttribute(
+      "aria-label",
+      "Of " + q.states.length + " sampled pages this query needs, " +
+      q.states.filter(function (v) { return !v; }).length + " have a cleared all-visible bit and must be read."
+    );
+
+    var series = [];
+    for (var mi = 0; mi <= 60; mi++) {
+      var a = allVisible({ pin: cfg.pin, upd: cfg.upd, mins: mi });
+      series.push(runQuery({ rows: cfg.rows, clus: cfg.clus }, a).fetches);
+    }
+    out.bars.innerHTML = series.map(function (v, mi) {
+      return '<div class="dc-bar" data-kind="' + (mi === cfg.mins ? "max" : "") +
+        '" style="height:' + Math.max(1, (v / cfg.rows) * 100) + '%"></div>';
+    }).join("");
+    out.bars.setAttribute(
+      "aria-label",
+      "Heap fetches climb from " + num(series[0]) + " immediately after a vacuum to " +
+      num(series[60]) + " an hour later, out of " + num(cfg.rows) + " rows returned."
+    );
+
+    out.log.innerHTML = buildLog(cfg, av, snap, q, plannedPages).map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '"><span class="dc-log-tag">' +
+        l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  var queued = false;
+  function schedule() {
+    if (queued) return;
+    queued = true;
+    window.requestAnimationFrame(function () { queued = false; render(); });
+  }
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", schedule);
+    n.addEventListener("change", schedule);
+  });
+
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>The half-life of a visibility map</h2>
+
+  <p>
+    Set writes to 1,000 per second and watch the bar chart rather than any single
+    number. It is not a gentle slope. Half the table's bits are gone after
+    3.6&nbsp;minutes and 90% of them after 12, because writes land on random
+    pages and the chance a given page has been missed after <i>W</i> writes to
+    <i>P</i> pages is <code>exp(-W/P)</code>. The 312,500 pages of this table are
+    a small target for 60,000 writes a minute.
+  </p>
+
+  <p>
+    The consequence is that the useful question is never "is this table
+    vacuumed?" but "what fraction of it is all-visible <em>right now</em>, and how
+    long does that fraction survive?". A table taking 1,000 writes a second holds
+    a useful map for about two minutes. Vacuum on the default settings visits it
+    at best once a minute and realistically far less, so on a write-heavy table
+    the honest expectation for an index-only scan is that most of its rows will
+    be heap fetches most of the time. The feature is for tables that are
+    predominantly read — the documentation says so in the phrase everybody skims,
+    "for seldom-changing data there is a way around this problem."
+  </p>
+
+  <p>
+    Now the control that decides whether any of this matters: <b>matching rows
+    per heap page</b>. At 1 — the query's rows scattered one to a page, which is
+    what you get on any key uncorrelated with insertion order — 10,000 rows means
+    10,000 candidate pages, and at 20 minutes since the last vacuum 9,760 of them
+    are read. Drag it to 64 and watch the wrong number stay still: Heap Fetches
+    goes <em>up</em>, to 9,808, while <b>heap pages read</b> collapses from 9,760
+    to 154. The same 10,000 rows now live on 157 pages, so the executor asks the
+    visibility question 10,000 times and is sent to the heap almost every time —
+    but it is sent to the same page 64 times running, and 63 of those are a
+    buffer-cache hit. The visibility map penalty you actually pay is proportional
+    to how badly your index correlates with physical row order, which is why
+    <code>CLUSTER</code>, append-ordered keys and partitioning by time all improve
+    index-only scans without touching the visibility map at all.
+  </p>
+
+  <p>
+    Note also what the readouts do not say. <code>Heap Fetches</code> counts
+    <em>rows</em>, not pages: the executor asks the visibility question once per
+    index entry, and increments the counter every time the answer sends it to the
+    heap, even when the previous entry sent it to the same page. With 64 matching
+    rows per page you see 9,808 heap fetches from 154 page reads. That is why
+    a large <code>Heap Fetches</code> number on a well-clustered index is much
+    less alarming than the same number on a scattered one, and why you should
+    read it alongside <code>EXPLAIN (ANALYZE, BUFFERS)</code>'s
+    <code>shared read</code> count rather than on its own.
+  </p>
+</section>
+
+<section>
+  <h2>Why the planner picked a plan that no longer exists</h2>
+
+  <p>
+    The plan was not chosen against the visibility map. It was chosen against a
+    number in a catalogue table.
+  </p>
+
+  <p>
+    When the planner costs an index-only scan it takes the number of heap pages
+    the scan would fetch and multiplies it by
+    <code>1 - allvisfrac</code>, where <code>allvisfrac</code> is
+    <code>pg_class.relallvisible / relpages</code> — a count written by the last
+    <code>VACUUM</code> or <code>ANALYZE</code> and untouched between them. The
+    map decays continuously; the catalogue does not. Ten minutes after a vacuum
+    of this table, <code>relallvisible</code> still says 312,500 out of 312,500
+    while the real figure is 14.7%, so the planner discounts the heap access to
+    zero and picks the index-only scan by a wide margin.
+  </p>
+
+  <p>
+    Leave <b>minutes since the last vacuum</b> at 20 and tick <b>ANALYZE has run
+    since</b>. The estimate snaps to the truth — 10,000 expected heap fetches
+    instead of 0 — and the cost readout stops lying. This is the mechanism behind
+    the widely-reported oddity that <code>VACUUM ANALYZE</code> changes a plan
+    when <code>ANALYZE</code> alone does not: <code>ANALYZE</code> refreshes the
+    <em>estimate</em>, so the planner stops over-valuing the index-only scan;
+    <code>VACUUM</code> refreshes the <em>bits</em>, so the index-only scan
+    actually becomes cheap. They fix opposite halves and people run them
+    together without noticing which one did the work.
+  </p>
+
+  <p>
+    The practical failure this produces is not "the index-only scan is slower
+    than it could be". It is that the planner rejected a Bitmap Heap Scan it
+    should have taken. A bitmap scan collects the tuple identifiers first, sorts
+    them by block number and reads the heap in ascending physical order, which the
+    kernel and the storage layer both reward. An index-only scan walks the heap in
+    index order, which on a scattered index means 9,760 random reads. With the
+    all-visible discount applied to a stale <code>relallvisible</code>, the
+    index-only scan is costed as though it does none of them, so it wins a
+    comparison it would have lost. The log's <b>alternative</b> line tracks
+    exactly this: it tells you when the two plans have converged on the same
+    number of page reads, at which point the ordering is the only difference and
+    the index-only scan is the worse of the two.
+  </p>
+</section>
+
+<section>
+  <h2>Where vacuuming harder stops working</h2>
+
+  <p>
+    Tick <b>an old transaction is pinning the xmin horizon</b>. All-visible goes
+    to 0% and stays there at every position of the vacuum slider.
+  </p>
+
+  <p>
+    Vacuum may set the all-visible bit on a page only when every row on it is
+    visible to every transaction that could still be running — the same test that
+    decides whether a dead row version can be removed at all, described in
+    [[postgres-mvcc-vacuum|MVCC and what VACUUM does not do]]. A single
+    <code>REPEATABLE READ</code> session left open, a session that wrote once and
+    then went idle in transaction, an abandoned prepared transaction, or an
+    inactive [[postgres-replication-slots|replication slot]] holds that horizon
+    still. While it does, vacuum runs on schedule, reports success, and marks
+    nothing. Every index-only scan in the database quietly becomes an index scan,
+    and no amount of
+    [[postgres-autovacuum-tuning|autovacuum tuning]] changes it, because the
+    problem is not throughput.
+  </p>
+
+  <p>
+    This is the version of the failure that is hardest to diagnose, because the
+    plans are unchanged, the vacuum log lines look healthy, and the only symptom
+    is that every covering-index query in the application got two to ten times
+    slower at the same moment. The query to run is the one that finds the
+    horizon-holder, not the one that measures the table.
+  </p>
+
+  <p>
+    Two more boundaries. First, freshly loaded data: a bulk
+    <code>COPY</code> or <code>INSERT ... SELECT</code> sets no visibility map
+    bits, so a table you just loaded and indexed has an all-visible fraction of
+    zero and index-only scans on it are worthless until something vacuums it.
+    That is what <code>autovacuum_vacuum_insert_threshold</code>, added in
+    PostgreSQL&nbsp;13 with a default of 1,000 rows plus 20% of the unfrozen part
+    of the table, exists to trigger — and it is why "run <code>VACUUM</code>
+    after a bulk load" is advice about query plans and not only about statistics.
+  </p>
+
+  <p>
+    Second, the index still has to be able to answer the query. An index-only
+    scan is only considered when every column the query references is available
+    from the index, and the planner is literal about it: <code>SELECT x FROM tab
+    WHERE x = 'key' AND z &lt; 42</code> cannot use an index on
+    <code>(x)</code> even though only <code>x</code> is returned. Adding payload
+    with <code>INCLUDE</code> fixes that, at the cost of a fatter index —
+    the documentation's warning is worth quoting because it is the whole
+    trade-off in one sentence: "there is little point in including payload
+    columns in an index unless the table changes slowly enough that an index-only
+    scan is likely to not need to access the heap." A wide covering index on a
+    write-heavy table buys you [[postgres-index-bloat|more index to maintain]]
+    and no heap savings.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    Start with the plan, and always with <code>BUFFERS</code>, which is on by
+    default with <code>ANALYZE</code> from PostgreSQL&nbsp;18 and must be asked
+    for explicitly before that:
+  </p>
+
+  <pre class="dc-code"><code>EXPLAIN (ANALYZE, BUFFERS)
+SELECT customer_id, amount FROM orders WHERE customer_id BETWEEN 100 AND 200;
+
+Index Only Scan using orders_customer_amount_idx on orders
+  (cost=0.56..412.30 rows=10000 width=12)
+  (actual time=0.048..212.774 rows=10000 loops=1)
+  Index Cond: ((customer_id >= 100) AND (customer_id &lt;= 200))
+  Heap Fetches: 9790
+  Buffers: shared hit=812 read=9034</code></pre>
+
+  <p>
+    Three numbers, read together. <code>Heap Fetches</code> near
+    <code>rows</code> means the visibility map is not helping at all.
+    <code>cost=…412.30</code> against 212&nbsp;ms of actual time is the planner
+    having applied a discount that reality did not honour. And
+    <code>shared read</code> in the thousands on a plan whose whole premise was
+    that it would not touch the heap tells you where the time went.
+  </p>
+
+  <p>
+    Then measure the map directly rather than inferring it. The catalogue gives
+    you the planner's view, which is the stale one:
+  </p>
+
+  <pre class="dc-code"><code>SELECT relname, relpages, relallvisible,
+       round(100.0 * relallvisible / nullif(relpages,0), 1) AS planner_pct,
+       last_vacuum, last_autovacuum
+FROM pg_class c JOIN pg_stat_user_tables s ON s.relid = c.oid
+WHERE relname = 'orders';</code></pre>
+
+  <p>
+    And the <code>pg_visibility</code> extension gives you the true one, read out
+    of the map fork as it stands this second:
+  </p>
+
+  <pre class="dc-code"><code>CREATE EXTENSION IF NOT EXISTS pg_visibility;
+SELECT * FROM pg_visibility_map_summary('orders');
+--  all_visible | all_frozen
+-- -------------+------------
+--        44125 |      31002</code></pre>
+
+  <p>
+    A large gap between <code>planner_pct</code> and
+    <code>all_visible / relpages</code> is the diagnosis on its own: the planner
+    is costing plans against a table that no longer exists. If the true number is
+    low and <code>last_autovacuum</code> is recent, you are looking at the write
+    rate and you should be tuning the vacuum frequency for this specific table.
+    If the true number is <em>zero</em> and vacuum has been running, stop
+    and check the horizon before anything else:
+  </p>
+
+  <pre class="dc-code"><code>SELECT pid, state, backend_xid, backend_xmin,
+       age(coalesce(backend_xmin, backend_xid)) AS held_age,
+       now() - xact_start AS open_for
+FROM pg_stat_activity
+WHERE backend_xmin IS NOT NULL OR backend_xid IS NOT NULL
+ORDER BY held_age DESC NULLS LAST;
+
+SELECT slot_name, active, age(xmin) FROM pg_replication_slots;</code></pre>
+
+  <p>
+    What to do about it, in order of how often it is the right answer. Lower
+    <code>autovacuum_vacuum_scale_factor</code> on the specific table so the map
+    is refreshed often enough to matter — this is one of the few cases where a
+    very low scale factor is justified by something other than bloat, and on an
+    insert-mostly table <code>autovacuum_vacuum_insert_scale_factor</code> is the
+    one to lower. Improve the correlation between the index and physical row
+    order, by <code>CLUSTER</code> for a one-off, by partitioning for something
+    that stays true, or by choosing an index whose leading column is already
+    correlated with insertion order. Accept the heap fetches and drop the
+    <code>INCLUDE</code> columns, because a narrower index that never achieves an
+    index-only scan is often faster than a wide one that does not either. And
+    only then consider whether the query wanted a bitmap scan all along.
+  </p>
+
+  <div class="dc-quiz" id="dc-ios-quiz">
+    <p class="dc-quiz-q">
+      A reporting query on a busy table runs in 40&nbsp;ms right after the nightly
+      maintenance window and 900&nbsp;ms by mid-morning. <code>EXPLAIN</code>
+      shows the same <code>Index Only Scan</code> plan in both cases, and
+      <code>ANALYZE</code> has been running hourly all along. What changed?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="stats">The statistics went stale, so the row estimates drifted</button>
+      <button type="button" data-choice="cache">The table fell out of the buffer cache during the night</button>
+      <button type="button" data-choice="vm" data-correct="1">The morning's writes cleared the all-visible bits the nightly vacuum had set</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: the other consumer that can hold the xmin horizon still for weeks
+    without anyone noticing —
+    [[postgres-replication-slots|replication slots and the WAL they retain]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-ios-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    stats: "Hourly ANALYZE keeps the row estimates and relallvisible current, and the plan is unchanged in any case. What ANALYZE cannot do is set a single visibility map bit.",
+    cache: "Plausible, and worth ruling out with BUFFERS — but a cold cache would slow the 40 ms run too. The signature here is that Heap Fetches itself grows over the morning while the plan stays put.",
+    vm: "Right. The nightly vacuum marked the pages all-visible; every write since has cleared bits, so the same plan now visits the heap for most rows. Heap Fetches in EXPLAIN (ANALYZE) will have climbed from near zero to near the row count."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

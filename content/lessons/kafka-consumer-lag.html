@@ -1,0 +1,938 @@
+<section>
+  <p class="dc-lede">
+    Consumer lag is one subtraction, done once per partition: the log end
+    offset minus the offset your group last committed, counted in records. That
+    makes it a position. A position cannot tell you whether you are catching up,
+    falling behind or holding steady, and those are the only three things you
+    actually want to know. A lag of two million that is shrinking clears in four
+    minutes. A lag of four hundred that is not shrinking never clears.
+  </p>
+
+  <p>
+    So the useful quantity is not the lag but its rate of change, and the rate of
+    change is <code>produce rate − consume rate</code> per partition. When those
+    two are equal the lag freezes at whatever value it happened to reach, and it
+    will sit there until something changes. That value carries no information
+    about your system except the size of the last incident.
+  </p>
+
+  <p>
+    Below is a topic with six [[kafka-partitions|partitions]] and a group of four
+    consumers, running for ten minutes. Producers write at a rate you set, each
+    consumer processes records at a fixed cost per record, and offsets are
+    committed on a timer. Start by dragging <b>producer rate</b> up slowly and
+    watch the two numbers that matter — <b>lag trend</b> and <b>time to
+    drain</b> — do something completely different from the headline lag.
+  </p>
+
+  <div class="dc-sim" id="dc-lag">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">producer rate — whole topic<b data-out="prod">4,000/s</b></span>
+          <input type="range" min="200" max="24000" value="4000" step="200" data-in="prod">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">consumers in the group<b data-out="cons">4</b></span>
+          <input type="range" min="1" max="10" value="4" step="1" data-in="cons">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">processing cost per record<b data-out="cost">0.60 ms</b></span>
+          <input type="range" min="5" max="400" value="60" step="5" data-in="cost">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">backlog at t=0<b data-out="back">0</b></span>
+          <input type="range" min="0" max="4000000" value="0" step="50000" data-in="back">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">auto.commit.interval.ms<b data-out="ci">5,000</b></span>
+          <input type="range" min="100" max="30000" value="5000" step="100" data-in="ci">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">busiest partition's share<b data-out="skew">17%</b></span>
+          <input type="range" min="17" max="70" value="17" step="1" data-in="skew">
+        </label>
+      </div>
+
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">things that happen to real groups</legend>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="die"> <span>one consumer stops polling at 3:00 and never returns</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="txn"> <span>transactional producer, <code>isolation.level=read_committed</code></span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="stopprod"> <span>the producer dies at 5:00</span></label>
+        </div>
+      </fieldset>
+    </div>
+
+    <p class="dc-help">
+      Ten minutes at one-second steps. Each partition has a log end offset that
+      the producer advances and a committed offset that its consumer advances,
+      and the lag the tooling reports is the difference between them. A consumer
+      processes at <code>1000 / cost</code> records per second and commits on the
+      timer, which is why the reported lag has teeth even when nothing is wrong.
+      Rates and costs are the illustration; the arithmetic of the two offsets,
+      and everything derived from it, is the mechanism.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="lag">—</b><span>total lag at 10:00</span></div>
+      <div class="dc-readout"><b data-out="trend">—</b><span>lag trend</span></div>
+      <div class="dc-readout"><b data-out="drain">—</b><span>time to drain</span></div>
+      <div class="dc-readout"><b data-out="age">—</b><span>oldest unconsumed record</span></div>
+      <div class="dc-readout"><b data-out="worst">—</b><span>worst partition's share of lag</span></div>
+      <div class="dc-readout"><b data-out="head">—</b><span>tightest partition's headroom</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption data-out="cap">Total lag over ten minutes</figcaption>
+      <div class="dc-bars dc-bars--fine" data-out="bars" role="img" aria-label="total lag over time"></div>
+      <p class="dc-caption">
+        One bar per second, scaled to the highest point of the run.
+        <span class="dc-swatch dc-swatch--hot"></span> lag rising ·
+        <span class="dc-swatch dc-swatch--warm"></span> flat, neither draining nor growing ·
+        <span class="dc-swatch dc-swatch--calm"></span> falling. The shape is the
+        diagnosis; the height is just how long it has been going on.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption data-out="ptcap">Per partition, at 10:00</figcaption>
+      <div class="dc-plag" data-out="plag" aria-live="polite"></div>
+      <p class="dc-caption">
+        <code>LOG-END-OFFSET</code> minus <code>CURRENT-OFFSET</code> is the LAG
+        column of <code>kafka-consumer-groups.sh --describe</code>. The seconds
+        column is the same gap divided by that partition's own produce rate,
+        which is the number a person would have wanted.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+  <p>
+    At the defaults the group is comfortable. 4,000 records a second arrive, four
+    consumers at 0.60 ms per record can take 6,667, and the lag sits at zero
+    except for the teeth in the chart, which peak at 20,000 and are the commit
+    timer rather than any real backlog. Now drag <b>producer rate</b> to 6,800.
+    In aggregate the group is short by only 133 records a second, and the lag
+    reaches 725,440 in ten minutes with a slope of +1,209 a second.
+  </p>
+
+  <p>
+    Those two numbers disagree because the log says something the aggregate
+    hides: <b>capacity is not pooled</b>. Six partitions across four consumers
+    means an assignment of 2/2/1/1, so partitions p0–p3 are each served at 833
+    records a second while p4 and p5 get 1,667. The partition that decides
+    whether anything drains is the tightest one, and at 6,800 it is p0, taking
+    1,156 a second against 833 of capacity. The readout labelled <b>tightest
+    partition's headroom</b> reads −323/s. That, not the aggregate, is the number
+    with the sign that matters.
+  </p>
+
+<style>
+  #dc-lag .dc-fieldset { border: 0; padding: 0; margin: 0; }
+  #dc-lag .dc-fieldset legend { padding: 0; margin-bottom: 0.6rem; }
+  #dc-lag .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+
+  #dc-lag .dc-bars--fine { gap: 0; }
+  #dc-lag .dc-bars--fine .dc-bar { min-width: 0; transition: none; }
+
+  #dc-lag .dc-plag { border: 1px solid var(--rule); font: 400 0.74rem/1.5 var(--mono); }
+  #dc-lag .dc-pl-row {
+    display: grid;
+    grid-template-columns: 3rem 6.5rem 6.5rem 6rem 5rem minmax(0, 1fr);
+    gap: 0.4rem 0.9rem;
+    padding: 0.44rem 0.9rem;
+    border-bottom: 1px solid var(--rule);
+    align-items: baseline;
+  }
+  #dc-lag .dc-pl-row:last-child { border-bottom: 0; }
+  #dc-lag .dc-pl-row[data-kind="head"] { color: var(--muted); font-size: 0.62rem; letter-spacing: 0.05em; text-transform: uppercase; }
+  #dc-lag .dc-pl-row[data-kind="stuck"] { background: var(--hot-wash); }
+  #dc-lag .dc-pl-row[data-kind="stuck"] .dc-pl-p { color: var(--hot); font-weight: 600; }
+  #dc-lag .dc-pl-row[data-kind="warm"] .dc-pl-p { color: var(--warm); font-weight: 600; }
+  #dc-lag .dc-pl-n { text-align: right; font-variant-numeric: tabular-nums; }
+  #dc-lag .dc-pl-note { color: var(--muted); }
+
+  #dc-lag .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.76rem/1.55 var(--mono);
+    max-height: 24rem;
+    overflow-y: auto;
+  }
+  #dc-lag .dc-log-row {
+    display: grid;
+    grid-template-columns: 6.6rem 1fr;
+    gap: 0.8rem;
+    padding: 0.42rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  #dc-lag .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.62rem;
+    padding-top: 0.25rem;
+  }
+  #dc-lag .dc-log-row[data-kind="bad"] .dc-log-tag { color: var(--hot); }
+  #dc-lag .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  #dc-lag .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  #dc-lag .dc-log-row[data-kind="note"] .dc-log-tag { color: var(--muted); }
+  #dc-lag .dc-log b { font-weight: 600; }
+  #dc-lag .dc-log code { background: none; border: 0; padding: 0; }
+
+  @media (max-width: 640px) {
+    #dc-lag .dc-pl-row { grid-template-columns: 2.6rem 1fr 1fr; }
+    #dc-lag .dc-pl-row > :nth-child(n+4) { grid-column: 2 / -1; }
+    #dc-lag .dc-log-row { grid-template-columns: 1fr; gap: 0.2rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-lag");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var P = 6;                 // partitions on the topic
+  var SECONDS = 600;         // ten minutes
+  var DIE_AT = 180;          // 3:00
+  var PROD_STOP = 300;       // 5:00
+  var TXN_PER_SEC = 1;       // the producer commits one transaction per second
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  function num(v) { return Math.round(v).toLocaleString("en-US"); }
+  function clock(s) {
+    var m = Math.floor(s / 60);
+    var r = Math.round(s - m * 60);
+    return m + ":" + (r < 10 ? "0" : "") + r;
+  }
+  function dur(s) {
+    if (!isFinite(s)) return "never";
+    if (s < 90) return Math.round(s) + " s";
+    if (s < 5400) return (s / 60).toFixed(1) + " min";
+    if (s < 86400 * 2) return (s / 3600).toFixed(1) + " h";
+    return (s / 86400).toFixed(1) + " days";
+  }
+
+  function config() {
+    return {
+      prod: +input("prod").value,
+      cons: +input("cons").value,
+      cost: +input("cost").value / 100,     // slider is hundredths of a millisecond
+      back: +input("back").value,
+      ci: +input("ci").value,
+      skew: +input("skew").value / 100,
+      die: input("die").checked,
+      txn: input("txn").checked,
+      stopprod: input("stopprod").checked
+    };
+  }
+
+  // RangeAssignor over one topic: contiguous blocks, first (P % C) get an extra.
+  function assign(cons) {
+    var owned = [], q = Math.floor(P / cons), rem = P % cons, next = 0, i, k;
+    for (i = 0; i < cons; i++) owned.push([]);
+    for (i = 0; i < cons; i++) {
+      var take = q + (i < rem ? 1 : 0);
+      for (k = 0; k < take; k++) owned[i].push(next++);
+    }
+    return owned;
+  }
+
+  function simulate(c) {
+    // Traffic split: the busiest partition takes its configured share and the
+    // rest divide what is left evenly.
+    var share = [], i;
+    var hot = Math.min(0.98, Math.max(1 / P, c.skew));
+    for (i = 0; i < P; i++) share.push(i === 0 ? hot : (1 - hot) / (P - 1));
+
+    var owned = assign(c.cons);
+    var ownerOf = new Array(P);
+    owned.forEach(function (list, ci) { list.forEach(function (p) { ownerOf[p] = ci; }); });
+
+    // Each consumer's capacity is split evenly across the partitions it owns.
+    var capacity = 1000 / c.cost;
+    var perPartCap = [];
+    for (i = 0; i < P; i++) {
+      var n = owned[ownerOf[i]].length;
+      perPartCap.push(capacity / n);
+    }
+
+    var leo = [], read = [], committed = [], produced = [], firstUnconsumedAt = [];
+    for (i = 0; i < P; i++) {
+      leo.push(c.back * share[i]);
+      read.push(0);
+      committed.push(0);
+      produced.push(0);
+      firstUnconsumedAt.push(0);
+    }
+
+    var series = [], events = [], lastCommit = 0;
+    var deadConsumer = c.die ? c.cons - 1 : -1;
+
+    for (var t = 0; t < SECONDS; t++) {
+      var producing = !(c.stopprod && t >= PROD_STOP);
+      for (i = 0; i < P; i++) {
+        if (producing) {
+          var added = c.prod * share[i];
+          leo[i] += added;
+          produced[i] += added;
+          // A transactional producer ends each transaction with a control
+          // record, which occupies an offset in the log like any other record.
+          if (c.txn) leo[i] += TXN_PER_SEC;
+        }
+        var alive = ownerOf[i] !== deadConsumer || t < DIE_AT;
+        if (alive) {
+          // The consumer's position passes over old control records, but the
+          // marker sitting at the end of the log is one it can never have a
+          // record to commit past.
+          var reachable = c.txn && producing ? leo[i] - 1 : leo[i];
+          var want = Math.min(perPartCap[i], Math.max(0, reachable - read[i]));
+          read[i] += want;
+        }
+      }
+
+      if (t * 1000 - lastCommit >= c.ci || t === SECONDS - 1) {
+        lastCommit = t * 1000;
+        for (i = 0; i < P; i++) committed[i] = read[i];
+      }
+
+      var total = 0;
+      for (i = 0; i < P; i++) total += leo[i] - committed[i];
+      series.push(total);
+    }
+
+    // Trend over the last three minutes by least squares, which is what
+    // Prometheus deriv() computes — and which is the only way to see through
+    // the commit-timer sawtooth to the underlying slope.
+    var win = 180, sx = 0, sy = 0, sxy = 0, sxx = 0;
+    for (i = 0; i < win; i++) {
+      var xi = i, yi = series[SECONDS - win + i];
+      sx += xi; sy += yi; sxy += xi * yi; sxx += xi * xi;
+    }
+    var trend = (win * sxy - sx * sy) / (win * sxx - sx * sx);
+
+    var per = [];
+    for (i = 0; i < P; i++) {
+      var rate = c.prod * share[i];
+      var cap = ownerOf[i] === deadConsumer && c.die ? 0 : perPartCap[i];
+      var lag = leo[i] - committed[i];
+      per.push({
+        id: i, leo: leo[i], committed: committed[i], lag: lag,
+        rate: rate, cap: cap, owner: ownerOf[i],
+        dead: c.die && ownerOf[i] === deadConsumer,
+        // How old the oldest unconsumed record is: how long ago the producer
+        // wrote the record now sitting at the committed offset.
+        seconds: rate > 0 ? lag / rate : Infinity,
+        drain: cap > rate ? lag / (cap - rate) : Infinity
+      });
+    }
+
+    var totalLag = series[SECONDS - 1];
+    var totalRate = c.prod * (c.stopprod ? 0 : 1);
+    var totalCap = 0;
+    per.forEach(function (x) { totalCap += x.cap; });
+    // Capacity is not fungible: a partition can only be drained by the one
+    // consumer that owns it, so the group drains when its slowest partition
+    // does, and it never drains if any single partition is short.
+    var tightest = Infinity, groupDrain = 0;
+    per.forEach(function (x) {
+      var h = x.cap - (c.stopprod ? 0 : x.rate);
+      if (h < tightest) tightest = h;
+      var d = h > 0 ? x.lag / h : (x.lag > 0 ? Infinity : 0);
+      if (d > groupDrain) groupDrain = d;
+    });
+    var worst = per.slice().sort(function (a, b) { return b.lag - a.lag; })[0];
+    var oldest = per.reduce(function (m, x) {
+      return isFinite(x.seconds) && x.seconds > m ? x.seconds : m;
+    }, 0);
+
+    return {
+      c: c, series: series, per: per, owned: owned, ownerOf: ownerOf,
+      totalLag: totalLag, trend: trend, totalCap: totalCap, totalRate: totalRate,
+      worst: worst, oldest: oldest, tightest: tightest,
+      idleFor: c.stopprod ? SECONDS - PROD_STOP : 0,
+      drain: groupDrain,
+      capacity: capacity, deadConsumer: deadConsumer, perPartCap: perPartCap
+    };
+  }
+
+  // --- rendering --------------------------------------------------------------
+  function bars(m) {
+    var max = Math.max.apply(null, m.series.concat([1]));
+    return m.series.map(function (v, i) {
+      var prev = i > 5 ? m.series[i - 5] : v;
+      var d = v - prev;
+      var kind = d > max * 0.002 ? "max" : d < -max * 0.002 ? "" : "spill";
+      return '<div class="dc-bar" data-kind="' + kind + '" style="height:' +
+        Math.max(1, (v / max) * 100).toFixed(2) + '%"></div>';
+    }).join("");
+  }
+
+  function plag(m) {
+    var rows = '<div class="dc-pl-row" data-kind="head"><span>part</span>' +
+      '<span class="dc-pl-n">log end</span><span class="dc-pl-n">current</span>' +
+      '<span class="dc-pl-n">lag</span><span class="dc-pl-n">seconds</span><span>consumer</span></div>';
+    rows += m.per.map(function (x) {
+      var kind = x.dead ? "stuck" : x.seconds > 30 ? "warm" : "";
+      return '<div class="dc-pl-row" data-kind="' + kind + '">' +
+        '<span class="dc-pl-p">p' + x.id + "</span>" +
+        '<span class="dc-pl-n">' + num(x.leo) + "</span>" +
+        '<span class="dc-pl-n">' + num(x.committed) + "</span>" +
+        '<span class="dc-pl-n">' + num(x.lag) + "</span>" +
+        '<span class="dc-pl-n">' + (isFinite(x.seconds) ? dur(x.seconds) : "—") + "</span>" +
+        '<span class="dc-pl-note">' + (x.dead ? "c" + x.owner + " — not polling" : "c" + x.owner) +
+        ", " + num(x.rate) + "/s in, " + num(x.cap) + "/s out</span></div>";
+    }).join("");
+    return rows;
+  }
+
+  function log(m) {
+    var c = m.c, rows = [];
+    var deficit = m.totalRate - m.totalCap;
+
+    rows.push({
+      tag: "capacity", kind: deficit > 0 ? "bad" : "ok",
+      text: "producers write <b>" + num(m.totalRate) + "/s</b>. " + c.cons +
+        (c.cons === 1 ? " consumer" : " consumers") + " at " + c.cost.toFixed(2) +
+        " ms per record can take <b>" + num(m.totalCap) + "/s</b>" +
+        (c.die ? ", with one of them no longer polling" : "") + ". " +
+        (deficit > 0
+          ? "You are short <b>" + num(deficit) + " records a second</b> in aggregate, so the lag " +
+            "grows by at least that much every second, forever. The size it reaches is a function " +
+            "of how long nobody notices, and nothing else."
+          : "That is <b>" + num(-deficit) + " records a second</b> of aggregate headroom.") +
+        " But capacity is not pooled: a partition can only be drained by the one member that owns " +
+        "it. With " + P + " partitions and " + c.cons + " " +
+        (c.cons === 1 ? "consumer" : "consumers") + " the assignor gives out " +
+        m.owned.map(function (l) { return l.length; }).join("/") +
+        " partitions per member, so a partition owned by a doubled-up member gets " +
+        num(m.perPartCap[0]) + "/s while one owned alone gets " +
+        num(m.capacity) + "/s. The number that decides whether anything drains is the " +
+        "<b>tightest partition</b>: " + (m.tightest >= 0 ? "+" : "") + num(m.tightest) + "/s."
+    });
+
+    if (c.cons > P) {
+      rows.push({
+        tag: "idle", kind: "warn",
+        text: "there are <b>" + c.cons + " consumers and " + P + " partitions</b>, so " +
+          (c.cons - P) + " of them own nothing and contribute nothing. Adding consumers past the " +
+          "partition count does not move any number on this page."
+      });
+    }
+
+    if (c.skew > 1 / P + 0.02) {
+      var hotp = m.per[0];
+      rows.push({
+        tag: "skew", kind: hotp.seconds > 30 ? "bad" : "warn",
+        text: "p0 takes <b>" + (c.skew * 100).toFixed(0) + "%</b> of the traffic — " +
+          num(hotp.rate) + "/s against a consumer that can manage " + num(hotp.cap) +
+          "/s. Its lag is <b>" + num(hotp.lag) + "</b>, which is " +
+          (m.totalLag > 0 ? ((hotp.lag / m.totalLag) * 100).toFixed(0) : "0") +
+          "% of the group's total. The total looks like a modest number spread thinly; it is " +
+          "one partition " + dur(hotp.seconds) + " behind and five that are fine."
+      });
+    }
+
+    if (c.die) {
+      var dead = m.per.filter(function (x) { return x.dead; });
+      rows.push({
+        tag: "3:00", kind: "bad",
+        text: "c" + m.deadConsumer + " stopped polling. It still holds " +
+          dead.map(function (x) { return "p" + x.id; }).join(", ") +
+          " — the coordinator will not reassign them until <code>session.timeout.ms</code> or " +
+          "<code>max.poll.interval.ms</code> expires, and in this run it never does. Those " +
+          "partitions accumulate <b>" + num(dead.reduce(function (s, x) { return s + x.rate; }, 0)) +
+          " records a second</b> with nobody reading them, and every other partition is fine. " +
+          "A group-level lag average would show this as a mild increase."
+      });
+    }
+
+    if (c.txn) {
+      rows.push({
+        tag: "read_committed", kind: "warn",
+        text: "the producer commits a transaction once a second, and each commit writes a " +
+          "control record that takes an offset in the log. " +
+          "A <code>read_committed</code> consumer never receives those records — the message " +
+          "format specification says control records \"should not be returned to applications\" — " +
+          "so the committed offset can never reach the log end offset. The floor under your lag " +
+          "is one per open transaction boundary, which is why a perfectly healthy group parks at " +
+          "<b>lag = 1</b> and stays there."
+      });
+    }
+
+    if (c.stopprod) {
+      var afterStop = m.series[SECONDS - 1];
+      rows.push({
+        tag: "5:00", kind: "bad",
+        text: "the producer died " + m.idleFor + " seconds ago. The lag drains to <b>" +
+          num(afterStop) + "</b> and then stops moving, because there is nothing left to fall " +
+          "behind. The newest record in the topic is now " + dur(m.idleFor) + " old. " +
+          "Every lag alert in your monitoring is now green and the pipeline is delivering " +
+          "nothing at all. This is the case that offset lag cannot see and record age can: " +
+          "the age of the newest record in the topic keeps climbing while lag sits at zero."
+      });
+    }
+
+    if (c.back > 0) {
+      rows.push({
+        tag: "backlog", kind: m.drain === Infinity ? "bad" : "ok",
+        text: "started with <b>" + num(c.back) + " records</b> of backlog. " +
+          (m.drain === Infinity
+            ? "It will never clear at this rate."
+            : "The narrowest partition has " + num(m.tightest) + " records a second of spare " +
+              "capacity, so the group is fully drained in <b>" + dur(m.drain) +
+              "</b>. That is the number to put in the incident channel, and it is not on any " +
+              "dashboard — it is lag divided by the difference between two rates.")
+      });
+    }
+
+    var amplitude = Math.max(0, (c.ci / 1000) * Math.min(m.totalRate, m.totalCap));
+    if (c.ci >= 2000 && deficit <= 0) {
+      rows.push({
+        tag: "sawtooth", kind: "note",
+        text: "the teeth in the chart are the commit timer, not the workload. At " +
+          "<code>auto.commit.interval.ms = " + num(c.ci) + "</code> the group reads " +
+          num(amplitude) + " records between commits, so the reported lag swings by about that " +
+          "much while the consumers never fall behind by a single record. Drag the interval to " +
+          "100 and the teeth vanish. Nothing about the system changed."
+      });
+    }
+
+    rows.push({
+      tag: "verdict", kind: m.trend > 1 ? "bad" : m.trend < -1 ? "ok" : "warn",
+      text: "the least-squares slope of the lag over the last three minutes — which is what " +
+        "Prometheus <code>deriv()</code> computes — is <b>" +
+        (m.trend >= 0 ? "+" : "") + num(m.trend) + " records per second</b>. " +
+        (m.trend > 1
+          ? "Rising. The absolute number is irrelevant; this is the only line that matters."
+          : m.trend < -1
+            ? "Falling, and the group is fully drained in " + dur(m.drain) + "."
+            : "Flat. Neither draining nor growing, which on a lag chart looks like stability and " +
+              "means the two rates are matched — you have exactly zero headroom.")
+    });
+
+    return rows.map(function (r) {
+      return '<div class="dc-log-row" data-kind="' + r.kind + '">' +
+        '<span class="dc-log-tag">' + r.tag + "</span><span>" + r.text + "</span></div>";
+    }).join("");
+  }
+
+  var cache = null, cacheKey = "";
+
+  function render() {
+    var c = config();
+    var key = JSON.stringify(c);
+    if (key !== cacheKey) { cache = simulate(c); cacheKey = key; }
+    var m = cache;
+
+    out.prod.textContent = num(c.prod) + "/s";
+    out.cons.textContent = c.cons;
+    out.cost.textContent = c.cost.toFixed(2) + " ms";
+    out.back.textContent = num(c.back);
+    out.ci.textContent = num(c.ci);
+    out.skew.textContent = Math.round(c.skew * 100) + "%";
+
+    out.lag.textContent = num(m.totalLag);
+    out.trend.textContent = (m.trend >= 0 ? "+" : "") + num(m.trend) + "/s";
+    out.drain.textContent = dur(m.drain);
+    out.age.textContent = m.oldest > 0 ? dur(m.oldest) : "0 s";
+    out.worst.textContent = m.totalLag > 0
+      ? Math.round((m.worst.lag / m.totalLag) * 100) + "% on p" + m.worst.id
+      : "—";
+    var headroom = m.tightest;
+    out.head.textContent = (headroom >= 0 ? "+" : "") + num(headroom) + "/s";
+
+    out.trend.parentNode.dataset.state = m.trend > 1 ? "warn" : "";
+    out.drain.parentNode.dataset.state = !isFinite(m.drain) ? "warn" : "";
+    out.age.parentNode.dataset.state = m.oldest > 60 ? "warn" : "";
+    out.head.parentNode.dataset.state = headroom <= 0 ? "warn" : "";
+    out.worst.parentNode.dataset.state =
+      m.totalLag > 0 && m.worst.lag / m.totalLag > 0.5 ? "warn" : "";
+
+    out.bars.innerHTML = bars(m);
+    out.cap.textContent = "Total lag over ten minutes — peak " +
+      num(Math.max.apply(null, m.series)) + " records";
+    out.bars.setAttribute("aria-label",
+      "Total consumer lag over ten minutes, ending at " + num(m.totalLag) +
+      " records and moving by " + num(m.trend) + " records per second. " +
+      (isFinite(m.drain) ? "It would drain in " + dur(m.drain) + "." : "It never drains."));
+
+    out.plag.innerHTML = plag(m);
+    out.ptcap.textContent = "Per partition at 10:00 — " +
+      (m.totalLag > 0
+        ? Math.round((m.worst.lag / m.totalLag) * 100) + "% of all lag is on p" + m.worst.id
+        : "no lag anywhere");
+
+    out.log.innerHTML = log(m);
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>A big lag is a schedule; a flat lag is an outage</h2>
+
+  <p>
+    Put the producer back to 4,000 and set <b>backlog at t=0</b> to 2,000,000.
+    Ten minutes later the headline lag reads <b>939,200</b>, falling at 661
+    records a second, and <b>time to drain</b> says 27 minutes. Nothing is
+    wrong. The correct action is to wait 27 minutes.
+  </p>
+
+  <p>
+    Now go back to the 6,800 case: headline lag <b>725,440</b>. Two readings
+    within 30% of each other. One is a queue that clears itself before the
+    meeting ends and the other has no upper bound at all, and no threshold on the
+    lag value can separate them. The sign of the slope separates them instantly:
+    −661 against +1,209.
+  </p>
+
+  <p>
+    The reverse pairing is just as sharp. Set consumers to 6 and the producer to
+    10,000. Every consumer now owns exactly one partition at 1,667 records a
+    second, and p0 takes 1,700 of the 10,000. Total lag after ten minutes:
+    <b>20,000</b>, which is a rounding error on any dashboard, twelve seconds of
+    data, and one number in the whole panel says anything is wrong — the slope,
+    at +33 a second. It will pass a million in eight hours and it will never come
+    back down.
+  </p>
+
+  <p>
+    Those two states are indistinguishable on a lag gauge and opposite in
+    meaning. The three quantities that separate them are all derived, and none of
+    them is what the tooling gives you:
+  </p>
+
+  <ul>
+    <li><b>Headroom</b> = consume capacity − produce rate, in records per second.
+      Positive means any lag is temporary. Zero or negative means the current lag
+      is a floor, not a peak.</li>
+    <li><b>Time to drain</b> = lag ÷ headroom. This is the only number worth
+      saying out loud during an incident, and it is the one nobody has on a
+      dashboard.</li>
+    <li><b>Record age</b> = how long ago the record at your committed offset was
+      written. This is what "how far behind are we" means to everyone who is not
+      an engineer, and it is the number a service-level objective should be
+      written against.</li>
+  </ul>
+
+  <p>
+    Record age is worth dwelling on, because it is the one that makes lag
+    comparable across topics. Push the <b>busiest partition's share</b> to 60%
+    with everything else at its default. Partition 0 now takes 2,400 records a
+    second against the 833 its consumer can give it, so it falls behind by 1,567
+    a second, and after ten minutes it holds 940,000 records — <b>6.5 minutes of
+    data</b>. Partitions 1 through 5 are at exactly zero. The
+    <b>worst partition's share of lag</b> readout says 100%. The group total is
+    one number describing one partition that is six and a half minutes stale and
+    five that are current, and averaging it across six partitions would make it
+    look like a minute.
+  </p>
+</section>
+
+<section>
+  <h2>The number is against the committed offset, and there are three of them</h2>
+
+  <p>
+    Drag <code>auto.commit.interval.ms</code> from 5,000 down to 100 with
+    everything else at its default. The peak of the chart falls from 20,000
+    records to 4,000, and the sawtooth disappears. No consumer got faster. No
+    producer slowed down. You changed how often a number is written to
+    <code>__consumer_offsets</code>, and the amplitude of the teeth is exactly
+    <code>produce rate × commit interval</code>: 4,000 × 5 seconds, then
+    4,000 × 0.1.
+  </p>
+
+  <p>
+    This is worth being precise about, because "lag" names at least three
+    different measurements and people quote them interchangeably.
+  </p>
+
+  <ul>
+    <li><b><code>kafka-consumer-groups.sh --describe</code></b> reports
+      <code>LOG-END-OFFSET − CURRENT-OFFSET</code>, where
+      <code>CURRENT-OFFSET</code> is what the group last <em>committed</em>. It
+      therefore includes everything you have read but not yet committed, and its
+      amplitude is roughly <code>commit interval × consume rate</code> even on a
+      perfectly healthy group. It is also the only one of the three you can read
+      without touching the consumer, which is why every exporter uses it.</li>
+    <li><b>The consumer's own <code>records-lag</code> metric</b> — and
+      <code>records-lag-max</code> and <code>records-lag-avg</code> beside it —
+      is computed from the client's <em>read position</em> against the high
+      watermark, per assigned partition. It has no sawtooth, because committing
+      is not part of it. Two numbers, both called lag, differing by however much
+      you have read since your last commit.</li>
+    <li><b>Record age or "time lag"</b> is not produced by Kafka at all. Tools
+      like Burrow and the various lag exporters synthesise it by looking up the
+      timestamp of the record at your committed offset. It is the only one in the
+      list denominated in a unit anyone outside the team understands.</li>
+  </ul>
+
+  <p>
+    There is a fourth metric in the same family that almost nobody watches and
+    everybody should: <b><code>records-lead-min</code></b>. Lead is your position
+    minus the partition's <em>log start</em> offset — how many records sit between
+    you and the oldest record still retained. Lag tells you how far you are from
+    the head. Lead tells you how close you are to the tail, and the tail is where
+    retention deletes records you have not read yet. A lead approaching zero
+    means you are about to lose data permanently, and no lag alert will fire
+    while it happens.
+  </p>
+</section>
+
+<section>
+  <h2>Zero is not a safe reading</h2>
+
+  <p>
+    Tick <b>the producer dies at 5:00</b>. Lag drains to zero and stays there for
+    five minutes. Every alert is green. Nothing is being delivered, because
+    nothing is being produced, and offset lag has no way to express the
+    difference between "caught up" and "there is nothing to catch up on".
+  </p>
+
+  <p>
+    This is the most common false negative in stream monitoring, and it is
+    structural rather than accidental: lag is defined relative to the log end
+    offset, so it is silent about whether the log end offset is moving. Two
+    metrics catch it and both are cheap. Alert on the age of the newest record in
+    the topic, which is upstream liveness. Or alert on
+    <code>records-consumed-rate</code> falling to zero on a consumer that is
+    supposed to be busy, which catches a stalled consumer and a stalled producer
+    with the same rule.
+  </p>
+
+  <p>
+    There is a worse version of a zero reading, and it is the reason
+    <code>auto.offset.reset</code> deserves a look before an incident rather than
+    during one. If a group's committed offset for a partition is missing — a
+    brand-new group, a partition added by an expansion, or an offset that has
+    expired — the consumer has to choose where to start, and with the common
+    setting of <code>latest</code> it starts at the end of the log. Lag goes to
+    zero instantly and everything in between is skipped, silently and
+    irreversibly.
+  </p>
+
+  <p>
+    Offsets expire on <code>offsets.retention.minutes</code>, which has defaulted
+    to 10080 — seven days — since Kafka 2.0, up from a day before that. The
+    expiry condition is narrower than people fear and still catches teams out:
+    for a subscribed consumer group, the clock starts when the group loses
+    <em>all</em> its members, so a running group's offsets never expire, and a
+    group that is stopped over a long holiday shutdown loses them. That is
+    exactly the moment a <code>latest</code> reset does the most damage.
+  </p>
+</section>
+
+<section>
+  <h2>Non-zero is not an unsafe reading either</h2>
+
+  <p>
+    Tick <b>transactional producer</b>. Total lag settles at exactly <b>6</b> —
+    one per partition — with a slope of zero, and it refuses to reach zero
+    however long the run goes on and however much capacity you add.
+  </p>
+
+  <p>
+    A transactional producer ends each transaction by writing a <em>control
+    record</em> — a commit or abort marker. It is a real record in the log and it
+    occupies a real offset, so the log end offset advances past it. Kafka's
+    message format specification is explicit that "control records should not be
+    returned to applications", so a consumer will never receive it and can never
+    have a record to commit past it. If your loop commits only when
+    <code>poll()</code> returned something, which is the usual shape, the
+    committed offset stops one short and the LAG column reports 1 per partition
+    forever.
+  </p>
+
+  <p>
+    Two related readings from the same feature. A
+    <code>read_committed</code> consumer reads only up to the <em>last stable
+    offset</em>, which the client documentation defines as "the one less than the
+    offset of the first open transaction", and states plainly that such consumers
+    "will not be able to read up to the high watermark when there are in flight
+    transactions". So a long-running open transaction upstream produces lag that
+    is entirely correct behaviour and entirely outside your control. And an
+    <em>aborted</em> transaction's records occupy offsets that are filtered out
+    on the way to your application, so the LAG column counts records you are
+    guaranteed never to receive.
+  </p>
+
+  <p>
+    The practical rule that falls out: never alert on <code>lag &gt; 0</code>.
+    Alert on lag above a floor you have measured, or better, on record age and on
+    the sign of the trend.
+  </p>
+</section>
+
+<section>
+  <h2>Why more consumers is usually the wrong first move</h2>
+
+  <p>
+    Set the producer to 9,000 and the consumers to 4. The lag reaches 1,607,200
+    and climbs at 2,679 a second. Drag <b>consumers</b> to 5: the slope halves to
+    1,357, but the tightest partition's headroom does not move at all, because
+    p0 is still sharing its consumer with p1. At 6 every partition gets its own
+    consumer, headroom flips to +137 a second and the lag is zero. At 7, 8, 9 and
+    10, nothing further happens — the topic has six partitions, a partition goes
+    to exactly one member of [[kafka-consumer-groups|a consumer group]], and the
+    extra consumers own nothing. The chart is byte-identical from 6 onwards.
+  </p>
+
+  <p>
+    That is the ceiling from [[kafka-partitions|the partitions lesson]] seen from
+    the other side, and it is why "scale the consumer deployment" is a fix with a
+    hard stop you cannot see from a lag dashboard. Past that point the lever is
+    the processing cost per record, or partitions you cannot remove later.
+  </p>
+
+  <p>
+    Now the case where adding consumers makes lag <em>worse</em>. Put the
+    producer back to 4,000, consumers to 4, and tick <b>one consumer stops
+    polling at 3:00</b>. Total lag reaches 278,880 and rises at 664 a second, and
+    the per-partition table puts <b>100% of it on p5</b> — the one partition that
+    member owned. The other five are at zero and 0 seconds. Deploying more
+    consumers changes nothing, because the coordinator will not take a partition
+    away from a member that is still heartbeating: the reassignment waits for
+    <code>session.timeout.ms</code> or <code>max.poll.interval.ms</code>, and in
+    this run neither expires. Worse, each new member triggers
+    [[kafka-consumer-rebalancing|a rebalance]], and under the eager protocol
+    every consumer in the group hands back every partition it owns and waits —
+    so the five healthy partitions stop consuming too, and the total lag rises
+    faster than before you intervened.
+  </p>
+
+  <p>
+    The shape of the lag chart tells these apart before you touch anything:
+  </p>
+
+  <ul>
+    <li><b>A straight line rising on every partition</b> — you are short of
+      capacity. The slope is exactly your deficit in records per second.</li>
+    <li><b>A straight line rising on one or two partitions, flat elsewhere</b> —
+      a stuck consumer or a hot key. The per-partition table separates them:
+      compare the "in" rate against the "out" rate on the affected rows.</li>
+    <li><b>A staircase — flat, jump, flat, jump</b> — rebalances. Each riser is
+      the group stopped; each tread is it running normally.</li>
+    <li><b>A sawtooth with a flat floor</b> — nothing at all. That is the commit
+      timer.</li>
+  </ul>
+</section>
+
+<section>
+  <h2>What to run and what to graph</h2>
+
+  <p>
+    The one command, and the columns that matter in it:
+  </p>
+
+  <pre class="dc-src"><code>kafka-consumer-groups.sh --bootstrap-server b:9092 --describe --group orders
+
+TOPIC   PARTITION  CURRENT-OFFSET  LOG-END-OFFSET  LAG     CONSUMER-ID
+events  0          48120993        49535871        1414878 consumer-orders-1-a1b2
+events  1          51002144        51002145        1       consumer-orders-2-c3d4
+events  2          49883201        49883202        1       -</code></pre>
+
+  <p>
+    Read it column by column rather than looking at the LAG total. Partition 0 is
+    the real problem. Partitions 1 and 2 are at the transactional floor of 1 and
+    are fine. Partition 2 has a dash in <code>CONSUMER-ID</code>, which means no
+    member currently owns it — either the group is mid-rebalance or there are
+    fewer consumers than partitions. Run the command twice, thirty seconds apart:
+    the difference between the two LAG columns is the derivative, and it is worth
+    more than either reading.
+  </p>
+
+  <p>
+    In Prometheus, with <code>kafka_consumergroup_lag</code> from any of the
+    common exporters, the three queries to have saved:
+  </p>
+
+  <ul>
+    <li><code>max by (topic, partition) (kafka_consumergroup_lag{group="orders"})</code>
+      — the maximum, never the sum. A sum across forty partitions hides one dead
+      one indefinitely.</li>
+    <li><code>deriv(kafka_consumergroup_lag{group="orders"}[10m])</code> — the
+      slope in records per second. Alert when this is positive and sustained,
+      which fires on a group falling behind slowly and stays quiet through a
+      large backlog that is draining.</li>
+    <li><code>kafka_consumergroup_lag / on(topic, partition) rate(kafka_topic_partition_current_offset[5m])</code>
+      — lag divided by produce rate, which is record age in seconds, and it is
+      the one to put an objective on. "Ninety-nine per cent of the time, no
+      partition is more than sixty seconds behind" is a statement a product owner
+      can evaluate. "Lag is under 50,000" is not.</li>
+  </ul>
+
+  <p>
+    From the consumer itself, in the <code>consumer-fetch-manager-metrics</code>
+    group: <code>records-lag-max</code> for the client's own view without the
+    commit sawtooth, <code>records-lead-min</code> for how close you are to
+    losing unread data to retention, and <code>records-consumed-rate</code> so
+    that a consumer which has silently stopped is distinguishable from a topic
+    which has silently gone quiet. Those three plus record age cover every case
+    on this page.
+  </p>
+
+  <div class="dc-quiz" id="dc-lag-quiz">
+    <p class="dc-quiz-q">
+      A group's total lag has sat between 380 and 420 records for six hours. A
+      second group on the same topic spiked to 4 million overnight and is now
+      down to 900,000. Which one do you look at first?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="big">The one at 900,000 — it is four orders of magnitude larger</button>
+      <button type="button" data-choice="small" data-correct="1">The one at 400 — it is flat, which means zero headroom</button>
+      <button type="button" data-choice="both">Neither, until you know each group's record age and trend</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: the number the whole measurement is subtracted from, and the ways it
+    goes wrong on its own — [[kafka-offset-commits|offset commits]]. And the
+    failure that produces the staircase shape,
+    [[kafka-consumer-rebalancing|rebalancing]].
+  </p>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-lag-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    big: "That group is recovering: it is down 3.1 million records and its trend is steeply negative, so it has headroom and a finish line. Divide the remaining lag by the rate it is falling and you have an ETA. The size of a draining backlog is history, not a forecast.",
+    small: "Right, and it is the answer that feels wrong. A lag that neither grows nor shrinks for six hours means consume rate equals produce rate to within noise, which means headroom is zero: the next ten per cent of traffic has nowhere to go, and any brief stall adds a debt that will never be repaid. The 900,000 group is draining and has an ETA.",
+    both: "A fair instinct, and it is the right second step rather than the first. You already have the trend from the numbers given: one is flat over six hours and the other has fallen by 3.1 million. Flat with a small number is the dangerous state; large and falling is a schedule. Record age would refine the answer, not reverse it."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>
+
+</section>

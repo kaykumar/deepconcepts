@@ -1,0 +1,790 @@
+<section>
+  <p class="dc-lede">
+    A HorizontalPodAutoscaler set to <code>averageUtilization: 80</code> does not
+    hold your workload at 80%. It holds it anywhere between 72% and 88% and
+    calls that done — and while it is waiting for new pods to start, it will
+    refuse to add more no matter how hot the running ones get.
+  </p>
+
+  <p>
+    The HorizontalPodAutoscaler, HPA for short, is a controller that runs every
+    15 seconds and writes one number: the replica count on your Deployment's
+    scale subresource. It has no model of your traffic and no memory of what it
+    did last time. Each run it divides the average CPU utilization of the pods
+    it has metrics for by your target, and multiplies. Everything people find
+    surprising about it comes from the two tests it applies to that ratio before
+    it acts.
+  </p>
+
+  <p>
+    The panel below runs ten minutes of a real HPA loop against a workload whose
+    demand triples over five minutes. Four pods to start, a target of 80% of the
+    CPU request, every default the Kubernetes control plane ships. The log
+    prints the ratio at every sync and the reason for what it did.
+  </p>
+
+  <div class="dc-sim" id="dc-hpa">
+    <div class="dc-controls">
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">traffic<b data-out="scenout">ramp</b></span>
+        <select data-in="scenario" aria-label="traffic scenario">
+          <option value="ramp" selected>ramp — 3x over five minutes</option>
+          <option value="step">step — 3x instantly at 1:00</option>
+          <option value="spike">spike — 4x from 1:00 to 4:00, then gone</option>
+          <option value="flat">flat — no change at all</option>
+        </select>
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">target averageUtilization<b data-out="tgtout">80%</b></span>
+        <input type="range" min="30" max="95" value="80" step="5" data-in="target">
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">tolerance<b data-out="tolout">0.10</b></span>
+        <input type="range" min="0" max="30" value="10" step="1" data-in="tolerance">
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">seconds until a new pod reports<b data-out="upout">45 s</b></span>
+        <input type="range" min="5" max="240" value="45" step="5" data-in="startup">
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">scaleDown stabilizationWindowSeconds<b data-out="stabout">300 s</b></span>
+        <input type="range" min="0" max="600" value="300" step="15" data-in="stabilization">
+      </label>
+      <div class="dc-toggles">
+        <label class="dc-toggle"><input type="checkbox" data-in="substitute" checked> <span>count metric-less pods (Kubernetes does)</span></label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      One pod at 100% of its CPU request serves one unit of demand. Only pods
+      that are Ready are Service endpoints, so only they take traffic — which is
+      why a pod that is still starting keeps the average of the others high.
+      <code>minReplicas</code> is 4 and <code>maxReplicas</code> is 40 throughout.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="hot">—</b><span>seconds above target</span></div>
+      <div class="dc-readout"><b data-out="peak">—</b><span>peak average CPU</span></div>
+      <div class="dc-readout"><b data-out="cost">—</b><span>pod-seconds paid for</span></div>
+      <div class="dc-readout"><b data-out="band">—</b><span>syncs held by the dead band</span></div>
+      <div class="dc-readout"><b data-out="sub">—</b><span>syncs held by metric-less pods</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption data-out="utilcap">Average CPU across Ready pods, as a percentage of request</figcaption>
+      <div class="dc-bars" data-out="ubars" role="img" aria-label="average CPU utilization over ten minutes"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> at or under target ·
+        <span class="dc-swatch dc-swatch--warm"></span> over target but inside
+        the tolerance band, where the controller does nothing ·
+        <span class="dc-swatch dc-swatch--hot"></span> outside the band, where
+        it is allowed to act. The grid lines are 50% of request apart.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Replicas</figcaption>
+      <div class="dc-bars" data-out="rbars" role="img" aria-label="replica count over ten minutes"></div>
+      <div class="dc-ticks" data-out="ticks"></div>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      The arithmetic is Kubernetes': the 15-second sync, the ratio, the
+      tolerance test, <code>ceil(newUsageRatio &times; len(metrics))</code>, the
+      0%-and-100%-of-request substitutions, the <code>Max(100%, 4 pods)</code> scale-up
+      policy and the max-over-window scale-down stabilization. Demand in units
+      of one pod's request is a model, not a benchmark; treat the seconds as
+      relative, not as your service's numbers.
+    </p>
+  </div>
+
+  <p>
+    Leave everything alone and read the log from 1:45 onwards. At 1:45 the
+    average is 78% and the ratio is 0.975 — inside the band, no change. At 2:00
+    it is 84%, ratio 1.050 — still inside the band, still no change. The
+    workload is running a twentieth over the number you configured and the
+    controller has decided that is close enough. Only at 2:15, at 90% and a
+    ratio of 1.125, does it add a pod.
+  </p>
+
+  <p>
+    That is the first test, and it is why <b>294 of the 600 seconds</b> are spent
+    above the target you set. Drag <b>tolerance</b> to 0.30 — the far end, but a
+    value people really do set to stop flapping — and the same ten minutes gives
+    <b>490 seconds above target</b>, a peak of <b>126%</b>, and eight replicas
+    instead of nine, from two scaling actions instead of five. Drag it to 0 and
+    you get 248 seconds and a peak of 102%. The tolerance is not a smoothing
+    filter. It is the width of the region in which the HPA is not an autoscaler.
+  </p>
+<style>
+  #dc-hpa .dc-ctl select {
+    width: 100%;
+    font: 400 0.78rem/1.4 var(--mono);
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.4rem 0.5rem;
+  }
+  .dc-src { overflow-x: auto; border-left: 2px solid var(--rule); padding-left: 0.9rem; margin: 0 0 1.1rem; }
+  .dc-src code { white-space: pre; background: none; border: 0; padding: 0; }
+  #dc-hpa .dc-bars { gap: 1px; }
+  #dc-hpa .dc-ticks {
+    display: flex;
+    justify-content: space-between;
+    font: 500 0.58rem/1 var(--mono);
+    color: var(--muted);
+    padding-top: 0.3rem;
+  }
+  #dc-hpa .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.75rem/1.55 var(--mono);
+    max-height: 24rem;
+    overflow-y: auto;
+  }
+  #dc-hpa .dc-log-row {
+    display: grid;
+    grid-template-columns: 3.2rem 3.6rem 1fr;
+    gap: 0.7rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  #dc-hpa .dc-log-t { color: var(--muted); font-variant-numeric: tabular-nums; }
+  #dc-hpa .dc-log-n { color: var(--muted); font-variant-numeric: tabular-nums; }
+  #dc-hpa .dc-log-row[data-kind="up"] .dc-log-n { color: var(--calm); font-weight: 600; }
+  #dc-hpa .dc-log-row[data-kind="down"] .dc-log-n { color: var(--calm); font-weight: 600; }
+  #dc-hpa .dc-log-row[data-kind="warn"] .dc-log-n { color: var(--warm); font-weight: 600; }
+  #dc-hpa .dc-log b { font-weight: 600; }
+  #dc-hpa .dc-log code { white-space: nowrap; background: none; border: 0; padding: 0; }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-hpa");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var T_END = 600, SYNC = 15, MIN_REP = 4, MAX_REP = 40, BASE = 2.4;
+
+  function demandAt(t, scenario) {
+    if (scenario === "flat") return BASE;
+    if (scenario === "step") return t < 60 ? BASE : BASE * 3;
+    if (scenario === "spike") return (t < 60 || t >= 240) ? BASE : BASE * 4;
+    if (scenario === "ramp") {
+      if (t < 60) return BASE;
+      if (t > 360) return BASE * 3;
+      return BASE * (1 + 2 * (t - 60) / 300);
+    }
+    return BASE;
+  }
+
+  function pct(x) { return Math.round(x * 100) + "%"; }
+
+  function simulate(o) {
+    var target = o.target / 100;
+    var tol = o.tolerance;
+    var startup = o.startup;
+    var stab = o.stabilization;
+    var substitute = o.substitute;
+    var scenario = o.scenario;
+
+    var pods = [];
+    for (var i = 0; i < MIN_REP; i++) pods.push({ started: -1000 });
+
+    var recs = [], series = [], log = [];
+    var events = 0, firstUp = -1, secsHot = 0, peak = 0, podSeconds = 0;
+    var bandBlocks = 0, subBlocks = 0;
+
+    for (var t = 0; t <= T_END; t++) {
+      var d = demandAt(t, scenario);
+      var ready = 0;
+      for (var p = 0; p < pods.length; p++) if (t - pods[p].started >= startup) ready++;
+      // Only Ready pods are Service endpoints, so only they take traffic.
+      var util = ready > 0 ? Math.min(d / ready, 2.5) : 2.5;
+      series.push({ t: t, util: util, replicas: pods.length, ready: ready });
+      if (util > target) secsHot++;
+      if (util > peak) peak = util;
+      podSeconds += pods.length;
+
+      if (t % SYNC !== 0) continue;
+
+      var current = pods.length;
+      var missing = current - ready;
+      var ratio = util / target;
+      var reason = "", kind = "";
+      var proposed = current;
+
+      if (ready === 0) {
+        reason = "no pod is reporting a metric yet, so there is no ratio to compute &mdash; <b>no change</b>";
+        kind = "warn";
+      } else if (Math.abs(1 - ratio) <= tol) {
+        bandBlocks++;
+        reason = "avg <b>" + pct(util) + "</b> of request &divide; target " + pct(target) +
+          " = ratio " + ratio.toFixed(3) + ", inside 1 &plusmn; " + tol.toFixed(2) +
+          " &mdash; <b>no change</b>";
+      } else {
+        // GetResourceReplicas: on a scale-up the pods without a metric are put
+        // back at 0; on a scale-down at max(100%, target) OF THE REQUEST, which
+        // is 100% of request for every target at or under 100.
+        var newRatio = ratio, denom = ready, sub = 0;
+        var fallback = Math.max(1, target);
+        if (substitute && missing > 0) {
+          denom = current;
+          sub = ratio > 1 ? 0 : fallback;
+          newRatio = ((util * ready + sub * missing) / denom) / target;
+        }
+        var raw = Math.ceil(newRatio * denom);
+        var plain = Math.ceil(ratio * ready);
+        var subLabel = ratio > 1 ? "0%" : (target >= 1 ? "the target" : "100% of request");
+        if (substitute && missing > 0 && Math.abs(1 - newRatio) <= tol) {
+          subBlocks++;
+          kind = "warn";
+          reason = "avg over the <b>" + ready + "</b> reporting pod" + (ready === 1 ? "" : "s") +
+            " is " + pct(util) + ", ratio " + ratio.toFixed(3) + ". " + missing + " pod" +
+            (missing === 1 ? " has" : "s have") + " no metric yet and " +
+            (missing === 1 ? "counts" : "count") + " as " +
+            subLabel + ": ratio " +
+            newRatio.toFixed(3) + " is inside the band &mdash; <b>no change</b>. " +
+            "It would still have asked for " + raw + ".";
+        } else if (substitute && missing > 0 && ((ratio > 1) !== (newRatio > 1))) {
+          subBlocks++;
+          kind = "warn";
+          reason = "counting the " + missing + " metric-less pod" + (missing === 1 ? "" : "s") +
+            " at " + subLabel + " flipped the direction of the change &mdash; <b>no change</b>";
+        } else if (substitute && missing > 0 &&
+                   ((newRatio < 1 && raw > current) || (newRatio > 1 && raw < current))) {
+          // "return the current replicas if the change of metrics length would
+          // cause a change in scale direction" — the third guard in the calculator.
+          subBlocks++;
+          kind = "warn";
+          reason = "ratio " + newRatio.toFixed(3) + " points " +
+            (newRatio < 1 ? "down" : "up") + " but ceil(" + newRatio.toFixed(3) +
+            " &times; " + denom + ") = " + raw + " points the other way, because " +
+            missing + " more pod" + (missing === 1 ? " is" : "s are") +
+            " now being counted &mdash; <b>no change</b>";
+        } else {
+          proposed = raw;
+          var capped = "";
+          if (proposed > current) {
+            var lim = Math.max(current * 2, current + 4);
+            if (proposed > lim) { proposed = lim; capped = ", capped to " + lim + " by scaleUp Max(100%, 4 pods)"; }
+          }
+          reason = "avg <b>" + pct(util) + "</b>, ratio " + ratio.toFixed(3) +
+            (substitute && missing > 0
+              ? " &rarr; " + newRatio.toFixed(3) + " with " + missing + " metric-less pod" +
+                (missing === 1 ? "" : "s") + " at " + subLabel
+              : "") +
+            " &rarr; ceil(" + newRatio.toFixed(3) + " &times; " + denom + ") = <b>" + raw + "</b>" +
+            (substitute && missing > 0 && raw === plain
+              ? " &mdash; the same " + plain + " the reporting pods alone asked for"
+              : "") + capped;
+          kind = proposed > current ? "up" : (proposed < current ? "down" : "");
+        }
+      }
+
+      // The controller stores a recommendation on every sync, including the ones
+      // where nothing changed; the scale-down window is a max over that history.
+      recs.push({ t: t, value: proposed });
+      while (recs.length && t - recs[0].t > stab + SYNC) recs.shift();
+      var desired = proposed;
+      if (proposed < current) {
+        for (var r = 0; r < recs.length; r++) {
+          if (t - recs[r].t <= stab && recs[r].value > desired) desired = recs[r].value;
+        }
+        if (desired !== proposed) {
+          reason += " &rarr; held at <b>" + desired + "</b> by the " + stab +
+            "s scale-down stabilization window";
+          kind = "warn";
+        }
+      }
+      if (desired > MAX_REP) { desired = MAX_REP; reason += ", clamped to maxReplicas " + MAX_REP; }
+      if (desired < MIN_REP) { desired = MIN_REP; reason += ", clamped to minReplicas " + MIN_REP; }
+      if (kind === "up" || kind === "down") {
+        kind = desired > current ? "up" : (desired < current ? "down" : "");
+      }
+
+      if (desired !== current) {
+        events++;
+        if (desired > current && firstUp < 0) firstUp = t;
+        if (desired > current) {
+          for (var a = current; a < desired; a++) pods.push({ started: t });
+        } else {
+          pods.sort(function (x, y) { return y.started - x.started; });
+          pods = pods.slice(current - desired);
+        }
+      }
+      log.push({ t: t, ready: ready, missing: missing, util: util, replicas: current,
+                 desired: desired, reason: reason, kind: kind });
+    }
+
+    return {
+      series: series, log: log, events: events, firstUp: firstUp,
+      secsHot: secsHot, peak: peak, finalReplicas: pods.length,
+      podSeconds: podSeconds, bandBlocks: bandBlocks, subBlocks: subBlocks,
+      maxReplicas: series.reduce(function (m, s) { return Math.max(m, s.replicas); }, 0)
+    };
+  }
+
+  var out = {};
+  ["scenout", "tgtout", "tolout", "upout", "stabout", "hot", "peak", "cost",
+   "band", "sub", "utilcap", "ubars", "rbars", "ticks", "log"].forEach(function (k) {
+    out[k] = root.querySelector('[data-out="' + k + '"]');
+  });
+  var inp = {};
+  ["scenario", "target", "tolerance", "startup", "stabilization", "substitute"]
+    .forEach(function (k) { inp[k] = root.querySelector('[data-in="' + k + '"]'); });
+
+  function mmss(t) {
+    var m = Math.floor(t / 60), s = t % 60;
+    return m + ":" + (s < 10 ? "0" : "") + s;
+  }
+
+  function render() {
+    var o = {
+      scenario: inp.scenario.value,
+      target: Number(inp.target.value),
+      tolerance: Number(inp.tolerance.value) / 100,
+      startup: Number(inp.startup.value),
+      stabilization: Number(inp.stabilization.value),
+      substitute: inp.substitute.checked
+    };
+    var r = simulate(o);
+
+    out.scenout.textContent = o.scenario;
+    out.tgtout.textContent = o.target + "%";
+    out.tolout.textContent = o.tolerance.toFixed(2);
+    out.upout.textContent = o.startup + " s";
+    out.stabout.textContent = o.stabilization + " s";
+
+    out.hot.textContent = r.secsHot + " s";
+    out.peak.textContent = Math.round(r.peak * 100) + "%";
+    out.cost.textContent = String(r.podSeconds);
+    out.band.textContent = String(r.bandBlocks);
+    out.sub.textContent = String(r.subBlocks);
+    out.band.parentNode.dataset.state = r.bandBlocks > 0 ? "warn" : "";
+    out.sub.parentNode.dataset.state = r.subBlocks > 0 ? "warn" : "";
+
+    var target = o.target / 100;
+    var upper = target * (1 + o.tolerance);
+    var ub = "", rb = "";
+    var maxRep = Math.max(1, r.maxReplicas);
+    for (var t = 0; t <= T_END; t += 5) {
+      var s = r.series[t];
+      var h = Math.min(100, Math.round((s.util / 2.5) * 100));
+      var kind = s.util > upper ? "max" : (s.util > target ? "spill" : "");
+      ub += '<div class="dc-bar"' + (kind ? ' data-kind="' + kind + '"' : "") +
+        ' style="height:' + h + '%"></div>';
+      rb += '<div class="dc-bar" style="height:' +
+        Math.round((s.replicas / maxRep) * 100) + '%"></div>';
+    }
+    out.ubars.innerHTML = ub;
+    out.rbars.innerHTML = rb;
+    out.ubars.setAttribute("aria-label",
+      "average CPU peaks at " + Math.round(r.peak * 100) + "% of request and is above the " +
+      o.target + "% target for " + r.secsHot + " of 600 seconds");
+    out.rbars.setAttribute("aria-label",
+      "replicas go from " + MIN_REP + " to a maximum of " + r.maxReplicas +
+      " and end at " + r.finalReplicas);
+    out.utilcap.textContent = "Average CPU across Ready pods — target " + o.target +
+      "%, band " + Math.round(target * (1 - o.tolerance) * 100) + "% to " +
+      Math.round(upper * 100) + "%";
+
+    var ticks = "";
+    for (var m = 0; m <= 10; m += 2) ticks += "<span>" + m + ":00</span>";
+    out.ticks.innerHTML = ticks;
+
+    out.log.innerHTML = r.log.map(function (x) {
+      return '<div class="dc-log-row"' + (x.kind ? ' data-kind="' + x.kind + '"' : "") +
+        '><div class="dc-log-t">' + mmss(x.t) + '</div><div class="dc-log-n">' +
+        x.replicas + (x.desired !== x.replicas ? "&rarr;" + x.desired : "") +
+        '</div><div>' + x.reason + "</div></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("[data-in]"), function (el) {
+    el.addEventListener("input", render);
+    el.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>The ratio, and the test that throws it away</h2>
+
+  <p>
+    The documented formula is one line:
+  </p>
+
+  <pre class="dc-src"><code>desiredReplicas = ceil[ currentReplicas * ( currentMetricValue / desiredMetricValue ) ]</code></pre>
+
+  <p>
+    <code>currentMetricValue</code> for a resource metric is not CPU seconds and
+    not a percentage of the node. It is the average, across the pods the
+    controller has metrics for, of each pod's CPU usage as a fraction of that
+    pod's CPU <em>request</em>. A container with no CPU request has no
+    denominator, and the HPA reports
+    <code>FailedGetResourceMetric</code> rather than guessing —
+    see [[k8s-cpu-limits-throttling|requests, limits and what actually enforces them]]
+    for why the request is the number that matters here and the limit is not.
+  </p>
+
+  <p>
+    Then comes the test. In <code>replica_calculator.go</code>:
+  </p>
+
+  <pre class="dc-src"><code>if tolerances.isWithin(usageRatio) {
+    // return the current replicas if the change would be too small
+    return currentReplicas, utilization, rawUtilization, timestamp, nil
+}</code></pre>
+
+  <p>
+    <code>isWithin</code> is <code>|1 - ratio| &le; tolerance</code>, and the
+    tolerance comes from
+    <code>--horizontal-pod-autoscaler-tolerance</code> on the
+    kube-controller-manager, default <code>0.1</code>. With a target of 80% that
+    makes the band 72% to 88%. Nothing inside it produces an action, an event,
+    or a log line. The HPA object still reports
+    <code>90%/80%</code> in <code>kubectl get hpa</code> while doing nothing,
+    which is the exact display that gets filed as a bug: issue 78761,
+    <q>HPA doesn't scale down to minReplicas even though metric is under
+    target</q>, collected 113 comments and 89 reactions over three years and
+    was closed as not planned.
+  </p>
+
+  <p>
+    The band is a fixed fraction, so its cost grows with the deployment.
+    KEP-4951, the enhancement that made the tolerance configurable per HPA,
+    motivates itself in one sentence: <q>for large deployments, a 10% tolerance
+    translates into very significant resources (i.e. hundreds of pods)</q>. On a
+    1,000-replica deployment the band is 100 replicas wide. Since Kubernetes
+    1.35 the <code>HPAConfigurableTolerance</code> feature gate is beta and on by
+    default, so you can write the narrower band directly on the object:
+  </p>
+
+  <pre class="dc-src"><code>behavior:
+  scaleUp:
+    tolerance: 0.02
+  scaleDown:
+    tolerance: 0.05</code></pre>
+
+  <p>
+    Asymmetry is the point. A tight scale-up tolerance makes the controller
+    react to a small overshoot; a loose scale-down tolerance stops it giving the
+    capacity back the moment the ratio dips. Setting both to zero is available
+    in the panel and is not a good idea — you get an action on every 15-second
+    sync, and every action starts pods that will not report for the next minute.
+  </p>
+</section>
+
+<section>
+  <h2>The pods it refuses to count</h2>
+
+  <p>
+    Switch the traffic to <b>spike</b> and read the log at 1:30. Twelve
+    replicas exist, four of them are reporting a metric, and those four are at
+    240% of request. The controller does nothing — and it does nothing again at
+    1:45, when eight are reporting at 120%. The reason it gives both times is
+    arithmetic, not policy.
+  </p>
+
+  <p>
+    Before computing anything, <code>groupPods</code> splits the pod list. Pods
+    that are deleting or Failed are ignored. Pods that are Pending, or unready,
+    or still inside
+    <code>--horizontal-pod-autoscaler-cpu-initialization-period</code> (five
+    minutes, during which a CPU metric is not trusted even if metrics-server has
+    one), or unready and inside
+    <code>--horizontal-pod-autoscaler-initial-readiness-delay</code> (30
+    seconds) are set aside. The ratio is computed over what is left. Then, if
+    that ratio came out above 1.0 — if the answer was going to be a scale-up —
+    the set-aside pods are put back at a usage of <strong>zero</strong>, and the
+    ratio is computed again. The documentation calls this <q>conservatively
+    assuming the not-yet-ready pods are consuming 0% of the desired metric,
+    further dampening the magnitude of a scale up</q>.
+  </p>
+
+  <p>
+    It does not dampen the magnitude. Look at what the log prints: <q>ratio 1.000
+    is inside the band — no change. It would still have asked for 12.</q> That
+    is not a coincidence of this simulation, it is algebra. The final line of
+    the calculator is
+    <code>ceil(newUsageRatio &times; len(metrics))</code>, and
+    <code>newUsageRatio</code> is total usage divided by total requests divided
+    by the target. When every pod in a Deployment has the same request — which
+    is what a Deployment means — adding a pod at zero usage adds nothing to the
+    numerator and exactly cancels in the denominator. The number the controller
+    would ask for is unchanged. What the substitution changes is whether the
+    <em>second</em> tolerance test lets it ask at all.
+  </p>
+
+  <p>
+    You can check this. Untick <b>count metric-less pods</b> and re-read the
+    ramp. The same nine replicas, the same five scaling actions, 293 seconds
+    above target instead of 294, and 4,219 pod-seconds instead of 4,159 — one
+    pod, one minute earlier, across the whole ten minutes. The counters swap
+    round: nineteen dead-band holds and ten metric-less holds become
+    twenty-three dead-band holds and none. The substitution is a gate, and it is
+    a gate that mostly agrees with the gate already standing in front of it.
+  </p>
+
+  <p>
+    The other direction is the one that costs money, and it is not symmetric.
+    When the ratio comes out <em>below</em> 1.0, the pods without a metric are
+    not put back at the target. They are put back at <strong>100% of their CPU
+    request</strong>:
+  </p>
+
+  <pre class="dc-src"><code>// on a scale-down, treat missing pods as using 100% (all) of the resource request
+// or the utilization target for targets higher than 100%
+fallbackUtilization := int64(max(100, targetUtilization))
+for podName := range missingPods {
+    metrics[podName] = metricsclient.PodMetric{Value: requests[podName] * fallbackUtilization / 100}
+}</code></pre>
+
+  <p>
+    Read that carefully against the documentation, which says the controller
+    assumes the missing pods are <q>consuming 100% of the desired value in case
+    of a scale down</q>. <q>The desired value</q> sounds like your target, and
+    it is not: <code>max(100, targetUtilization)</code> is 100 for every target
+    at or under 100%, which is every target anyone writes, and the 100 is a
+    percentage of the pod's <em>request</em>. The documented sentence is exact
+    only for the other code path — <code>calcPlainMetricReplicas</code>, which
+    serves <code>averageValue</code> and custom metrics, really does substitute
+    <code>targetUsage</code>. For the <code>averageUtilization</code> target
+    this lesson is about, a pod with no metric is assumed to be flat out, not
+    merely at target — and the algebra bites harder
+    than the symmetry suggests. Working it through:
+    <code>ceil(newUsageRatio &times; len(metrics))</code> expands to
+    <code>ceil(ratio &times; reporting + missing &divide; target)</code>. The
+    pods without a metric enter that sum as <b>missing &divide; target</b>, not
+    as <code>missing</code> — the single <code>ceil</code> at the end is applied
+    to the whole total, so the inflation is <b>1 &divide; target</b> per silent
+    pod before rounding: 1.25 at a target of 80%, two at a target of 50%. A
+    rolling update with 5 pods mid-restart therefore asks for six or seven
+    replicas above what the load justifies, which is the mechanism behind issue
+    72775, <q>Pod HPA creates extra pods during deployment rolling update with
+    no load</q> — reported as a bug, open for three years, and working as
+    designed.
+  </p>
+
+  <p>
+    Watch it happen. Set traffic to <b>spike</b>, drag
+    <b>scaleDown stabilizationWindowSeconds</b> to 0 so the window is not what
+    is holding the count up, and drag <b>seconds until a new pod reports</b> to
+    240. Read the log at 4:00, the sync after the spike ends. Four reporting
+    pods sit at 60% of request, a ratio of 0.750, and every part of that says
+    scale down. The eight pods with no metric yet are counted at 100% of
+    request, the ratio comes back as <b>1.083</b> — over 1.0, on the other side
+    of the dead band — and the controller holds twelve replicas for a workload
+    that needs three. It repeats that decision five syncs running.
+  </p>
+
+  <p>
+    Note what would have happened if the fallback really were the target. The
+    recomputed ratio would be 0.917: still inside the band, still no change, but
+    pointing <em>down</em> rather than up. The difference between assuming a
+    silent pod is at target and assuming it is saturated is the difference
+    between a controller that is nearly ready to shrink and one that thinks it
+    is nearly ready to grow.
+  </p>
+</section>
+
+<section>
+  <h2>The control that actually moves the number</h2>
+
+  <p>
+    Put the traffic back on <b>ramp</b> and leave the tolerance alone. Drag
+    <b>seconds until a new pod reports</b> from 45 to 240.
+  </p>
+
+  <ul>
+    <li>5 seconds: 215 seconds above target, peak 93%.</li>
+    <li>45 seconds: 294 seconds above target, peak 108%.</li>
+    <li>120 seconds: 369 seconds above target, peak 138%.</li>
+    <li>240 seconds: 489 seconds above target, peak 180%.</li>
+  </ul>
+
+  <p>
+    The replica trajectory is identical in all four — four pods rising to nine,
+    five scaling actions, the same 4,159 pod-seconds of capacity. Only the pain
+    changes, and it more than doubles. No autoscaler setting is in that list.
+    The tolerance moved the peak from 108% to 102% at its most aggressive; pod
+    startup time moved it from 93% to 180%.
+  </p>
+
+  <p>
+    The reason is structural. The average is taken over pods that are Ready, and
+    a pod that is not Ready is not in the Service's endpoints either — so it
+    takes no traffic while it is starting, which keeps the running pods at
+    exactly the utilization that caused the scale-up in the first place. The HPA
+    then spends the next several syncs looking at a number that cannot improve
+    yet. Every second of container image pull, JVM warm-up, connection-pool
+    fill and readiness-probe <code>initialDelaySeconds</code> is a second the
+    autoscaler spends blind.
+  </p>
+
+  <p>
+    This is also the boundary where the whole mechanism gives up. If your pods
+    need two minutes to become useful and your traffic doubles in thirty
+    seconds, no value of <code>tolerance</code>, <code>behavior</code> or
+    <code>target</code> will save the request that arrives at second forty. The
+    HPA is a reactive controller with a dead time equal to your startup time.
+    The fixes that work are the ones that shorten it or pre-empt it: a smaller
+    image, a readiness probe that is honest rather than padded, or capacity you
+    provisioned before you needed it.
+  </p>
+</section>
+
+<section>
+  <h2>The five minutes after the spike</h2>
+
+  <p>
+    Switch traffic to <b>spike</b>. Demand goes to four times normal at 1:00 and
+    back to normal at 4:00. Watch what the replica chart does after 4:00: nothing,
+    for five minutes.
+  </p>
+
+  <p>
+    The default <code>behavior.scaleDown.stabilizationWindowSeconds</code> is
+    300, and the rule is that the applied replica count is the
+    <em>maximum recommendation seen inside that window</em>. The controller
+    stores a recommendation on every sync, including the syncs where the
+    tolerance stopped it doing anything, so the window does not start counting
+    when the spike ends — it starts counting from the last sync that still
+    recommended the high number. In the panel that is the 3:45 sync — the last
+    one before the traffic fell — and the drop lands at <strong>9:00</strong>,
+    five minutes and one sync later.
+  </p>
+
+  <p>
+    Priced in the panel's own units: 6,184 pod-seconds with the default window,
+    3,784 with the window set to zero. The difference is exactly 2,400
+    pod-seconds — eight surplus pods held for the full five minutes. Whether
+    that is worth paying depends entirely on whether the spike comes back, which
+    is the trade the window exists to make. What it is not is a bug, and it is
+    not <q>the HPA is stuck</q>. Set the window to 150 seconds and the same run
+    costs 4,984 pod-seconds; set it to 600 and the ten minutes ends with all
+    twelve replicas still running.
+  </p>
+
+  <p>
+    Note also which pods leave. The controller only writes a number; the
+    ReplicaSet decides who dies, and its ordering prefers unready and
+    newest-first pods — see [[k8s-deployments-replicasets|Deployments and
+    ReplicaSets]] for why that matters during a rollout. And the pods the HPA
+    adds are only useful once
+    [[k8s-scheduling|the scheduler]] can place them; if it cannot, they sit
+    Pending and the autoscaler's job passes to
+    [[k8s-cluster-autoscaler|the cluster autoscaler]].
+  </p>
+</section>
+
+<section>
+  <h2>Checking it in a running system</h2>
+
+  <p>
+    <strong>Read the conditions, not the events.</strong>
+    <code>kubectl describe hpa &lt;name&gt;</code> prints three conditions and
+    they answer three different questions. <code>AbleToScale</code> false means
+    the controller cannot reach the scale subresource at all.
+    <code>ScalingActive</code> false with reason
+    <code>FailedGetResourceMetric</code> means the metric is missing — usually a
+    container in the pod with no CPU request, which is enough to disqualify the
+    whole pod. <code>ScalingLimited</code> true means the number it wanted was
+    clipped, and the message names the clipper:
+    <code>TooManyReplicas</code>, <code>TooFewReplicas</code>, or
+    <code>ScaleDownStabilized</code>. That last one is the five-minute window,
+    stated in plain words, and it is the single most useful string on the page.
+  </p>
+
+  <p>
+    <strong>Compute the band before you tune anything.</strong> Take the target
+    from <code>kubectl get hpa</code> and multiply by 0.9 and 1.1. If the
+    current utilization is inside that interval, the HPA is behaving exactly as
+    written and no amount of restarting metrics-server will change it. If you
+    want it narrower, the field is
+    <code>spec.behavior.scaleUp.tolerance</code> on Kubernetes 1.35 and later,
+    and the cluster-wide fallback is
+    <code>--horizontal-pod-autoscaler-tolerance</code>.
+  </p>
+
+  <p>
+    <strong>Measure the dead time directly.</strong> The number that dominated
+    every result above is the gap between a pod being created and a pod
+    reporting a usable metric. Take a pod's
+    <code>status.startTime</code>, the <code>lastTransitionTime</code> of its
+    <code>Ready</code> condition, and the timestamp of its first
+    <code>kubectl top pod</code> reading. In practice:
+  </p>
+
+  <pre class="dc-src"><code>kubectl get pod -o jsonpath='{.status.startTime} {range .status.conditions[?(@.type=="Ready")]}{.lastTransitionTime}{end}'</code></pre>
+
+  <p>
+    If that gap is over a minute, that is your autoscaler's reaction time and
+    nothing in the HPA spec can shorten it.
+  </p>
+
+  <p>
+    <strong>Watch it decide, once.</strong>
+    <code>kubectl get hpa &lt;name&gt; -w</code> alongside
+    <code>kubectl get events --field-selector involvedObject.name=&lt;name&gt; -w</code>
+    for one real traffic event is worth more than any dashboard. You are looking
+    for the interval between a <code>SuccessfulRescale</code> event and the next
+    one. If it is a multiple of 15 seconds with nothing in between while
+    utilization is visibly high, you are watching the two gates in this lesson,
+    in order.
+  </p>
+
+  <div class="dc-quiz" id="dc-hpa-quiz">
+    <p class="dc-quiz-q">
+      An HPA targets <code>averageUtilization: 50</code>. It reports
+      <code>54%/50%</code> and has held 20 replicas for an hour while the team
+      insists the service is CPU-bound and needs more pods. What is happening?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="metrics">metrics-server is returning a stale value, so the controller is acting on old data</button>
+      <button type="button" data-choice="band" data-correct="1">54/50 is a ratio of 1.08, inside the default 10% band, so the controller returns the current replica count unchanged</button>
+      <button type="button" data-choice="max">The deployment is at <code>maxReplicas</code> and <code>ScalingLimited</code> would say so</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Two things follow from here. The pods an HPA creates have to land somewhere,
+    and when they do not, [[k8s-cluster-autoscaler|the cluster autoscaler]] is
+    the component that decides whether to buy a node — with a completely
+    different notion of what "not enough capacity" means. And when the cluster
+    is full and something has to give, the ordering is set by
+    [[k8s-pod-priority-preemption|pod priority and preemption]], not by which
+    workload scaled up first. If a container in your pod has no CPU request at
+    all, start instead with [[k8s-qos-classes|QoS classes]] — the HPA and the
+    kubelet are both reading the same missing field.
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-hpa-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    metrics: "A stale metric would still be acted on. The controller does not compare against history; it divides whatever value it has by the target. A wrong value would produce a wrong action, not the absence of one.",
+    band: "Right. 54 divided by 50 is 1.08, and |1 - 1.08| is 0.08, which is inside the default tolerance of 0.1. replica_calculator.go returns currentReplicas with no event and no condition change. Lower spec.behavior.scaleUp.tolerance, or lower the target so the same absolute utilization sits further from 1.0.",
+    max: "If it were at maxReplicas the ScalingLimited condition would be true with reason TooManyReplicas, and kubectl describe hpa would say so. Nothing in this description says the ceiling was reached."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

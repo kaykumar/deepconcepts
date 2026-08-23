@@ -1,0 +1,187 @@
+{
+  "slug": "llm-attention",
+  "title": "Scaled Dot-Product Attention",
+  "aliases": [
+    "scaled dot-product attention",
+    "self-attention",
+    "attention mechanism",
+    "QK^T",
+    "queries keys values",
+    "causal mask",
+    "attention weights"
+  ],
+  "technology": "LLM internals",
+  "subsystem": [
+    "inference",
+    "attention"
+  ],
+  "difficulty": 4,
+  "readMinutes": 15,
+  "status": "published",
+  "publishedAt": "2026-08-13",
+  "review": {
+    "passedAt": "2026-08-21",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "RETROACTIVE AUDIT, 2026-08-21, replacing the author's own audit. Three simulations replayed in document order (43 assertions), all three swept (848 states), and every quotation re-read from the primary text. Corrected, stays published. The arithmetic in this lesson is unusually solid - the variance panel reproduces every one of its twelve quoted figures exactly - and all three defects were unrestored controls. THREE CARRY-OVER DEFECTS, none visible except by replaying in order. (1) 'The readout labelled pairs computed then discarded ... At sequence length 8 it is 28 of 64 pairs.' The paragraph two above it says 'Now switch the causal mask off' and never restores it; with the mask off that readout is 0 of 64, which is the opposite of the point being made. The paragraph now restores the mask, names the sequence length, and states what the readout says with the mask off, since that reading is itself instructive. (2) 'Turn off divide scores by sqrt(dk) in the first simulation. Row 2's weight on cat goes from 0.77 to 0.97, and effective tokens attended falls from 1.98 to 1.17.' The reader arrives from the sequence-length ladder, which leaves the panel in DECODE at length 8, where those readouts are 0.82 and 1.89 of 8 - and where row 2 cannot be inspected at all, because a decode step inspects the last position. Four controls now restored by name. (3) 'Set the prompt to 256 and generate 4,096 tokens: attention is under 1% of the arithmetic in both phases.' The paragraph above switches the model to GPT-2 small and leaves it there; on GPT-2 those readings are 1.9% and 3.7%, not under 1%. The model is now restored by name and the two exact figures (0.50% of prefill, 0.99% of a decode step) are quoted. ONE MISATTRIBUTION. The lesson said PyTorch's third SDPA backend is 'a plain C++ one the docs call the math implementation'. The docstring calls it 'the PyTorch C++ implementation'; MATH is the name in the backend enum, used as sdpa_kernel(backends=[SDPBackend.MATH]). Corrected to say both, since a reader searching the docs for 'math implementation' finds nothing. VERIFIED AGAINST THE SIMULATIONS, unchanged. First panel: row 2 puts 0.77 on cat and 0.07 on the, the softmax line reads 0.093 / 1.000 / 0.207 summing to 1.300, and with the mask off row 2 gives 0.23 to mat. Rows 0 and 4, both the token 'the', are numerically identical with the mask off - 0.12 0.23 0.16 0.14 0.12 0.23 in both - which is the claim that attention has no notion of order. The truncate line does what the prose says it does on every render: with the mask on it reports a largest disagreement of 0e+0, and with the mask off it reports a mismatch and prints 0.266. The dot-product ladders are exactly 9, 16, 25, 36, 49, 64 in prefill and 3, 4, 5, 6, 7, 8 in decode, and the mask toggle changes literally nothing in decode - every readout is byte-identical with it on and off. Cost panel: 7.4% attention share at a 4,096-token prompt, 39% at 32,768, 72% at 131,072, crossover 51,324 with block-skipping and 25,662 without, GPT-2's crossover 13,404 (a factor of 3.83, so 'a factor of 3.8' is right) and 7.1% at its 1,024-token limit. Variance panel: unscaled effective keys 6.68 / 2.84 / 1.44 / 1.19 at dk 4 / 16 / 128 / 512 and scaled 11.19 / 10.96 / 10.71 / 10.76, with measured score standard deviations 1.82 against 2.00, 3.74 against 4.00, 10.72 against 11.31 and 21.48 against 22.63. Every one of those is exact. SWEEPS. First panel 384 states (6 lengths x 8 inspected rows x 2 phases x mask x scale), cost panel 240 states (3 models x 8 prompt lengths x 5 generation lengths x kernel), variance panel 224 states (8 key dimensions x 7 key counts x 4 draws). No throw, no NaN, no missing aria-label, no singular-plural mismatch anywhere. PRIMARY SOURCES, re-read rather than carried forward. Vaswani et al. (arXiv 1706.03762) full text: 'We implement this inside of scaled dot-product attention by masking out (setting to -inf) all values in the input of the softmax which correspond to illegal connections' and 'the dot products grow large in magnitude, pushing the softmax function into regions where it has extremely small gradients' - both quoted exactly, and the footnote that follows the second states the mean-0 variance-1 assumption the lesson's variance argument uses. PyTorch's scaled_dot_product_attention docstring, from torch/nn/functional.py: 'Scaled dot product attention attempts to automatically select the most optimal implementation based on the inputs', 'In the event that a fused implementation is not available, a warning will be raised with the reasons why the fused implementation cannot run', 'If the user requires the use of a specific fused implementation, disable the PyTorch C++ implementation using torch.nn.attention.sdpa_kernel', and for is_causal, 'An error is thrown if both attn_mask and is_causal are set'. All four claims exact. Published config.json files: Qwen3-32B is 64 layers, hidden 5120, 64 query and 8 key-value heads, head_dim 128, intermediate 25600, vocab 151936; GPT-2 is 12 layers, n_embd 768, 12 heads, vocab 50257, n_ctx 1024, and carries no n_inner, so the lesson is right that its feed-forward width is the unstated 4 x n_embd default. Qwen3-8B's split (36 layers, 4096 hidden, 32/8 heads, head_dim 128, intermediate 12288) is independently corroborated: the same numbers reproduce the published AWQ and FP8 checkpoint sizes to within a safetensors header in the quantization lesson. ARITHMETIC SPOT-CHECKED. head_dim 128 gives a score standard deviation of 11.31, so three of them is 33.9 - 'about +/-34' is right - and the span of 68 gives e^68 = 3.4e29, so 'roughly 10^29' is right. The eager-attention memory figure is exact rather than approximate: 1 sequence x 32 heads x 4,096^2 x 2 bytes is 1,073,741,824, precisely 1 GiB per layer. DELIBERATELY SIMPLIFIED, and the panels say so. The first head is 5-dimensional on the key side and 4-dimensional on the value side with hand-built projection matrices, so that the pattern means something in English; the arithmetic on top of them is the real operation, and the caption flags where a real head dimension of 128 changes the size of an effect. The cost panel counts floating-point operations, not seconds, and says so. The variance panel draws real vectors from a deterministic generator and measures the standard deviation from them rather than assuming it, averaging 400 draws for the readouts while the chart shows the single draw the slider selects. AUTHOR'S ORIGINAL AUDIT, retained for provenance: This lesson was written and checked by the same agent. It has NOT been through an independent quality gate, so treat the verification below as the author's own audit rather than a second opinion. Verified against primary sources: the operation, the 1/sqrt(d_k) scaling and its variance footnote, the masking of 'illegal connections' and the O(n^2 * d) per-layer complexity in Table 1 all come from Vaswani et al. 1706.03762, with the two quoted clauses checked verbatim. Architecture numbers are read field-by-field from published config.json files: Qwen/Qwen3-8B (36 layers, hidden 4096, 32 query / 8 kv heads, head_dim 128, intermediate 12288, vocab 151936, tie_word_embeddings false), Qwen/Qwen3-32B (64, 5120, 64/8, 128, 25600) and openai-community/gpt2 (12 layers, 768, 12 heads, vocab 50257, n_ctx 1024). GPT-2's feed-forward width is not in its config; the lesson states that it uses the 4 x n_embd default, and that GPT-2 ties its embedding to the output layer. Derived parameter counts come out at 0.124B, 8.19B and 32.76B, matching the published sizes. PyTorch claims are from the current scaled_dot_product_attention docstring in torch/nn/functional.py: three implementations (FlashAttention-2, memory-efficient, C++ math), automatic selection, 'a warning will be raised with the reasons why the fused implementation cannot run', the recommendation to force a backend with torch.nn.attention.sdpa_kernel, and that setting both attn_mask and is_causal raises an error. The float32 softmax upcast in the eager path was read in transformers' modeling_llama.py. An earlier draft claimed the fallback is silent and that output_attentions=True forces eager; both were corrected, the first because PyTorch does warn, the second because the transformers attention interface has been refactored and the durable public knob is attn_implementation='eager'. Every number quoted in the prose was produced by executing the lesson's own three scripts against a DOM shim and reading the outputs: 0.77 and 0.07 in row 2, 0.97 and 1.17 effective tokens unscaled, 0.23 leaked to 'mat' with the mask off, rows 0 and 4 becoming byte-identical without the mask, the 9/16/25/36/49/64 against 3/4/5/6/7/8 dot-product counts, 28 of 64 pairs discarded at length 8, the 7.4% / 39% / 72% prefill attention shares, the 51,324 and 25,662 crossovers, GPT-2's 13,404 crossover and 7.1% share at its 1,024-token limit, the sub-1% shares in the 256-in / 4,096-out case, and the 6.68 -> 1.19 unscaled against 11.19 -> 10.76 scaled effective-key sweep. A script-to-markup cross-check confirmed every data-in and data-out referenced by a script exists in its block and vice versa. Deliberately simplified and disclosed in captions: the first simulation's vocabulary and its three projection matrices are hand-built rather than trained, and its key dimension is 5 where a real head uses 128 — the prose says so and gives the real-model magnitude separately. The cost panel counts floating-point operations only and says explicitly that they are not seconds, pointing at arithmetic intensity and the KV cache for the memory-bound half of the story; it also ignores normalisation, rotary position embedding, softmax and residual arithmetic, all of which are small next to the matmuls. The variance panel's standard deviation runs a few percent under sqrt(d_k) because it is estimated from 16 samples per draw with an n rather than n-1 denominator, which the prose states rather than hides. Not verified in a browser: the Chrome extension was unavailable in this session, so interactivity was checked by executing the scripts headlessly across every control's full range rather than by clicking. The page was confirmed to render at /c/llm-attention and content:check reports zero errors."
+  },
+  "tier": "pro",
+  "summary": "Every position emits a query, a key and a value; the query is dotted against every key, the scores are divided by the square root of the key dimension and pushed through a softmax, and the resulting weights average the values — a soft lookup whose cost is one dot product per (query, key) pair, which is why prefill is quadratic in prompt length while a decode step is linear in context.",
+  "misconception": "That attention is O(n²) full stop, so each generated token costs quadratically more as context grows, and that the quadratic term is what makes long context expensive. Both halves are wrong. The n² comes from running n queries against n keys in a single pass, which only happens during prefill; a decode step has exactly one query, so it does n dot products, not n² — linear per token. And even in prefill the quadratic attention term does not overtake the linear-in-n weight matmuls until roughly 26,000 tokens on an 8B model, so at ordinary prompt lengths attention is a minority of the arithmetic. People also read the causal mask as an optimisation that halves work, when what it actually buys is the guarantee that row i of a parallel prefill is identical to what a sequential decode would have produced at step i.",
+  "edges": [
+    {
+      "slug": "llm-kv-cache",
+      "kind": "next",
+      "note": "Decode is linear per token only because the keys and values of every past token were kept; the cache is the direct consequence of this lesson's mechanism."
+    },
+    {
+      "slug": "llm-grouped-query-attention",
+      "kind": "next",
+      "note": "Once you can see that queries and keys are separate projections, sharing kv heads across query heads is the obvious economy."
+    },
+    {
+      "slug": "llm-flash-attention",
+      "kind": "next",
+      "note": "FlashAttention never materialises the n x n weight matrix this lesson draws; it is the same arithmetic with a different memory schedule."
+    },
+    {
+      "slug": "llm-multi-head-attention",
+      "kind": "part-of",
+      "note": "One head is the unit this lesson simulates; a layer runs many of them side by side on slices of the same vector."
+    },
+    {
+      "slug": "llm-positional-encoding",
+      "kind": "prerequisite",
+      "note": "Scaled dot-product attention is order-blind on its own — the simulation shows two identical tokens getting identical keys. Position has to be injected separately."
+    },
+    {
+      "slug": "rag-vector-retrieval",
+      "kind": "contrasts-with",
+      "note": "Both score a query against stored keys, but attention keeps every score with a soft weight while retrieval takes a hard top-k and throws the rest away."
+    },
+    {
+      "slug": "llm-chunked-prefill",
+      "kind": "mentions",
+      "note": "The scheduler's answer to a prefill whose quadratic term has started to matter."
+    },
+    {
+      "slug": "llm-arithmetic-intensity",
+      "kind": "mentions",
+      "note": "The FLOP counts here are only half the story; whether they cost anything depends on the roofline."
+    },
+    {
+      "slug": "llm-linear-attention",
+      "kind": "contrasts-with",
+      "note": "The family of architectures that removes the n x n score matrix entirely, and what it gives up to do so."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://stats.stackexchange.com/questions/498955/in-the-attention-mechanism-why-are-there-separate-weight-matrices-for-the-queri",
+      "source": "stackoverflow",
+      "signal": "8 votes, 2,810 views, 0 answers",
+      "weight": 2810,
+      "note": "Eight upvotes and not one answer on why Q and K are separate projections — the fact that makes the attention matrix asymmetric, which the heatmap in this lesson shows directly.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://ai.stackexchange.com/questions/39151/attention-is-all-you-need-paper-how-are-the-q-k-v-values-calculated",
+      "source": "stackoverflow",
+      "signal": "12 votes, 13,176 views, 2 answers, accepted",
+      "weight": 13176,
+      "note": "Thirteen thousand people needed to be told where Q, K and V come from at all — the single most-visited version of the confusion this lesson opens on.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://ai.stackexchange.com/questions/21237/why-does-this-multiplication-of-q-and-k-have-a-variance-of-d-k-in-scaled",
+      "source": "stackoverflow",
+      "signal": "8 votes, 9,831 views, 4 answers, accepted",
+      "weight": 9831,
+      "note": "The 1/sqrt(d_k) factor read as an arbitrary constant rather than a variance correction; the simulation lets the reader switch it off and watch the softmax collapse.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stats.stackexchange.com/questions/515477/when-calculating-self-attention-for-transformer-ml-architectures-why-do-we-need",
+      "source": "stackoverflow",
+      "signal": "14 votes, 3,625 views, 1 answer, accepted",
+      "weight": 3625,
+      "note": "\"Why do we need both a key and a query\" — the intuition that attention is a lookup, asked by someone who has already read the paper.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stats.stackexchange.com/questions/481324/meaning-of-the-value-matrix-in-self-attention",
+      "source": "stackoverflow",
+      "signal": "9 votes, 7,142 views, 2 answers, accepted",
+      "weight": 7142,
+      "note": "The value vector is the part people skip; seven thousand arrivals show that the output of attention is understood less well than the weights are.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://ai.stackexchange.com/questions/40917/what-if-we-drop-the-causal-mask-in-auto-regressive-transformer",
+      "source": "stackoverflow",
+      "signal": "5 votes, 3,187 views, 2 answers, no accepted answer",
+      "weight": 3187,
+      "note": "Asks exactly what the mask masks, and after two answers still has none accepted — the question the causal toggle in the simulation answers by showing the leaked weights.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/76177216/how-is-scaled-dot-product-attention-meant-to-be-used-with-cached-keys-values-in",
+      "source": "stackoverflow",
+      "signal": "5 votes, 3,042 views, 1 answer, no accepted answer",
+      "weight": 3042,
+      "note": "Someone discovering that the masked prefill shape and the single-row decode shape are not the same call, which is the prefill/decode split stated in code.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://datascience.stackexchange.com/questions/131545/masking-during-transformer-inference",
+      "source": "stackoverflow",
+      "signal": "8 votes, 418 views, 1 answer, no accepted answer",
+      "weight": 418,
+      "note": "Whether the causal mask is still needed once you are generating one token at a time — the exact confusion the phase toggle resolves.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=46357675",
+      "source": "hackernews",
+      "signal": "500 points, 88 comments",
+      "weight": 500,
+      "note": "The Illustrated Transformer back on the front page in December 2025, eight years after the paper, with the comments still arguing over what a query is.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://arxiv.org/abs/1706.03762",
+      "source": "other",
+      "signal": "primary source: Vaswani et al., Attention Is All You Need",
+      "note": "Defines the operation, the 1/sqrt(d_k) scaling and its variance argument, the masking of illegal connections, and the O(n^2 * d) per-layer complexity in Table 1.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://arxiv.org/abs/2205.14135",
+      "source": "other",
+      "signal": "primary source: Dao et al., FlashAttention",
+      "note": "States that the n x n score matrix is materialised in HBM by a standard implementation, which is what makes the quadratic term expensive in memory rather than in arithmetic.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://huggingface.co/Qwen/Qwen3-8B/blob/main/config.json",
+      "source": "docs",
+      "signal": "primary source: published model config",
+      "note": "Every architecture number in the cost panel — 36 layers, 32 query heads, head_dim 128, intermediate_size 12288 — is read from this file.",
+      "capturedAt": "2026-08-13"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "symptoms": [
+    "why is prefill so much slower than decode",
+    "attention is quadratic but my decode is linear",
+    "why divide by sqrt(d_k) in attention",
+    "what does the causal mask actually do",
+    "why are the attention weights not symmetric",
+    "why do we need separate query and key matrices",
+    "does attention dominate inference FLOPs",
+    "time to first token grows faster than prompt length",
+    "attention puts all the weight on one token",
+    "what are queries keys and values in a transformer",
+    "do I still need a causal mask when generating one token at a time",
+    "why is my long-context prompt so slow to process"
+  ]
+}

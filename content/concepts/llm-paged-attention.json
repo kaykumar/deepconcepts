@@ -1,0 +1,169 @@
+{
+  "slug": "llm-paged-attention",
+  "title": "PagedAttention",
+  "aliases": [
+    "PagedAttention",
+    "paged attention",
+    "block table",
+    "KV block",
+    "logical KV block",
+    "physical KV block",
+    "block_size",
+    "num_gpu_blocks",
+    "KV block manager",
+    "paged KV cache"
+  ],
+  "technology": "LLM internals",
+  "subsystem": [
+    "inference",
+    "serving",
+    "memory management"
+  ],
+  "difficulty": 4,
+  "readMinutes": 16,
+  "status": "published",
+  "tier": "pro",
+  "summary": "PagedAttention stores each sequence's KV cache in fixed-size blocks that need not be contiguous, and rewrites the attention kernel to gather them through a per-sequence block table; the cache is byte-for-byte the same size, but the allocator stops reserving space for tokens that may never be generated, so the memory that was waste becomes batch.",
+  "misconception": "That PagedAttention shrinks the KV cache, or approximates attention, or is a flag you switch on. It does none of those: bytes per token are unchanged, the attention output is numerically exact, and in vLLM it is the only allocator there is. What it removes is allocator waste — space reserved for a request's declared max_tokens that the request never generates, plus rounding and holes from placing variable-sized contiguous chunks. That waste is why existing systems held as little as 20.4% real tokens in their KV memory. The consequence people miss is that the size of the win is set entirely by how far a request's declared maximum overshoots its actual output: with exact output lengths known in advance, paging recovers almost nothing and still pays a 20-26% slower attention kernel. And paging does not make memory infinite — it converts a hard admission limit into on-demand allocation that can fail mid-generation, which is what preemption and recompute are.",
+  "edges": [
+    {
+      "slug": "llm-kv-cache",
+      "kind": "prerequisite",
+      "note": "Paging is an allocator for the KV cache. Without the bytes-per-token arithmetic there is nothing to allocate."
+    },
+    {
+      "slug": "llm-continuous-batching",
+      "kind": "contrasts-with",
+      "note": "Routinely credited with each other's gains. Iteration-level scheduling decides when a request joins the batch; paging decides how much memory it holds while it is there."
+    },
+    {
+      "slug": "llm-prefix-caching",
+      "kind": "next",
+      "note": "Block-granular sharing with reference counts is what makes a shared prefix reusable across requests at all."
+    },
+    {
+      "slug": "llm-flash-attention",
+      "kind": "contrasts-with",
+      "note": "Both are called attention optimisations and both are exact. FlashAttention removes the N x N score matrix; PagedAttention removes allocator waste. Modern kernels do both at once."
+    },
+    {
+      "slug": "llm-chunked-prefill",
+      "kind": "mentions",
+      "note": "Chunking prefill changes how many blocks a request claims per forward pass, and interacts with the watermark."
+    },
+    {
+      "slug": "llm-grouped-query-attention",
+      "kind": "mentions",
+      "note": "Sets the bytes in one block; paging sets how many blocks are wasted."
+    },
+    {
+      "slug": "postgres-free-space-map",
+      "kind": "contrasts-with",
+      "note": "Another system that gave up contiguous placement for a fixed page size plus an indirection, for exactly the same reason."
+    },
+    {
+      "slug": "k8s-pod-priority-preemption",
+      "kind": "mentions",
+      "note": "The same trade: admit optimistically, then evict when the optimism fails."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://news.ycombinator.com/item?id=36409082",
+      "source": "hackernews",
+      "signal": "295 points, 42 comments",
+      "weight": 295,
+      "note": "The launch thread that put PagedAttention in front of a general audience, where the 24x figure is quoted with no mention of what it is measured against.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=49202852",
+      "source": "hackernews",
+      "signal": "151 points, 10 comments",
+      "weight": 151,
+      "note": "'Inside vLLM', where the top comment argues vLLM 'is originally marketed as paged attention, but in hindsight ... continuous batching, kv caching / chunking ... mattered more' — the two mechanisms being credited with each other's gains, which is this lesson's contrast.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/421",
+      "source": "github",
+      "signal": "126 reactions, 46 comments",
+      "weight": 126,
+      "note": "The most-reacted issue in the repository: two engineers profile vLLM with GPU counters and find 34% still on the table, which is the thread where the community works out that the 24x number is an allocator result and not a kernel result.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/2594",
+      "source": "github",
+      "signal": "1 reaction, 3 comments",
+      "weight": 1,
+      "note": "'Will block_size 64/128/156 be supported in paged attention?' — hitting 'RuntimeError: Unsupported block size: 64' and assuming bigger blocks are better, with no model of what block size trades against what.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/3927",
+      "source": "github",
+      "signal": "1 reaction, 1 comment",
+      "weight": 1,
+      "note": "'how to turn on paged attention?' asked of vLLM itself, where it is the only allocator and cannot be turned off. The mechanism is being read as an optional feature.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/13900",
+      "source": "github",
+      "signal": "0 reactions, 0 comments, unanswered",
+      "weight": 0,
+      "note": "'is paged attention an exact attention' — the reader has worked out that per-block softmax sums to 1 and concluded the result must be approximate. Nobody answered. Exactness is the single most load-bearing property of the mechanism.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://arxiv.org/abs/2309.06180",
+      "source": "other",
+      "signal": "primary source: Kwon et al., PagedAttention / vLLM, SOSP '23",
+      "note": "Names the three wastes (reserved, internal fragmentation, external fragmentation), measures effective KV memory in existing systems at 20.4%-38.2%, reports 20-26% higher attention-kernel latency than FasterTransformer, and gives the block-size ablation that fixes the default at 16.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://www.usenix.org/conference/osdi22/presentation/yu",
+      "source": "other",
+      "signal": "primary source: Yu et al., Orca, OSDI '22",
+      "note": "The system whose up-front reservation PagedAttention is a reply to, and the source of the Orca (Oracle) / (Pow2) / (Max) reservation policies the simulation reproduces.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/blob/main/vllm/config/cache.py",
+      "source": "docs",
+      "signal": "primary source: vLLM CacheConfig, main branch",
+      "note": "DEFAULT_BLOCK_SIZE = 16, gpu_memory_utilization default 0.92, enable_prefix_caching default True — the values the lesson quotes, read from the source rather than from documentation.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/blob/main/vllm/v1/worker/block_table.py",
+      "source": "docs",
+      "signal": "primary source: vLLM v1 BlockTable, main branch",
+      "note": "The block table is a dense int32 tensor of shape [max_num_reqs, max_num_blocks_per_req], which is what lets the lesson state its memory cost in bytes rather than in adjectives.",
+      "capturedAt": "2026-08-14"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "symptoms": [
+    "does paged attention reduce kv cache size",
+    "how to turn on paged attention in vllm",
+    "is paged attention exact or approximate",
+    "what block_size should I use in vllm",
+    "RuntimeError: Unsupported block size: 64",
+    "vllm not faster than huggingface for my workload",
+    "why does vllm still OOM with paged attention",
+    "vllm preemption recompute warning",
+    "GPU KV cache usage 100% but few requests running",
+    "setting max_tokens high slows down my server",
+    "paged attention vs flash attention difference",
+    "how much memory does the block table use"
+  ],
+  "publishedAt": "2026-08-20",
+  "review": {
+    "passedAt": "2026-08-20",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "SOURCES OPENED: the PagedAttention paper (Kwon et al., arXiv 2309.06180, abstract via the arXiv API and full text via ar5iv); vLLM source on GitHub — vllm/config/scheduler.py, vllm/config/cache.py, vllm/v1/core/sched/scheduler.py, vllm/v1/core/kv_cache_utils.py, vllm/v1/metrics/loggers.py on main, and csrc/attention/attention_kernels.cu at v0.2.0; Qwen/Qwen3-8B config.json on Hugging Face. No claim rests on a blog post. VERIFIED FROM THE PAPER: \"only 20.4% - 38.2% of the KV cache memory is used to store the actual token states in the existing systems\" (S1); \"this leads to 20-26% higher attention kernel latency, compared to the highly-optimized FasterTransformer implementation\" (S7.1); the block-size ablation — block sizes 16 to 128 best on ShareGPT, only Alpaca degrading at larger sizes (S7.2); sharing savings 6.1%-9.8% parallel sampling / 37.6%-55.2% beam search on Alpaca and 16.2%-30.5% / 44.3%-66.3% on ShareGPT (S6.3); shared-prefix throughput 1.67x at 80 tokens and 3.58x at 341 tokens versus Orca (Oracle) (S6.4); \"We assume Orca uses the buddy allocation algorithm\" (S6.1); and the OPT-175B/Alpaca regime where \"the performance of the systems becomes compute-bound rather than memory-bound\" (S6.2). VERIFIED FROM vLLM SOURCE: SchedulerConfig.DEFAULT_MAX_NUM_SEQS = 128 and policy default \"fcfs\"; CacheConfig DEFAULT_BLOCK_SIZE = 16 and enable_prefix_caching = True by default; the FCFS preemption path is literally `preempted_req = self.running.pop()` followed by _preempt_request(), which frees the request's blocks, sets num_computed_tokens = 0 and calls waiting.prepend_request() — i.e. the most recently admitted request, all blocks freed, back to the front of the queue, recomputed from the prompt, exactly as the lesson describes; the boot line format string is \"GPU KV cache size: %s tokens, Maximum concurrency for %s tokens per request: %.2fx\" computed against max_model_len; the steady-state logger emits \"GPU KV cache usage\" always and appends \"Preemptions: %d\" only `if self.num_preemptions > 0`; Prometheus names are the gauge vllm:kv_cache_usage_perc and the counter vllm:num_preemptions. Qwen3-8B config.json confirms num_hidden_layers 36, num_key_value_heads 8, head_dim 128, max_position_embeddings 40960, bfloat16 — so 2*36*8*128*2 = 144 KiB per token, and the 405,239-slot / 55.65 GiB pool and the 9.89x concurrency line are arithmetic on those figures. CORRECTED: (1) a broken string concatenation in the \"effective\" decision-log row emitted the text \"of the <b>26.6 GiBon average the engine is holding...\" with an unclosed <b> that bolded the rest of the log — removed. (2) The preemption counter ran over the whole 3,000-step run while discarded tokens were counted only in the 2,000-step measurement window, so the log reported mismatched quantities; both are now windowed, which also makes the prose's \"83 preemptions and 4,917 discarded tokens\" at spread 0 true as written, and the defaults case reads 45 preemptions / 120 tokens (prose updated from \"a few dozen\"). (3) The external-fragmentation walkthrough claimed \"tens of thousands of free slots\"; the named configuration actually prints 3,881 free in three runs, largest 1,689, against a 2,712-slot request — prose now quotes those. (4) \"at most 15 token slots, 2.1 MiB across 95 sequences\" confused per-sequence with aggregate: 15 slots is 2.11 MiB per sequence and at most 200 MiB across 95, and the simulation measures 101 MiB held-and-empty on average. (5) The kernel-parallelism bullet said vLLM \"rejected block_size 1, 2 and 4\" because of parallelism \"below 16\"; the v0.2.0 source shows the launcher compiled only case 8, case 16 and case 32, with 1, 2, 4, 64, 128 and 256 commented out and falling through to TORCH_CHECK(false, \"Unsupported block size: \", block_size) — 8 was supported and 64+ was equally rejected, so the bullet and the quiz feedback now state what the source shows. (6) \"around 20% behind\" replaced with the log's own 0.77x factor (74.2 against 96.7). (7) A decision-log line reading \"This happened 2,310 times in the run\" counted blocked scheduler steps, not distinct events; reworded to \"on N of the run's 3,000 steps\". (8) gpu_memory_utilization 0.90 is now marked as a chosen setting, since vLLM's own default is 0.92. (9) STRUCTURAL: the simulation's <style> and <script> sat below <!--PAYWALL-->, and app/c/[slug]/page.tsx sends only split.free to non-subscribers — so the free preview's simulation was dead and unstyled for every anonymous reader. Both blocks moved above the marker; verified by curling /c/llm-paged-attention anonymously. RE-DERIVED FROM THE SIMULATION (headless DOM harness, every quoted figure read off an actual run): 43.7 / 95.4 / 12.0 / 60.0 / 96.7 / 96.3 / 93.0 / 95.5 / 122.9 / 112.6 tokens per step; 48.4%, 99.8%, 13.5%, 66.4%, 96.9% effective; 1.25 MiB and 20 MiB block tables; 992 and 768 shared prompt tokens; 2.18x and 7.95x ratios. A 972-point sweep of the control space produced no exceptions and no NaN/undefined/Infinity; worst render 486 ms at block_size 1. DELIBERATELY SIMPLIFIED: one step generates one token per resident sequence and costs nothing in milliseconds, so throughput is expressed in decode tokens per step and the 20-26% kernel penalty is applied by hand rather than simulated — the caption says so. The contiguous allocator is first-fit with coalescing, not the buddy allocator the paper assumes (buddy strands more, so the contiguous rows are flattered, not penalised). Sharing models only the memory saved by storing the system prompt once; it does not model the prefill compute that prefix caching also saves. Request arrival is a saturated queue with a fixed seed rather than a real trace, and prompt and output lengths are lognormal draws. Block-table bytes are the dense [max_num_reqs, max_num_blocks_per_req] int32 tensor and ignore per-step gather cost."
+  }
+}

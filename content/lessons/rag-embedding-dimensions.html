@@ -1,0 +1,811 @@
+<section>
+  <p class="dc-lede">
+    pgvector has two dimension limits and they are not the same number, not in
+    the same header file, and not enforced at the same time. One bounds what a
+    column may hold: <code>VECTOR_MAX_DIM 16000</code>. The other bounds what an
+    approximate index may cover: <code>HNSW_MAX_DIM 2000</code> — for the
+    Hierarchical Navigable Small World graph index — and the same constant again
+    for IVFFlat.
+    A 3,072-dimension embedding therefore inserts perfectly, queries correctly,
+    and cannot be given an approximate index at all — and you find out at
+    <code>CREATE INDEX</code>, which for most teams is after the data is loaded.
+  </p>
+
+  <p>
+    Three terms. <b>HNSW</b> is the graph index pgvector builds for approximate
+    nearest neighbour search; <b>IVFFlat</b> — inverted file with flat
+    compression — is the older one, which partitions vectors into lists and
+    searches a few of them.
+    <b>Approximate nearest neighbour</b> (ANN) search means finding vectors that
+    are probably the closest rather than certainly, which is the trade an index
+    makes. Without one, pgvector's README states what you get instead: "By
+    default, pgvector performs exact nearest neighbor search, which provides
+    perfect recall." Perfect recall, by reading every row.
+  </p>
+
+  <p>
+    Below is a table of a million chunks and one query. It opens on
+    <b>1,536</b> dimensions with an ordinary HNSW index, and the plan reads
+    <b>Index Scan</b>. Drag <b>embedding dimensions</b> to <b>3,072</b> — the
+    width of a current large embedding model — and change nothing else. The
+    column still accepts it. The plan becomes <b>Seq Scan</b>, and the last
+    readout says how much arithmetic that costs.
+  </p>
+
+  <div class="dc-sim" id="dc-dim">
+    <div class="dc-controls">
+      <div class="dc-dim-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">embedding dimensions<b data-out="dim">1,536</b></span>
+          <input type="range" min="128" max="4096" value="1536" step="32" data-in="dim">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">rows in the table<b data-out="rows">1,000,000</b></span>
+          <input type="range" min="50000" max="5000000" value="1000000" step="50000" data-in="rows">
+        </label>
+      </div>
+
+      <div class="dc-dim-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">what you index</span>
+          <select data-in="idxform">
+            <option value="vector" selected>hnsw (embedding vector_cosine_ops)</option>
+            <option value="halfvec">hnsw ((embedding::halfvec(d)) halfvec_cosine_ops)</option>
+            <option value="bit">hnsw ((binary_quantize(embedding)::bit(d)) bit_hamming_ops)</option>
+            <option value="subvec">hnsw ((subvector(embedding, 1, p)::vector(p)) vector_cosine_ops)</option>
+            <option value="ivfflat">ivfflat (embedding vector_cosine_ops)</option>
+            <option value="none">no index at all</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">subvector prefix p<b data-out="prefix">1,024</b></span>
+          <input type="range" min="64" max="2000" value="1024" step="64" data-in="prefix">
+        </label>
+      </div>
+
+      <div class="dc-dim-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">what the query orders by</span>
+          <select data-in="qform">
+            <option value="plain" selected>embedding &lt;=&gt; $1 — the plain column</option>
+            <option value="match">the same expression the index is on</option>
+            <option value="rerank">that expression, then re-ranked on the full vectors</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">LIMIT k<b data-out="k">5</b></span>
+          <input type="range" min="1" max="50" value="5" step="1" data-in="k">
+        </label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      Every limit here is a constant read out of pgvector's source:
+      <code>VECTOR_MAX_DIM</code> from <code>src/vector.h</code>,
+      <code>HNSW_MAX_DIM</code> from <code>src/hnsw.h</code>,
+      <code>IVFFLAT_MAX_DIM</code> from <code>src/ivfflat.h</code>, and the
+      per-type multipliers from <code>HnswGetTypeInfo</code> in
+      <code>src/hnswutils.c</code>. Sizes come from
+      <code>VECTOR_SIZE(_dim)</code>, which is an 8-byte header plus four bytes
+      per dimension. There are no timings in this panel and no recall numbers:
+      those depend on your corpus and your hardware, and a simulation that
+      invented them would be lying. The index forms and the re-rank query are
+      the ones in pgvector's README.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="plan">—</b><span>plan for this query</span></div>
+      <div class="dc-readout"><b data-out="create">—</b><span>CREATE INDEX says</span></div>
+      <div class="dc-readout"><b data-out="bytes">—</b><span>bytes per stored vector</span></div>
+      <div class="dc-readout"><b data-out="data">—</b><span>vector data in the table</span></div>
+      <div class="dc-readout"><b data-out="idxdata">—</b><span>vector payload in the index</span></div>
+      <div class="dc-readout"><b data-out="distops">—</b><span>multiply-adds if it scans</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>The session</figcaption>
+      <pre class="dc-dim-sql" data-out="sql" aria-label="the SQL session for these settings"></pre>
+      <p class="dc-caption">
+        Cost and timing annotations are stripped from the plan, because this
+        panel is not a benchmark and a fabricated cost would be worse than no
+        cost. The plan shape, the error text and every byte count are exact
+        consequences of the settings above.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Where this dimension count sits against every ceiling</figcaption>
+      <div class="dc-dim-ruler" data-out="ruler" role="img" aria-label="dimension ceilings"></div>
+      <p class="dc-caption">
+        A logarithmic axis from 64 to 64,000 dimensions.
+        <span class="dc-swatch dc-swatch--calm"></span> under this ceiling ·
+        <span class="dc-swatch dc-swatch--hot"></span> over it, so the thing that
+        ceiling governs does not exist. The TOAST threshold is Postgres's, not
+        pgvector's: TOAST is the Oversized-Attribute Storage Technique, and a
+        row wider than 2,032 bytes has its largest column moved out of line into
+        a separate TOAST relation.
+      </p>
+    </figure>
+
+    <div class="dc-dim-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+  <p>
+    Nothing warned you. The <code>INSERT</code> succeeded, the
+    <code>SELECT</code> returns correct answers — better answers than the index
+    would give, in fact, because an exhaustive scan has perfect recall — and the
+    only symptom is that every query now reads the whole table. At a hundred
+    thousand rows nobody notices. The failure arrives as a latency graph that
+    bends upward with your corpus, months after the decision that caused it.
+  </p>
+
+  <style>
+    .dc-sim .dc-dim-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+
+    .dc-dim-sql {
+      border: 1px solid var(--rule);
+      background: var(--surface);
+      padding: 0.85rem 0.95rem;
+      margin: 0;
+      overflow-x: auto;
+      font: 400 0.74rem/1.6 var(--mono);
+      white-space: pre;
+    }
+
+    .dc-dim-ruler { display: flex; flex-direction: column; gap: 0.5rem; }
+    .dc-dim-row { display: grid; grid-template-columns: minmax(9rem, 12rem) minmax(0, 1fr) minmax(5rem, 7rem); gap: 0.9rem; align-items: center; font: 400 0.7rem/1.4 var(--mono); }
+    .dc-dim-name { color: var(--muted); }
+    .dc-dim-name b { font-weight: 600; color: var(--ink); }
+    .dc-dim-track { position: relative; height: 14px; background: var(--rule); }
+    .dc-dim-fill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--calm); }
+    .dc-dim-fill[data-kind="over"] { background: var(--hot); }
+    .dc-dim-mark { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--ink); }
+    .dc-dim-val { text-align: right; color: var(--muted); }
+    .dc-dim-val b { font-weight: 600; color: var(--ink); }
+    .dc-dim-row[data-kind="over"] .dc-dim-val b { color: var(--hot); }
+    .dc-dim-row[data-kind="under"] .dc-dim-val b { color: var(--calm); }
+
+    .dc-dim-log {
+      margin-top: 1.4rem;
+      border-top: 1px solid var(--rule);
+      font: 400 0.78rem/1.55 var(--mono);
+    }
+    .dc-dim-log .dc-dim-logrow {
+      display: grid;
+      grid-template-columns: 6.4rem 1fr;
+      gap: 0.9rem;
+      padding: 0.45rem 0;
+      border-bottom: 1px solid var(--rule);
+    }
+    .dc-dim-log .dc-dim-tag {
+      font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase;
+      font-size: 0.64rem; padding-top: 0.25rem; color: var(--muted);
+    }
+    .dc-dim-log .dc-dim-logrow[data-kind="error"] .dc-dim-tag { color: var(--hot); }
+    .dc-dim-log .dc-dim-logrow[data-kind="scan"] .dc-dim-tag { color: var(--hot); }
+    .dc-dim-log .dc-dim-logrow[data-kind="ok"] .dc-dim-tag { color: var(--calm); }
+    .dc-dim-log .dc-dim-logrow[data-kind="storage"] .dc-dim-tag { color: var(--warm); }
+    .dc-dim-log .dc-dim-logrow[data-kind="note"] .dc-dim-tag { color: var(--muted); }
+    .dc-dim-log b { font-weight: 600; }
+
+    @media (max-width: 640px) {
+      .dc-dim-row { grid-template-columns: 1fr; }
+      .dc-dim-val { text-align: left; }
+      .dc-dim-log .dc-dim-logrow { grid-template-columns: 1fr; gap: 0.2rem; }
+    }
+  </style>
+
+  <script>
+  (function () {
+    var root = document.getElementById("dc-dim");
+    if (!root || root.dataset.ready) return;
+    root.dataset.ready = "1";
+
+    var out = {};
+    Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+      out[n.getAttribute("data-out")] = n;
+    });
+    var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+    var VECTOR_MAX_DIM = 16000;
+    var HNSW_MAX_DIM = 2000;
+    var IVFFLAT_MAX_DIM = 2000;
+    var TOAST_THRESHOLD = 2032;   // Postgres TOAST_TUPLE_THRESHOLD, bytes
+
+    function fmt(n) { return Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ","); }
+    function plural(n, one, many) { return fmt(n) + " " + (n === 1 ? one : many); }
+    function size(b) {
+      if (b >= 1073741824) return (b / 1073741824).toFixed(1) + " GB";
+      if (b >= 1048576) return (b / 1048576).toFixed(1) + " MB";
+      if (b >= 1024) return (b / 1024).toFixed(1) + " KB";
+      return fmt(b) + " B";
+    }
+    function big(n) {
+      if (n >= 1e12) return (n / 1e12).toFixed(2) + " T";
+      if (n >= 1e9) return (n / 1e9).toFixed(2) + " G";
+      if (n >= 1e6) return (n / 1e6).toFixed(2) + " M";
+      return fmt(n);
+    }
+
+    function params() {
+      return {
+        dim: +input("dim").value,
+        rows: +input("rows").value,
+        idxform: input("idxform").value,
+        prefix: +input("prefix").value,
+        qform: input("qform").value,
+        k: +input("k").value
+      };
+    }
+
+    // The four index forms pgvector's README documents, with the ceiling each
+    // one is subject to. HnswGetTypeInfo multiplies HNSW_MAX_DIM by 2 for
+    // halfvec and by 32 for bit; ivfflat's IvfflatGetTypeInfo does the same.
+    function form(p) {
+      var d = p.dim;
+      if (p.idxform === "vector") return { am: "hnsw", max: HNSW_MAX_DIM, at: d, elem: 8 + 4 * d, expr: "embedding", ops: "vector_cosine_ops", type: "vector" };
+      if (p.idxform === "halfvec") return { am: "hnsw", max: HNSW_MAX_DIM * 2, at: d, elem: 8 + 2 * d, expr: "(embedding::halfvec(" + d + "))", ops: "halfvec_cosine_ops", type: "halfvec" };
+      if (p.idxform === "bit") return { am: "hnsw", max: HNSW_MAX_DIM * 32, at: d, elem: 8 + Math.ceil(d / 8), expr: "(binary_quantize(embedding)::bit(" + d + "))", ops: "bit_hamming_ops", type: "bit" };
+      if (p.idxform === "subvec") return { am: "hnsw", max: HNSW_MAX_DIM, at: p.prefix, elem: 8 + 4 * p.prefix, expr: "(subvector(embedding, 1, " + p.prefix + ")::vector(" + p.prefix + "))", ops: "vector_cosine_ops", type: "vector" };
+      if (p.idxform === "ivfflat") return { am: "ivfflat", max: IVFFLAT_MAX_DIM, at: d, elem: 8 + 4 * d, expr: "embedding", ops: "vector_cosine_ops", type: "vector" };
+      return null;
+    }
+
+    function simulate(p) {
+      var log = [];
+      var f = form(p);
+      var bytes = 8 + 4 * p.dim;
+      var data = p.rows * bytes;
+
+      // 1. the column
+      var columnOk = p.dim <= VECTOR_MAX_DIM;
+      log.push({
+        kind: columnOk ? "ok" : "error",
+        text: columnOk
+          ? "column: <code>vector(" + fmt(p.dim) + ")</code> is inside <code>VECTOR_MAX_DIM</code> (" + fmt(VECTOR_MAX_DIM) + "), so every INSERT succeeds. This check is in <code>src/vector.c</code> and it is the only dimension check that runs at write time."
+          : "column: <code>vector cannot have more than " + fmt(VECTOR_MAX_DIM) + " dimensions</code>. This one you find out immediately."
+      });
+
+      // 2. storage
+      log.push({
+        kind: bytes > TOAST_THRESHOLD ? "storage" : "note",
+        text: "storage: <code>VECTOR_SIZE(" + fmt(p.dim) + ")</code> is an 8-byte header plus 4 bytes per dimension = <b>" + plural(bytes, "byte", "bytes") + "</b>. " +
+          (bytes > TOAST_THRESHOLD
+            ? "That is over Postgres's <code>TOAST_TUPLE_THRESHOLD</code> of " + fmt(TOAST_THRESHOLD) + " bytes, so the column is moved out of line into the table's TOAST relation. pgvector declares the type <code>STORAGE = external</code>, which means out of line and <em>not</em> compressed — so a sequential scan pays a TOAST fetch per row on top of the heap read."
+            : "That is under Postgres's <code>TOAST_TUPLE_THRESHOLD</code> of " + fmt(TOAST_THRESHOLD) + " bytes, so the vector stays inline in the heap tuple. Above " + fmt(Math.floor((TOAST_THRESHOLD - 8) / 4)) + " dimensions it will not.")
+      });
+
+      // 3. the index
+      var indexOk = false, errText = null, castError = false;
+      if (f && p.idxform === "subvec" && p.prefix > p.dim) {
+        errText = "expected " + p.prefix + " dimensions, not " + p.dim;
+        log.push({
+          kind: "error",
+          text: "index: <code>ERROR: " + errText + "</code>. <code>subvector(embedding, 1, " + fmt(p.prefix) + ")</code> on a " + fmt(p.dim) +
+            "-dimension column returns all " + fmt(p.dim) + " of them — the source clamps the range rather than failing — and the <code>::vector(" + fmt(p.prefix) +
+            ")</code> cast then rejects the width. <code>CheckExpectedDim</code> in <code>src/vector.c</code> raises it. A prefix wider than the vector is not a prefix."
+        });
+        castError = true;
+      } else if (!f) {
+        log.push({ kind: "scan", text: "index: none. pgvector's default is exact search — every query compares the probe against every row, which is perfect recall and linear cost." });
+      } else if (f.at > f.max) {
+        errText = "column cannot have more than " + f.max + " dimensions for " + f.am + " index";
+        log.push({
+          kind: "error",
+          text: "index: <code>ERROR: " + errText + "</code>. The ceiling for this index is <code>" +
+            (f.am === "hnsw" ? "HNSW_MAX_DIM" : "IVFFLAT_MAX_DIM") + "</code>" +
+            (f.max === HNSW_MAX_DIM || f.max === IVFFLAT_MAX_DIM ? "" : (f.max === HNSW_MAX_DIM * 2 ? " × 2, because halfvec is half the width per dimension" : " × 32, because a bit is a thirty-second of a float")) +
+            " = <b>" + fmt(f.max) + "</b>, and the expression being indexed is " + fmt(f.at) + " dimensions wide. The check is in <code>hnswbuild.c</code> and it runs at CREATE INDEX, not at INSERT."
+        });
+      } else {
+        indexOk = true;
+        log.push({
+          kind: "ok",
+          text: "index: built. " + fmt(f.at) + " dimensions is inside this index's ceiling of " + fmt(f.max) + "."
+        });
+      }
+
+      // 4. does the query match the index?
+      var exprIndex = p.idxform === "halfvec" || p.idxform === "bit" || p.idxform === "subvec";
+      var queryMatches = !exprIndex || p.qform !== "plain";
+      var usesIndex = indexOk && queryMatches;
+      if (indexOk && exprIndex && !queryMatches) {
+        log.push({
+          kind: "scan",
+          text: "query: the index is on <code>" + f.expr + "</code> and the query orders by <code>embedding &lt;=&gt; $1</code>. An expression index is only usable by a query containing that same expression, so this one is not used. The index exists, occupies disk, is rebuilt on every VACUUM FULL, and does nothing."
+        });
+      } else if (usesIndex) {
+        log.push({ kind: "ok", text: "query: the ORDER BY expression matches the index, so the planner can walk the graph instead of the table." });
+      }
+
+      // 5. what a scan costs
+      var distops = p.rows * p.dim;
+      if (!usesIndex) {
+        log.push({
+          kind: "scan",
+          text: "cost: a sequential scan reads <b>" + size(data) + "</b> of vector data and computes " + big(distops) +
+            " multiply-adds per query — " + fmt(p.rows) + " rows × " + fmt(p.dim) + " dimensions. Doubling the dimension count doubles both, exactly, with no argument about corpora involved."
+        });
+      }
+
+      var rerank = p.qform === "rerank" && usesIndex;
+      if (rerank) {
+        var cand = 4 * p.k;
+        log.push({
+          kind: "note",
+          text: "re-rank: the outer query re-sorts " + plural(cand, "candidate", "candidates") + " on the full <code>vector(" + fmt(p.dim) + ")</code>, reading " +
+            size(cand * bytes) + ". That is the pattern in pgvector's README, and it is how a narrower index can be used without accepting the narrower distance as final."
+        });
+      }
+
+      var plan = usesIndex ? (rerank ? "Index Scan + re-rank" : "Index Scan") : "Seq Scan";
+      var createMsg = !f ? "no index asked for"
+        : (indexOk ? "CREATE INDEX"
+          : (castError ? "ERROR: wrong width" : "ERROR at " + fmt(f.max) + " dims"));
+      return {
+        f: f, bytes: bytes, data: data, distops: distops, indexOk: indexOk,
+        errText: errText, usesIndex: usesIndex, rerank: rerank, plan: plan,
+        createMsg: createMsg, castError: castError,
+        toasted: bytes > TOAST_THRESHOLD, log: log, exprIndex: exprIndex
+      };
+    }
+
+    function sqlText(p, r) {
+      var lines = [];
+      lines.push("CREATE TABLE items (");
+      lines.push("  id        bigserial PRIMARY KEY,");
+      lines.push("  body      text,");
+      lines.push("  embedding vector(" + p.dim + ")");
+      lines.push(");");
+      lines.push("");
+      if (!r.f) {
+        lines.push("-- no index");
+      } else {
+        lines.push("CREATE INDEX ON items USING " + r.f.am + " (" + r.f.expr + " " + r.f.ops + ")" +
+          (r.f.am === "ivfflat" ? " WITH (lists = " + Math.max(1, Math.round(Math.sqrt(p.rows))) + ")" : "") + ";");
+        lines.push(r.indexOk ? "CREATE INDEX" : "ERROR:  " + r.errText);
+      }
+      lines.push("");
+
+      var probe = "$1";
+      var orderExpr = p.qform === "plain" ? "embedding <=> " + probe
+        : (p.idxform === "bit" ? "binary_quantize(embedding)::bit(" + p.dim + ") <~> binary_quantize(" + probe + ")"
+          : (p.idxform === "subvec" ? "subvector(embedding, 1, " + p.prefix + ")::vector(" + p.prefix + ") <=> subvector(" + probe + ", 1, " + p.prefix + ")"
+            : (p.idxform === "halfvec" ? "embedding::halfvec(" + p.dim + ") <=> " + probe + "::halfvec(" + p.dim + ")"
+              : "embedding <=> " + probe)));
+
+      if (r.rerank) {
+        lines.push("EXPLAIN SELECT * FROM (");
+        lines.push("  SELECT * FROM items ORDER BY " + orderExpr + " LIMIT " + (4 * p.k));
+        lines.push(") s ORDER BY embedding <=> " + probe + " LIMIT " + p.k + ";");
+        lines.push(" Limit");
+        lines.push("   ->  Sort");
+        lines.push("         Sort Key: ((s.embedding <=> " + probe + "))");
+        lines.push("         ->  Subquery Scan on s");
+        lines.push("               ->  Limit");
+        lines.push("                     ->  Index Scan using items_expr_idx on items");
+        lines.push("                           Order By: (" + orderExpr + ")");
+      } else {
+        lines.push("EXPLAIN SELECT id FROM items ORDER BY " + orderExpr + " LIMIT " + p.k + ";");
+        lines.push(" Limit");
+        if (r.usesIndex) {
+          lines.push("   ->  Index Scan using items_" + (r.exprIndex ? "expr" : "embedding") + "_idx on items");
+          lines.push("         Order By: (" + orderExpr + ")");
+        } else {
+          lines.push("   ->  Sort");
+          lines.push("         Sort Key: ((" + orderExpr + "))");
+          lines.push("         ->  Seq Scan on items");
+        }
+      }
+      return lines.join("\n");
+    }
+
+    function render() {
+      var p = params();
+      var r = simulate(p);
+
+      out.dim.textContent = fmt(p.dim);
+      out.rows.textContent = fmt(p.rows);
+      out.prefix.textContent = fmt(p.prefix);
+      out.k.textContent = fmt(p.k);
+
+      out.plan.textContent = r.plan;
+      out.plan.parentNode.setAttribute("data-state", r.usesIndex ? "" : "warn");
+      out.create.textContent = r.createMsg;
+      out.bytes.textContent = plural(r.bytes, "byte", "bytes");
+      out.data.textContent = size(r.data);
+      out.idxdata.textContent = r.indexOk ? size(p.rows * r.f.elem) : "—";
+      out.distops.textContent = big(r.distops);
+
+      out.sql.textContent = sqlText(p, r);
+      out.sql.setAttribute("aria-label",
+        "a session creating a vector(" + fmt(p.dim) + ") column, " +
+        (!r.f ? "with no index" : (r.indexOk ? "an index that builds" : "an index that fails with " + r.errText)) +
+        ", and a query planned as " + r.plan);
+
+      // ruler
+      var LO = 64, HI = 64000;
+      var pos = function (v) {
+        var x = (Math.log(Math.max(LO, Math.min(HI, v))) - Math.log(LO)) / (Math.log(HI) - Math.log(LO));
+        return (x * 100).toFixed(2);
+      };
+      var rows = [
+        ["TOAST threshold", "a vector stays inline below", Math.floor((TOAST_THRESHOLD - 8) / 4)],
+        ["HNSW_MAX_DIM", "hnsw on a vector column", HNSW_MAX_DIM],
+        ["IVFFLAT_MAX_DIM", "ivfflat on a vector column", IVFFLAT_MAX_DIM],
+        ["HNSW_MAX_DIM × 2", "hnsw on an halfvec cast", HNSW_MAX_DIM * 2],
+        ["HNSW_MAX_DIM × 32", "hnsw on a binary_quantize cast", HNSW_MAX_DIM * 32],
+        ["VECTOR_MAX_DIM", "what a vector column may hold", VECTOR_MAX_DIM]
+      ];
+      var html = "";
+      rows.forEach(function (row) {
+        var over = p.dim > row[2];
+        html += '<div class="dc-dim-row" data-kind="' + (over ? "over" : "under") + '">' +
+          '<span class="dc-dim-name"><b>' + row[0] + "</b><br>" + row[1] + "</span>" +
+          '<span class="dc-dim-track">' +
+          '<span class="dc-dim-fill" data-kind="' + (over ? "over" : "") + '" style="width:' + pos(row[2]) + '%"></span>' +
+          '<span class="dc-dim-mark" style="left:' + pos(p.dim) + '%"></span></span>' +
+          '<span class="dc-dim-val"><b>' + fmt(row[2]) + "</b><br>" + (over ? "exceeded" : "within") + "</span></div>";
+      });
+      out.ruler.innerHTML = html;
+      var overCount = rows.filter(function (row) { return p.dim > row[2]; }).length;
+      out.ruler.setAttribute("aria-label",
+        fmt(p.dim) + " dimensions is over " + plural(overCount, "of these six ceilings", "of these six ceilings") +
+        "; the ordinary hnsw ceiling on a vector column is " + fmt(HNSW_MAX_DIM) + " and the column ceiling is " + fmt(VECTOR_MAX_DIM));
+
+      var logHtml = "";
+      r.log.forEach(function (l) {
+        logHtml += '<div class="dc-dim-logrow" data-kind="' + l.kind + '"><span class="dc-dim-tag">' +
+          l.kind + '</span><span>' + l.text + "</span></div>";
+      });
+      out.log.innerHTML = logHtml;
+    }
+
+    Array.prototype.forEach.call(root.querySelectorAll("input"), function (el) {
+      el.addEventListener("input", render);
+      el.addEventListener("change", render);
+    });
+    Array.prototype.forEach.call(root.querySelectorAll("select"), function (el) {
+      el.addEventListener("change", render);
+    });
+    render();
+  })();
+  </script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Two constants, two headers, two moments</h2>
+
+  <p>
+    The column ceiling is one line in <code>src/vector.h</code>:
+  </p>
+
+  <pre><code>#define VECTOR_MAX_DIM 16000</code></pre>
+
+  <p>
+    The index ceiling is one line in <code>src/hnsw.h</code>, and another in
+    <code>src/ivfflat.h</code>:
+  </p>
+
+  <pre><code>#define HNSW_MAX_DIM 2000
+#define IVFFLAT_MAX_DIM 2000</code></pre>
+
+  <p>
+    They are checked in different places at different times. The column check
+    lives in <code>vector.c</code> and runs on every value that arrives, so a
+    17,000-dimension vector is rejected the instant you insert it. The index
+    check lives in <code>hnswbuild.c</code>:
+  </p>
+
+  <pre><code>if (buildstate-&gt;dimensions &gt; buildstate-&gt;typeInfo-&gt;maxDimensions)
+    ereport(ERROR, ... errmsg("column cannot have more than %d dimensions for hnsw index",
+                              buildstate-&gt;typeInfo-&gt;maxDimensions));</code></pre>
+
+  <p>
+    <code>hnswbuild.c</code> runs during <code>CREATE INDEX</code>. Nothing
+    consults it while you are loading data. A migration that creates the table
+    in one step and the index in another — which is every migration, because you
+    always want the index built after the bulk load — produces a table full of
+    3,072-dimension vectors and then fails on the last statement. If the index
+    creation is in a <code>CONCURRENTLY</code> block, a background job, or a
+    "we'll add the index when it gets slow" ticket, the failure arrives later
+    still.
+  </p>
+
+  <p>
+    Set the panel's dimensions to <b>3,072</b> and leave the index form on
+    <b>hnsw (embedding vector_cosine_ops)</b>. The CREATE INDEX readout reads
+    <b>ERROR at 2,000 dims</b> and the plan reads <b>Seq Scan</b>. Now drag the
+    dimension slider back down and find the exact width where it changes: at
+    <b>2,016</b> it still errors, and at <b>1,984</b> it builds — the slider
+    steps in 32s and 2,000 sits between them. That is the entire ceiling. It is
+    not related in any way to the 16,000 in the same extension's other header.
+  </p>
+</section>
+
+<section>
+  <h2>Why 2,000, and the three ways round it</h2>
+
+  <p>
+    The number comes from a page. Postgres index pages are 8 KB and an HNSW
+    element tuple has to fit inside one along with its neighbour list; at four
+    bytes per dimension, 2,000 dimensions is 8,000 bytes of vector before
+    anything else. That is why the same constant is multiplied rather than
+    replaced for narrower element types. <code>HnswGetTypeInfo</code> in
+    <code>src/hnswutils.c</code> sets it per type:
+  </p>
+
+  <pre><code>/* vector  */ .maxDimensions = HNSW_MAX_DIM,        /* 2000  */
+/* halfvec */ .maxDimensions = HNSW_MAX_DIM * 2,    /* 4000  */
+/* bit     */ .maxDimensions = HNSW_MAX_DIM * 32,   /* 64000 */</code></pre>
+
+  <p>
+    Two bytes per dimension buys twice the width; one bit per dimension buys
+    thirty-two times. So the fix for 3,072 dimensions is to index something
+    narrower than the column, and pgvector's README gives three forms of that.
+    Try each in the panel with the dimensions at <b>3,072</b>.
+  </p>
+
+  <p>
+    <b>Half precision.</b> Choose
+    <b>hnsw ((embedding::halfvec(d)) halfvec_cosine_ops)</b>. The CREATE INDEX
+    readout becomes <b>CREATE INDEX</b> — 3,072 is inside 4,000 — but the plan
+    is <em>still</em> <b>Seq Scan</b>, and the log says why: an expression index
+    is only usable by a query that contains the same expression. Change <b>what
+    the query orders by</b> to <b>the same expression the index is on</b> and
+    the plan finally reads <b>Index Scan</b>. That two-step is worth sitting
+    with, because an index that exists and is never used is a worse state than
+    no index: it costs disk, it costs write throughput, and
+    <code>\di+</code> shows it looking healthy.
+  </p>
+
+  <p>
+    <b>Binary quantization.</b> Choose
+    <b>hnsw ((binary_quantize(embedding)::bit(d)) bit_hamming_ops)</b>, keeping
+    the query on the matching expression. The index's vector payload drops from
+    <b>5.7 GB</b> to <b>373.8 MB</b>, because each dimension becomes one bit and
+    the distance becomes Hamming distance over that bit string. This is a
+    genuine change of measure, not a compression: the index is answering a
+    different question from the one your query means, which is why the README's
+    binary example is normally paired with a re-rank.
+  </p>
+
+  <p>
+    <b>A subvector prefix.</b> Choose
+    <b>hnsw ((subvector(embedding, 1, p)::vector(p)) vector_cosine_ops)</b> with
+    <b>p</b> at <b>1,024</b> and the query on the matching expression. The index
+    covers the first 1,024 of the 3,072 dimensions. Then set <b>what the query
+    orders by</b> to <b>that expression, then re-ranked on the full
+    vectors</b> — the plan becomes <b>Index Scan + re-rank</b>, and the log
+    names the exact cost of the second stage: <b>20 candidates</b> re-sorted on
+    the full vector, reading <b>240.2 KB</b>. Twenty because the README's
+    pattern takes four times the final <code>LIMIT</code>, and the panel's k is
+    5.
+  </p>
+</section>
+
+<section>
+  <h2>What is measured, and what is folklore</h2>
+
+  <p>
+    Everything above is arithmetic. What follows is where the arithmetic stops,
+    and it is worth being blunt about the boundary, because most published
+    advice about embedding dimensions crosses it without saying so.
+  </p>
+
+  <p>
+    <b>Measured, by anyone, on any corpus.</b> Bytes per vector is
+    <code>8 + 4d</code>. Distance computations in an exhaustive scan are
+    <code>rows × d</code>. Whether an index can be created is a comparison
+    against a constant. Whether a query can use an index is whether its ORDER BY
+    expression matches. None of these depend on your data at all, and all of
+    them are in the panel.
+  </p>
+
+  <p>
+    <b>Not measured by anything in your database.</b> Whether 3,072 dimensions
+    retrieve better than 1,024 <em>for your corpus and your model</em>. Whether
+    truncating to a prefix loses anything. Whether binary quantization is
+    acceptable. These are properties of the embedding model's geometry meeting
+    your documents, and the number of dimensions is a poor proxy for them.
+    The HNSW paper says this directly in its discussion, and it is discussing
+    the difficulty of search rather than the quality of embeddings, which makes
+    it a stronger statement: "the data may have a complex structure with
+    different effective dimensionality across the scales. For instance, a
+    dataset can consist of points lying on a curve that randomly fills a high
+    dimensional cube, thus being high dimensional at large scale and low
+    dimensional at small scale."
+  </p>
+
+  <p>
+    Effective dimensionality is a property of the point cloud. Column width is a
+    property of the schema. A 3,072-dimension model whose useful variation lives
+    in a few hundred directions is, for search purposes, a low-dimensional
+    dataset stored expensively — and a 384-dimension model whose dimensions are
+    all doing work is not. Nothing about the two integers tells you which
+    situation you are in.
+  </p>
+
+  <p>
+    Two consequences follow. The first is that <b>truncating an embedding is
+    only meaningful if the model was trained for it.</b> Prefix truncation
+    assumes the first <em>p</em> coordinates carry most of the information,
+    which is true for models trained with a Matryoshka-style nested objective
+    and is an arbitrary assumption otherwise. Check your model's documentation
+    for whether shortened outputs are supported before you index a subvector; if
+    it says nothing, the honest reading is that it does not.
+  </p>
+
+  <p>
+    The second is that <b>the only answer to "how many dimensions" is a
+    measurement you run.</b> Build the same corpus at each candidate width,
+    fix a query set with judgements, and compare
+    [[rag-evaluation-recall-at-k|recall@k]] — with the index turned off, so
+    that you are measuring the embedding rather than the graph. Then turn the
+    index on and measure again, which measures
+    [[rag-ann-recall-hnsw|the ANN graph's own recall]] separately. Two
+    measurements, two different causes, and neither is deducible from the
+    dimension count.
+  </p>
+</section>
+
+<section>
+  <h2>The costs that are not the index</h2>
+
+  <p>
+    Two more consequences of a wide vector show up before the index does.
+  </p>
+
+  <p>
+    <b>Every embedding you are likely to use is TOASTed.</b> Postgres moves a
+    column out of the heap tuple when the row exceeds
+    <code>TOAST_TUPLE_THRESHOLD</code>, which is 2,032 bytes. A
+    <code>vector</code> stays inline up to 506 dimensions and no further. Put
+    <b>what you index</b> back to <b>hnsw (embedding vector_cosine_ops)</b> and
+    <b>what the query orders by</b> back to <b>embedding &lt;=&gt; $1</b>, then
+    drag the dimension slider down to <b>384</b>: the storage log line says
+    the vector stays inline; at <b>768</b> it does not. Since pgvector declares
+    the type with <code>STORAGE = external</code>, the out-of-line copy is not
+    compressed either, so a sequential scan over a 1,536-dimension column is
+    reading 6,152 bytes per row from a second relation, one row at a time. This
+    is a large part of why the exhaustive fallback is so much worse than its
+    row count suggests.
+  </p>
+
+  <p>
+    <b>The index has to be built with memory it may not have.</b> pgvector's
+    README is direct: "Indexes build significantly faster when the graph fits
+    into <code>maintenance_work_mem</code>", and it prints a notice when it does
+    not:
+  </p>
+
+  <pre><code>NOTICE:  hnsw graph no longer fits into maintenance_work_mem after 100000 tuples
+HINT:  Increase maintenance_work_mem to speed up builds.</code></pre>
+
+  <p>
+    The graph's size scales with the element size, which scales with the
+    dimension count — so doubling dimensions roughly doubles the memory at which
+    the build stops being fast, and the notice is the only place it is reported.
+    Note the wording: <em>speed up builds</em>. It does not fail. It gets slow
+    in a way that looks like the machine being busy.
+  </p>
+</section>
+
+<section>
+  <h2>Checking this on a database you have</h2>
+
+  <p>
+    <b>Find the columns that cannot be indexed.</b> The dimension of a
+    <code>vector</code> column is in its type modifier, so one query answers it
+    for the whole database:
+  </p>
+
+  <pre><code>SELECT c.relname, a.attname, format_type(a.atttypid, a.atttypmod) AS coltype
+FROM   pg_attribute a
+JOIN   pg_class c ON c.oid = a.attrelid
+JOIN   pg_type t ON t.oid = a.atttypid
+WHERE  t.typname IN ('vector', 'halfvec')
+AND    a.attnum &gt; 0 AND NOT a.attisdropped;</code></pre>
+
+  <p>
+    Anything printing <code>vector(2001)</code> or wider has no ordinary HNSW or
+    IVFFlat index available to it, whatever else is true.
+  </p>
+
+  <p>
+    <b>Find out whether your queries are using the index they have.</b> This is
+    the check that catches the expression-index trap, and it needs real
+    execution rather than <code>EXPLAIN</code> alone:
+  </p>
+
+  <pre><code>EXPLAIN (ANALYZE, BUFFERS) SELECT id FROM items
+ORDER BY embedding &lt;=&gt; '[…]'::vector LIMIT 5;</code></pre>
+
+  <p>
+    Read for two things. The scan node: <code>Index Scan using …</code> means
+    the graph was walked; <code>Seq Scan on items</code> under a
+    <code>Sort</code> means every row was read. And the buffer counts: a
+    sequential scan over a TOASTed vector column shows large
+    <code>shared read</code> figures that dwarf the table's own size, because
+    the TOAST relation is being read too.
+  </p>
+
+  <p>
+    <b>Confirm it from the other side with pg_stat_user_indexes.</b> An index
+    that is never chosen is invisible in a plan you did not run:
+  </p>
+
+  <pre><code>SELECT indexrelname, idx_scan, pg_size_pretty(pg_relation_size(indexrelid)) AS size
+FROM   pg_stat_user_indexes
+WHERE  relname = 'items'
+ORDER BY idx_scan;</code></pre>
+
+  <p>
+    An <code>idx_scan</code> of 0 on a multi-gigabyte vector index, on a system
+    that has been serving searches for a week, is the expression-index mismatch
+    with certainty. It is a two-minute check and it is not part of anyone's
+    deployment checklist.
+  </p>
+
+  <p>
+    <b>Then decide in this order.</b> Can the column be narrower — does the
+    model support shortened outputs, and does recall@k on your own judgements
+    survive it? If yes, that is the cheapest fix by a wide margin, because it
+    shrinks the table, the index, the TOAST reads and the arithmetic at once. If
+    not, index a <code>halfvec</code> cast, which keeps every dimension and
+    halves the index. If that is still too wide, index a subvector prefix or a
+    binary quantization and re-rank on the full vectors — which turns the
+    accuracy question into a candidate-window question you can measure, exactly
+    like [[rag-reranking|a cross-encoder rerank stage]].
+  </p>
+
+  <div class="dc-quiz" id="dc-dim-quiz">
+    <p class="dc-quiz-q">
+      A team stores 3,072-dimension embeddings in a <code>vector(3072)</code>
+      column. Search works and returns good results in staging with 50,000 rows.
+      Someone notices there is no index and runs
+      <code>CREATE INDEX ON items USING hnsw ((embedding::halfvec(3072))
+      halfvec_cosine_ops)</code>, which succeeds. Production latency does not
+      change at all. What is the most likely reason?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="build">The index is still building in the background</button>
+      <button type="button" data-choice="expr" data-correct="1">The application still orders by the plain column, so the expression index cannot be used</button>
+      <button type="button" data-choice="halfvec">halfvec loses too much precision to help</button>
+      <button type="button" data-choice="small">50,000 rows is too few for an index to help</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Two directions from here: what an index costs you in answers once it does
+    work, in [[rag-ann-recall-hnsw|ANN recall and the HNSW graph]], and the
+    opposite storage decision — many small vectors per chunk instead of one
+    large one — in [[rag-late-interaction-colbert|late interaction and MaxSim]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-dim-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var fb = root.querySelector('[data-out="feedback"]');
+  var notes = {
+    build: "CREATE INDEX without CONCURRENTLY does not return until the index is built, and the question says it succeeded. A build in progress would have blocked writes, which is loud.",
+    expr: "Correct. Set the panel to 3,072 dimensions with the halfvec index form and the query on the plain column: CREATE INDEX says CREATE INDEX and the plan still says Seq Scan. Switch the query to the same expression the index is on and it becomes Index Scan. pg_stat_user_indexes would have shown idx_scan at 0 the whole time.",
+    halfvec: "Precision would change which rows come back, not how long the query takes, and the question says latency did not change. Half precision is a smaller index of the same graph, not a slower one.",
+    small: "True in staging and irrelevant here: the question is about production latency not changing. Set the panel's rows to 5,000,000 at 3,072 dimensions with the halfvec index and the plain query — still Seq Scan, and the multiply-adds readout goes to 15.36 G."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) {
+        o.setAttribute("data-state", o.getAttribute("data-correct") ? "right" : "");
+      });
+      if (!b.getAttribute("data-correct")) b.setAttribute("data-state", "wrong");
+      fb.textContent = notes[b.getAttribute("data-choice")] || "";
+    });
+  });
+})();
+</script>

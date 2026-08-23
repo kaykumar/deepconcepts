@@ -1,0 +1,990 @@
+<section>
+  <p class="dc-lede">
+    There is no deadlock detector running in your Postgres server. Nothing scans
+    the lock table looking for cycles. A backend that cannot get a lock goes
+    straight to sleep, sets a one-shot alarm for
+    <code>deadlock_timeout</code> — one second by default — and only when that
+    alarm goes off does it get up and look for a cycle itself. Once. If it finds
+    one it is part of, it kills its own transaction.
+  </p>
+
+  <p>
+    That design has a name in the source: <em>optimistic waiting</em>. The
+    reasoning is in <code>src/backend/storage/lmgr/README</code> and it is
+    sound — checking for a cycle means taking every partition of the lock table
+    exclusively, so doing it on every lock wait would cost more than the
+    deadlocks do. But the consequences are not what the setting's name suggests,
+    and almost every piece of advice about <code>deadlock_timeout</code> gets
+    them backwards.
+  </p>
+
+  <p>
+    The panel runs 30 seconds of a contended workload. Eight sessions each open
+    a transaction, lock three rows out of a pool of twenty, and commit. Nobody
+    writes <code>LOCK TABLE</code>; these are ordinary
+    <code>UPDATE</code> statements, and the lock on each row is taken
+    implicitly, one row at a time, in whatever order the rows arrive. The
+    control that carries the lesson is <b>deadlock_timeout</b>. Move it and
+    watch two numbers that most people expect to move together.
+  </p>
+
+  <div class="dc-sim" id="dc-deadlock">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">deadlock_timeout<b data-out="to">1000 ms</b></span>
+          <input type="range" min="0" max="7" value="6" step="1" data-in="to">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">row visit order<b data-out="ordname">unsorted</b></span>
+          <select data-in="order">
+            <option value="random" selected>whatever order the rows arrived in</option>
+            <option value="physical">heap order, re-read every transaction</option>
+            <option value="sorted">sorted by primary key before locking</option>
+          </select>
+        </label>
+      </div>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">concurrent sessions<b data-out="sess">8</b></span>
+          <input type="range" min="2" max="16" value="8" step="1" data-in="sess">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">rows locked per transaction<b data-out="per">3</b></span>
+          <input type="range" min="2" max="6" value="3" step="1" data-in="per">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">rows they contend over<b data-out="pool">20</b></span>
+          <input type="range" min="8" max="200" value="20" step="4" data-in="pool">
+        </label>
+      </div>
+      <div class="dc-toggles">
+        <button type="button" class="dc-act" data-in="reset">Back to the defaults</button>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      Locking a row takes 3&nbsp;ms of work, a commit 2&nbsp;ms, and a rolled-back
+      transaction is retried 5&nbsp;ms later with a fresh set of rows. Waiters
+      queue on the row in arrival order, which is how the <code>tuple</code> lock
+      behaves: Postgres takes an exclusive lock on the tuple itself to serialise
+      the queue before anyone waits on the row's current owner.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="tps">—</b><span>commits per second</span></div>
+      <div class="dc-readout"><b data-out="per1k">—</b><span>deadlocks per 1,000 commits</span></div>
+      <div class="dc-readout"><b data-out="dl">—</b><span>deadlock errors in 30 s</span></div>
+      <div class="dc-readout"><b data-out="maxb">—</b><span>longest single lock wait</span></div>
+      <div class="dc-readout"><b data-out="empty">—</b><span>checks that found nothing</span></div>
+      <div class="dc-readout"><b data-out="ign">—</b><span>cycles seen and ignored</span></div>
+      <div class="dc-readout"><b data-out="soft">—</b><span>dodged by reordering the queue</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Each session across the 30 seconds</figcaption>
+      <div class="dc-gantt" data-out="gantt" role="img" aria-label="session timelines"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--rule"></span> holding locks and making progress ·
+        <span class="dc-swatch dc-swatch--warm"></span> waiting for a row someone else holds ·
+        <span class="dc-swatch dc-swatch--hot"></span> a wait that ended in this session aborting itself. The
+        red span covers the whole wait, so its length is how long the session
+        stood there before its own timer fired — the cycle itself closed
+        somewhere inside it.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      The waits-for graph, the hard and soft edge rules, the one-shot timer, the
+      choice of victim and the decision to ignore a cycle the checker is not part
+      of are all taken from <code>deadlock.c</code>, <code>proc.c</code> and the
+      lock manager README in PostgreSQL&nbsp;18. The millisecond costs of
+      locking, committing and retrying are invented — they set the scale of the
+      contention, not the behaviour of the detector. Process ids and transaction
+      ids in the log are made up so the messages read like real ones.
+    </p>
+  </div>
+
+  <p>
+    At the defaults, 376 transactions commit in 30 seconds and 34 die with
+    <code>ERROR: deadlock detected</code>. Now drag <b>deadlock_timeout</b> down
+    to 10&nbsp;ms. The deadlock count explodes from 34 to 994 — and the workload
+    gets <em>twenty times better</em>: 7,744 transactions commit instead of 376.
+    Per thousand commits the deadlock rate barely moves, 90 to 128. The setting
+    never prevented a single deadlock. It decided how long everyone queued
+    behind one had to stand there.
+  </p>
+
+  <p>
+    Now drag it the other way, to 5&nbsp;s. Deadlock errors fall to 5, which
+    looks like a fix, and 67 transactions commit in 30 seconds. The longest
+    single lock wait is 10,019&nbsp;ms. That is what "reducing deadlocks" by
+    raising the timeout buys: a system that has almost stopped, reporting almost
+    no errors.
+  </p>
+
+  <p>
+    The fix is not on this panel's timeout slider at all. Set <b>row visit
+    order</b> to <em>sorted by primary key before locking</em>: 10,699 commits,
+    zero deadlocks, and the detector never runs once.
+  </p>
+
+<style>
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-act {
+    font: 500 0.7rem/1.2 var(--mono);
+    letter-spacing: 0.04em;
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    color: var(--ink);
+    padding: 0.5rem 0.7rem;
+    border-radius: 2px;
+    cursor: pointer;
+    text-align: left;
+    align-self: flex-start;
+  }
+  .dc-act:hover { border-color: var(--ink); }
+  .dc-sim select {
+    width: 100%;
+    font: 400 0.78rem/1.3 var(--mono);
+    padding: 0.45rem 0.5rem;
+    border: 1px solid var(--rule);
+    background: var(--surface);
+    color: var(--ink);
+    border-radius: 2px;
+  }
+  .dc-swatch--rule { background: var(--rule); }
+  .dc-gantt { gap: 3px; }
+  .dc-lane--cells { display: flex; height: 14px; }
+  .dc-lane--cells .dc-slice { position: static; flex: 1 1 0; background: transparent; border: 0; }
+  .dc-lane--cells .dc-slice[data-kind="spill"] { background: var(--warm); }
+  .dc-lane--cells .dc-slice[data-kind="max"] { background: var(--hot); }
+  .dc-lane-row { display: grid; grid-template-columns: 5.5rem 1fr; gap: 0.6rem; align-items: center; }
+  .dc-lane-name {
+    font: 500 0.62rem/1 var(--mono);
+    letter-spacing: 0.05em;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 8rem 1fr;
+    gap: 0.9rem;
+    padding: 0.45rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="good"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="bad"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="flat"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+  .dc-log pre {
+    margin: 0.4rem 0 0;
+    padding: 0.6rem 0.7rem;
+    border-left: 2px solid var(--hot);
+    background: var(--surface);
+    white-space: pre-wrap;
+    font-size: 0.74rem;
+    line-height: 1.5;
+  }
+  .dc-code {
+    border: 1px solid var(--rule);
+    background: var(--surface);
+    border-radius: 2px;
+    padding: 0.85rem 0.95rem;
+    overflow-x: auto;
+    font-size: 0.78rem;
+    line-height: 1.6;
+  }
+  .dc-code code { background: none; border: 0; padding: 0; font-size: 1em; white-space: pre; }
+  @media (max-width: 640px) {
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.2rem; }
+    .dc-lane-row { grid-template-columns: 3.5rem 1fr; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-deadlock");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var RUN_MS = 30000;
+  var STEP_MS = 3;        // work between two row locks
+  var COMMIT_MS = 2;      // gap between transactions
+  var RETRY_MS = 5;       // gap before a rolled-back transaction is retried
+  var TIMEOUTS = [10, 25, 50, 100, 250, 500, 1000, 5000];
+  var BUCKETS = 150;      // resolution of the timeline
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  function num(v) {
+    return Math.round(v).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  }
+  function rng(seed) {
+    var x = seed || 1;
+    return function () { x = (x * 1103515245 + 12345) % 2147483648; return x / 2147483648; };
+  }
+
+  function simulate(cfg) {
+    var rnd = rng(20260820);
+    var N = cfg.sessions, P = cfg.rows, i, r, s;
+    var owner = [], queue = [], physPos = [], physNext = P;
+    for (r = 0; r < P; r++) { owner.push(-1); queue.push([]); physPos.push(r); }
+
+    var S = [];
+    for (i = 0; i < N; i++) {
+      S.push({ id: i, st: "gap", until: Math.floor(rnd() * 20), holds: [], plan: [],
+               i: 0, wait: -1, waitStart: 0, timer: -1, xid: 8800 + i });
+    }
+
+    var stat = { commits: 0, deadlocks: 0, soft: 0, empty: 0, ignored: 0, checks: 0,
+                 blockedMs: 0, maxBlock: 0 };
+    var lanes = [], log = [];
+    for (i = 0; i < N; i++) lanes.push([]);
+    var xidNext = 8800 + N;
+
+    function newPlan(sn) {
+      var pick = {}, n = 0, a = [];
+      while (n < Math.min(cfg.perTxn, P)) {
+        var k = Math.floor(rnd() * P);
+        if (!pick[k]) { pick[k] = 1; n++; a.push(k); }
+      }
+      if (cfg.order === "sorted") a.sort(function (x, y) { return x - y; });
+      else if (cfg.order === "physical") a.sort(function (x, y) { return physPos[x] - physPos[y]; });
+      else for (var j = a.length - 1; j > 0; j--) {
+        var q = Math.floor(rnd() * (j + 1)), tmp = a[j]; a[j] = a[q]; a[q] = tmp;
+      }
+      sn.plan = a; sn.i = 0; sn.xid = xidNext++;
+    }
+
+    function grantTo(sn, row, t) {
+      owner[row] = sn.id; sn.holds.push(row); sn.i++;
+      sn.st = "work"; sn.until = t + STEP_MS; sn.wait = -1; sn.timer = -1;
+    }
+
+    function release(sn, t) {
+      for (var j = 0; j < sn.holds.length; j++) {
+        var row = sn.holds[j];
+        owner[row] = -1;
+        if (queue[row].length) {
+          var nxt = S[queue[row].shift()];
+          stat.blockedMs += t - nxt.waitStart;
+          if (t - nxt.waitStart > stat.maxBlock) stat.maxBlock = t - nxt.waitStart;
+          lanes[nxt.id].push({ t0: nxt.waitStart, t1: t, kind: "wait" });
+          grantTo(nxt, row, t);
+        }
+      }
+      sn.holds = [];
+    }
+
+    // Hard edge: a waiter points at the process holding the row it wants.
+    // Soft edge: a waiter points at every other waiter ahead of it in the queue,
+    // because ProcLockWakeup will never grant to it before them.
+    function edgesFrom(id) {
+      var sn = S[id], o = [];
+      if (sn.st !== "wait") return o;
+      var row = sn.wait;
+      if (owner[row] >= 0) o.push({ to: owner[row], row: row, soft: false });
+      for (var j = 0; j < queue[row].length; j++) {
+        if (queue[row][j] === id) break;
+        o.push({ to: queue[row][j], row: row, soft: true });
+      }
+      return o;
+    }
+
+    function findCycleFrom(start) {
+      // "dead" memoises nodes already proven to have no path back to start.
+      // Edges do not depend on how a node was reached, so re-exploring one
+      // cannot find anything new; pruning it leaves the cycle that is returned
+      // identical and keeps a dense waits-for graph from going exponential.
+      var onStack = {}, dead = {}, path = [], found = null;
+      function dfs(id) {
+        if (found) return;
+        var es = edgesFrom(id);
+        for (var j = 0; j < es.length; j++) {
+          var e = es[j];
+          if (e.to === start) {
+            found = path.concat([{ from: id, to: e.to, row: e.row, soft: e.soft }]);
+            return;
+          }
+          if (onStack[e.to] || dead[e.to]) continue;
+          onStack[e.to] = 1;
+          path.push({ from: id, to: e.to, row: e.row, soft: e.soft });
+          dfs(e.to);
+          path.pop();
+          onStack[e.to] = 0;
+          if (found) return;
+          dead[e.to] = 1;
+        }
+      }
+      dfs(start);
+      return found;
+    }
+
+    function anyCycle() {
+      var colour = [], hit = false, j;
+      for (j = 0; j < N; j++) colour.push(0);
+      function dfs(id) {
+        if (hit) return;
+        colour[id] = 1;
+        var es = edgesFrom(id);
+        for (var k = 0; k < es.length; k++) {
+          if (colour[es[k].to] === 1) { hit = true; return; }
+          if (colour[es[k].to] === 0) dfs(es[k].to);
+        }
+        colour[id] = 2;
+      }
+      for (j = 0; j < N && !hit; j++) if (colour[j] === 0) dfs(j);
+      return hit;
+    }
+
+    function detector(sn, t) {
+      stat.checks++;
+      var cyc = findCycleFrom(sn.id);
+      if (!cyc) {
+        if (anyCycle()) {
+          stat.ignored++;
+          if (log.length < 24) log.push({ t: t, kind: "ignored", who: sn.id, waited: t - sn.waitStart });
+        } else stat.empty++;
+        sn.timer = -1;                       // one-shot: never re-armed
+        return;
+      }
+      var soft = null, j;
+      for (j = 0; j < cyc.length; j++) if (cyc[j].soft) { soft = cyc[j]; break; }
+      if (soft) {
+        var q = queue[soft.row];
+        var me = q.indexOf(soft.from), him = q.indexOf(soft.to);
+        if (me >= 0 && him >= 0) { q.splice(me, 1); q.splice(him, 0, soft.from); }
+        stat.soft++;
+        if (log.length < 24) log.push({ t: t, kind: "soft", who: sn.id, row: soft.row, waited: t - sn.waitStart });
+        sn.timer = -1;
+        return;
+      }
+      stat.deadlocks++;
+      lanes[sn.id].push({ t0: sn.waitStart, t1: t, kind: "dead" });
+      if (log.length < 24) {
+        log.push({ t: t, kind: "hard", who: sn.id, waited: t - sn.waitStart,
+                   cyc: cyc.map(function (e) { return { from: e.from, to: e.to, row: e.row, xid: S[e.to].xid }; }) });
+      }
+      var qi = queue[sn.wait].indexOf(sn.id);
+      if (qi >= 0) queue[sn.wait].splice(qi, 1);
+      release(sn, t);
+      sn.st = "gap"; sn.until = t + RETRY_MS; sn.wait = -1; sn.timer = -1;
+    }
+
+    for (var t = 0; t <= RUN_MS; t++) {
+      for (i = 0; i < N; i++) {
+        s = S[i];
+        if (s.st === "wait") { if (s.timer === t) detector(s, t); continue; }
+        if (t < s.until) continue;
+        if (s.st === "gap") { newPlan(s); s.st = "work"; s.until = t; }
+        if (s.st === "work") {
+          if (s.i >= s.plan.length) {
+            // Every updated row's new version goes at the end of the heap.
+            for (var h = 0; h < s.holds.length; h++) physPos[s.holds[h]] = physNext++;
+            release(s, t); stat.commits++;
+            s.st = "gap"; s.until = t + COMMIT_MS;
+            continue;
+          }
+          var row = s.plan[s.i];
+          if (owner[row] === -1) grantTo(s, row, t);
+          else if (owner[row] === s.id) { s.i++; s.until = t + STEP_MS; }
+          else {
+            queue[row].push(s.id);
+            s.st = "wait"; s.wait = row; s.waitStart = t; s.timer = t + cfg.timeoutMs;
+          }
+        }
+      }
+    }
+    for (i = 0; i < N; i++) {
+      s = S[i];
+      if (s.st === "wait") {
+        stat.blockedMs += RUN_MS - s.waitStart;
+        if (RUN_MS - s.waitStart > stat.maxBlock) stat.maxBlock = RUN_MS - s.waitStart;
+        lanes[i].push({ t0: s.waitStart, t1: RUN_MS, kind: "wait" });
+      }
+    }
+    return { stat: stat, lanes: lanes, log: log, N: N };
+  }
+
+  function pid(id) { return 41200 + id * 7; }
+
+  function buildLog(m, cfg) {
+    var st = m.stat, rows = [];
+
+    rows.push({
+      kind: "flat", tag: "the workload",
+      text: num(cfg.sessions) + " sessions, " + num(cfg.perTxn) + " rows each out of " +
+        num(cfg.rows) + ", visited " +
+        (cfg.order === "sorted" ? "in primary key order"
+          : cfg.order === "physical" ? "in heap order as of the moment the transaction started"
+          : "in no particular order") + ". <b>" + num(st.commits) +
+        "</b> transactions committed in 30 s and <b>" + num(st.deadlocks) + "</b> were rolled back."
+    });
+
+    if (st.checks === 0) {
+      rows.push({
+        kind: "good", tag: "detector",
+        text: "<b>never ran</b>. No lock wait lasted " + num(cfg.timeoutMs) +
+          " ms, so no timer ever expired, so no process ever looked at the waits-for graph. " +
+          "This is the state the optimistic-waiting design is built for."
+      });
+    } else {
+      rows.push({
+        kind: st.empty > st.deadlocks ? "warn" : "flat", tag: "detector",
+        text: "ran <b>" + num(st.checks) + "</b> times — once per lock wait that lasted longer than " +
+          num(cfg.timeoutMs) + " ms, and never twice for the same wait. " +
+          num(st.deadlocks) + " found a cycle the checker was part of, " + num(st.soft) +
+          " found one that a queue rearrangement could break, " + num(st.ignored) +
+          " found a cycle the checker was <b>not</b> part of and ignored it, and " +
+          num(st.empty) + " found nothing at all. Each run takes every partition of the lock table exclusively."
+      });
+    }
+
+    var first = null, j;
+    for (j = 0; j < m.log.length; j++) if (m.log[j].kind === "hard") { first = m.log[j]; break; }
+    if (first) {
+      var names = first.cyc.map(function (e) { return "session " + e.from; });
+      var detail = first.cyc.map(function (e, k) {
+        return "Process " + pid(e.from) + " waits for ShareLock on transaction " + e.xid +
+          "; blocked by process " + pid(e.to) + ".";
+      }).join("\n");
+      rows.push({
+        kind: "bad", tag: "first deadlock",
+        text: "at t=" + num(first.t) + " ms. Session " + first.who + " had been waiting <b>" +
+          num(first.waited) + " ms</b> — exactly deadlock_timeout — when its alarm went off. " +
+          "It walked the graph and came back to itself: " + names.join(" → ") + " → session " +
+          first.who + ". Every edge is a lock already held, so there is no rearrangement that helps. " +
+          "Session " + first.who + " aborts <b>itself</b>: not the oldest transaction, not the one " +
+          "holding fewest locks, just the one whose timer happened to fire." +
+          "<pre>ERROR:  deadlock detected\nDETAIL:  " + detail +
+          "\nHINT:  See server log for query details.\nCONTEXT:  while updating tuple (" +
+          Math.floor(first.cyc[0].row / 35) + "," + (first.cyc[0].row % 35 + 1) +
+          ") in relation \"accounts\"</pre>"
+      });
+    }
+
+    var ign = null;
+    for (j = 0; j < m.log.length; j++) if (m.log[j].kind === "ignored") { ign = m.log[j]; break; }
+    if (ign) {
+      rows.push({
+        kind: "warn", tag: "ignored cycle",
+        text: "at t=" + num(ign.t) + " ms. Session " + ign.who + "'s timer fired after " +
+          num(ign.waited) + " ms. It walked the graph, found a cycle — and the cycle did not " +
+          "contain session " + ign.who + ". The README's rule is that resolving such a deadlock " +
+          "is \"the responsibility of the processes involved\", because killing session " + ign.who +
+          " would not break it. So it reported no deadlock and went back to sleep, with its timer " +
+          "spent. That happened <b>" + num(st.ignored) + "</b> times in this run."
+      });
+    }
+
+    if (st.soft > 0) {
+      var sf = null;
+      for (j = 0; j < m.log.length; j++) if (m.log[j].kind === "soft") { sf = m.log[j]; break; }
+      rows.push({
+        kind: "good", tag: "soft deadlock",
+        text: "<b>" + num(st.soft) + "</b> cycles were broken without killing anyone. " +
+          (sf ? "The first, at t=" + num(sf.t) + " ms on row " + sf.row + ", " : "Each ") +
+          "contained a soft edge: session " + (sf ? sf.who : "X") +
+          " was blocked not by a lock someone holds but by a waiter ahead of it in the queue. " +
+          "Reversing that one edge — moving it up the queue — removes the cycle. The server logs " +
+          "<code>process N avoided deadlock for ExclusiveLock on tuple ... by rearranging queue order</code>, " +
+          "but only if log_lock_waits is on, and it is off by default."
+      });
+    }
+
+    rows.push({
+      kind: st.maxBlock > 2000 ? "bad" : "flat", tag: "cost",
+      text: "total time the " + num(cfg.sessions) + " sessions spent blocked: <b>" +
+        (st.blockedMs / 1000).toFixed(1) + " s</b> out of " + num(cfg.sessions * 30) +
+        " session-seconds available. Longest single wait <b>" + num(st.maxBlock) +
+        " ms</b>. Throughput <b>" + (st.commits / 30).toFixed(0) +
+        " commits/s</b> against " + (st.deadlocks / Math.max(1, st.commits) * 1000).toFixed(0) +
+        " deadlocks per 1,000 commits."
+    });
+
+    return rows;
+  }
+
+  function render() {
+    var cfg = {
+      timeoutMs: TIMEOUTS[+input("to").value],
+      order: input("order").value,
+      sessions: +input("sess").value,
+      perTxn: +input("per").value,
+      rows: +input("pool").value
+    };
+
+    out.to.textContent = cfg.timeoutMs >= 1000 ? (cfg.timeoutMs / 1000) + " s" : cfg.timeoutMs + " ms";
+    out.ordname.textContent =
+      cfg.order === "sorted" ? "sorted" : cfg.order === "physical" ? "heap order" : "unsorted";
+    out.sess.textContent = cfg.sessions;
+    out.per.textContent = cfg.perTxn;
+    out.pool.textContent = cfg.rows;
+
+    var m = simulate(cfg);
+    var st = m.stat;
+
+    out.tps.textContent = (st.commits / 30).toFixed(0);
+    out.per1k.textContent = num(st.deadlocks / Math.max(1, st.commits) * 1000);
+    out.per1k.parentNode.dataset.state = st.deadlocks > 0 ? "warn" : "";
+    out.dl.textContent = num(st.deadlocks);
+    out.maxb.textContent = st.maxBlock >= 1000
+      ? (st.maxBlock / 1000).toFixed(1) + " s" : num(st.maxBlock) + " ms";
+    out.empty.textContent = num(st.empty);
+    out.ign.textContent = num(st.ignored);
+    out.soft.textContent = num(st.soft);
+
+    var html = [], i, b;
+    for (i = 0; i < m.N; i++) {
+      var kinds = new Array(BUCKETS);
+      for (b = 0; b < BUCKETS; b++) kinds[b] = "";
+      for (var j = 0; j < m.lanes[i].length; j++) {
+        var sl = m.lanes[i][j];
+        var b0 = Math.floor(sl.t0 / RUN_MS * BUCKETS);
+        var b1 = Math.min(BUCKETS - 1, Math.floor(sl.t1 / RUN_MS * BUCKETS));
+        for (b = b0; b <= b1; b++) {
+          if (sl.kind === "dead") kinds[b] = "max";
+          else if (kinds[b] !== "max") kinds[b] = "spill";
+        }
+      }
+      var cells = [];
+      for (b = 0; b < BUCKETS; b++) {
+        cells.push('<i class="dc-slice"' + (kinds[b] ? ' data-kind="' + kinds[b] + '"' : "") + "></i>");
+      }
+      html.push('<div class="dc-lane-row"><span class="dc-lane-name">session ' + i +
+        '</span><div class="dc-lane dc-lane--cells">' + cells.join("") + "</div></div>");
+    }
+    out.gantt.innerHTML = html.join("");
+    out.gantt.setAttribute(
+      "aria-label",
+      m.N + " sessions over 30 seconds. " + num(st.deadlocks) + " deadlock rollbacks, " +
+      (st.blockedMs / 1000).toFixed(1) + " session-seconds spent blocked, longest single wait " +
+      num(st.maxBlock) + " ms."
+    );
+
+    out.log.innerHTML = buildLog(m, cfg).map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + '</span><span>' + l.text + "</span></div>";
+    }).join("");
+  }
+
+  var queued = false;
+  function schedule() {
+    if (queued) return;
+    queued = true;
+    window.requestAnimationFrame(function () { queued = false; render(); });
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", schedule);
+    n.addEventListener("change", schedule);
+  });
+  input("reset").addEventListener("click", function () {
+    input("to").value = "6";
+    input("order").value = "random";
+    input("sess").value = "8";
+    input("per").value = "3";
+    input("pool").value = "20";
+    render();
+  });
+
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>What the check actually does when it wakes up</h2>
+
+  <p>
+    The waits-for graph is the standard one: a node per process, an edge from A
+    to B when A is waiting for a lock that B holds in a conflicting mode. A
+    deadlock is a cycle. What is not standard is everything around it.
+  </p>
+
+  <p>
+    <b>The check is armed once per wait.</b> <code>ProcSleep</code> calls
+    <code>enable_timeout_after(DEADLOCK_TIMEOUT, DeadlockTimeout)</code> before
+    it goes to sleep, and if the timer fires,
+    <code>CheckDeadLock</code> runs, sets a state variable, and the process goes
+    back to sleep. The timer is not re-armed. A process that has waited two
+    minutes has examined the graph exactly once, 119 seconds ago.
+  </p>
+
+  <p>
+    That sounds like a hole, and it is not, because of the shape of a cycle: a
+    cycle is only complete once its last member starts waiting, and that
+    member's timer has not fired yet when it joins. So every hard deadlock is
+    found within one <code>deadlock_timeout</code> of the moment the cycle
+    closed — by whichever member's alarm is the first to go off after that,
+    which is often a process that blocked much earlier and whose timer merely
+    happened to land on the right side of the last arrival. Which is also the
+    answer to
+    "why did it kill <em>that</em> transaction" — <b>Postgres does not choose a
+    victim.</b> There is no equivalent of SQL Server's
+    <code>DEADLOCK_PRIORITY</code>, no cost heuristic, no preference for the
+    younger transaction. The process that runs the check aborts itself, and the
+    documentation says as much: "Exactly which transaction will be aborted is
+    difficult to predict and should not be relied upon."
+  </p>
+
+  <p>
+    <b>A cycle you are not part of is deliberately left alone.</b> This is the
+    line in the README that surprises people most: if the search reaches a cycle
+    that loops back to some node other than the starting process, the checker
+    reports no deadlock, "on the grounds that resolving such a deadlock is the
+    responsibility of the processes involved — killing our start-point process
+    would not resolve the deadlock." Watch the <b>cycles seen and ignored</b>
+    readout at the defaults: 33 times in 30 seconds a process looked straight at
+    a deadlock and went back to sleep, correctly. The processes in it have their
+    own timers and will handle it.
+  </p>
+
+  <p>
+    <b>Some cycles are broken without killing anyone.</b> Postgres distinguishes
+    two kinds of edge. A <em>hard</em> edge is the ordinary one: A waits because
+    B <em>holds</em> a conflicting lock. A <em>soft</em> edge exists when A is
+    merely behind B in the same lock's wait queue with a conflicting request —
+    A waits for B not because B has anything, but because
+    <code>ProcLockWakeup</code> grants in arrival order and will never wake A
+    first. A cycle made only of hard edges is fatal. A cycle containing even one
+    soft edge can be dissolved by reversing that edge, which means topologically
+    re-sorting the wait queue so the two processes swap places. Nobody is
+    aborted, and the only trace is a log line —
+    <code>process 41236 avoided deadlock for ExclusiveLock on tuple (14,3) by
+    rearranging queue order after 1000.213 ms</code> — which you will not see,
+    because <code>log_lock_waits</code> is off by default in PostgreSQL 18.
+  </p>
+
+  <p>
+    There is one case that skips the wait entirely. If you are about to join a
+    queue for an object on which you <em>already</em> hold a conflicting lock,
+    and the waiter ahead of you is blocked by that lock,
+    <code>JoinWaitQueue</code> in <code>proc.c</code> spots the two-way deadlock
+    before anyone sleeps: it asks "must he wait for me?" and then "must I wait
+    for him?", and if both are true it sets <code>early_deadlock</code> and
+    returns <code>PROC_WAIT_STATUS_ERROR</code> instead of queueing. That is the lock-upgrade deadlock: two sessions each
+    holding a shared lock on the same row and each trying to take it exclusive.
+    It is the one deadlock Postgres reports in microseconds rather than in
+    <code>deadlock_timeout</code> milliseconds.
+  </p>
+</section>
+
+<section>
+  <h2>Where the lock order comes from, and why it is not yours</h2>
+
+  <p>
+    "Acquire locks in a consistent order" is correct advice and it is what the
+    <b>row visit order</b> control demonstrates: sorted gives 10,699 commits and
+    zero deadlocks against 376 and 34. The problem is that in a workload made of
+    plain <code>UPDATE</code> and <code>DELETE</code> statements, you are not
+    the one choosing the order. The plan is.
+  </p>
+
+  <p>
+    A statement locks each row as its scan produces it, so the lock order is the
+    row order of the access path:
+  </p>
+
+  <ul>
+    <li>An <b>index scan</b> produces rows in index-key order — the order of
+      whichever index the planner picked, which is not necessarily the primary
+      key.</li>
+    <li>A <b>bitmap heap scan</b> produces them in physical block order, because
+      the bitmap is sorted by block to make the heap reads sequential. Its
+      output order therefore has nothing to do with the index that built it.</li>
+    <li>A <b>sequential scan</b> produces them in heap order — and an updated
+      row's new version is written wherever there is free space, usually at the
+      end of the file, so heap order changes under you as the table is written
+      to.</li>
+    <li>A <b>parallel</b> scan of any kind interleaves blocks across workers
+      non-deterministically, so two executions of one statement can differ.</li>
+  </ul>
+
+  <p>
+    Set <b>row visit order</b> to <em>heap order, re-read every transaction</em>.
+    Every session now follows the same rule — sort by physical position — and
+    the run still produces 38 deadlocks across 528 commits. Nobody is
+    inconsistent; the order itself moved between one transaction starting and
+    the next. This is the case that looks impossible from the outside, and it is
+    the reason two runs of the same <code>DELETE</code> statement can deadlock
+    with each other.
+  </p>
+
+  <p>
+    Two more sources of lock order that are not in your SQL at all. A foreign
+    key check takes a <code>KEY SHARE</code> lock on the <em>parent</em> row, in
+    the order the child rows are processed — so inserting a batch of children
+    that reference two shared parents will deadlock against another batch that
+    references them in the other order, with no <code>UPDATE</code> of the parent
+    anywhere. And <code>INSERT ... ON CONFLICT DO UPDATE</code> takes a row lock
+    on whatever it collides with, in the order your <code>VALUES</code> list
+    happens to be in, which is a lock order chosen by whoever built the array.
+  </p>
+
+  <p>
+    <code>UPDATE ... WHERE id = ANY(ARRAY[7,3,9])</code> does not lock in
+    7, 3, 9 order. Sorting that array in your application changes nothing,
+    because the array is a filter, not an iteration. What does work is making
+    the ordering explicit and separate:
+  </p>
+
+  <pre class="dc-code"><code>SELECT id FROM accounts
+WHERE  id = ANY($1)
+ORDER  BY id
+FOR    UPDATE;                 -- locks in id order, one row at a time
+
+UPDATE accounts SET ... WHERE id = ANY($1);   -- now conflict-free</code></pre>
+
+  <p>
+    The <code>SELECT ... FOR UPDATE</code> pass locks the rows in the order the
+    <code>ORDER BY</code> produced, and by the time the <code>UPDATE</code> runs
+    this transaction already holds every row lock it needs, so the
+    <code>UPDATE</code>'s own visit order cannot matter. That trick and its
+    costs are [[postgres-select-for-update|the subject of their own lesson]] —
+    including the fact that <code>FOR UPDATE</code> with
+    <code>ORDER BY</code> only helps if <em>every</em> writer does it.
+  </p>
+</section>
+
+<section>
+  <h2>The boundary: where none of this helps</h2>
+
+  <p>
+    Push <b>rows locked per transaction</b> to 6 with everything else at the
+    defaults. The run produces 9 commits and 36 rollbacks — 4,000 deadlocks per
+    thousand commits, which is to say almost every transaction dies and is
+    retried until it gets lucky. Sorting still fixes it. But the shape of that
+    number is the warning: past a certain contention, a retry loop is no longer
+    a safety net, it is the workload. Retrying a transaction that will deadlock
+    again with high probability converts a correctness mechanism into a livelock
+    with extra logging.
+  </p>
+
+  <p>
+    Push <b>rows they contend over</b> from 20 up to 200 instead. 20,633
+    commits, zero deadlocks, no detector runs at all. Spreading the contention is
+    a stronger fix than any ordering discipline, because it removes the wait
+    rather than sequencing it — which is the argument for sharding a hot counter
+    row, and for not funnelling a queue table through a single status row.
+  </p>
+
+  <p>
+    Three things the simulation cannot show you, that end real incidents:
+  </p>
+
+  <p>
+    <b>The deadlock may not be between two of your transactions.</b> If the
+    process blocking you is an autovacuum worker, the same
+    <code>deadlock_timeout</code> alarm takes a different branch entirely:
+    <code>DeadLockCheck</code> returns <code>DS_BLOCKED_BY_AUTOVACUUM</code> and
+    your backend sends the worker a <code>SIGINT</code>. The worker is the one
+    that logs the error — <code>ERROR: canceling autovacuum task</code>, raised
+    inside its own interrupt handler — so the message carries the vacuum's
+    process id, not yours. Your transaction survives. The vacuum does not, and it
+    restarts from block zero next time, which is why a busy table's
+    [[postgres-autovacuum-tuning|autovacuum can appear to run forever and never
+    finish]] and why, on a large table, [[postgres-free-space-map|the space it
+    already freed is never advertised]].
+  </p>
+
+  <p>
+    That branch has a carve-out that decides how your incident ends. Read the
+    condition in <code>proc.c</code>: the signal is sent only if
+    <code>(statusFlags &amp; PROC_IS_AUTOVACUUM) &amp;&amp; !(statusFlags &amp;
+    PROC_VACUUM_FOR_WRAPAROUND)</code>. An <em>anti-wraparound</em> vacuum — the
+    one autovacuum launches when a table's oldest transaction id gets close to
+    the freeze limit — is exempt, and your backend simply keeps waiting for it.
+    So the rule is the opposite of what people learn from the ordinary case: a
+    routine autovacuum yields to you, and the one autovacuum you most need to
+    finish is also the one that will not step aside. If a session appears wedged
+    behind a vacuum that never gets cancelled, check whether that worker is
+    running to stop
+    [[postgres-transaction-id-wraparound|transaction id wraparound]] before
+    looking for a bug anywhere else.
+  </p>
+
+  <p>
+    <b>Row locks are not in the lock table.</b> A row lock lives in the row's
+    own <code>xmax</code> field on the heap page, which is why
+    <code>max_locks_per_transaction</code>'s documentation says flatly: "This is
+    <em>not</em> the number of rows that can be locked; that value is
+    unlimited." What a waiter actually blocks on is a
+    <code>ShareLock</code> on the holder's <em>transaction id</em>, which
+    every transaction holds in <code>ExclusiveLock</code> on itself until it
+    ends. That is why the <code>DETAIL</code> line says "waits for ShareLock on
+    transaction 8814" and never names your table: at the moment of the cycle,
+    the object being contended is a transaction, not a row. The row appears only
+    in the <code>CONTEXT</code> line.
+  </p>
+
+  <p>
+    <b>Deadlock is not the same error as a serialization failure.</b>
+    <code>40P01</code> is a lock cycle and can happen at any isolation level,
+    including <code>READ COMMITTED</code>. <code>40001</code> is a snapshot
+    conflict and only happens at
+    [[postgres-transaction-isolation-levels|REPEATABLE READ or SERIALIZABLE]].
+    Both are transient, both want a retry loop, and the fixes point in opposite
+    directions: consistent lock ordering reduces the first and does nothing for
+    the second. [[postgres-serialization-failure-retry|Retrying them correctly]]
+    is a lesson of its own.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    Start with whether you have a deadlock problem at all, in one number that is
+    already being collected:
+  </p>
+
+  <pre class="dc-code"><code>SELECT datname, deadlocks, xact_commit, xact_rollback,
+       round(1000.0 * deadlocks / nullif(xact_commit, 0), 2) AS per_1k_commits,
+       stats_reset
+FROM pg_stat_database
+WHERE datname = current_database();</code></pre>
+
+  <p>
+    <code>per_1k_commits</code> is the number to trend, not <code>deadlocks</code>
+    — an absolute count falls whenever throughput falls, which is exactly what
+    happens when you raise <code>deadlock_timeout</code>, and it will look like
+    an improvement.
+  </p>
+
+  <p>
+    To find the cycles, turn on the logging that the error already wants you to
+    read. The client only ever gets the process ids; the queries go to the
+    server log:
+  </p>
+
+  <pre class="dc-code"><code>ALTER SYSTEM SET log_lock_waits = on;      -- off by default
+ALTER SYSTEM SET log_min_duration_statement = '250ms';
+SELECT pg_reload_conf();</code></pre>
+
+  <p>
+    <code>log_lock_waits</code> is the important one and it costs nothing when
+    nothing is waiting, because it fires on the <em>same timer</em> as the
+    deadlock check. That coupling is worth stating plainly: raising
+    <code>deadlock_timeout</code> to 10&nbsp;s also means no lock wait shorter
+    than 10&nbsp;s is ever logged. The setting people reach for to quieten
+    deadlocks is the same setting that hides the waits which would have
+    explained them.
+  </p>
+
+  <p>
+    With it on you get four messages, and each says something different:
+  </p>
+
+  <ul>
+    <li><code>process N still waiting for ExclusiveLock on tuple (14,3) ... after 1000.121 ms</code>
+      — a wait passed the timeout and there was no cycle.</li>
+    <li><code>process N acquired ExclusiveLock ... after 3210.5 ms</code> — the
+      same wait, resolved.</li>
+    <li><code>process N avoided deadlock ... by rearranging queue order after 1000.2 ms</code>
+      — a soft deadlock. Real, resolved, invisible without this setting.</li>
+    <li><code>process N detected deadlock while waiting for ... after 1000.4 ms</code>
+      — followed by the <code>ERROR</code>.</li>
+  </ul>
+
+  <p>
+    While an incident is live, the blocking chain is one function call. Do not
+    write the recursive <code>pg_locks</code> self-join people paste around;
+    <code>pg_blocking_pids</code> already walks it:
+  </p>
+
+  <pre class="dc-code"><code>SELECT a.pid, pg_blocking_pids(a.pid) AS blocked_by,
+       a.state, a.wait_event_type, a.wait_event,
+       now() - a.state_change AS waiting_for,
+       left(a.query, 70) AS query
+FROM pg_stat_activity a
+WHERE cardinality(pg_blocking_pids(a.pid)) &gt; 0
+ORDER BY waiting_for DESC;</code></pre>
+
+  <p>
+    A <code>wait_event_type</code> of <code>Lock</code> with
+    <code>wait_event = transactionid</code> is a row lock. <code>tuple</code> is
+    the queue in front of a row lock. <code>relation</code> is a table-level
+    lock, which in a deadlock almost always means a migration ran against
+    production. If <code>pg_blocking_pids</code> shows a set of rows that point
+    at each other, you are looking at a live cycle that nobody has noticed yet,
+    and you now know exactly how long it will take somebody to: one
+    <code>deadlock_timeout</code> from whenever the last of them blocked.
+  </p>
+
+  <p>
+    Finally, the retry loop, because with deadlocks you will need one. Retry on
+    SQLSTATE <code>40P01</code> from the <em>outermost</em> level, not from a
+    savepoint. <code>ROLLBACK TO SAVEPOINT</code> undoes only what happened after
+    the savepoint: the transaction keeps its transaction id, keeps every lock it
+    took before that point, and is still the thing the other member of the cycle
+    is blocked on. Retrying from inside it re-enters the same conflict holding
+    the same locks. Only ending the top-level transaction releases them all. Cap
+    the attempts, and jitter the backoff: two clients that deadlocked together
+    and retry after the same fixed delay will deadlock together again.
+  </p>
+
+  <div class="dc-quiz" id="dc-deadlock-quiz">
+    <p class="dc-quiz-q">
+      Your service logs 40 <code>deadlock detected</code> errors an hour. You
+      raise <code>deadlock_timeout</code> from <code>1s</code> to
+      <code>10s</code>. The next hour logs 6. What most likely happened?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="fixed">The longer wait let most of the conflicts resolve on their own</button>
+      <button type="button" data-choice="throughput" data-correct="1">The same share of transactions still deadlocked; far fewer transactions ran, because each cycle now jams its queue for ten seconds</button>
+      <button type="button" data-choice="detector">The detector now runs less often and misses some cycles</button>
+      <button type="button" data-choice="victim">Postgres now picks a cheaper victim, so fewer transactions are aborted</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next, the mechanism every one of these cycles is built out of:
+    [[postgres-select-for-update|row locks, their four modes, and what SKIP
+    LOCKED really skips]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-deadlock-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    fixed: "A cycle never resolves on its own — every member is waiting for another member, so no lock is ever released. Waiting longer cannot help. What does resolve on its own is an ordinary long wait, and those were never producing the errors.",
+    throughput: "Right. Deadlocks per thousand commits is roughly a property of the workload's lock ordering, not of the timeout. The absolute count fell because throughput fell: every transaction queued behind a cycle now waits ten seconds instead of one. Trend deadlocks per commit, not deadlocks.",
+    detector: "The check is per-process and one-shot, but detection is still complete: a cycle is only closed by its last member, and that member's timer necessarily fires after the cycle exists. Raising the timeout delays detection; it does not lose cycles.",
+    victim: "Postgres has no victim-selection policy at all. The process that runs the check aborts itself, and which process that is depends only on whose timer fired. There is no equivalent of DEADLOCK_PRIORITY."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

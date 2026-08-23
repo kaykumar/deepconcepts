@@ -1,0 +1,101 @@
+// Replays a lesson in DOCUMENT ORDER against one running control state.
+// set() mutates only the controls a paragraph names; everything else persists,
+// exactly as it does for a reader scrolling down the page.
+import { buildRoot, makeDocument, loadLesson } from "./domshim.mjs";
+
+/**
+ * Lessons commonly debounce their render through setTimeout. Under a
+ * synchronous replay that means render() only QUEUES work — every readout
+ * stays at its default, every assertion compares default-to-default, and the
+ * whole replay reports 0 mismatches while testing nothing. That is a silent
+ * false pass, which is worse than a crash. Run timers inline for the duration
+ * of the replay so a queued render happens before we read the readouts.
+ */
+function runTimersInline() {
+  const realTimeout = globalThis.setTimeout;
+  const realInterval = globalThis.setInterval;
+  // Lessons reach for these through `window.` as often as bare. Aliasing
+  // window to globalThis makes window.requestAnimationFrame / window.setTimeout
+  // resolve to the inline shims below instead of throwing ReferenceError.
+  if (!globalThis.window) globalThis.window = globalThis;
+  globalThis.setTimeout = (fn) => { try { fn(); } catch {} return null; };
+  globalThis.setInterval = () => null;              // never loop a replay
+  globalThis.clearTimeout = () => {};
+  globalThis.clearInterval = () => {};
+  globalThis.requestAnimationFrame = (fn) => { try { fn(); } catch {} return null; };
+  return () => {
+    globalThis.setTimeout = realTimeout;
+    globalThis.setInterval = realInterval;
+  };
+}
+
+export function open(path, simId) {
+  const restoreTimers = runTimersInline();
+  const { html, scripts } = loadLesson(path);
+  // Cut at the next top-level .dc-sim / .dc-quiz container, so a lesson with
+  // several simulations does not hand this one the next one's controls and
+  // readouts. Inner ids (id="dc-thing-help") stay inside the slice.
+  const start = html.indexOf(`id="${simId}"`);
+  if (start < 0) throw new Error("no element with id " + simId);
+  const rest = html.slice(start + 1);
+  const nextBoundary = rest.search(/class="dc-(sim|quiz)"/);
+  const simHtml = nextBoundary < 0 ? html.slice(start) : html.slice(start, start + 1 + nextBoundary);
+  const root = buildRoot(simHtml, simId);
+  const doc = makeDocument(root);
+  const src = scripts.find((s) => s.includes(`getElementById("${simId}")`));
+  if (!src) throw new Error("no script for " + simId);
+  const listeners = [];
+  const proto = Object.getPrototypeOf(root);
+  const orig = proto.addEventListener;
+  proto.addEventListener = function (ev, f) { listeners.push(f); };
+  new Function("document", src)(doc);
+  proto.addEventListener = orig;
+  const render = listeners[0];
+  const inputs = Object.fromEntries(root.children.filter(c => c.dataset.in !== undefined).map(c => [c.dataset.in, c]));
+  const outs = Object.fromEntries(root.children.filter(c => c.dataset.out !== undefined).map(c => [c.dataset.out, c]));
+
+  const state = {};
+  for (const [k, el] of Object.entries(inputs)) {
+    state[k] = (el.tagName === "SELECT" || el.value !== "") ? el.value : el.checked;
+  }
+
+  let fails = 0, checks = 0;
+  function set(mut) {
+    for (const [k, v] of Object.entries(mut)) {
+      if (!(k in inputs)) throw new Error("no control " + k);
+      state[k] = v;
+      if (typeof v === "boolean") inputs[k].checked = v; else inputs[k].value = String(v);
+    }
+    render();
+    const r = Object.fromEntries(Object.entries(outs).map(([k, e]) => [k, e.textContent]));
+    for (const [k, e] of Object.entries(outs)) {
+      const al = e.attrs && e.attrs["aria-label"];
+      if (al) r["@" + k] = al;
+    }
+    return r;
+  }
+  function step(label, mut, expect) {
+    const r = set(mut || {});
+    const bad = [];
+    for (const [k, want] of Object.entries(expect || {})) {
+      checks++;
+      const got = r[k];
+      if (String(got) !== String(want)) bad.push(`${k}: prose says "${want}", page shows "${got}"`);
+    }
+    if (bad.length) {
+      fails++;
+      console.log(`  MISMATCH  ${label}`);
+      bad.forEach((b) => console.log(`            ${b}`));
+      console.log(`            state: ${JSON.stringify(state)}`);
+    } else {
+      console.log(`  ok        ${label}`);
+    }
+    return r;
+  }
+  // root/outs are exposed so a replay can substring-assert a decision log or
+  // read an aria-label that lives on an element the readout map does not cover.
+  return {
+    set, step, state, root, outs,
+    done: () => { restoreTimers(); return { fails, checks }; },
+  };
+}

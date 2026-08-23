@@ -1,0 +1,782 @@
+<section>
+  <p class="dc-lede">
+    Splitting a table into partitions does not make it faster to read. It makes
+    it possible to <em>skip</em> partitions, and skipping happens only when the
+    query's <code>WHERE</code> clause compares the partition key to something
+    the pruning code can evaluate. There are three places that evaluation can
+    happen — during planning, at executor startup, and once per outer row of a
+    nested loop — and each accepts a different kind of expression. Anything
+    outside all three prunes nothing, and now pays for sixty tables instead of
+    one.
+  </p>
+
+  <p>
+    Two terms. The <b>partition key</b> is the expression in <code>PARTITION BY
+    RANGE (occurred_at)</code>; every partition owns a range of its values.
+    <b>Pruning</b> is proving that a partition cannot contain a matching row and
+    dropping it from the plan — and the documentation is careful about what
+    drives it: "partition pruning is driven only by the constraints defined
+    implicitly by the partition keys, not by the presence of indexes."
+  </p>
+
+  <p>
+    The panel below runs one query against <code>events</code>, partitioned by
+    month into <b>60</b> partitions of 200,000 rows each. It opens on a
+    <code>WHERE</code> clause with two date constants, and the readouts say
+    <b>1 of 60 partitions</b>, pruned at <b>plan time</b>, reading
+    <b>200,000 rows</b>. Now change <b>the WHERE clause</b> to
+    <b>occurred_at::date = DATE '2026-06-15'</b> — the same day, the same
+    answer, one cast — and read the first and last numbers again.
+  </p>
+
+  <div class="dc-sim" id="dc-part">
+    <div class="dc-controls">
+      <div class="dc-part-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">partitions<b data-out="nparts">60</b></span>
+          <input type="range" min="4" max="1200" value="60" step="4" data-in="nparts">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">rows per partition<b data-out="rowsper">200,000</b></span>
+          <input type="range" min="10000" max="2000000" value="200000" step="10000" data-in="rowsper">
+        </label>
+      </div>
+
+      <div class="dc-part-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">the WHERE clause</span>
+          <select data-in="shape">
+            <option value="range" selected>occurred_at &gt;= DATE '2026-06-01' AND occurred_at &lt; DATE '2026-07-01'</option>
+            <option value="now">occurred_at &gt;= now() - interval '7 days'</option>
+            <option value="param">occurred_at &gt;= $1 AND occurred_at &lt; $2 (a prepared statement)</option>
+            <option value="cast">occurred_at::date = DATE '2026-06-15'</option>
+            <option value="trunc">date_trunc('month', occurred_at) = DATE '2026-06-01'</option>
+            <option value="nokey">tenant_id = 42 (nothing on the partition key)</option>
+            <option value="nested">e.occurred_at = t.occurred_at, on the inner side of a nested loop</option>
+            <option value="join">joined to a second partitioned table on occurred_at, no date constants</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="dc-part-stack">
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="prune" checked> <span><code>enable_partition_pruning</code></span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="pwjoin"> <span><code>enable_partitionwise_join</code></span></label>
+        </div>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      The three pruning tiers are <code>PARTTARGET_PLANNER</code>,
+      <code>PARTTARGET_INITIAL</code> and <code>PARTTARGET_EXEC</code> from
+      <code>src/backend/partitioning/partprune.c</code>, and which one a clause
+      reaches is decided by <code>match_clause_to_partition_key</code> in that
+      file. Both GUC defaults shown are the real ones from
+      <code>guc_tables.c</code>: pruning on, partitionwise join off. Row counts
+      are exact consequences of the settings; there are no timings here, because
+      a timing would depend on hardware this panel does not have. The nested-loop
+      row assumes 50 outer rows all falling in one month.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="scanned">—</b><span>partitions actually scanned</span></div>
+      <div class="dc-readout"><b data-out="when">—</b><span>pruned at</span></div>
+      <div class="dc-readout"><b data-out="paths">—</b><span>partitions the planner costs</span></div>
+      <div class="dc-readout"><b data-out="inplan">—</b><span>subplans in EXPLAIN</span></div>
+      <div class="dc-readout"><b data-out="removed">—</b><span>Subplans Removed</span></div>
+      <div class="dc-readout"><b data-out="rows">—</b><span>rows read</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>The plan, with the cost annotations stripped</figcaption>
+      <pre class="dc-part-plan" data-out="plan" aria-label="the query plan for this WHERE clause"></pre>
+      <p class="dc-caption">
+        Costs, timings and row estimates are removed: this is a model of which
+        nodes appear, not a benchmark. <code>Subplans Removed</code> and
+        <code>(never executed)</code> are the two markers that tell you pruning
+        happened after planning, and both are easy to miss.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Every partition in the table</figcaption>
+      <div class="dc-part-grid" data-out="grid" role="img" aria-label="which partitions are scanned"></div>
+      <p class="dc-caption">
+        One cell per partition, oldest first.
+        <span class="dc-swatch dc-swatch--hot"></span> scanned ·
+        <span class="dc-swatch dc-swatch--merged"></span> planned and then
+        removed before it ran ·
+        <span class="dc-swatch dc-swatch--calm"></span> never entered the plan
+        at all. The difference between the last two costs you planning time,
+        memory and — depending on your major version — a lock.
+      </p>
+    </figure>
+
+    <div class="dc-part-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+  <p>
+    The cast did it. <code>occurred_at::date</code> is not the partition key; it
+    is a function of the partition key, and the pruning code matches clauses
+    against the key itself. So nothing is pruned, all sixty partitions are
+    planned and scanned, and the query reads <b>12,000,000 rows</b> to return
+    the same day it read <b>200,000</b> rows for a moment ago. The unpartitioned
+    table would have read 12,000,000 too — but it would have done it as one
+    sequential scan with one set of statistics, instead of sixty.
+  </p>
+
+  <style>
+    .dc-sim .dc-part-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+
+    .dc-part-plan {
+      border: 1px solid var(--rule);
+      background: var(--surface);
+      padding: 0.85rem 0.95rem;
+      margin: 0;
+      overflow-x: auto;
+      font: 400 0.74rem/1.6 var(--mono);
+      white-space: pre;
+    }
+
+    .dc-part-grid { display: flex; flex-wrap: wrap; gap: 2px; }
+    .dc-part-cell { width: 13px; height: 13px; background: var(--calm); opacity: 0.35; }
+    .dc-part-cell[data-kind="scan"] { background: var(--hot); opacity: 1; }
+    .dc-part-cell[data-kind="planned"] { background: var(--ink); opacity: 0.3; }
+    .dc-part-more { font: 400 0.68rem/1.4 var(--mono); color: var(--muted); margin-top: 0.5rem; }
+
+    .dc-part-log {
+      margin-top: 1.4rem;
+      border-top: 1px solid var(--rule);
+      font: 400 0.78rem/1.55 var(--mono);
+    }
+    .dc-part-log .dc-part-logrow {
+      display: grid;
+      grid-template-columns: 6.6rem 1fr;
+      gap: 0.9rem;
+      padding: 0.45rem 0;
+      border-bottom: 1px solid var(--rule);
+    }
+    .dc-part-log .dc-part-tag {
+      font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase;
+      font-size: 0.64rem; padding-top: 0.25rem; color: var(--muted);
+    }
+    .dc-part-log .dc-part-logrow[data-kind="no prune"] .dc-part-tag { color: var(--hot); }
+    .dc-part-log .dc-part-logrow[data-kind="planner"] .dc-part-tag { color: var(--calm); }
+    .dc-part-log .dc-part-logrow[data-kind="initial"] .dc-part-tag { color: var(--warm); }
+    .dc-part-log .dc-part-logrow[data-kind="exec"] .dc-part-tag { color: var(--warm); }
+    .dc-part-log .dc-part-logrow[data-kind="cost"] .dc-part-tag { color: var(--muted); }
+    .dc-part-log b { font-weight: 600; }
+
+    @media (max-width: 640px) {
+      .dc-part-log .dc-part-logrow { grid-template-columns: 1fr; gap: 0.2rem; }
+    }
+  </style>
+
+  <script>
+  (function () {
+    var root = document.getElementById("dc-part");
+    if (!root || root.dataset.ready) return;
+    root.dataset.ready = "1";
+
+    var out = {};
+    Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+      out[n.getAttribute("data-out")] = n;
+    });
+    var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+    var OUTER_ROWS = 50;
+
+    function fmt(n) { return Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ","); }
+    function plural(n, one, many) { return fmt(n) + " " + (n === 1 ? one : many); }
+
+    function params() {
+      return {
+        nparts: +input("nparts").value,
+        rowsper: +input("rowsper").value,
+        shape: input("shape").value,
+        prune: input("prune").checked,
+        pwjoin: input("pwjoin").checked
+      };
+    }
+
+    function simulate(p) {
+      var log = [];
+      var N = p.nparts;
+      var isJoin = p.shape === "join";
+      var target = 1;               // partitions holding matching rows
+      var tier, scanned, paths, inplan, removed;
+
+      if (!p.prune) {
+        tier = "not pruned";
+        scanned = N; paths = N; inplan = N; removed = null;
+        log.push({ kind: "no prune", text: "<code>enable_partition_pruning</code> is off, so neither <code>prune_append_rel_partitions</code> during planning nor the executor's pruning steps run. Every partition is planned and every partition is scanned. Constraint exclusion is a separate, plan-time-only mechanism and would still apply to partitions carrying explicit <code>CHECK</code> constraints." });
+      } else if (p.shape === "range") {
+        tier = "plan time";
+        scanned = target; paths = target; inplan = target; removed = null;
+        log.push({ kind: "planner", text: "both operands are <code>Const</code>, so <code>match_clause_to_partition_key</code> accepts them at <code>PARTTARGET_PLANNER</code>. The comment there is the whole rule: \"When pruning in the planner, we only support pruning using comparisons to constants. We cannot prune on the basis of anything that's not immutable.\"" });
+        log.push({ kind: "cost", text: "<code>expand_partitioned_rtentry</code> calls <code>prune_append_rel_partitions</code> <em>before</em> it opens a single child relation, then calls <code>try_table_open</code> only on the survivors. So the " + plural(N - target, "pruned partition", "pruned partitions") + " cost nothing: no RelOptInfo, no paths, no statistics lookup, no lock. This is the cheap tier and it is the only cheap tier." });
+      } else if (p.shape === "now" || p.shape === "param") {
+        tier = "executor startup";
+        scanned = target; paths = N; inplan = target; removed = N - target;
+        log.push({
+          kind: "initial", text: (p.shape === "now"
+            ? "<code>now()</code> is stable, not immutable, so the planner cannot fold it to a <code>Const</code>. <code>match_clause_to_partition_key</code> rejects it for the planner tier and accepts it for the next one: \"And we must reject anything containing a volatile function. Stable functions are OK though.\""
+            : "<code>$1</code> and <code>$2</code> are external parameters, unknown when a generic plan is built, so the planner keeps every partition and defers the decision.") +
+            " Pruning happens at <code>PARTTARGET_INITIAL</code> — executor startup — and the documentation notes what you see: \"Partitions which are pruned during this stage will not show up in the query's EXPLAIN or EXPLAIN ANALYZE\", but <code>Subplans Removed</code> reports how many went."
+        });
+        log.push({ kind: "cost", text: "the planner still built paths for all " + plural(N, "partition", "partitions") + " and the plan still contains all of them. The saving is real at execution and zero at planning, which is why a table with a thousand partitions and a parameterised query has a planning cost that does not go away." });
+      } else if (p.shape === "nested") {
+        tier = "per outer row";
+        scanned = target; paths = N; inplan = N; removed = null;
+        log.push({ kind: "exec", text: "the join key comes from the outer row, so it is an exec <code>Param</code>. <code>match_clause_to_partition_key</code> puts it at <code>PARTTARGET_EXEC</code>: \"See if there are any exec Params. If so, we can only use this expression during per-scan pruning.\" Pruning re-runs every time the parameter changes." });
+        log.push({ kind: "cost", text: "all " + plural(N, "subplan", "subplans") + " stay in the plan, and " + plural(N - target, "of them shows", "of them show") + " <code>(never executed)</code> under <code>EXPLAIN ANALYZE</code> because every one of the " + OUTER_ROWS + " outer rows fell in the same month. The documentation's advice for spotting this is exact: \"Determining if partitions were pruned during this phase requires careful inspection of the loops property.\"" });
+      } else if (isJoin) {
+        tier = "not pruned";
+        scanned = N; paths = N; inplan = p.pwjoin ? N : 2 * N; removed = null;
+        var side = N * p.rowsper;
+        log.push({ kind: "no prune", text: "the join condition constrains <code>occurred_at</code> on both sides but compares it to a column rather than to a value, so there is nothing to prune against. Both tables are read whole." });
+        log.push({
+          kind: "cost", text: p.pwjoin
+            ? "<code>enable_partitionwise_join</code> is on and the two tables have identical partition bounds, so the plan is an Append of " + plural(N, "join", "joins") + ", each over one matching pair of partitions. The largest hash table holds <b>" + fmt(p.rowsper) + "</b> rows instead of " + fmt(side) + ". The same rows are read either way; what changes is whether one hash table has to fit in <code>work_mem</code> or " + fmt(N) + " small ones do."
+            : "<code>enable_partitionwise_join</code> is off, which is its default in <code>guc_tables.c</code> and always has been. The plan is one join over two Appends, so the hash side is built over all <b>" + fmt(side) + "</b> rows at once. Partitioning both tables identically did not buy the per-partition join — you have to ask for it."
+        });
+      } else {
+        tier = "not pruned";
+        scanned = N; paths = N; inplan = N; removed = null;
+        log.push({
+          kind: "no prune", text: (p.shape === "cast"
+            ? "<code>occurred_at::date</code> is an expression over the partition key, not the key. <code>match_clause_to_partition_key</code> compares the clause's left operand against the key expression and finds no match, so no pruning step is generated at any tier — planner, initial or exec."
+            : p.shape === "trunc"
+              ? "<code>date_trunc('month', occurred_at)</code> is a function call over the partition key. The key is <code>occurred_at</code>. They are different expressions, so nothing matches and no pruning step is generated at any tier."
+              : "there is no clause on <code>occurred_at</code> at all, so there is nothing for pruning to work with. This is the honest case: partitioning simply does not apply to this query.")
+        });
+        if (p.shape === "cast" || p.shape === "trunc") {
+          log.push({ kind: "cost", text: "the fix is to rewrite the predicate as a range on the bare column — <code>occurred_at &gt;= DATE '2026-06-15' AND occurred_at &lt; DATE '2026-06-16'</code> — which is the same set of rows expressed in a form the key can be compared to. An index on the expression does not help pruning: pruning never looks at indexes." });
+        }
+      }
+
+      var rows = scanned * p.rowsper * (isJoin ? 2 : 1);
+      return {
+        N: N, tier: tier, scanned: scanned, paths: paths, inplan: inplan,
+        removed: removed, rows: rows, log: log, isJoin: isJoin
+      };
+    }
+
+    function planText(p, r) {
+      var L = [];
+      var seq = function (ind, name) { return ind + "->  Seq Scan on " + name; };
+      if (r.isJoin) {
+        if (p.pwjoin) {
+          L.push("Append");
+          L.push("  ->  Hash Join");
+          L.push("        ->  Seq Scan on events_2026_06 e_1");
+          L.push("        ->  Hash");
+          L.push("              ->  Seq Scan on totals_2026_06 t_1");
+          L.push("  ->  Hash Join");
+          L.push("        …  " + plural(r.N - 1, "more per-partition join", "more per-partition joins"));
+        } else {
+          L.push("Hash Join");
+          L.push("  ->  Append");
+          L.push("        ->  Seq Scan on events_2026_06 e_1");
+          L.push("        …  " + plural(r.N - 1, "more partition", "more partitions"));
+          L.push("  ->  Hash");
+          L.push("        ->  Append");
+          L.push("              ->  Seq Scan on totals_2026_06 t_1");
+          L.push("              …  " + plural(r.N - 1, "more partition", "more partitions"));
+        }
+        return L.join("\n");
+      }
+
+      if (r.inplan === 1) {
+        L.push("Seq Scan on events_2026_06 events");
+        L.push("  Filter: (" + filterText(p) + ")");
+        if (r.removed !== null && r.removed > 0) L.push("Subplans Removed: " + fmt(r.removed));
+        return L.join("\n");
+      }
+
+      L.push("Append");
+      if (r.removed !== null && r.removed > 0) L.push("  Subplans Removed: " + fmt(r.removed));
+      L.push(seq("  ", "events_2021_07 events_1"));
+      if (p.shape === "nested") {
+        L.push("        (never executed)");
+        L.push(seq("  ", "events_2026_06 events_2"));
+        L.push("        (actual loops=" + OUTER_ROWS + ")");
+        L.push("  …  " + plural(r.N - 2, "more subplan", "more subplans") + ", all (never executed)");
+      } else {
+        L.push(seq("  ", "events_2021_08 events_2"));
+        L.push("  …  " + plural(r.N - 2, "more partition", "more partitions") + ", each scanned in full");
+      }
+      return L.join("\n");
+    }
+
+    function filterText(p) {
+      if (p.shape === "range") return "(occurred_at >= '2026-06-01') AND (occurred_at < '2026-07-01')";
+      if (p.shape === "now") return "occurred_at >= (now() - '7 days'::interval)";
+      if (p.shape === "param") return "(occurred_at >= $1) AND (occurred_at < $2)";
+      if (p.shape === "cast") return "((occurred_at)::date = '2026-06-15'::date)";
+      if (p.shape === "trunc") return "(date_trunc('month'::text, occurred_at) = '2026-06-01')";
+      return "(tenant_id = 42)";
+    }
+
+    function render() {
+      var p = params();
+      var r = simulate(p);
+
+      out.nparts.textContent = fmt(p.nparts);
+      out.rowsper.textContent = fmt(p.rowsper);
+
+      out.scanned.textContent = fmt(r.scanned) + " of " + fmt(r.N);
+      out.scanned.parentNode.setAttribute("data-state", r.scanned === r.N ? "warn" : "");
+      out.when.textContent = r.tier;
+      out.paths.textContent = fmt(r.paths);
+      out.inplan.textContent = fmt(r.inplan);
+      out.removed.textContent = r.removed === null || r.removed === 0 ? "—" : fmt(r.removed);
+      out.rows.textContent = fmt(r.rows);
+
+      out.plan.textContent = planText(p, r);
+      out.plan.setAttribute("aria-label",
+        "the plan " + (r.inplan === 1 ? "scans a single partition" : "contains " + plural(r.inplan, "subplan", "subplans")) +
+        "; pruning happened at " + r.tier);
+
+      var shown = Math.min(r.N, 240);
+      var html = "";
+      for (var i = 0; i < shown; i++) {
+        // The matching month sits near the end of the range; everything else is
+        // either planned-then-dropped or never planned at all.
+        var isTarget = i >= shown - r.scanned;
+        var kind = isTarget ? "scan" : (r.paths === r.N ? "planned" : "");
+        html += '<span class="dc-part-cell" data-kind="' + kind + '"></span>';
+      }
+      out.grid.innerHTML = html +
+        (r.N > shown ? '<p class="dc-part-more">' + plural(shown, "partition", "partitions") + " shown of " + fmt(r.N) + ".</p>" : "");
+      out.grid.setAttribute("aria-label",
+        plural(r.scanned, "partition is", "partitions are") + " scanned of " + fmt(r.N) + "; the planner built paths for " +
+        plural(r.paths, "partition", "partitions") + "; pruning happened at " + r.tier);
+
+      var logHtml = "";
+      r.log.forEach(function (l) {
+        logHtml += '<div class="dc-part-logrow" data-kind="' + l.kind + '"><span class="dc-part-tag">' +
+          l.kind + '</span><span>' + l.text + "</span></div>";
+      });
+      out.log.innerHTML = logHtml;
+    }
+
+    Array.prototype.forEach.call(root.querySelectorAll("input"), function (el) {
+      el.addEventListener("input", render);
+      el.addEventListener("change", render);
+    });
+    Array.prototype.forEach.call(root.querySelectorAll("select"), function (el) {
+      el.addEventListener("change", render);
+    });
+    render();
+  })();
+  </script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Three tiers, one enum</h2>
+
+  <p>
+    <code>src/backend/partitioning/partprune.c</code> names the tiers in eight
+    lines near the top of the file:
+  </p>
+
+  <pre><code>PARTTARGET_PLANNER,   /* want to prune during planning */
+PARTTARGET_INITIAL,   /* want to prune during executor startup */
+PARTTARGET_EXEC,      /* want to prune during each plan node scan */</code></pre>
+
+  <p>
+    Which tier a clause reaches is decided in one function,
+    <code>match_clause_to_partition_key</code>, and the decision is a short
+    cascade. If the value being compared is a <code>Const</code>, all three
+    tiers accept it. If it is not:
+  </p>
+
+  <pre><code>/*
+ * When pruning in the planner, we only support pruning using
+ * comparisons to constants.  We cannot prune on the basis of
+ * anything that's not immutable.
+ */
+if (context-&gt;target == PARTTARGET_PLANNER)
+    return PARTCLAUSE_UNSUPPORTED;
+…
+/*
+ * And we must reject anything containing a volatile function.
+ * Stable functions are OK though.
+ */
+if (contain_volatile_functions((Node *) expr))
+    return PARTCLAUSE_UNSUPPORTED;
+…
+/*
+ * See if there are any exec Params.  If so, we can only use this
+ * expression during per-scan pruning.
+ */</code></pre>
+
+  <p>
+    So the ladder is: constants prune during planning; stable expressions and
+    external parameters prune at executor startup; exec Params from a
+    parameterised nested loop prune per scan; volatile functions and anything
+    containing a <code>Var</code> prune nowhere.
+  </p>
+
+  <p>
+    That ladder is only about <em>when</em>. There is a prior question the same
+    function asks first: does this clause mention the partition key at all? The
+    comparison is against the key expression itself, and
+    <code>occurred_at::date</code> is not <code>occurred_at</code>. Neither is
+    <code>date_trunc('month', occurred_at)</code>. Both are perfectly ordinary
+    SQL, both mean what you think, and both take the query off the ladder
+    entirely before any tier is considered. Step the panel through
+    <b>occurred_at::date = DATE '2026-06-15'</b> and
+    <b>date_trunc('month', occurred_at) = DATE '2026-06-01'</b>: both read
+    <b>not pruned</b>, <b>60 of 60 partitions</b>, and the log tells you the
+    rewrite. Set the WHERE clause back to the two date constants before the
+    next section.
+  </p>
+</section>
+
+<section>
+  <h2>What plan-time pruning actually saves</h2>
+
+  <p>
+    The difference between the top tier and the middle one is not a small
+    optimisation, and the panel shows it in two readouts that people rarely
+    look at.
+  </p>
+
+  <p>
+    With the date-constant clause, <b>partitions the planner costs</b> reads
+    <b>1</b> and <b>Subplans Removed</b> reads a dash, because nothing needed
+    removing. Switch to <b>occurred_at &gt;= now() - interval '7 days'</b>:
+    partitions actually scanned is still <b>1</b>, but the planner costed
+    <b>60</b> and <b>Subplans Removed</b> reads <b>59</b>. Sixty subplans were
+    built and fifty-nine were thrown away before the first row. The query is
+    just as selective; the planning is sixty times the work.
+  </p>
+
+  <p>
+    The reason is in <code>expand_partitioned_rtentry</code>, which prunes
+    before it touches a child relation:
+  </p>
+
+  <pre><code>relinfo-&gt;live_parts = prune_append_rel_partitions(relinfo);
+…
+while ((i = bms_next_member(relinfo-&gt;live_parts, i)) &gt;= 0)
+{
+    …
+    childrel = try_table_open(childOID, lockmode);</code></pre>
+
+  <p>
+    Only members of <code>live_parts</code> are opened. A partition pruned at
+    plan time never gets a <code>RelOptInfo</code>, never has its statistics
+    read, never gets paths costed, and is never opened. A partition pruned at
+    executor startup got all of that first. This is exactly what the best
+    practices section of the documentation means when it says "Planning times
+    become longer and memory consumption becomes higher when more partitions
+    remain after the planner performs partition pruning" — after, not before.
+  </p>
+
+  <p>
+    Two practical consequences. A prepared statement using placeholders on the
+    partition key gets the middle tier, not the top one, unless the planner
+    chooses a custom plan for those particular parameter values — which it may,
+    after the fifth execution, if the generic plan looks more expensive. And
+    <code>now()</code> is stable rather than immutable for a good reason, so
+    every "last seven days" dashboard query on a partitioned table is in the
+    middle tier by construction. Neither of these is wrong. They are just not
+    the tier people picture when they say "pruning".
+  </p>
+
+  <p>
+    Drag <b>partitions</b> from 60 to <b>1,200</b> with the
+    <code>now()</code> clause still selected. The scanned count stays at
+    <b>1</b>. The planner-costed count goes to <b>1,200</b> and
+    <b>Subplans Removed</b> goes to <b>1,199</b> — every one of those was a
+    relation the planner opened, read statistics for and costed paths on,
+    discarded microseconds later. The documentation's guidance is a range rather than a number — "The
+    query planner is generally able to handle partition hierarchies with up to a
+    few thousand partitions fairly well, provided that typical queries allow the
+    query planner to prune all but a small number of partitions" — and the
+    proviso is doing the work in that sentence. Put <b>partitions</b> back to
+    <b>60</b> before continuing.
+  </p>
+</section>
+
+<section>
+  <h2>Reading pruning off an EXPLAIN, which is harder than it looks</h2>
+
+  <p>
+    Each tier leaves a different trace, and two of the three leave one that is
+    easy to read straight past.
+  </p>
+
+  <p>
+    <b>Plan-time pruning leaves nothing.</b> The pruned partitions are simply
+    absent. A plan naming one partition out of sixty is the good case, and it
+    looks identical to a plan on an unpartitioned table.
+  </p>
+
+  <p>
+    <b>Startup pruning leaves a one-line property.</b> The documentation:
+    "Partitions which are pruned during this stage will not show up in the
+    query's <code>EXPLAIN</code> or <code>EXPLAIN ANALYZE</code>. It is possible
+    to determine the number of partitions which were removed during this phase
+    by observing the <code>Subplans Removed</code> property." One line, on the
+    <code>Append</code> node, which is easy to lose in a plan with sixty
+    children.
+  </p>
+
+  <p>
+    <b>Per-scan pruning leaves only loop counts.</b> Select
+    <b>e.occurred_at = t.occurred_at, on the inner side of a nested loop</b> in
+    the panel. The readouts say <b>1 of 60 partitions</b> scanned but
+    <b>60</b> subplans in EXPLAIN and no <code>Subplans Removed</code> at all —
+    everything is still in the plan and pruning happens per outer row. The
+    documentation is blunt about the diagnostic: "Determining if partitions were
+    pruned during this phase requires careful inspection of the
+    <code>loops</code> property in the <code>EXPLAIN ANALYZE</code> output.
+    Subplans corresponding to different partitions may have different values for
+    it depending on how many times each of them was pruned during execution.
+    Some may be shown as <code>(never executed)</code> if they were pruned every
+    time." Reset the WHERE clause to the two date constants before the last
+    section.
+  </p>
+
+  <p>
+    One more asymmetry worth knowing, and it depends on your major version.
+    Partitions pruned during planning are never opened, so no lock is taken on
+    them. For partitions pruned at executor startup the documentation still
+    says, in the current manual, "any partitions removed by the partition
+    pruning done at this stage are still locked at the beginning of execution."
+    PostgreSQL 18 added a <code>unprunableRelids</code> field to
+    <code>PlannedStmt</code> — "RT indexes of relations that are not subject to
+    runtime pruning or are needed to perform runtime pruning" — with an
+    <code>EState.es_unpruned_relids</code> that the executor consults, and
+    <code>ExecGetRangeTableRelation</code> now raises
+    <code>"trying to open a pruned relation"</code> rather than opening one.
+    That field does not exist in the 17 branch. Rather than take either
+    statement on faith for your build, measure it: run the query in a
+    transaction that stays open and count the rows in
+    <code>pg_locks</code>. The number matters because
+    <code>max_locks_per_transaction</code> is a shared-memory sizing parameter,
+    and "out of shared memory" during a query over a thousand partitions is what
+    running out of lock slots looks like.
+  </p>
+</section>
+
+<section>
+  <h2>The optimisations partitioning does not turn on</h2>
+
+  <p>
+    Partitioning both sides of a join by the same key does not make the join
+    per-partition. Select <b>joined to a second partitioned table on
+    occurred_at, no date constants</b> in the panel and read the log. With
+    <code>enable_partitionwise_join</code> off — its default in
+    <code>guc_tables.c</code>, along with
+    <code>enable_partitionwise_aggregate</code> — the plan is one join over two
+    Appends, and the hash side is built over all <b>12,000,000</b> rows at once.
+    Tick it on: the plan becomes an Append of <b>60 joins</b>, and the largest
+    hash table holds <b>200,000</b> rows.
+  </p>
+
+  <p>
+    The rows read do not change. What changes is whether one hash table has to
+    fit in <code>work_mem</code> or sixty small ones do, one at a time — and
+    that is often the difference between an in-memory hash join and one that
+    spills. Both settings are off by default because they multiply planning
+    work: the planner has to consider a join path per partition pair, and with
+    the wrong shape of query that is a large cost for no benefit. Untick
+    <code>enable_partitionwise_join</code> again.
+  </p>
+
+  <p>
+    Two other things partitioning does not give you for free, both of which are
+    stated as limitations in the documentation:
+  </p>
+
+  <p>
+    <b>A unique constraint must contain the partition key.</b> The manual:
+    "To create a unique or primary key constraint on a partitioned table, the
+    partition keys must not include any expressions or function calls and the
+    constraint's columns must include all of the partition key columns. This
+    limitation exists because the individual indexes making up the constraint
+    can only directly enforce uniqueness within their own partitions."
+    Concretely: you cannot keep <code>PRIMARY KEY (id)</code> on a table
+    partitioned by <code>occurred_at</code>. It becomes <code>PRIMARY KEY (id,
+    occurred_at)</code>, which changes every foreign key that referenced it and
+    is the error people meet as <code>there is no unique constraint matching
+    given keys for referenced table</code> when the migration reaches the
+    dependent tables.
+  </p>
+
+  <p>
+    <b>Each partition is a relation each session must know about.</b> The best
+    practices section: "the server's memory consumption may grow significantly
+    over time, especially if many sessions touch large numbers of partitions.
+    That's because each partition requires its metadata to be loaded into the
+    local memory of each session that touches it." A connection pool of two
+    hundred backends against a thousand-partition table is two hundred copies of
+    a thousand relcache entries, and it is not visible in any per-query metric.
+  </p>
+</section>
+
+<section>
+  <h2>What partitioning is actually for</h2>
+
+  <p>
+    None of the above is an argument against partitioning. It is an argument
+    against partitioning for query speed, which is the reason people usually
+    give. The reasons that survive contact with the planner are these.
+  </p>
+
+  <p>
+    <b>Deleting data becomes a catalogue operation.</b>
+    <code>ALTER TABLE events DETACH PARTITION events_2021_07</code> followed by
+    <code>DROP TABLE</code> removes a month in constant time and returns the
+    disk immediately. The alternative on a single table is a large
+    <code>DELETE</code>, which produces dead tuples that
+    [[postgres-mvcc-vacuum|autovacuum has to clean up]] and leaves the file
+    exactly as large as it was — the problem
+    [[postgres-vacuum-full-alternatives|VACUUM FULL and its alternatives]] exist
+    to work around. The documentation names this first among design
+    considerations: "An entire partition can be detached fairly quickly, so it
+    may be beneficial to design the partition strategy in such a way that all
+    data to be removed at once is located in a single partition."
+  </p>
+
+  <p>
+    <b>Maintenance becomes divisible.</b> Autovacuum thresholds are evaluated
+    per partition against that partition's own row count, so a hot recent
+    partition gets vacuumed on its own schedule while a cold historical one is
+    left alone. Index rebuilds, <code>ANALYZE</code>, and bulk loads all become
+    per-partition operations that can be scheduled and interrupted. On a single
+    ten-terabyte table none of them can.
+  </p>
+
+  <p>
+    <b>Indexes and working sets get smaller.</b> An index on a partitioned table
+    is a partitioned index: one physical B-tree per partition, each covering a
+    fraction of the rows. When queries do prune, the tree they descend is
+    shallower and its upper levels stay in cache. This is the real query-speed
+    benefit and it is conditional on pruning, which is where we came in.
+  </p>
+
+  <p>
+    The documentation's own summary is the right note to end on: "Never just
+    assume that more partitions are better than fewer partitions, nor
+    vice-versa."
+  </p>
+</section>
+
+<section>
+  <h2>Checking this on a database you have</h2>
+
+  <p>
+    <b>Find out how many partitions your queries are actually touching.</b>
+    <code>pg_stat_user_tables</code> is per relation, and partitions are
+    relations, so the sequential-scan counts tell you directly:
+  </p>
+
+  <pre><code>SELECT c.relname, s.seq_scan, s.idx_scan, s.n_live_tup
+FROM   pg_stat_user_tables s
+JOIN   pg_class c ON c.oid = s.relid
+JOIN   pg_inherits i ON i.inhrelid = c.oid
+WHERE  i.inhparent = 'events'::regclass
+ORDER  BY s.seq_scan DESC;</code></pre>
+
+  <p>
+    If every partition has a similar, large <code>seq_scan</code> count, nothing
+    is being pruned and the partitioning is pure overhead for reads. If one or
+    two are far ahead of the rest, pruning is working.
+  </p>
+
+  <p>
+    <b>Then find the queries that are not pruning.</b> For a specific query,
+    <code>EXPLAIN (ANALYZE, BUFFERS)</code> and count children of the
+    <code>Append</code>. Look for three things in this order: how many
+    <code>Seq Scan</code> or <code>Index Scan</code> children there are; whether
+    there is a <code>Subplans Removed</code> line; and whether any children say
+    <code>(never executed)</code>. Those three answers map onto the three tiers
+    exactly, and no other combination is possible.
+  </p>
+
+  <p>
+    <b>Compare planning time against execution time.</b> This is the measurement
+    that catches too many partitions, and <code>EXPLAIN ANALYZE</code> prints
+    both:
+  </p>
+
+  <pre><code>Planning Time: 84.221 ms
+Execution Time: 3.114 ms</code></pre>
+
+  <p>
+    A planning time an order of magnitude above execution time on a short query
+    is the signature of a plan that costed hundreds of partitions to scan one.
+    The fix is either fewer partitions or a predicate that prunes at plan time,
+    and the panel tells you which of those you are able to do.
+  </p>
+
+  <p>
+    <b>Before you partition anything, write the three queries down.</b> The
+    three that must stay fast, with their real <code>WHERE</code> clauses, from
+    your application's logs rather than from memory. If the partition key you
+    are considering does not appear as a bare column compared to a value in all
+    three, you are choosing a key that will not prune for at least one of them,
+    and you should know which one before the migration rather than after. The
+    documentation puts the same test in a sentence: "Often the best choice will
+    be to partition by the column or set of columns which most commonly appear
+    in <code>WHERE</code> clauses of queries being executed on the partitioned
+    table."
+  </p>
+
+  <div class="dc-quiz" id="dc-part-quiz">
+    <p class="dc-quiz-q">
+      A table is partitioned by month on <code>occurred_at</code> into 120
+      partitions. A dashboard runs
+      <code>SELECT count(*) FROM events WHERE occurred_at &gt;= now() -
+      interval '1 day'</code> and it is slow. <code>EXPLAIN ANALYZE</code>
+      shows one <code>Seq Scan</code>, a <code>Subplans Removed: 119</code>
+      line, and a planning time of 61 ms against an execution time of 9 ms.
+      What is the useful change?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="index">Add an index on occurred_at to every partition</button>
+      <button type="button" data-choice="const" data-correct="1">Have the application substitute a literal timestamp so pruning moves to plan time</button>
+      <button type="button" data-choice="pruning">Turn on enable_partition_pruning</button>
+      <button type="button" data-choice="more">Increase the number of partitions so each is smaller</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Two directions from here: what the partitions are doing to your maintenance
+    schedule, in [[postgres-autovacuum-tuning|autovacuum tuning]], and the
+    problem detaching a partition solves in one statement, in
+    [[postgres-vacuum-full-alternatives|reclaiming space without VACUUM FULL]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-part-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var fb = root.querySelector('[data-out="feedback"]');
+  var notes = {
+    index: "Pruning never looks at indexes — the manual says pruning \"is driven only by the constraints defined implicitly by the partition keys, not by the presence of indexes\" — and the plan already scans exactly one partition. An index might speed the 9 ms of execution; it cannot touch the 61 ms of planning.",
+    const: "Correct. Subplans Removed: 119 is the signature of executor-startup pruning, which happens after the planner has costed all 120 partitions. A literal moves the clause to PARTTARGET_PLANNER. In the panel, set partitions to 120 and compare the two clauses: with now() the planner-costed readout is 120 and Subplans Removed is 119; with the two date constants the planner-costed readout is 1 and Subplans Removed reads a dash.",
+    pruning: "It is already on — that is what produced the Subplans Removed line — and it defaults to true in guc_tables.c. Untick enable_partition_pruning in the panel with the now() clause selected and the readouts change to 120 of 120 scanned and no Subplans Removed at all, which is what it being off looks like.",
+    more: "The opposite direction. Planning cost scales with the partitions the planner costs, which is all of them for a now() predicate. Set the panel's partitions slider to 1,200 with the now() clause: partitions scanned stays at 1 while the planner-costed readout goes to 1,200."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) {
+        o.setAttribute("data-state", o.getAttribute("data-correct") ? "right" : "");
+      });
+      if (!b.getAttribute("data-correct")) b.setAttribute("data-state", "wrong");
+      fb.textContent = notes[b.getAttribute("data-choice")] || "";
+    });
+  });
+})();
+</script>

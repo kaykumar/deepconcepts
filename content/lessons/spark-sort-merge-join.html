@@ -1,0 +1,883 @@
+<section>
+  <p class="dc-lede">
+    A sort-merge join does not sort your tables. It asks each of its two
+    children for a property — rows carrying the same join key must all be in the
+    same partition, and each partition must be in ascending key order — and
+    Spark inserts an <code>Exchange</code> or a <code>Sort</code> only where the
+    child does not already have it. Then it walks the two sides in lockstep. One
+    side is read a row at a time and thrown away. The other side is not: every
+    row carrying the key currently being matched is copied into an array and
+    held, and which side that is comes from the join type, never from which
+    table is bigger.
+  </p>
+
+  <p>
+    Three terms, because the plan uses them. A <b>partition</b> is one task's
+    slice of a stage's rows. An <b>Exchange</b> is Spark's shuffle operator: it
+    hashes each row's join key and sends it to the partition that key belongs
+    to, so that both sides agree on where each key lives — see
+    [[spark-shuffle|the shuffle]] for what that costs. And the <b>buffered
+    side</b> is the input whose matching rows are accumulated in memory while
+    the other side streams past them.
+  </p>
+
+  <p>
+    The panel below plans and then runs one join:
+    <code>accounts</code> — 200,000 rows, one per account — joined to
+    <code>events</code> — 4,000,000 rows — on <code>account_id</code>, with
+    200,000 distinct keys spread evenly. The plan reads
+    <b>2 exchanges, 2 sorts</b>, the largest buffered key holds <b>20 rows</b>,
+    and the join emits <b>4,000,000 rows</b>. Now drag <b>share of events rows
+    on the hottest account_id</b> up to <b>25.0%</b> and watch a number that has
+    nothing to do with the plan.
+  </p>
+
+  <div class="dc-sim" id="dc-smj">
+    <div class="dc-controls">
+      <div class="dc-smj-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">accounts rows<b data-out="lrows">200,000</b></span>
+          <input type="range" min="50000" max="2000000" value="200000" step="50000" data-in="lrows">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">events rows<b data-out="rrows">4,000,000</b></span>
+          <input type="range" min="100000" max="20000000" value="4000000" step="100000" data-in="rrows">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">distinct account_id values<b data-out="keys">200,000</b></span>
+          <input type="range" min="1000" max="500000" value="200000" step="1000" data-in="keys">
+        </label>
+      </div>
+
+      <div class="dc-smj-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">share of events rows on the hottest account_id<b data-out="skew">even</b></span>
+          <input type="range" min="0" max="500" value="0" step="5" data-in="skew">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">join type<b data-out="jtype">Inner</b></span>
+          <select data-in="jtype">
+            <option value="inner" selected>accounts INNER JOIN events</option>
+            <option value="left">accounts LEFT OUTER JOIN events</option>
+            <option value="right">accounts RIGHT OUTER JOIN events</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">buffer.in.memory.threshold<b data-out="membuf">2,147,483,632</b></span>
+          <input type="range" min="0" max="6" value="6" step="1" data-in="membuf">
+        </label>
+      </div>
+
+      <div class="dc-smj-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">autoBroadcastJoinThreshold<b data-out="bcast">10 MB</b></span>
+          <input type="range" min="0" max="200" value="10" step="1" data-in="bcast">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">spark.sql.shuffle.partitions<b data-out="parts">200</b></span>
+          <input type="range" min="8" max="1000" value="200" step="8" data-in="parts">
+        </label>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="prefer" checked> <span><code>spark.sql.join.preferSortMergeJoin</code></span></label>
+        </div>
+      </div>
+
+      <div class="dc-smj-stack">
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="lclust"> <span><code>accounts</code> already hash-partitioned on <code>account_id</code></span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="lsort"> <span>…and sorted by <code>account_id</code> inside each partition</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="rclust"> <span><code>events</code> already hash-partitioned on <code>account_id</code></span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="rsort"> <span>…and sorted by <code>account_id</code> inside each partition</span></label>
+        </div>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      The strategy choice is <code>JoinSelection</code> from Spark 4.2.0, in its
+      real order: broadcast test, then shuffled-hash test, then sort-merge. The
+      plan rewrite is <code>EnsureRequirements</code>. The merge is
+      <code>SortMergeJoinScanner</code>, walked key run by key run over the one
+      shuffle partition that holds the hottest key. Both pre-partitioned
+      checkboxes assume the same partition count as
+      <code>spark.sql.shuffle.partitions</code>; a real bucketed table whose
+      bucket count differs is shuffled anyway. Row size is a flat 220 bytes,
+      which is illustrative, not a measurement — and every key exists on both
+      sides, so changing the join type changes which side is buffered without
+      changing the row count.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="strategy">—</b><span>physical join operator</span></div>
+      <div class="dc-readout"><b data-out="plan">—</b><span>inserted by EnsureRequirements</span></div>
+      <div class="dc-readout"><b data-out="buffered">—</b><span>largest buffered key run</span></div>
+      <div class="dc-readout"><b data-out="bufmem">—</b><span>held for that one key</span></div>
+      <div class="dc-readout"><b data-out="state">—</b><span>buffer backing</span></div>
+      <div class="dc-readout"><b data-out="outrows">—</b><span>rows the join emits</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>What <code>explain()</code> prints</figcaption>
+      <pre class="dc-smj-plan" data-out="planText" aria-label="the physical plan for this join"></pre>
+      <p class="dc-caption">
+        Spark also prefixes whole-stage-codegen ids like <code>*(2)</code> and
+        appends <code>[plan_id=…]</code>; both are omitted here because they
+        depend on the rest of your query. Everything else is what you will see.
+        The <code>false, 0</code> at the end of a <code>Sort</code> line is
+        <code>global = false</code> — this sort is inside each partition and
+        nowhere else.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>One shuffle partition, key run by key run</figcaption>
+      <div class="dc-smj-tapes" data-out="tapes" role="img" aria-label="the key runs in one shuffle partition"></div>
+      <p class="dc-caption">
+        The upper tape is the streamed side, the lower one is the buffered side,
+        and each block is all the rows carrying one key. The scanner advances
+        both until the keys are equal, then copies the whole buffered block into
+        <code>ExternalAppendOnlyUnsafeRowArray</code> before emitting anything.
+        <span class="dc-swatch dc-swatch--calm"></span> a run that fits ·
+        <span class="dc-swatch dc-swatch--warm"></span> a run past
+        <code>buffer.in.memory.threshold</code>, so this one spills ·
+        <span class="dc-swatch dc-swatch--hot"></span> the largest buffered run,
+        which is what one task has to hold at once — the readout above says
+        whether that one is spilling too.
+      </p>
+    </figure>
+
+    <div class="dc-smj-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+  <p>
+    The plan did not change. It still reads <b>2 exchanges, 2 sorts</b>, still
+    says <code>SortMergeJoin</code>, and the total row count barely moved. What
+    changed is that one task now copies <b>1,000,000 rows</b> into an array
+    before it emits a single output row, and at the default threshold it does
+    not spill to disk — it holds them. Nothing in <code>explain()</code> shows
+    you that number. It is a property of your data meeting an operator whose
+    documentation says it is the memory-efficient one.
+  </p>
+
+  <style>
+    .dc-sim .dc-smj-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+
+    .dc-smj-plan {
+      border: 1px solid var(--rule);
+      background: var(--surface);
+      padding: 0.8rem 0.9rem;
+      margin: 0;
+      overflow-x: auto;
+      font: 400 0.74rem/1.6 var(--mono);
+      white-space: pre;
+    }
+
+    .dc-smj-tapes { display: flex; flex-direction: column; gap: 0.85rem; }
+    .dc-smj-tapeblock { display: grid; grid-template-columns: minmax(7rem, 9rem) minmax(0, 1fr); gap: 0.9rem; align-items: center; }
+    .dc-smj-tapename { font: 500 0.62rem/1.3 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+    .dc-smj-tapename b { display: block; font-weight: 600; color: var(--ink); text-transform: none; letter-spacing: 0; font-size: 0.74rem; }
+    .dc-smj-tape { display: flex; gap: 2px; height: 30px; align-items: stretch; min-width: 0; }
+    .dc-smj-run {
+      background: var(--calm);
+      min-width: 3px;
+      position: relative;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      overflow: hidden;
+      font: 400 0.58rem/1 var(--mono);
+      color: var(--surface);
+    }
+    .dc-smj-run[data-kind="spill"] { background: var(--warm); }
+    .dc-smj-run[data-kind="max"] { background: var(--hot); }
+    .dc-smj-run[data-kind="rest"] { background: var(--rule); }
+    .dc-smj-scale { font: 400 0.68rem/1.4 var(--mono); color: var(--muted); margin-top: 0.35rem; }
+
+    .dc-smj-log {
+      margin-top: 1.4rem;
+      border-top: 1px solid var(--rule);
+      font: 400 0.78rem/1.55 var(--mono);
+    }
+    .dc-smj-log .dc-smj-logrow {
+      display: grid;
+      grid-template-columns: 7.4rem 1fr;
+      gap: 0.9rem;
+      padding: 0.45rem 0;
+      border-bottom: 1px solid var(--rule);
+    }
+    .dc-smj-log .dc-smj-tag {
+      font-weight: 600;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      font-size: 0.64rem;
+      padding-top: 0.25rem;
+      color: var(--muted);
+    }
+    .dc-smj-log .dc-smj-logrow[data-kind="reject"] .dc-smj-tag { color: var(--muted); }
+    .dc-smj-log .dc-smj-logrow[data-kind="insert"] .dc-smj-tag { color: var(--warm); }
+    .dc-smj-log .dc-smj-logrow[data-kind="skipped"] .dc-smj-tag { color: var(--calm); }
+    .dc-smj-log .dc-smj-logrow[data-kind="choose"] .dc-smj-tag { color: var(--calm); }
+    .dc-smj-log .dc-smj-logrow[data-kind="buffer"] .dc-smj-tag { color: var(--hot); }
+    .dc-smj-log .dc-smj-logrow[data-kind="merge"] .dc-smj-tag { color: var(--muted); }
+    .dc-smj-log b { font-weight: 600; }
+
+    @media (max-width: 640px) {
+      .dc-smj-tapeblock { grid-template-columns: 1fr; gap: 0.25rem; }
+      .dc-smj-log .dc-smj-logrow { grid-template-columns: 1fr; gap: 0.2rem; }
+    }
+  </style>
+
+  <script>
+  (function () {
+    var root = document.getElementById("dc-smj");
+    if (!root || root.dataset.ready) return;
+    root.dataset.ready = "1";
+
+    var out = {};
+    Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+      out[n.getAttribute("data-out")] = n;
+    });
+    var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+    var BYTES = 220;                       // illustrative bytes per row
+    var MB = 1048576;
+    var MEMBUF = [1000, 4096, 65536, 1000000, 16000000, 268435456, 2147483632];
+    var JOINNAME = { inner: "Inner", left: "LeftOuter", right: "RightOuter" };
+
+    function fmt(n) {
+      return Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    }
+    function pl(n, one, many) { return fmt(n) + " " + (n === 1 ? one : many); }
+    function size(bytes) {
+      if (bytes >= 1024 * MB) return (bytes / (1024 * MB)).toFixed(1) + " GB";
+      if (bytes >= MB) return (bytes / MB).toFixed(1) + " MB";
+      return (bytes / 1024).toFixed(1) + " KB";
+    }
+
+    function params() {
+      return {
+        lrows: +input("lrows").value,
+        rrows: +input("rrows").value,
+        keys: +input("keys").value,
+        skew: +input("skew").value / 1000,
+        bcast: +input("bcast").value,
+        parts: +input("parts").value,
+        prefer: input("prefer").checked,
+        lclust: input("lclust").checked,
+        lsort: input("lsort").checked,
+        rclust: input("rclust").checked,
+        rsort: input("rsort").checked,
+        jtype: input("jtype").value,
+        membufIdx: +input("membuf").value
+      };
+    }
+
+    // Rows per key: key 0 takes `share` of the table, or the flat average,
+    // whichever is larger; the rest split what is left.
+    function spread(total, keys, share) {
+      var avg = Math.floor(total / keys);
+      var hot = Math.max(avg, Math.round(total * share));
+      if (hot > total) hot = total;
+      var other = keys > 1 ? Math.floor((total - hot) / (keys - 1)) : 0;
+      return { hot: hot, other: other, avg: avg };
+    }
+
+    function simulate(p) {
+      var log = [];
+      var membuf = MEMBUF[p.membufIdx];
+      var lb = p.lrows * BYTES, rb = p.rrows * BYTES;
+      var bcastBytes = p.bcast > 0 ? p.bcast * MB : -1;
+
+      // --- JoinSelection, in the order the source comment lists ----------------
+      var bcastLeftOk = (p.jtype === "inner" || p.jtype === "right") && lb <= bcastBytes;
+      var bcastRightOk = (p.jtype === "inner" || p.jtype === "left") && rb <= bcastBytes;
+      var strategy = null, buildSide = null;
+
+      if (bcastLeftOk || bcastRightOk) {
+        strategy = "BroadcastHashJoin";
+        if (bcastLeftOk && bcastRightOk) buildSide = rb <= lb ? "BuildRight" : "BuildLeft";
+        else buildSide = bcastLeftOk ? "BuildLeft" : "BuildRight";
+        log.push({ kind: "choose", text: "rule 1: <code>canBroadcastBySize</code> passed — " +
+          (buildSide === "BuildLeft" ? "accounts is " + size(lb) : "events is " + size(rb)) +
+          ", at or under <code>spark.sql.autoBroadcastJoinThreshold</code> (" + (bcastBytes < 0 ? "-1, broadcasting disabled" : size(bcastBytes)) +
+          "). No sort-merge join is planned, and none of the merge below happens." });
+      } else {
+        log.push({ kind: "reject", text: "rule 1: broadcast rejected. accounts is " + size(lb) + " and events is " + size(rb) +
+          "; the threshold is " + (bcastBytes < 0 ? "-1, so broadcasting is disabled entirely" : size(bcastBytes)) +
+          (p.jtype === "left" ? ". A LEFT OUTER JOIN can only broadcast its right side" : (p.jtype === "right" ? ". A RIGHT OUTER JOIN can only broadcast its left side" : "")) + "." });
+
+        var localL = lb < bcastBytes * p.parts && lb * 3 <= rb;
+        var localR = rb < bcastBytes * p.parts && rb * 3 <= lb;
+        if (!p.prefer && (localL || localR)) {
+          strategy = "ShuffledHashJoin";
+          buildSide = localL && (!localR || lb <= rb) ? "BuildLeft" : "BuildRight";
+          log.push({ kind: "choose", text: "rule 2: <code>spark.sql.join.preferSortMergeJoin</code> is false, and " +
+            (buildSide === "BuildLeft" ? "accounts" : "events") + " fits <code>canBuildLocalHashMapBySize</code> — under threshold × " +
+            p.parts + " partitions, which is " + size(bcastBytes * p.parts) + " — and is at least 3× smaller than the other side (<code>spark.sql.shuffledHashJoinFactor</code>). Shuffled hash join builds a hash table per partition instead of sorting." });
+        } else {
+          strategy = "SortMergeJoin";
+          log.push({ kind: "reject", text: "rule 2: shuffled hash join rejected — " +
+            (p.prefer ? "<code>spark.sql.join.preferSortMergeJoin</code> is true, which is the default, so this rule is skipped without looking at any size at all"
+                      : "neither side is both small enough for a per-partition hash table and 3× smaller than the other") + "." });
+          log.push({ kind: "choose", text: "rule 3: the join keys are orderable, so <code>SortMergeJoinExec</code> is planned. This is the fallback branch — nothing about the data recommended it." });
+        }
+      }
+
+      // --- EnsureRequirements --------------------------------------------------
+      var exchanges = 0, sorts = 0;
+      if (strategy === "BroadcastHashJoin") {
+        exchanges = 1;
+        log.push({ kind: "insert", text: "one <code>BroadcastExchange</code> on the build side. No <code>ClusteredDistribution</code> is required of either child, so nothing is shuffled by key and nothing is sorted." });
+      } else {
+        var lNeeds = !p.lclust, rNeeds = !p.rclust;
+        exchanges = (lNeeds ? 1 : 0) + (rNeeds ? 1 : 0);
+        [["accounts", p.lclust, p.lsort, lNeeds], ["events", p.rclust, p.rsort, rNeeds]].forEach(function (t) {
+          if (t[3]) {
+            log.push({ kind: "insert", text: t[0] + ": <code>outputPartitioning</code> does not satisfy <code>ClusteredDistribution(account_id)</code>, so an <code>Exchange hashpartitioning(account_id, " + p.parts + ")</code> goes in" +
+              (t[2] ? ". The sortedness you ticked is discarded by that exchange — a shuffle writes rows out by partition id and reads them back in arrival order" : "") + "." });
+          } else {
+            log.push({ kind: "skipped", text: t[0] + ": already hash-partitioned on <code>account_id</code>, so <code>outputPartitioning.satisfies(ClusteredDistribution)</code> is true and no exchange is added. This is the expensive half of a sort-merge join, and it is optional." });
+          }
+        });
+        if (strategy === "SortMergeJoin") {
+          var lSorted = p.lclust && p.lsort, rSorted = p.rclust && p.rsort;
+          sorts = (lSorted ? 0 : 1) + (rSorted ? 0 : 1);
+          [["accounts", lSorted], ["events", rSorted]].forEach(function (t) {
+            if (t[1]) {
+              log.push({ kind: "skipped", text: t[0] + ": <code>outputOrdering</code> already satisfies ascending <code>account_id</code>, so no <code>Sort</code> is added." });
+            } else {
+              log.push({ kind: "insert", text: t[0] + ": <code>SortExec(requiredOrdering, global = false, child)</code>. <code>global = false</code> is the whole story — each partition is sorted on its own and the result is not a sorted table." });
+            }
+          });
+        }
+      }
+
+      // --- the merge itself ----------------------------------------------------
+      var left = spread(p.lrows, p.keys, 0);
+      var right = spread(p.rrows, p.keys, p.skew);
+      var streamedIsLeft = p.jtype !== "right";
+      var streamed = streamedIsLeft ? left : right;
+      var buffered = streamedIsLeft ? right : left;
+      var streamedName = streamedIsLeft ? "accounts" : "events";
+      var bufferedName = streamedIsLeft ? "events" : "accounts";
+
+      var kip = Math.max(1, Math.ceil(p.keys / p.parts));
+      var sSum = streamed.hot + (kip - 1) * streamed.other;
+      var bSum = buffered.hot + (kip - 1) * buffered.other;
+      var maxBuf = Math.max(buffered.hot, buffered.other);
+      var outRows = streamed.hot * buffered.hot + (p.keys - 1) * streamed.other * buffered.other;
+
+      if (strategy === "SortMergeJoin") {
+        log.push({ kind: "merge", text: "the scanner: <code>" + streamedName + "</code> is the streamed side and <code>" +
+          bufferedName + "</code> is the buffered side, because <code>joinType</code> is <code>" + JOINNAME[p.jtype] +
+          "</code>. Nothing about the sizes was consulted — <code>streamedPlan</code> and <code>bufferedPlan</code> are a match on the join type and nothing else." });
+        log.push({ kind: "merge", text: "in the partition holding the hottest key, the scanner advances " + pl(sSum, "streamed row", "streamed rows") +
+          " and " + pl(bSum, "buffered row", "buffered rows") + " across " + pl(kip, "key run", "key runs") +
+          ". Consecutive streamed rows with the same key reuse the buffer instead of rebuilding it, so the buffered side is read exactly once." });
+        log.push({ kind: "buffer", text: "<code>bufferMatchingRows()</code> copies every <code>" + bufferedName + "</code> row for one key into <code>ExternalAppendOnlyUnsafeRowArray</code>. The largest run is " +
+          pl(maxBuf, "row", "rows") + ", about " + size(maxBuf * BYTES) + " in one task's execution memory, held before the first matching output row is produced. " +
+          (maxBuf > membuf
+            ? "That is past <code>buffer.in.memory.threshold</code> (" + fmt(membuf) + "), so the array switches to <code>UnsafeExternalSorter</code> and spills."
+            : "The threshold is " + fmt(membuf) + ", so it stays in the in-memory <code>ArrayBuffer</code> — it does not spill, it is simply resident.") });
+      }
+
+      return {
+        strategy: strategy, buildSide: buildSide, exchanges: exchanges, sorts: sorts,
+        left: left, right: right, streamed: streamed, buffered: buffered,
+        streamedName: streamedName, bufferedName: bufferedName,
+        kip: kip, sSum: sSum, bSum: bSum, maxBuf: maxBuf, outRows: outRows,
+        membuf: membuf, lb: lb, rb: rb, log: log
+      };
+    }
+
+    function planText(p, r) {
+      var L = "account_id#12", R = "account_id#31";
+      var scanL = "FileScan parquet accounts[account_id#12,tier#13]";
+      var scanR = "FileScan parquet events[account_id#31,kind#32]";
+      var jt = JOINNAME[p.jtype];
+      var lines = ["== Physical Plan =="];
+      if (r.strategy === "BroadcastHashJoin") {
+        lines.push("BroadcastHashJoin [" + L + "], [" + R + "], " + jt + ", " + r.buildSide + ", false");
+        if (r.buildSide === "BuildLeft") {
+          lines.push(":- BroadcastExchange HashedRelationBroadcastMode(...)");
+          lines.push(":  +- " + scanL);
+          lines.push("+- " + scanR);
+        } else {
+          lines.push(":- " + scanL);
+          lines.push("+- BroadcastExchange HashedRelationBroadcastMode(...)");
+          lines.push("   +- " + scanR);
+        }
+        return lines.join("\n");
+      }
+
+      function side(first, clustered, sorted, key, scan) {
+        var head = first ? ":- " : "+- ";
+        var ind = first ? ":  " : "   ";
+        var rows = [];
+        var needSort = r.strategy === "SortMergeJoin" && !(clustered && sorted);
+        var depth = 0;
+        var stack = [];
+        if (needSort) stack.push("Sort [" + key + " ASC NULLS FIRST], false, 0");
+        if (!clustered) stack.push("Exchange hashpartitioning(" + key + ", " + p.parts + "), ENSURE_REQUIREMENTS");
+        stack.push(scan);
+        stack.forEach(function (line, i) {
+          if (i === 0) rows.push(head + line);
+          else rows.push(ind + new Array(i * 3 - 2).join(" ") + "+- " + line);
+          depth = i;
+        });
+        return rows;
+      }
+
+      lines.push((r.strategy === "SortMergeJoin" ? "SortMergeJoin" : "ShuffledHashJoin") +
+        " [" + L + "], [" + R + "], " + jt + (r.strategy === "ShuffledHashJoin" ? ", " + r.buildSide : ""));
+      side(true, p.lclust, p.lsort, L, scanL).forEach(function (x) { lines.push(x); });
+      side(false, p.rclust, p.rsort, R, scanR).forEach(function (x) { lines.push(x); });
+      return lines.join("\n");
+    }
+
+    function render() {
+      var p = params();
+      var r = simulate(p);
+
+      out.lrows.textContent = fmt(p.lrows);
+      out.rrows.textContent = fmt(p.rrows);
+      out.keys.textContent = fmt(p.keys);
+      out.skew.textContent = p.skew === 0 ? "even" : (p.skew * 100).toFixed(1) + "%";
+      out.jtype.textContent = JOINNAME[p.jtype];
+      out.membuf.textContent = fmt(r.membuf);
+      out.bcast.textContent = p.bcast > 0 ? p.bcast + " MB" : "-1 (off)";
+      out.parts.textContent = fmt(p.parts);
+
+      out.strategy.textContent = r.strategy;
+      out.plan.textContent = r.strategy === "BroadcastHashJoin"
+        ? "1 broadcast exchange"
+        : pl(r.exchanges, "exchange", "exchanges") + ", " + pl(r.sorts, "sort", "sorts");
+      out.buffered.textContent = r.strategy === "SortMergeJoin" ? pl(r.maxBuf, "row", "rows") : "—";
+      out.bufmem.textContent = r.strategy === "SortMergeJoin" ? size(r.maxBuf * BYTES) : "—";
+      out.state.textContent = r.strategy !== "SortMergeJoin" ? "—"
+        : (r.maxBuf > r.membuf ? "spills to disk" : "resident in memory");
+      out.state.parentNode.setAttribute("data-state", r.strategy === "SortMergeJoin" && r.maxBuf > r.membuf ? "warn" : "");
+      out.outrows.textContent = fmt(r.outRows);
+
+      out.planText.textContent = planText(p, r);
+      out.planText.setAttribute("aria-label",
+        "physical plan: " + r.strategy + (r.buildSide ? " " + r.buildSide : "") + ", " +
+        (r.strategy === "BroadcastHashJoin"
+          ? "one broadcast exchange"
+          : pl(r.exchanges, "exchange", "exchanges") + " and " + pl(r.sorts, "sort", "sorts") + " inserted"));
+
+      // --- tapes ---------------------------------------------------------------
+      if (r.strategy !== "SortMergeJoin") {
+        out.tapes.innerHTML = '<p class="dc-smj-scale">There is no merge to draw: ' + r.strategy +
+          ' builds a hash table on the ' + (r.buildSide === "BuildLeft" ? "accounts" : "events") +
+          ' side and probes it. Nothing is sorted and nothing is buffered per key.</p>';
+        out.tapes.setAttribute("aria-label", "no key runs: this plan uses " + r.strategy + ", which does not merge sorted inputs");
+      } else {
+        var shown = Math.min(r.kip, 12);
+        var unit = Math.max(r.streamed.hot, r.streamed.other, r.buffered.hot, r.buffered.other, 1);
+        var tape = function (name, sub, hotRows, otherRows, isBuffered) {
+          var html = '<div class="dc-smj-tapeblock"><span class="dc-smj-tapename">' + sub +
+            "<b>" + name + "</b></span>" + '<span class="dc-smj-tape">';
+          for (var i = 0; i < shown; i++) {
+            var rows = i === 0 ? hotRows : otherRows;
+            var kind = "";
+            if (isBuffered) {
+              if (rows === r.maxBuf) kind = "max";
+              else if (rows > r.membuf) kind = "spill";
+            }
+            var w = Math.max(1.5, (rows / unit) * 100);
+            html += '<span class="dc-smj-run" data-kind="' + kind + '" style="flex:' + w.toFixed(3) + ' 1 0"></span>';
+          }
+          html += "</span></div>";
+          return html;
+        };
+        var h = tape(r.streamedName, "streamed", r.streamed.hot, r.streamed.other, false) +
+          tape(r.bufferedName, "buffered", r.buffered.hot, r.buffered.other, true) +
+          '<p class="dc-smj-scale">' + pl(shown, "key run", "key runs") + " shown of " +
+          fmt(r.kip) + " in this partition. Leftmost is the hottest key: " +
+          pl(r.buffered.hot, "buffered row", "buffered rows") + " against " +
+          pl(r.streamed.hot, "streamed row", "streamed rows") + "; every other key here holds " +
+          pl(r.buffered.other, "buffered row", "buffered rows") + ".</p>";
+        out.tapes.innerHTML = h;
+        out.tapes.setAttribute("aria-label",
+          "one shuffle partition holding " + pl(r.kip, "key run", "key runs") + "; the hottest key buffers " +
+          pl(r.buffered.hot, "row", "rows") + " from " + r.bufferedName + " against " +
+          pl(r.streamed.hot, "row", "rows") + " from " + r.streamedName + "; " +
+          (r.maxBuf > r.membuf ? "that run spills to disk" : "that run stays in memory"));
+      }
+
+      var logHtml = "";
+      r.log.forEach(function (l) {
+        logHtml += '<div class="dc-smj-logrow" data-kind="' + l.kind + '"><span class="dc-smj-tag">' +
+          l.kind + '</span><span>' + l.text + "</span></div>";
+      });
+      out.log.innerHTML = logHtml;
+    }
+
+    Array.prototype.forEach.call(root.querySelectorAll("input"), function (el) {
+      el.addEventListener("input", render);
+      el.addEventListener("change", render);
+    });
+    Array.prototype.forEach.call(root.querySelectorAll("select"), function (el) {
+      el.addEventListener("change", render);
+    });
+    render();
+  })();
+  </script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>The sort is not the sort you think it is</h2>
+
+  <p>
+    <code>SortMergeJoinExec</code> declares what it needs from its children in
+    two lines. The distribution comes from the <code>ShuffledJoin</code> trait:
+    <code>ClusteredDistribution(leftKeys) :: ClusteredDistribution(rightKeys)
+    :: Nil</code>. The ordering is its own:
+    <code>requiredOrders(leftKeys) :: requiredOrders(rightKeys) :: Nil</code>,
+    where <code>requiredOrders</code> maps each key to
+    <code>SortOrder(_, Ascending)</code>. Neither of those is a plan. They are
+    requirements, and a separate rule decides how to meet them.
+  </p>
+
+  <p>
+    That rule is <code>EnsureRequirements</code>, and the two branches it can
+    take are three lines apart. For distribution: if no partitioning satisfies
+    the requirement it inserts <code>ShuffleExchangeExec(...)</code>. Then, under
+    a comment reading "Now that we've performed any necessary shuffles, add
+    sorts to guarantee output orderings", it checks each child again and, if the
+    ordering is not already satisfied, inserts exactly this:
+  </p>
+
+  <pre><code>SortExec(requiredOrdering, global = false, child = child)</code></pre>
+
+  <p>
+    <code>global = false</code>. Every <code>Sort</code> a join requirement can
+    produce is a within-partition sort. It reorders the few hundred thousand
+    rows a task happens to hold and it makes no statement about any other task.
+    This is why a query whose plan is full of <code>Sort</code> nodes still
+    needs an <code>ORDER BY</code> to produce sorted output, and why the
+    <code>Sort</code> is much cheaper than people assume: it never coordinates
+    between tasks and it spills through the same external sorter every shuffle
+    already uses.
+  </p>
+
+  <p>
+    Tick <b><code>accounts</code> already hash-partitioned on
+    <code>account_id</code></b> in the panel and watch the readout go from
+    <b>2 exchanges, 2 sorts</b> to <b>1 exchange, 2 sorts</b>. The distribution
+    requirement for that child is satisfied, so no exchange. But the sort is
+    still there — being partitioned by a key says nothing about the order of
+    rows inside the partition. Now tick <b>…and sorted by
+    <code>account_id</code> inside each partition</b> as well:
+    <b>1 exchange, 1 sort</b>. That is what a bucketed, sorted table buys you,
+    and the panel's decision log will name the check that passed each time.
+  </p>
+
+  <p>
+    Now untick <b><code>accounts</code> already hash-partitioned</b> while
+    leaving <b>…and sorted</b> ticked. The readout goes back to
+    <b>2 exchanges, 2 sorts</b> — the sortedness bought nothing, because the
+    exchange that had to be inserted first destroyed it. A shuffle writes rows
+    into per-partition files and reads them back in whatever order they arrive,
+    so ordering established before a shuffle is gone after it. This is the shape
+    of SPARK-18067, where a user had called <code>repartition(col("key"))</code>
+    and <code>sortWithinPartitions(col("key"))</code> on both sides, cached
+    them, and still saw exchanges. Untick <b>…and sorted</b> again before the
+    next section; the numbers there assume every one of these four boxes is
+    clear.
+  </p>
+</section>
+
+<section>
+  <h2>Sort-merge join is what you get when nothing else applied</h2>
+
+  <p>
+    The strategy is chosen by <code>JoinSelection</code>, and the source states
+    its own order in a comment above the code:
+  </p>
+
+  <blockquote>
+    <p>
+      "If there is no hint or the hints are not applicable, we follow these
+      rules one by one: 1. Pick broadcast hash join if one side is small enough
+      to broadcast, and the join type is supported. […] 2. Pick shuffle hash
+      join if one side is small enough to build local hash map, and is much
+      smaller than the other side, and <code>spark.sql.join.preferSortMergeJoin</code>
+      is false. 3. Pick sort merge join if the join keys are sortable. […]"
+    </p>
+  </blockquote>
+
+  <p>
+    Read rule 2 again. <code>spark.sql.join.preferSortMergeJoin</code> defaults
+    to <code>true</code>, which means rule 2 never fires on a default cluster
+    unless the query carries a <code>SHUFFLE_HASH</code> hint — not "rarely",
+    never. The clause short-circuits on <code>!conf.preferSortMergeJoin</code>
+    before any size is read. Every equi-join whose smaller side does not fit
+    [[spark-broadcast-join|the broadcast threshold]] becomes a sort-merge join,
+    regardless of shape, cardinality or how lopsided the two sides are. Untick
+    <b><code>spark.sql.join.preferSortMergeJoin</code></b> in the panel and the
+    hero readout changes to <b>ShuffledHashJoin</b> with no other change to the
+    data at all: <code>accounts</code> is 42.0 MB against
+    <code>events</code>' 839.2 MB, which passes both
+    <code>canBuildLocalHashMapBySize</code> — under the broadcast threshold
+    times <code>spark.sql.shuffle.partitions</code>, so 2.0 GB — and
+    <code>muchSmaller</code>, which is the small side times
+    <code>spark.sql.shuffledHashJoinFactor</code>, default 3, still fitting
+    inside the large side. Tick it back on; every later figure assumes the
+    default.
+  </p>
+
+  <p>
+    The important consequence is what rule 1 is measuring. Both broadcast tests
+    read <code>plan.stats.sizeInBytes</code>, which is
+    [[spark-statistics|an estimate, usually the compressed on-disk size]], and
+    the size in bytes is the only property of your data that any of the three
+    rules consults. Not the number of distinct keys. Not how evenly they are
+    distributed. Not whether one key holds a quarter of the rows. A sort-merge
+    join is selected by a size comparison and executed by an algorithm whose
+    memory use is governed entirely by key distribution, and no part of the
+    planner joins those two facts up.
+  </p>
+</section>
+
+<section>
+  <h2>Which side buffers, and why it is not the small one</h2>
+
+  <p>
+    Inside a partition the two sorted iterators are walked by
+    <code>SortMergeJoinScanner</code>, and the loop is short enough to hold in
+    your head. Compare the streamed row's key with the buffered row's key; if
+    the streamed key is larger, advance the buffered side; if smaller, advance
+    the streamed side; repeat until they are equal or one side runs out. When
+    they are equal, call <code>bufferMatchingRows()</code>, which does this:
+  </p>
+
+  <pre><code>matchJoinKey = streamedRowKey.copy()
+bufferedMatches.clear()
+do {
+  if (!onlyBufferFirstMatch || bufferedMatches.isEmpty) {
+    bufferedMatches.add(bufferedRow.asInstanceOf[UnsafeRow])
+  }
+  advancedBufferedToRowWithNullFreeJoinKey()
+} while (bufferedRow != null &amp;&amp; keyOrdering.compare(streamedRowKey, bufferedRowKey) == 0)</code></pre>
+
+  <p>
+    Every row on the buffered side carrying that key goes into
+    <code>bufferedMatches</code> before a single output row is produced. It has
+    to: the next streamed row may carry the same key, and the scanner's own
+    comment says what happens then — "The new streamed row has the same join key
+    as the previous row, so return the same matches." Reusing the buffer is
+    exactly why the buffered side is read only once, and it is also why the
+    buffer has to hold a whole key's worth of rows at a time.
+  </p>
+
+  <p>
+    Which input is the buffered one is decided here, and nowhere else:
+  </p>
+
+  <pre><code>private lazy val ((streamedPlan, streamedKeys), (bufferedPlan, bufferedKeys)) = joinType match {
+  case _: InnerLike | LeftOuter | FullOuter | LeftExistence(_) =&gt;
+    ((left, leftKeys), (right, rightKeys))
+  case RightOuter =&gt; ((right, rightKeys), (left, leftKeys))</code></pre>
+
+  <p>
+    A match on the join type. No sizes, no statistics, no estimate. For an inner
+    join and for a left outer join the <em>right</em> operand is buffered; for a
+    right outer join the <em>left</em> operand is. With the share slider still at
+    <b>25.0%</b> and all four partitioning boxes clear, read the largest
+    buffered key run: <b>1,000,000 rows</b>, <b>209.8 MB</b>, on
+    <code>events</code>. Now change the join type to
+    <b>accounts RIGHT OUTER JOIN events</b>. Same data, same skew, same plan
+    shape, and the largest buffered run is <b>1 row</b>, because the buffered
+    side is now <code>accounts</code>, which has one row per key. The rows the
+    join emits do not change: <b>3,999,985</b> either way, because every key
+    exists on both sides here.
+  </p>
+
+  <p>
+    That is not a tuning recommendation — rewriting an inner join as a right
+    outer join changes its semantics, and you cannot generally do it. It is a
+    diagnostic. When one task in a join stage is holding gigabytes, the question
+    to ask is not "which table is bigger" but "which operand is on the buffered
+    side of this join type, and how many rows does its worst key have". Set the
+    join type back to <b>accounts INNER JOIN events</b> before the next section.
+  </p>
+</section>
+
+<section>
+  <h2>The threshold that does not bound anything</h2>
+
+  <p>
+    The buffer is an <code>ExternalAppendOnlyUnsafeRowArray</code>, and its
+    class comment describes the two-stage design precisely: it "strictly keeps
+    content in an in-memory array until <code>numRowsInMemoryBufferThreshold</code>
+    or <code>sizeInBytesInMemoryBufferThreshold</code> is reached post which it
+    will switch to a mode (backed by <code>UnsafeExternalSorter</code>) which
+    would flush to disk after <code>numRowsSpillThreshold</code> or
+    <code>sizeInBytesSpillThreshold</code> is met (or before if there is
+    excessive memory consumption)." The same comment states the risk in the same
+    breath: "If <code>numRowsInMemoryBufferThreshold</code> and
+    <code>sizeInBytesInMemoryBufferThreshold</code> are too high, the in-memory
+    array may occupy more memory than is available, resulting in OOM." OOM is an
+    <code>OutOfMemoryError</code>: the task dies, Spark retries it on another
+    executor, that one dies too, and after four attempts the stage fails.
+  </p>
+
+  <p>
+    So what are they? In <code>SQLConf.scala</code>,
+    <code>spark.sql.sortMergeJoinExec.buffer.in.memory.threshold</code> is
+    created with <code>ByteArrayMethods.MAX_ROUNDED_ARRAY_LENGTH</code>, which
+    is defined as <code>Integer.MAX_VALUE - 15</code>:
+    <b>2,147,483,632</b> rows. Its sibling
+    <code>spark.sql.sortMergeJoinExec.buffer.spill.threshold</code> defaults to
+    the value of <code>spark.shuffle.spill.numElementsForceSpillThreshold</code>,
+    whose own documentation says "By default it's Integer.MAX_VALUE, which means
+    we never force the sorter to spill". Both configs are marked
+    <code>internal()</code>, so neither appears in the SQL configuration page.
+  </p>
+
+  <p>
+    The consequence is the readout labelled <b>buffer backing</b>. With the skew
+    at <b>25.0%</b>, an inner join and the threshold at its default, that
+    million-row run reads <b>resident in memory</b>. It has not spilled; it is
+    not going to; 209.8 MB of one task's execution memory is simply occupied
+    until that key is finished. Drag <b>buffer.in.memory.threshold</b> down to
+    <b>65,536</b> and the same run reads <b>spills to disk</b>, and the tape's
+    hot block is the one that does it. Neither state is an error and neither is
+    reported anywhere except the join's <code>spillSize</code> metric in the SQL
+    tab, which is zero in the first case by construction.
+  </p>
+
+  <p>
+    Two consequences worth keeping. First, "sort-merge join consumes less memory
+    than shuffled hash join" — the exact wording of the
+    <code>preferSortMergeJoin</code> documentation — is a statement about the
+    typical case, not a bound: a shuffled hash join's table holds a whole
+    partition, a sort-merge join's buffer holds a whole key, and a whole key can
+    be most of a partition. Second, this is per running task, so the memory a
+    stage needs is the buffered run times the tasks running concurrently on one
+    executor, which is why it interacts with
+    [[spark-executor-memory|executor memory and its execution pool]] rather than
+    with anything in the join.
+  </p>
+
+  <p>
+    Put the threshold back to <b>2,147,483,632</b> before the last section, and
+    leave the skew at <b>25.0%</b>.
+  </p>
+</section>
+
+<section>
+  <h2>Reading this off a real job</h2>
+
+  <p>
+    Four things to look at, in order.
+  </p>
+
+  <p>
+    <b>The plan, for exchanges you did not need.</b> Run
+    <code>df.explain()</code> and count <code>Exchange
+    hashpartitioning(...)</code> nodes with <code>ENSURE_REQUIREMENTS</code> as
+    the origin. That string means the exchange was inserted to satisfy a
+    requirement, not because you asked for it. If a table is bucketed on the
+    join key and you still see one, the usual causes are a bucket count that
+    differs between the two sides, <code>spark.sql.sources.bucketing.enabled</code>
+    being off, or a join key that is a subset or a superset of the bucketing
+    columns.
+  </p>
+
+  <p>
+    <b>The Sort lines, for the two trailing values.</b>
+    <code>Sort [k#12 ASC NULLS FIRST], false, 0</code> — the
+    <code>false</code> is <code>global</code>. If you ever see <code>true</code>
+    there it came from an <code>ORDER BY</code>, not from a join, and it means a
+    range-partitioning exchange with a sampling job in front of it, which is a
+    much larger cost than anything a join asked for.
+  </p>
+
+  <p>
+    <b>The task-level metrics on the join stage.</b> In the Spark UI's stage
+    page, sort the task table by duration and compare the max row to the 75th
+    percentile in the summary table above it. The signature of a buffered-side
+    problem is a small number of tasks with ordinary shuffle-read sizes and
+    enormous durations, because a task that buffers a million rows and then
+    emits their cross product with the streamed side is doing work that its
+    input size does not predict. The SQL tab's node detail for the
+    <code>SortMergeJoin</code> gives <code>number of output rows</code> and
+    <code>spill size</code> for exactly this reason.
+  </p>
+
+  <p>
+    <b>The key distribution, which is the only real answer.</b> One query
+    settles it:
+  </p>
+
+  <pre><code>SELECT account_id, count(*) AS n
+FROM events
+GROUP BY account_id
+ORDER BY n DESC
+LIMIT 20</code></pre>
+
+  <p>
+    Run it against the side the join type says is buffered. If the top row is
+    orders of magnitude above the twentieth, you have found the task that is
+    slow, and the fixes are the ones that change the key distribution rather
+    than the memory: turning on
+    [[spark-aqe|adaptive query execution's skew join handling]] so oversized
+    partitions get split, salting the hot key on both sides, or filtering the
+    hot key into a separate broadcast join and unioning the results. Raising
+    <code>spark.executor.memory</code> is not on that list — it raises every
+    task's ceiling and leaves the one buffered run exactly as large as it was.
+  </p>
+
+  <div class="dc-quiz" id="dc-smj-quiz">
+    <p class="dc-quiz-q">
+      A job runs <code>orders INNER JOIN events ON account_id</code> as a
+      sort-merge join. One task takes forty minutes; the rest take seconds. The
+      shuffle read size for the slow task is unremarkable. You have already
+      confirmed both sides are bucketed on <code>account_id</code> with matching
+      bucket counts, so the plan contains no <code>Exchange</code> at all. What
+      does the absence of exchanges tell you about the slow task?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="fixed">Nothing about it — the exchange and the buffered run are independent</button>
+      <button type="button" data-choice="fixed2" data-correct="1">Nothing about it, and it also rules out the shuffle as the cause, leaving the buffered side</button>
+      <button type="button" data-choice="sort">The Sort must be the cost, since it is the only operator left</button>
+      <button type="button" data-choice="parts">Raising spark.sql.shuffle.partitions will split the slow task</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Two directions from here: the test that runs before this one and decides
+    whether any of it happens, in
+    [[spark-broadcast-join|the broadcast join threshold]], and the runtime rule
+    that reshapes a sort-merge join after its shuffle has been measured, in
+    [[spark-aqe|adaptive query execution]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-smj-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var fb = root.querySelector('[data-out="feedback"]');
+  var notes = {
+    fixed: "Half right — the exchange really is independent of the buffered run — but it is not nothing. Removing the shuffle removes the one cost that scales with the whole partition, so a task that is still forty times slower than its siblings cannot be explained by shuffle read, sort, or network any more.",
+    fixed2: "Correct. Bucketing removes the exchange for every task equally, so it cannot be why one task differs. In the panel: tick both accounts boxes and both events boxes and the plan reads 0 exchanges, 0 sorts, while the largest buffered key run is unchanged at 1,000,000 rows with the skew at 25.0%.",
+    sort: "The Sort is also gone — the panel shows 0 exchanges, 0 sorts once both sides are bucketed and sorted — and it was per-partition anyway. Nothing about it is specific to one task.",
+    parts: "More partitions spread keys more finely, but every row of one key hashes to one partition, so the hot key's buffered run is the same size in every configuration. Raise spark.sql.shuffle.partitions in the panel from 200 to 1,000 with the skew at 25.0%: the largest buffered key run stays at 1,000,000 rows."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) {
+        o.setAttribute("data-state", o.getAttribute("data-correct") ? "right" : "");
+      });
+      if (!b.getAttribute("data-correct")) b.setAttribute("data-state", "wrong");
+      fb.textContent = notes[b.getAttribute("data-choice")] || "";
+    });
+  });
+})();
+</script>

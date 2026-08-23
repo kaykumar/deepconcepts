@@ -1,0 +1,1383 @@
+<section>
+  <p class="dc-lede">
+    Your container has a memory limit. It is not the limit that kills it. On
+    cgroup v2 every page your process touches is charged against your container
+    <em>and</em> your pod <em>and</em> the slice that holds every pod on the
+    node, in that order, and the first one of those to reach its ceiling is the
+    one that runs the out-of-memory (OOM) killer — the kernel routine that
+    picks a process and kills it when a memory request cannot be satisfied. Which one it is decides who dies — and it is
+    routinely a container three levels away from the one that asked for memory.
+  </p>
+
+  <p>
+    A control group, or cgroup, is a kernel object that accounts and limits the
+    resources of the processes inside it. cgroup v1 gave every resource its own
+    separate tree: one hierarchy for memory, another for CPU, another for
+    <code>pids</code>, and a process could sit in unrelated places in each.
+    cgroup v2 collapses all of them into a single hierarchy — this is what
+    "unified" means — and it is now effectively the only option: Kubernetes
+    deprecated cgroup v1 in v1.35, and from that release the kubelet refuses to
+    start on a v1 node unless an administrator sets <code>failCgroupV1</code>
+    to <code>false</code>.
+  </p>
+
+  <p>
+    The migration is usually described as a rename. <code>memory.limit_in_bytes</code>
+    becomes <code>memory.max</code>, <code>cpu.shares</code> becomes
+    <code>cpu.weight</code>, <code>cpu.cfs_quota_us</code> and
+    <code>cpu.cfs_period_us</code> collapse into one
+    <code>cpu.max</code> file. That part is true and it is the least interesting
+    thing about it. The change that shows up in your incident channel is
+    structural: because there is one tree, your container is now four levels
+    deep in it, and every level above you is a limit you did not set and an
+    OOM domain you are a candidate in.
+  </p>
+
+  <p>
+    Below is that tree, running. Six pods on one 16 GiB node. Every one of them
+    was admitted by the scheduler, because the scheduler adds up
+    <em>requests</em>, and the requests come to 5,376 MiB. The
+    <em>limits</em> come to 21,632 MiB, on a slice the kubelet has capped at
+    15,360. Your pod is <code>web</code>, it is using 320 MiB of a 1,024 MiB
+    limit, and it is going to have a bad time. Start with <b>worker processes in
+    your container</b>: drag it from 3 down to 1.
+  </p>
+
+  <div class="dc-sim" id="dc-cgtree">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <div class="dc-grouphead">your pod <code>web</code></div>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">server: requests.memory<b data-out="yreq">128Mi</b></span>
+          <input type="range" min="32" max="4096" value="128" step="32" data-in="yreq">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">server: limits.memory<b data-out="ylim">1024Mi</b></span>
+          <input type="range" min="128" max="8192" value="1024" step="128" data-in="ylim">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">server: memory in use<b data-out="yuse">320 MiB</b></span>
+          <input type="range" min="64" max="4096" value="320" step="32" data-in="yuse">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">worker processes in your container<b data-out="yprocs">3</b></span>
+          <input type="range" min="1" max="16" value="3" step="1" data-in="yprocs">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">pod-level limits.memory<b data-out="podlim">unset</b></span>
+          <input type="range" min="0" max="4096" value="0" step="128" data-in="podlim">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <div class="dc-grouphead">the node</div>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">kube- + system-reserved<b data-out="reserved">1024Mi</b></span>
+          <input type="range" min="0" max="4096" value="1024" step="128" data-in="reserved">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">share of each pod that is page cache<b data-out="cache">35%</b></span>
+          <input type="range" min="0" max="80" value="35" step="5" data-in="cache">
+        </label>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="enforce" checked> <span><code>enforceNodeAllocatable: [pods]</code></span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="group" checked> <span><code>memory.oom.group</code> on containers (v1.28+)</span></label>
+        </div>
+      </div>
+
+      <div class="dc-stack">
+        <div class="dc-grouphead">the neighbours</div>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">checkout × 3: peak working set<b data-out="peak">4600 MiB</b></span>
+          <input type="range" min="1200" max="6144" value="4600" step="100" data-in="peak">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">batch (BestEffort): memory in use<b data-out="batch">3000 MiB</b></span>
+          <input type="range" min="0" max="6144" value="3000" step="100" data-in="batch">
+        </label>
+        <p class="dc-fixed">
+          Also fixed on the node: <code>redis</code>, Guaranteed at 2048Mi and
+          using 1900; and your pod's <code>otel-agent</code> companion
+          container, 128Mi request and limit, one process, using 96. It is an
+          ordinary second entry in <code>spec.containers</code>, not a native
+          sidecar — see the note in the request section for why that matters.
+        </p>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      Three minutes of wall clock, stepped at one second, on a node with 16 GiB
+      of RAM. Each second every container tries to charge what it needs. The
+      charge walks up the tree exactly as <code>page_counter_try_charge()</code>
+      does, and the first ancestor whose <code>memory.max</code> would be
+      exceeded becomes <code>mem_over_limit</code>: reclaim runs in
+      <em>that</em> cgroup's subtree, and if reclaim cannot free enough, the OOM
+      killer scans <em>that</em> cgroup's subtree. Sizes and growth rates are
+      illustrative; the arithmetic on top of them — the walk, the reclaim
+      target, the badness formula, the group kill — is the kernel's own.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="victim">—</b><span>first container killed</span></div>
+      <div class="dc-readout"><b data-out="domain">—</b><span>cgroup that hit its limit</span></div>
+      <div class="dc-readout"><b data-out="yours">—</b><span>your pod at that moment</span></div>
+      <div class="dc-readout"><b data-out="yourkills">—</b><span>your container killed</span></div>
+      <div class="dc-readout"><b data-out="yourcache">—</b><span>your page cache reclaimed</span></div>
+      <div class="dc-readout"><b data-out="kills">—</b><span>OOM kills in 180 s</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>The charge walk — your container's ancestors, at the first kill</figcaption>
+      <div class="dc-tree" data-out="tree" role="img" aria-label="cgroup hierarchy"></div>
+      <p class="dc-caption">
+        One row per level of the single hierarchy. The bar is
+        <code>memory.current</code> against <code>memory.max</code>.
+        <span class="dc-swatch dc-swatch--hot"></span> the level the charge
+        actually failed at ·
+        <span class="dc-swatch dc-swatch--calm"></span> admitted the charge ·
+        <span class="dc-swatch dc-swatch--none"></span> no limit set, so it can
+        never fail.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption data-out="boardcap">Badness ranking inside the OOM domain</figcaption>
+      <div class="dc-board" data-out="board" role="img" aria-label="OOM victim ranking"></div>
+      <p class="dc-caption">
+        <code>oom_badness()</code> ranks <em>processes</em>, not containers:
+        points are the task's resident pages plus
+        <code>oom_score_adj × totalpages / 1000</code>, and for a cgroup OOM
+        <code>totalpages</code> is that cgroup's own <code>memory.max</code>.
+        <code>oom_score_adj</code> is a per-process integer from −1000 to 1000
+        that the kubelet writes from the pod's
+        [[k8s-qos-classes|Quality of Service (QoS) class]] — the Guaranteed /
+        Burstable / BestEffort label in the second column, which Kubernetes
+        assigns from how the pod's requests compare to its limits.
+        Each row is the largest process in a container, modelled as an equal
+        share of the container's anonymous memory. The model leaves out page
+        tables and swap entries, which the kernel also counts and which are
+        under a percent here.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption data-out="chartcap">kubepods.slice memory.current — one bar per second</figcaption>
+      <div class="dc-bars" data-out="chart" role="img" aria-label="node memory over time"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> charges admitted ·
+        <span class="dc-swatch dc-swatch--warm"></span> a charge failed and
+        reclaim covered it ·
+        <span class="dc-swatch dc-swatch--hot"></span> reclaim could not, and
+        something was killed.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+  <p>
+    At three worker processes your container is never killed, and it is
+    second in the queue. Read the badness board: your
+    <code>server</code>, holding 300 MiB, scores 15,352 points. The
+    <code>checkout-b</code> container holding <b>3,482 MiB</b> — eleven times as
+    much, and the container that actually asked for the memory — scores 15,278
+    and survives. Drag worker processes to <b>1</b> and your container starts
+    dying: four kills, and 735 MiB of your page cache thrown away on the way
+    there. Drag it to <b>12</b> and the kills stop. You did not change how much
+    memory your pod uses by a single byte.
+  </p>
+
+<style>
+  .dc-sim .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-sim .dc-grouphead {
+    font: 600 0.62rem/1.2 var(--mono);
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--ink);
+    border-bottom: 1px solid var(--rule);
+    padding-bottom: 0.4rem;
+  }
+  .dc-sim .dc-fixed { font-size: 0.76rem; color: var(--muted); margin: 0; }
+  .dc-swatch--none { background: var(--rule); }
+
+  .dc-tree { font: 400 0.76rem/1.4 var(--mono); border: 1px solid var(--rule); }
+  .dc-tree-row {
+    display: grid;
+    grid-template-columns: minmax(0, 2.2fr) 8.5rem minmax(6rem, 1fr);
+    gap: 0.4rem 1rem;
+    align-items: center;
+    padding: 0.5rem 0.9rem;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-tree-row:last-child { border-bottom: 0; }
+  .dc-tree-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dc-tree-name i { color: var(--muted); font-style: normal; }
+  .dc-tree-num { color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
+  .dc-tree-num b { color: var(--ink); font-weight: 600; }
+  .dc-tree-meter { height: 10px; background: var(--rule); position: relative; }
+  .dc-tree-fill { position: absolute; inset: 0 auto 0 0; background: var(--calm); }
+  .dc-tree-row[data-kind="fail"] { background: var(--hot-wash); }
+  .dc-tree-row[data-kind="fail"] .dc-tree-fill { background: var(--hot); }
+  .dc-tree-row[data-kind="fail"] .dc-tree-name b { color: var(--hot); }
+  .dc-tree-row[data-kind="none"] .dc-tree-fill { background: var(--rule); }
+
+  .dc-board { font: 400 0.76rem/1.4 var(--mono); border: 1px solid var(--rule); }
+  .dc-board-row {
+    display: grid;
+    grid-template-columns: 1.5rem minmax(0, 1.5fr) 6rem 6.5rem 6.5rem 6rem;
+    gap: 0.3rem 0.8rem;
+    padding: 0.42rem 0.9rem;
+    border-bottom: 1px solid var(--rule);
+    font-variant-numeric: tabular-nums;
+  }
+  .dc-board-row:last-child { border-bottom: 0; }
+  .dc-board-row[data-kind="head"] {
+    font-size: 0.62rem;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .dc-board-row[data-kind="victim"] { background: var(--hot-wash); }
+  .dc-board-row[data-kind="victim"] b { color: var(--hot); }
+  .dc-board-row[data-kind="mine"] { background: var(--calm-wash); }
+  .dc-board-num { text-align: right; color: var(--muted); }
+  .dc-board-num b { color: var(--ink); font-weight: 600; }
+  .dc-board-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dc-board-qos { color: var(--muted); }
+
+  .dc-log { margin-top: 1.4rem; border-top: 1px solid var(--rule); font: 400 0.78rem/1.55 var(--mono); }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.45rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.62rem;
+    padding-top: 0.28rem;
+  }
+  .dc-log-row[data-kind="reclaim"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="oom"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="quiet"] .dc-log-tag { color: var(--calm); }
+  .dc-log b { font-weight: 600; }
+
+  @media (max-width: 700px) {
+    .dc-tree-row { grid-template-columns: 1fr; }
+    .dc-board-row { grid-template-columns: 1.2rem 1fr 1fr; }
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.2rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-cgtree");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var el = function (n) { return root.querySelector('[data-in="' + n + '"]'); };
+
+  var TOTAL_S = 180;
+  var RESTART_S = 6;
+  var CAPACITY = 16384;      // node RAM, MiB
+  var EVICT_HARD = 100;      // evictionHard memory.available<100Mi
+  var CHECKOUT_LIM = 6144;
+  var CHECKOUT_PROCS = 4;
+
+  function mib(v) { return Math.round(v) + " MiB"; }
+  function gi(v) { return (v / 1024).toFixed(1) + " GiB"; }
+
+  function params() {
+    return {
+      yreq: +el("yreq").value, ylim: +el("ylim").value, yuse: +el("yuse").value,
+      yprocs: +el("yprocs").value, podlim: +el("podlim").value,
+      reserved: +el("reserved").value, cache: +el("cache").value / 100,
+      peak: +el("peak").value, batch: +el("batch").value,
+      enforce: el("enforce").checked, group: el("group").checked
+    };
+  }
+
+  // --- the model ------------------------------------------------------------
+
+  function simulate(p) {
+    function ctr(name, req, lim, use0, fileFrac, procs) {
+      return { name: name, req: req, lim: lim,
+        anon: use0 * (1 - fileFrac), file: use0 * fileFrac,
+        base: use0, fileFrac: fileFrac, procs: procs,
+        restarts: 0, downUntil: -1, reclaimed: 0 };
+    }
+
+    var pods = [];
+    for (var i = 0; i < 3; i++) {
+      pods.push({ name: "checkout-" + "abc".charAt(i), qos: "Burstable", grow: true,
+        containers: [ctr("app", 1024, CHECKOUT_LIM, 1200, p.cache, CHECKOUT_PROCS)] });
+    }
+    var yours = {
+      name: "web", mine: true, grow: false,
+      qos: p.yreq === p.ylim ? "Guaranteed" : "Burstable",
+      containers: [ctr("server", p.yreq, p.ylim, p.yuse, p.cache, p.yprocs),
+                   ctr("otel-agent", 128, 128, 96, 0.3, 1)]
+    };
+    pods.push(yours);
+    pods.push({ name: "redis", qos: "Guaranteed", grow: false,
+      containers: [ctr("redis", 2048, 2048, 1900, 0.05, 1)] });
+    pods.push({ name: "batch", qos: "BestEffort", grow: false,
+      containers: [ctr("worker", 0, 0, p.batch, 0.25, 2)] });
+
+    // Outside kubepods.slice entirely.
+    var system = [
+      { name: "system.slice", adj: 0, anon: p.reserved * 0.55, file: p.reserved * 0.2,
+        procs: 20, base: p.reserved * 0.75, fileFrac: 0.2, downUntil: -1, reclaimed: 0, restarts: 0 },
+      { name: "kubelet.service", adj: -999, anon: p.reserved * 0.2, file: p.reserved * 0.05,
+        procs: 1, base: p.reserved * 0.25, fileFrac: 0.2, downUntil: -1, reclaimed: 0, restarts: 0 }
+    ];
+
+    var allocAbs = CAPACITY - p.reserved;
+    // enforceNodeAllocatableCgroups() writes memory.max on kubepods.slice either
+    // way: node allocatable when "pods" is in enforceNodeAllocatable, and plain
+    // node capacity ("no matter what") when it is not.
+    var kubepodsMax = p.enforce ? allocAbs : CAPACITY;
+    pods.forEach(function (pod) {
+      var declared = true, sum = 0;
+      pod.containers.forEach(function (c) { if (!c.lim) declared = false; sum += c.lim; });
+      pod.podMax = pod.mine && p.podlim > 0 ? p.podlim : (declared ? sum : null);
+      pod.limSum = declared ? sum : null;
+      pod.req = pod.containers.reduce(function (s, c) { return s + c.req; }, 0);
+    });
+
+    function oomAdj(pod, c) {                       // pkg/kubelet/qos/policy.go
+      if (pod.qos === "Guaranteed") return -997;
+      if (pod.qos === "BestEffort") return 1000;
+      var v = 1000 - Math.floor((1000 * c.req) / CAPACITY);
+      if (v < 3) v = 3;
+      if (v === 1000) v = 999;
+      return v;
+    }
+
+    var use = function (c) { return c.anon + c.file; };
+    var podUse = function (pod) {
+      return pod.containers.reduce(function (s, c) { return s + use(c); }, 0);
+    };
+    var qosUse = function (q) {
+      return pods.reduce(function (s, x) { return s + (x.qos === q ? podUse(x) : 0); }, 0);
+    };
+    var podsUse = function () { return pods.reduce(function (s, x) { return s + podUse(x); }, 0); };
+    var sysUse = function () { return system.reduce(function (s, x) { return s + use(x); }, 0); };
+    var membersOf = function (list) {
+      var r = [];
+      list.forEach(function (x) {
+        x.containers.forEach(function (y) { r.push({ pod: x, c: y }); });
+      });
+      return r;
+    };
+    var sysMembers = system.map(function (x) {
+      return { pod: { name: "", qos: "system" }, c: x, sys: true };
+    });
+
+    var log = [], oomLog = [], series = [];
+    var st = { kills: 0, yourKills: 0, reclaimTicks: 0, firstKill: -1, firstDomain: "",
+      firstVictim: "", yourAtKill: 0, yourLimAtKill: 0, board: null, tree: null,
+      totalpages: 0, byLevel: { container: 0, pod: 0, node: 0, root: 0 },
+      failsByLevel: { container: 0, pod: 0, node: 0, root: 0 },
+      yourReclaimed: 0, sysReclaimed: 0, victims: {}, adjWorth: 0 };
+    var say = function (t, kind, tag, text) {
+      var bucket = kind === "oom" ? oomLog : log;
+      if (bucket.length < 8) bucket.push({ t: t, kind: kind, tag: tag, text: text });
+    };
+
+    function chainFor(pod, c) {
+      return [
+        { kind: "container", depth: 4, max: c.lim > 0 ? c.lim : null, usage: use(c),
+          label: "cri-containerd-…scope", note: pod.name + "/" + c.name,
+          mem: [{ pod: pod, c: c }] },
+        { kind: "pod", depth: 3, max: pod.podMax, usage: podUse(pod),
+          label: "kubepods-" + pod.qos.toLowerCase() + "-pod&lt;uid&gt;.slice", note: "pod " + pod.name,
+          mem: membersOf([pod]) },
+        { kind: "qos", depth: 2, max: null, usage: qosUse(pod.qos),
+          label: "kubepods-" + pod.qos.toLowerCase() + ".slice", note: "QoS class", mem: [] },
+        { kind: "node", depth: 1, max: kubepodsMax, usage: podsUse(),
+          label: "kubepods.slice", note: "every pod on the node", mem: membersOf(pods) },
+        { kind: "root", depth: 0, max: CAPACITY, usage: podsUse() + sysUse(),
+          label: "/ (root cgroup)", note: "all of RAM",
+          mem: membersOf(pods).concat(sysMembers) }
+      ];
+    }
+
+    for (var t = 0; t < TOTAL_S; t++) {
+      var reclaimedTick = 0, oomTick = false;
+
+      for (var pi = 0; pi < pods.length; pi++) {
+        var pod = pods[pi];
+        for (var ci = 0; ci < pod.containers.length; ci++) {
+          var c = pod.containers[ci];
+          if (t < c.downUntil) continue;
+
+          var want = 0;
+          if (pod.grow) {
+            want = Math.max(0, 1200 + (p.peak - 1200) * Math.min(1, t / 110) - use(c));
+          } else if (use(c) < c.base) {
+            want = Math.min(60, c.base - use(c));
+          }
+          if (want <= 0.01) continue;
+
+          var chain = chainFor(pod, c), fail = null;
+          for (var li = 0; li < chain.length; li++) {
+            if (chain[li].max !== null && chain[li].usage + want > chain[li].max) {
+              fail = chain[li];
+              break;
+            }
+          }
+          if (!fail) {
+            c.anon += want * (1 - c.fileFrac);
+            c.file += want * c.fileFrac;
+            continue;
+          }
+          st.failsByLevel[fail.kind]++;
+
+          var need = fail.usage + want - fail.max;
+          var live = fail.mem.filter(function (m) { return t >= m.c.downUntil; });
+          var pool = live.reduce(function (s, m) { return s + m.c.file * 0.9; }, 0);
+          var got = Math.min(need, pool);
+          if (got > 0.5) {
+            var donors = [];
+            live.forEach(function (m) {
+              var share = pool > 0 ? (m.c.file * 0.9 / pool) * got : 0;
+              m.c.file -= share;
+              m.c.reclaimed += share;
+              if (share > 0.2) donors.push({ m: m, share: share });
+            });
+            donors.sort(function (a, b) { return b.share - a.share; });
+            reclaimedTick += got;
+            if (fail.kind !== "container" && donors.length) {
+              say(t, "reclaim", "reclaim",
+                "<b>" + pod.name + "/" + c.name + "</b> asked for " + mib(want) +
+                ". The charge failed at <b>" + fail.label + "</b>, " + mib(fail.usage) +
+                " of " + mib(fail.max) + ". Reclaim runs in that cgroup's subtree, not the " +
+                "allocator's, so " + mib(got) + " of page cache was dropped across " +
+                donors.length + " containers — the largest share, " + mib(donors[0].share) +
+                ", from <b>" + name(donors[0].m) + "</b>.");
+            }
+          }
+          if (got >= need - 0.5) {
+            c.anon += want * (1 - c.fileFrac);
+            c.file += want * c.fileFrac;
+            continue;
+          }
+
+          var totalpages = fail.max;
+          var cands = live.map(function (m) {
+            var adj = m.sys ? m.c.adj : oomAdj(m.pod, m.c);
+            var task = m.c.anon / m.c.procs;
+            return { m: m, adj: adj, rss: m.c.anon, task: task, procs: m.c.procs,
+              adjPts: (adj * totalpages) / 1000, pts: task + (adj * totalpages) / 1000 };
+          }).sort(function (a, b) { return b.pts - a.pts; });
+          var v = cands[0];
+          if (!v) continue;
+
+          st.kills++;
+          st.byLevel[fail.kind]++;
+          var vn = name(v.m);
+          st.victims[vn] = (st.victims[vn] || 0) + 1;
+          if (v.m.pod && v.m.pod.mine) st.yourKills++;
+
+          if (st.firstKill < 0) {
+            st.firstKill = t;
+            st.firstDomain = fail.label;
+            st.firstVictim = vn;
+            st.totalpages = totalpages;
+            st.adjWorth = totalpages / 1000;
+            st.yourAtKill = podUse(yours);
+            st.yourLimAtKill = yours.podMax;
+            st.board = cands.map(function (x) {
+              return { name: name(x.m), qos: x.m.sys ? "system" : x.m.pod.qos,
+                rss: x.rss, task: x.task, procs: x.procs, adj: x.adj,
+                adjPts: x.adjPts, pts: x.pts, mine: !!(x.m.pod && x.m.pod.mine) };
+            });
+            st.tree = chainFor(yours, yours.containers[0]).map(function (L) {
+              return { kind: L.kind, depth: L.depth, label: L.label, note: L.note,
+                usage: L.usage, max: L.max, failed: L.kind === fail.kind };
+            });
+          }
+
+          var freed;
+          if (p.group && !v.m.sys) {
+            freed = v.m.c.anon + v.m.c.file;
+            v.m.c.anon = 0; v.m.c.file = 0;
+            v.m.c.restarts++; v.m.c.downUntil = t + RESTART_S;
+          } else {
+            freed = v.m.c.anon / v.m.c.procs;
+            v.m.c.anon -= freed;
+          }
+
+          say(t, "oom", fail.kind === "root" ? "global oom" : "cgroup oom",
+            "<b>" + pod.name + "/" + c.name + "</b> asked for " + mib(want) +
+            "; the charge failed at <b>" + fail.label + "</b> and reclaim freed only " +
+            mib(got) + " of the " + mib(need) + " shortfall. The OOM domain is that cgroup, " +
+            "so the kernel ranked every process in its <b>" + live.length +
+            "</b> containers with <code>totalpages</code> = " + mib(totalpages) +
+            ", which makes one point of <code>oom_score_adj</code> worth " +
+            (totalpages / 1000).toFixed(1) + " MiB. Chosen: the largest of <b>" + vn +
+            "</b>'s " + v.procs + " process" + (v.procs === 1 ? "" : "es") + " at " +
+            mib(v.task) + " resident, out of " + mib(v.rss) + " in the container, " +
+            (v.adj >= 0 ? "+" : "−") + mib(Math.abs(v.adjPts)) + " for oom_score_adj " +
+            v.adj + " = <b>" + mib(v.pts) + "</b> points" +
+            (cands[1] ? "; runner-up " + name(cands[1].m) + " at " + mib(cands[1].pts) : "") +
+            ". " + (p.group && !v.m.sys
+              ? "<code>memory.oom.group</code> is 1 on that container cgroup, so every " +
+                "process in it died together and " + mib(freed) + " was freed."
+              : "One process died. " + mib(freed) + " freed, the container keeps running, " +
+                "and Kubernetes still reports it Ready."));
+          oomTick = true;
+        }
+      }
+
+      series.push({ node: podsUse(), root: podsUse() + sysUse(), yours: podUse(yours),
+        state: oomTick ? "oom" : reclaimedTick > 0.5 ? "reclaim" : "ok" });
+      if (reclaimedTick > 0.5) st.reclaimTicks++;
+    }
+
+    function name(m) { return m.sys ? m.c.name : m.pod.name + "/" + m.c.name; }
+
+    st.yourReclaimed = yours.containers.reduce(function (s, c) { return s + c.reclaimed; }, 0);
+    st.sysReclaimed = system.reduce(function (s, c) { return s + c.reclaimed; }, 0);
+    st.sysReclaimedMib = st.sysReclaimed;
+    st.yourRestarts = yours.containers.reduce(function (s, c) { return s + c.restarts; }, 0);
+    st.kubepodsMax = kubepodsMax;
+    st.allocSched = allocAbs - EVICT_HARD;
+    st.limitSum = pods.reduce(function (s, x) { return s + (x.limSum || 0); }, 0);
+    st.reqSum = pods.reduce(function (s, x) { return s + x.req; }, 0);
+    st.yourMax = yours.podMax;
+    if (!st.tree) {
+      st.tree = chainFor(yours, yours.containers[0]).map(function (L) {
+        return { kind: L.kind, depth: L.depth, label: L.label, note: L.note,
+          usage: L.usage, max: L.max, failed: false };
+      });
+    }
+    var head = (log.length || oomLog.length) ? [] : [{ kind: "quiet", tag: "no failure",
+      text: "Every charge was admitted at every level for the whole run. The sum of " +
+        "memory limits on this node is " + mib(st.limitSum) + " against a " +
+        (st.kubepodsMax === null ? "<code>kubepods.slice</code> with no limit at all"
+          : "<code>kubepods.slice</code> capped at " + mib(st.kubepodsMax)) +
+        ", but nothing ever demanded enough at once to find out." }];
+    var tail = [{ kind: st.sysReclaimed > 0.5 ? "reclaim" : "quiet", tag: "daemons",
+      text: "Over the whole run, <code>system.slice</code> and " +
+        "<code>kubelet.service</code> — the node's own daemons, outside " +
+        "<code>kubepods.slice</code> — gave up <b>" + mib(st.sysReclaimed) +
+        "</b> of page cache to pod allocations." }];
+    return { pods: pods, series: series, st: st, p: p,
+      log: head.concat(log.slice(0, 2), oomLog.slice(0, 5), tail) };
+  }
+
+  // --- rendering ------------------------------------------------------------
+
+  function treeHtml(m) {
+    return m.st.tree.map(function (L) {
+      var pad = 0.9 + L.depth * 0.9;
+      var pct = L.max ? Math.min(100, (L.usage / L.max) * 100) : 100;
+      var kind = L.failed ? "fail" : L.max === null ? "none" : "ok";
+      return '<div class="dc-tree-row" data-kind="' + kind + '" style="padding-left:' + pad + 'rem">' +
+        '<span class="dc-tree-name"><b>' + L.label + '</b> <i>' + L.note + '</i></span>' +
+        '<span class="dc-tree-num"><b>' + mib(L.usage) + '</b> / ' +
+        (L.max === null ? "max" : mib(L.max)) + '</span>' +
+        '<span class="dc-tree-meter"><span class="dc-tree-fill" style="width:' +
+        pct.toFixed(1) + '%"></span></span></div>';
+    }).join("");
+  }
+
+  function boardHtml(m) {
+    if (!m.st.board) {
+      return '<div class="dc-tree-row">Nothing was killed in this run — no charge ever ' +
+        'failed hard enough to reach the OOM killer.</div>';
+    }
+    var rows = ['<div class="dc-board-row" data-kind="head"><span>#</span>' +
+      '<span>container</span><span class="dc-board-num">largest task</span>' +
+      '<span class="dc-board-num">oom_score_adj</span>' +
+      '<span class="dc-board-num">adj in MiB</span>' +
+      '<span class="dc-board-num">points</span></div>'];
+    m.st.board.forEach(function (b, i) {
+      var kind = i === 0 ? "victim" : b.mine ? "mine" : "";
+      rows.push('<div class="dc-board-row" data-kind="' + kind + '">' +
+        '<span>' + (i + 1) + '</span>' +
+        '<span class="dc-board-name">' + b.name +
+        ' <span class="dc-board-qos">' + b.qos + ', ' + mib(b.rss) + ' in ' + b.procs +
+        (b.procs === 1 ? " process" : " processes") + '</span></span>' +
+        '<span class="dc-board-num"><b>' + mib(b.task) + '</b></span>' +
+        '<span class="dc-board-num">' + b.adj + '</span>' +
+        '<span class="dc-board-num">' + (b.adjPts >= 0 ? "+" : "−") + mib(Math.abs(b.adjPts)) + '</span>' +
+        '<span class="dc-board-num"><b>' + mib(b.pts) + '</b></span></div>');
+    });
+    return rows.join("");
+  }
+
+  function chartHtml(m) {
+    var top = m.st.kubepodsMax || CAPACITY;
+    return m.series.map(function (s) {
+      var kind = s.state === "oom" ? "max" : s.state === "reclaim" ? "spill" : "";
+      var h = Math.max(2, Math.min(100, (s.node / top) * 100));
+      return '<div class="dc-bar" data-kind="' + kind + '" style="height:' + h.toFixed(1) + '%"></div>';
+    }).join("");
+  }
+
+  function logHtml(m) {
+    return m.log.map(function (r) {
+      return '<div class="dc-log-row" data-kind="' + r.kind + '"><span class="dc-log-tag">' +
+        (r.t === undefined ? r.tag : "t+" + r.t + "s " + r.tag) +
+        '</span><span>' + r.text + '</span></div>';
+    }).join("");
+  }
+
+  function render() {
+    var p = params();
+    var m = simulate(p);
+    var st = m.st;
+
+    out.yreq.textContent = p.yreq + "Mi";
+    out.ylim.textContent = p.ylim + "Mi";
+    out.yuse.textContent = p.yuse + " MiB";
+    out.yprocs.textContent = p.yprocs;
+    out.podlim.textContent = p.podlim === 0 ? "unset" : p.podlim + "Mi";
+    out.reserved.textContent = p.reserved + "Mi";
+    out.cache.textContent = Math.round(p.cache * 100) + "%";
+    out.peak.textContent = p.peak + " MiB";
+    out.batch.textContent = p.batch + " MiB";
+
+    out.victim.textContent = st.firstVictim || "nothing";
+    out.domain.textContent = st.firstDomain || "—";
+    out.yours.textContent = st.firstKill >= 0
+      ? Math.round(st.yourAtKill) + " / " + (st.yourLimAtKill === null ? "∞" : st.yourLimAtKill) + " MiB"
+      : Math.round(m.series[m.series.length - 1].yours) + " MiB";
+    out.yourkills.textContent = st.yourKills + "×";
+    out.yourcache.textContent = mib(st.yourReclaimed);
+    out.kills.textContent = st.kills;
+
+    out.yourkills.parentNode.dataset.state = st.yourKills > 0 ? "warn" : "";
+    out.yourcache.parentNode.dataset.state = st.yourReclaimed > 100 ? "warn" : "";
+
+    out.tree.innerHTML = treeHtml(m);
+    out.tree.setAttribute("aria-label",
+      "The five cgroups your container's memory is charged against. " +
+      (st.firstKill >= 0
+        ? "The charge failed at " + st.firstDomain + "."
+        : "No charge failed during this run."));
+
+    out.board.innerHTML = boardHtml(m);
+    out.boardcap.textContent = st.firstKill >= 0
+      ? "Badness ranking inside " + st.firstDomain + " — totalpages is " +
+        mib(st.totalpages) + ", so one point of oom_score_adj is worth " +
+        st.adjWorth.toFixed(1) + " MiB"
+      : "Badness ranking — nothing was killed in this run";
+    out.board.setAttribute("aria-label", st.firstKill >= 0
+      ? "Victim ranking. " + st.firstVictim + " was chosen out of " + st.board.length + " candidates."
+      : "No OOM kill happened in this run.");
+
+    out.chart.innerHTML = chartHtml(m);
+    out.chartcap.textContent = "kubepods.slice memory.current against " +
+      (st.kubepodsMax === null ? "the root cgroup's " + gi(CAPACITY) : mib(st.kubepodsMax) + " memory.max") +
+      " — one bar per second, " + st.reclaimTicks + " seconds contained a failed charge";
+    out.chart.setAttribute("aria-label",
+      "Node memory over 180 seconds. " + st.kills + " OOM kills, " +
+      st.reclaimTicks + " seconds in which a charge failed and reclaim had to run.");
+
+    out.log.innerHTML = logHtml(m);
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>One tree, four limits, and only one of them is yours</h2>
+
+  <p>
+    The rows in the tree panel are not a diagram. They are the actual directory
+    structure under <code>/sys/fs/cgroup</code> on a node using the systemd
+    cgroup driver, and each of them holds a real <code>memory.max</code> file
+    that the kubelet writes.
+  </p>
+
+  <ul>
+    <li><b><code>/</code>, the root cgroup.</b> No <code>memory.max</code> file
+      exists here — you cannot limit the machine below itself. Physical memory
+      is the ceiling, and reaching it means the <em>global</em> OOM killer
+      rather than a cgroup one. The simulation draws it as a 16,384 MiB limit
+      so you can watch the failure move up to it.</li>
+    <li><b><code>kubepods.slice</code>.</b> Everything Kubernetes runs.
+      The kubelet writes <code>memory.max</code> here equal to node capacity
+      minus <code>kubeReserved</code> minus <code>systemReserved</code>, and it
+      does this by default: <code>enforceNodeAllocatable</code> defaults to
+      <code>[pods]</code>. On the simulated node that is
+      16,384 − 1,024 = <b>15,360 MiB</b>. The kubelet writes this file whether
+      or not you enable enforcement — turning enforcement off raises the number
+      to full node capacity rather than removing it, which the last section
+      returns to.</li>
+    <li><b><code>kubepods-burstable.slice</code>.</b> One per
+      [[k8s-qos-classes|QoS class]] — Guaranteed pods live directly under
+      <code>kubepods.slice</code>, Burstable and BestEffort get their own
+      slice. The kubelet sets <code>cpu.weight</code> here but leaves
+      <code>memory.max</code> at <code>max</code> unless you turn on the
+      alpha <code>QOSReserved</code> feature gate and pass
+      <code>--qos-reserved</code>. This is why the row is grey and can never
+      fail.</li>
+    <li><b>The pod cgroup.</b> <code>memory.max</code> is the sum of the
+      containers' memory limits — and only if <em>every</em> container declares
+      one. Miss a limit on one sidecar and the whole pod cgroup goes
+      unlimited.</li>
+    <li><b>The container cgroup.</b> Your <code>limits.memory</code>. The only
+      number in the whole tree that appears in your YAML.</li>
+  </ul>
+
+  <p>
+    The nesting is not a Kubernetes preference. cgroup v2 has a rule the kernel
+    documentation calls the no-internal-process constraint: a non-root cgroup
+    may distribute resources to its children <em>only</em> if it has no
+    processes of its own. So the moment the kubelet wants a limit on "all pods"
+    it must create <code>kubepods.slice</code> as a pure container of children
+    and push every process one level deeper. Controllers themselves are enabled
+    top-down through <code>cgroup.subtree_control</code>, and the kernel
+    enforces that a child can only enable controllers its parent has already
+    enabled. That is the whole reason your container is at depth four rather
+    than depth one.
+  </p>
+
+  <p>
+    And this is where the rename story breaks. On cgroup v1 the memory
+    controller had its own hierarchy and so did the CPU controller, and while
+    memory limits were hierarchical there too, the tree they were hierarchical
+    <em>in</em> was a different tree from the one deciding CPU. On v2 there is
+    one tree, so the level that stops your memory allocation is the same level
+    that owns your CPU weight, your <code>pids.max</code>, and your I/O weight.
+    One structure, one set of ancestors, one place for all of them to go
+    wrong.
+  </p>
+
+  <h3>What the charge actually does</h3>
+
+  <p>
+    When a process first touches a page, the kernel charges it to the process's
+    memory cgroup by calling <code>page_counter_try_charge()</code>. That
+    function's own comment says what it does: "try to hierarchically charge
+    pages… Returns true on success, or false and <code>@fail</code> if the
+    counter or one of its ancestors has hit its configured limit." The loop is
+    literally <code>for (c = counter; c; c = c->parent)</code>. Every ancestor
+    is incremented; if any of them would go over its <code>max</code>, the
+    increment is rolled back and a pointer to <em>that</em> counter is returned.
+  </p>
+
+  <p>
+    <code>try_charge_memcg()</code> then takes that pointer and names it
+    <code>mem_over_limit</code>. Everything after this point uses
+    <code>mem_over_limit</code> and not your container:
+  </p>
+
+  <ul>
+    <li><code>try_to_free_mem_cgroup_pages(mem_over_limit, …)</code> — reclaim
+      scans the failing cgroup's whole subtree.</li>
+    <li><code>mem_cgroup_oom(mem_over_limit, …)</code> — the OOM killer's
+      candidate set is the failing cgroup's whole subtree.</li>
+    <li><code>oc->totalpages = mem_cgroup_get_max(oc->memcg)</code> — the
+      denominator in the badness formula is the failing cgroup's limit.</li>
+  </ul>
+
+  <p>
+    Three consequences, and each one is a different thing going wrong. Take
+    them in order.
+  </p>
+</section>
+
+<section>
+  <h2>totalpages is the whole trick</h2>
+
+  <p>
+    <code>oom_badness()</code> is four lines of arithmetic:
+  </p>
+
+  <p><code>points = rss + swapents + pagetables; points += oom_score_adj × (totalpages / 1000)</code></p>
+
+  <p>
+    <code>oom_score_adj</code> is a per-process integer from −1000 to 1000 that
+    the kubelet sets from the pod's QoS class: −997 for Guaranteed, 1000 for
+    BestEffort, and for Burstable
+    <code>1000 − 1000 × containerMemoryRequest / nodeCapacity</code>, clamped
+    into 3…999. Across that whole range it is a bias on the ranking, not a veto.
+    The one value that <em>is</em> a veto is −1000, and Kubernetes never writes
+    it: <code>oom_badness()</code> returns <code>LONG_MIN</code> the moment
+    <code>adj == OOM_SCORE_ADJ_MIN</code>, and the cgroup v2 documentation says
+    such tasks "are treated as an exception and are never killed" even under a
+    group kill. The kubelet's most protective value is −997, which is a very
+    large bias and still a bias.
+  </p>
+
+  <p>
+    The important part is that <code>totalpages</code> is the OOMing cgroup's
+    own limit, so the same <code>oom_score_adj</code> is worth a completely
+    different number of megabytes depending on which cgroup failed. Move
+    <b>server: memory in use</b> to 1,200 MiB, above its 1,024 MiB limit,
+    and watch the board collapse to a single row: the OOM domain is now your
+    own container, <code>totalpages</code> is 1,024 MiB, and one point of
+    <code>oom_score_adj</code> buys 1.0 MiB. Put it back to 320 and the domain
+    is <code>kubepods.slice</code>, <code>totalpages</code> is 15,360 MiB, and
+    one point buys <b>15.4 MiB</b>. Fifteen times the leverage, from a number
+    nobody changed.
+  </p>
+
+  <p>
+    That factor is what produces the default run's result. At the first kill:
+  </p>
+
+  <ul>
+    <li><code>batch/worker</code> — BestEffort, 2,639 MiB in two processes, so
+      1,319 MiB in its largest. <code>oom_score_adj</code> 1000, worth
+      +15,360 MiB. Total <b>16,679</b>. Killed.</li>
+    <li><code>web/server</code> — that is you — Burstable, 300 MiB in three
+      processes, 100 MiB in the largest. <code>oom_score_adj</code> 993, worth
+      +15,252 MiB. Total <b>15,352</b>. Second in line.</li>
+    <li><code>checkout-b/app</code> — the container that actually asked for the
+      memory. 3,482 MiB in four processes, 870 MiB in the largest.
+      <code>oom_score_adj</code> 938, worth +14,408 MiB. Total <b>15,278</b>.
+      Fourth. Survives.</li>
+  </ul>
+
+  <p>
+    Your 300 MiB container outranks a 3,482 MiB one. Two things did that. The
+    smaller one is the request: 128Mi against 1024Mi is 55 points of
+    <code>oom_score_adj</code>, and at this level 55 points is 845 MiB. The
+    larger one is process count, and it is the one nobody expects.
+  </p>
+
+  <h3>The kernel ranks processes; Kubernetes bills containers</h3>
+
+  <p>
+    <code>select_bad_process()</code> calls
+    <code>mem_cgroup_scan_tasks(oc->memcg, oom_evaluate_task, oc)</code>. Tasks,
+    not cgroups. A container that forks four workers presents four candidates
+    of a quarter the size each, and each of them is scored on its own
+    <code>rss</code>. The kubelet's own source says so, in a comment above the
+    Burstable formula: <em>"Note that this is a heuristic, it won't work if a
+    container has many small processes."</em>
+  </p>
+
+  <p>
+    Drag <b>worker processes in your container</b> and watch the board reorder
+    while every byte of memory stays where it was:
+  </p>
+
+  <ul>
+    <li><b>1 process</b> — your largest task is the whole 300 MiB. 15,552
+      points, still second, but now the scores above and below you shift enough
+      that your container is killed <b>four times</b> in the run and gives up
+      735 MiB of page cache.</li>
+    <li><b>3 processes</b> — 100 MiB each, 15,352 points, second and never
+      killed.</li>
+    <li><b>12 processes</b> — 25 MiB each, 15,277 points. You drop below
+      <code>checkout-b/app</code> to fourth and stay there.</li>
+  </ul>
+
+  <p>
+    This is a genuinely perverse incentive and it is worth saying plainly: on a
+    node where the binding limit is <code>kubepods.slice</code>, splitting your
+    heap across more processes makes you harder to kill, and it does so without
+    freeing a single page. It also degrades gracefully in the wrong direction —
+    see the group-kill section below, where more processes means a bigger blast
+    radius when you are picked anyway.
+  </p>
+
+  <h3>Guaranteed is a 30 GiB handicap, at one level only</h3>
+
+  <p>
+    Set <b>server: requests.memory</b> equal to <b>server: limits.memory</b> —
+    both at 1024Mi — and the pod becomes Guaranteed, because
+    <code>otel-agent</code> already has matching request and limit. Your
+    <code>oom_score_adj</code> goes from 993 to −997 and your score goes from
+    +15,352 to <b>−15,214</b>: last but one, below a <code>redis</code> holding
+    1,894 MiB. The swing is 1,990 points at 15.36 MiB each, which is 30,566 MiB
+    of head start on a node that only has 16,384.
+  </p>
+
+  <p>
+    At the node level, therefore, QoS is not a tie-breaker. It is decisive, and
+    Guaranteed pods are effectively unkillable by a neighbour's allocation.
+    Now push <b>server: memory in use</b> past your own limit while still
+    Guaranteed. The domain becomes your container, every process in it carries
+    the same −997, the constant cancels out of a ranking that only compares
+    processes inside one container, and you die exactly as fast as you would
+    have at any other QoS. That asymmetry is the single most useful thing to
+    know here: [[k8s-memory-limits-oomkill|Guaranteed protects you from your
+    neighbours, never from your own total]].
+  </p>
+</section>
+
+<section>
+  <h2>The part with no metric: reclaim</h2>
+
+  <p>
+    Long before anything is killed, the failing charge does something quieter.
+    <code>try_to_free_mem_cgroup_pages(mem_over_limit, …)</code> walks the
+    failing cgroup's subtree looking for reclaimable pages, and the cheapest
+    reclaimable pages on a node are clean file-backed pages — page cache. It
+    does not care which container faulted them in, and it certainly does not
+    care which container asked for the memory that triggered the reclaim.
+  </p>
+
+  <p>
+    At the simulation's defaults your <code>web</code> pod is never killed and
+    never comes near its own limit, and it still gives up <b>213 MiB</b> of page
+    cache over three minutes. It never held more than 141 MiB at once: that 213
+    is a running total, the pod being stripped, refilling, and being stripped
+    again, and it ends the run at zero cache. The <b>your page cache
+    reclaimed</b> readout is that running total, and the reason it is worth
+    staring at
+    is that no Kubernetes signal reports it. Your
+    <code>container_memory_working_set_bytes</code> goes <em>down</em>. Your
+    limit is untouched. Your restart count is zero. Your p99 doubles, because
+    every read that used to hit cache now hits the disk.
+  </p>
+
+  <p>
+    Drag <b>share of each pod that is page cache</b> across its range and watch
+    the two effects trade off:
+  </p>
+
+  <ul>
+    <li><b>0%</b> — nothing to reclaim, so every failed charge goes straight to
+      the OOM killer. First kill at t+75 s, <b>19</b> kills in the run, and your
+      pod loses only 41 MiB.</li>
+    <li><b>35%</b> — first kill at t+80 s, 18 kills, 213 MiB of your cache
+      gone.</li>
+    <li><b>80%</b> — first kill at t+93 s, only <b>10</b> kills, and your pod
+      surrenders <b>1,321 MiB</b> of cache to buy that quiet.</li>
+  </ul>
+
+  <p>
+    Page cache is the shock absorber, and the bill is paid by whoever has the
+    most of it, not by whoever caused the pressure. That is the honest reading
+    of the <code>memory.stat</code> counters: <code>pgscan</code> and
+    <code>pgsteal</code> climbing on a container that is doing nothing wrong.
+  </p>
+
+  <p>
+    cgroup v2 does give you an instrument for this that v1 never had. Pressure
+    Stall Information (PSI) exposes <code>memory.pressure</code> in every
+    cgroup, reporting the share of wall-clock time in which tasks were stalled
+    waiting on memory — <code>some</code> for at least one task,
+    <code>full</code> for all of them. The kernel raises it around exactly this
+    reclaim path: <code>try_charge_memcg()</code> wraps the reclaim call in
+    <code>psi_memstall_enter()</code> and <code>psi_memstall_leave()</code>.
+    Reading <code>memory.pressure</code> on <code>kubepods.slice</code> is the
+    only cheap way to see the node-level charge failures at all.
+  </p>
+
+  <h3>memory.high, and why Guaranteed pods do not get one</h3>
+
+  <p>
+    cgroup v2 also adds <code>memory.high</code>, which the kernel documentation
+    describes as a "memory usage throttle limit": crossing it puts the cgroup
+    under heavy reclaim pressure and stalls the allocator, but it "never invokes
+    the OOM killer." It is the middle setting that cgroup v1's memory controller
+    did not have.
+  </p>
+
+  <p>
+    Kubernetes reaches it through the MemoryQoS feature gate, which was alpha
+    and off from v1.22 and becomes beta and on by default in v1.37. When it is
+    on, the kubelet computes
+    <code>memory.high = floor((requests.memory + factor × (limits.memory −
+    requests.memory)) / pageSize) × pageSize</code> from
+    <code>memoryThrottlingFactor</code>. It can also write the protection side of
+    the pair — <code>memory.min</code> for Guaranteed pods,
+    <code>memory.low</code> for Burstable ones, both taken from the request — but
+    only if you ask: that branch is gated on
+    <code>memoryReservationPolicy == TieredReservation</code>, and the kubelet
+    defaults the policy to <code>None</code>, whose else-branch writes literal
+    <code>0</code> to both files. Through v1.36, then, turning MemoryQoS on gets
+    you the throttle — <code>memoryThrottlingFactor</code> defaults to 0.9 — and
+    none of the protection. Check both settings on your own kubelet rather than
+    assuming the gate did what its name suggests. Read the guard on the throttle
+    itself in
+    <code>kuberuntime_container_linux.go</code>, too:
+    <code>memoryRequest != memoryLimitSpec || memoryRequest == 0</code>. A
+    Guaranteed container has request equal to limit, so it is skipped. The
+    safest QoS class is the one with no throttle between healthy and dead.
+  </p>
+</section>
+
+<section>
+  <h2>Group kill: the 1.28 change nobody announced to your team</h2>
+
+  <p>
+    <code>memory.oom.group</code> is a cgroup v2 file with no cgroup v1
+    equivalent. The kernel documentation says that when it is set, "all tasks
+    belonging to the cgroup or to its descendants … are killed together or not
+    at all." Its kernel default is <code>0</code>.
+  </p>
+
+  <p>
+    Kubernetes overrides that default. Pull request #117793, "use the cgroup
+    aware OOM killer if available", landed in the <b>v1.28</b> milestone and
+    writes <code>"memory.oom.group": "1"</code> into the container's
+    <code>Unified</code> map on every cgroup v2 node. Its release note is one
+    sentence: processes within the cgroup "will be treated as a unit and killed
+    simultaneously in the event of an OOM kill on any process in the cgroup."
+    On cgroup v1 one worker died and the container carried on, usually still
+    passing its readiness probe. On v2 from 1.28, the container is gone.
+  </p>
+
+  <p>
+    Untick <b><code>memory.oom.group</code> on containers</b> and the run
+    changes shape completely: <b>84</b> kill events instead of 18. Each
+    single-process kill frees a quarter of a container, the supervisor respawns
+    the worker, the worker refills, and the node is back where it was seconds
+    later. The container never restarts, so
+    <code>kubectl get pods</code> shows <code>RESTARTS 0</code> throughout and
+    the pod stays Ready while it is being dismembered. That is the cgroup v1
+    behaviour people describe as gentler, and it is why the group kill was
+    introduced.
+  </p>
+
+  <p>
+    It is also why the escape hatch exists. Kubernetes v1.32 added the
+    <code>singleProcessOOMKill</code> kubelet option, whose documentation reads:
+    "if true, will prevent the <code>memory.oom.group</code> flag from being set
+    for container cgroups in cgroups v2… the behavior aligns with the behavior
+    of cgroups v1." Its default is <code>false</code>, and on cgroup v1 nodes
+    only <code>null</code> or <code>true</code> is even accepted. It took two
+    attempts and ten months: pull request #122813 proposed it in January
+    2024, ran to forty-eight comments, and was closed unmerged that May; #126096
+    reproposed the same option and merged in November 2024, for v1.32. That is a
+    reasonable proxy for how much of a behaviour change 1.28 actually shipped.
+  </p>
+
+  <p>
+    One detail that decides the blast radius. <code>mem_cgroup_get_oom_group()</code>
+    walks from the victim's cgroup <em>up to the OOMing cgroup</em> and picks
+    the <b>highest</b> ancestor with <code>oom.group</code> set. Kubernetes sets
+    it on container cgroups and nowhere else. So when
+    <code>kubepods.slice</code> is the OOM domain, the walk goes
+    container → pod → QoS slice → <code>kubepods.slice</code>, finds the flag
+    only at the bottom, and kills exactly one container. Your other containers
+    survive, your pod stays Running, and the only evidence is
+    <code>RESTARTS</code> ticking on one container. Issue #124253 is people
+    asking for the flag at the pod level instead; it is not there.
+  </p>
+</section>
+
+<section>
+  <h2>Where each fix stops working</h2>
+
+  <p>
+    <b>Raise your memory limit.</b> Drag <b>server: limits.memory</b> from
+    1024Mi to 8192Mi and compare the board. It is byte-for-byte identical: same
+    order, same points, same victim. <code>limits.memory</code> is not an input
+    to <code>oom_badness()</code> at any level above your own container, and at
+    the node level it is not an input at all. What it does change is the pod
+    cgroup's <code>memory.max</code>, which climbs to 8,320 MiB and is now even
+    further from being the binding constraint. You have bought protection
+    against exactly one failure mode — your own container overrunning — and none
+    against the one the simulation is showing you.
+  </p>
+
+  <p>
+    <b>Raise your memory request.</b> This one does something, and the amount is
+    computable. Each point of <code>oom_score_adj</code> is worth
+    <code>totalpages/1000</code>, and each 1000th of node capacity of request is
+    worth one point. On a 16 GiB node that is 16.4 MiB of request per point and
+    15.36 MiB of head start per point at the <code>kubepods.slice</code> level:
+    a 1 GiB request buys 62 points, or <b>952 MiB</b>. Take the request from
+    128Mi to 2048Mi with the limit at 8192Mi and your score drops from 15,352 to
+    13,540 and you fall below your own <code>otel-agent</code>, which did not
+    move. Note the denominator, though: it is <code>nodeCapacity</code>, not
+    allocatable and not anything you control. The same 1 GiB request on a 64 GiB
+    node buys 15 points instead of 62, so this lever gets weaker exactly as you
+    move to the larger nodes where the node-level limit is most likely to bind.
+  </p>
+
+  <p>
+    One carve-out, because it changes this answer entirely. If
+    <code>otel-agent</code> were a <em>native sidecar</em> — an entry in
+    <code>spec.initContainers</code> carrying
+    <code>restartPolicy: Always</code>, which is what Kubernetes now means by
+    the word — <code>GetContainerOOMScoreAdjust</code> would take a different
+    branch for it. A native sidecar's score is clamped down to the score implied
+    by the <em>smallest</em> memory request among the pod's regular containers,
+    so raising your own request would drag the sidecar's protection along with
+    it instead of leaving it behind. The simulation models the ordinary case, a
+    second entry in <code>spec.containers</code>, where the two are scored
+    independently. If your observability agent is a native sidecar, expect a tie
+    rather than the overtake shown here.
+  </p>
+
+  <p>
+    <b>Go Guaranteed.</b> The strongest available move at the node level, worth
+    30,566 MiB of ranking as shown above, and it costs you the whole point of
+    the Burstable class: you now pay for your peak all the time, and
+    [[k8s-scheduling|the scheduler reserves your limit rather than your average]].
+    It is also worth nothing inside your own container, and — with MemoryQoS on
+    — it removes your <code>memory.high</code> cushion.
+  </p>
+
+  <p>
+    <b>Turn off node-allocatable enforcement.</b> Untick
+    <code>enforceNodeAllocatable: [pods]</code> and watch the
+    <code>kubepods.slice</code> row: its <code>memory.max</code> does not
+    disappear, it goes from 15,360 to <b>16,384 MiB</b>. This surprises people,
+    so it is worth reading the kubelet's own reason for it.
+    <code>enforceNodeAllocatableCgroups()</code> runs whether or not you asked
+    for enforcement, and the comment above the line says why: "We need to update
+    limits on node allocatable cgroup no matter what because default cpu shares
+    on cgroups are low and can cause cpu starvation." The only thing your
+    setting changes is <em>which number</em> gets written —
+    <code>nodeAllocatable := cm.internalCapacity</code>, the machine's full
+    memory, instead of capacity minus the reserves.
+  </p>
+
+  <p>
+    A limit equal to the whole machine is not the same as no limit, but it is
+    close, and the difference is who else is on the machine. The root cgroup
+    holds the pods <em>and</em> the node's daemons; <code>kubepods.slice</code>
+    holds only the pods. Both now have a ceiling of 16,384 MiB, so the root
+    reaches it first by exactly the amount the daemons are using, and the charge
+    walk — which tests <code>kubepods.slice</code> before the root — sails
+    through the slice and fails at the root. That is what the tree shows:
+    <code>kubepods.slice</code> at 15,422 of 16,384, the root at 16,190 of
+    16,384, and the failure marked on the root. Drag <b>kube- +
+    system-reserved</b> to <b>0</b> with enforcement still off and the failure
+    snaps back down to <code>kubepods.slice</code>, because with no daemons
+    holding anything the two rows carry identical usage and the lower one is
+    tested first.
+  </p>
+
+  <p>
+    So the rescue is much smaller than it looks. The first kill moves from
+    t+80 s to t+82 s. <code>totalpages</code> goes from 15,360 to 16,384, which
+    makes <code>oom_score_adj</code> slightly <em>more</em> powerful, not less.
+    The same container dies. What actually changes is the reclaim scope, and the
+    last line of the decision log reports it. With enforcement on, the node's own
+    daemons give up <b>0 MiB</b> of page cache all run, because
+    <code>system.slice</code> is not in the failing cgroup's subtree. With it
+    off they give up <b>256 MiB</b> — all of it — because now they are.
+    Enforcement does not decide who dies. It decides whether sshd, containerd
+    and the kubelet are inside the blast radius of your pods' memory pressure.
+  </p>
+
+  <p>
+    The two candidate rows the root cgroup adds explain why the daemons do not
+    simply die instead: <code>kubelet.service</code> scores −16,163 because the
+    kubelet sets its own <code>oom_score_adj</code> to −999, and
+    <code>system.slice</code> scores 28 — its 563 MiB spread over twenty
+    daemons, with an <code>oom_score_adj</code> of 0 adding nothing — against
+    pods scoring five figures. Every pod on the node is a more attractive victim
+    than <code>sshd</code> by roughly the whole size of the machine. That is
+    <code>oom_score_adj</code> doing its job.
+  </p>
+
+  <p>
+    <b>Reduce kube-reserved.</b> Drag <b>kube- + system-reserved</b> to 0 and
+    <code>kubepods.slice</code> gains 1,024 MiB: the first kill moves from
+    t+80 s to t+92 s and the run has <b>7</b> kills instead of 18. Drag it to
+    2048Mi and the first kill arrives at t+69 s with <b>22</b>. Every megabyte you
+    reserve for system daemons is a megabyte the pods provably cannot have, and
+    the Kubernetes documentation describes this enforcement purely as
+    "evicting pods whenever the overall usage across all pods exceeds
+    'Allocatable'" — which is true and incomplete. Eviction is the kubelet's
+    reaction, on its own polling interval. The cgroup limit underneath it is the
+    kernel's reaction, and it happens in the page fault.
+  </p>
+
+  <p>
+    <b>Set a pod-level limit.</b> <code>spec.resources.limits.memory</code> —
+    Kubernetes Enhancement Proposal (KEP) 2837, beta and on by default since
+    v1.34 — writes the pod cgroup's
+    <code>memory.max</code> directly instead of summing containers. Set
+    <b>pod-level limits.memory</b> to 512Mi and <b>server: memory in use</b> to
+    700, and a fourth OOM domain appears: the pod cgroup, with two candidates
+    and <code>totalpages</code> of 512 MiB. Now one point of
+    <code>oom_score_adj</code> is worth 0.5 MiB, both containers carry the same
+    993, so the adjustment cancels and the ranking is pure resident size:
+    <code>server</code>'s largest process at 152 MiB scores 660 against
+    <code>otel-agent</code>'s 67 MiB at 576. Eight kills of your own container in
+    three minutes, from a limit no container in the pod ever exceeded.
+  </p>
+
+  <p>
+    <b>Get a bigger node.</b> This one genuinely works, and it is worth
+    understanding why it is not a trick: the sum of limits stops exceeding the
+    slice. It is also the only fix on this list that costs money rather than
+    resilience, which is presumably why it is the one everyone reaches for.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real node</h2>
+
+  <p>
+    First, confirm which version you are on. On the node:
+  </p>
+
+  <ul>
+    <li><code>stat -fc %T /sys/fs/cgroup/</code> → <code>cgroup2fs</code> for
+      v2, <code>tmpfs</code> for v1. cgroup v2 support has been stable since
+      Kubernetes v1.25 and cgroup v1 is deprecated as of v1.35, where the
+      kubelet refuses to start on it unless <code>failCgroupV1</code> is set to
+      <code>false</code>.</li>
+  </ul>
+
+  <p>
+    Then read the ceiling that is not in anybody's YAML. Every path below assumes
+    the <code>systemd</code> cgroup driver, which is what puts
+    <code>.slice</code> on the end of every directory name, and which
+    kubeadm-provisioned and most managed clusters use. It is not the kubelet's
+    built-in default — that is still <code>cgroupfs</code>, which lays the same
+    cgroups out without the suffixes:
+    <code>/sys/fs/cgroup/kubepods/</code> rather than
+    <code>/sys/fs/cgroup/kubepods.slice/</code>. Check which one you have with
+    <code>kubectl get --raw /api/v1/nodes/&lt;node&gt;/proxy/configz</code> and
+    look for <code>cgroupDriver</code> before copying any path from here.
+  </p>
+
+  <ul>
+    <li><code>cat /sys/fs/cgroup/kubepods.slice/memory.max</code> and
+      <code>memory.current</code>. Compare the first against
+      <code>kubectl get node -o jsonpath='{.status.allocatable.memory}'</code>:
+      the cgroup number is larger, by exactly your
+      <code>evictionHard: memory.available</code>, because the scheduler's
+      Allocatable subtracts the eviction threshold and the cgroup limit does
+      not.</li>
+    <li><code>cat /sys/fs/cgroup/kubepods.slice/memory.events</code> →
+      <code>low</code>, <code>high</code>, <code>max</code>, <code>oom</code>,
+      <code>oom_kill</code>, <code>oom_group_kill</code>. A non-zero
+      <code>max</code> here is the single most under-read number on a
+      Kubernetes node: it counts the times a charge failed at the node level and
+      had to reclaim. It rises long before <code>oom_kill</code> does.</li>
+    <li><code>cat /sys/fs/cgroup/kubepods.slice/memory.pressure</code> →
+      <code>some avg10=… full avg10=…</code>. <code>full</code> above a few
+      percent means every task on the node was stalled on memory at once.</li>
+  </ul>
+
+  <p>
+    When something is killed, the kernel log settles it in one line. The victim
+    dump prints <code>oom_memcg=</code> — the cgroup that hit its limit — and
+    <code>task_memcg=</code> — the cgroup the victim was in:
+  </p>
+
+<pre><code>checkout invoked oom-killer: gfp_mask=0x1100cca, order=0, oom_score_adj=938
+oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=cri-containerd-9f3….scope,
+  mems_allowed=0,oom_memcg=/kubepods.slice,
+  task_memcg=/kubepods.slice/kubepods-besteffort.slice/kubepods-besteffort-podb71….slice/cri-containerd-2ae….scope,
+  task=worker,pid=41207,uid=0
+Tasks in /kubepods.slice/…/cri-containerd-2ae….scope are going to be killed due to memory.oom.group set
+Memory cgroup out of memory: Killed process 41207 (worker) total-vm:1584312kB, anon-rss:1350784kB,
+  file-rss:12608kB, shmem-rss:0kB, UID:0 pgtables:2784kB oom_score_adj:1000</code></pre>
+
+  <p>
+    Four things to read off it, in order of usefulness:
+  </p>
+
+  <ul>
+    <li><b>If <code>oom_memcg</code> and <code>task_memcg</code> disagree, you
+      were killed for somebody else's allocation.</b> Here
+      <code>oom_memcg=/kubepods.slice</code> and the task was in a BestEffort
+      pod's container: the node-level limit failed and the kernel picked the
+      highest-badness process on the whole node. No amount of tuning that
+      container's limit would have changed the outcome.</li>
+    <li><b>The first line names the invoker, not the victim.</b>
+      <code>checkout invoked oom-killer … oom_score_adj=938</code> against a
+      victim with <code>oom_score_adj:1000</code> — two different processes in
+      two different pods. When they match, it is an ordinary container-limit
+      OOM and [[k8s-memory-limits-oomkill|the container's own limit is the thing
+      to fix]].</li>
+    <li><b>The <code>Tasks in … are going to be killed due to memory.oom.group
+      set</code> line</b> is the 1.28 behaviour, printed by
+      <code>mem_cgroup_print_oom_group()</code>. Its absence on a v2 node means
+      somebody set <code>singleProcessOOMKill: true</code>.</li>
+    <li><b><code>oom_score_adj</code> on the victim line tells you its QoS.</b>
+      1000 is BestEffort, −997 is Guaranteed, anything in between is Burstable
+      and the number decodes to a request:
+      <code>request ≈ (1000 − adj) × nodeCapacity / 1000</code>.</li>
+  </ul>
+
+  <p>
+    In Prometheus, cAdvisor exports the node-level cgroup with an empty pod
+    label, so the ceiling and the usage are both graphable:
+  </p>
+
+  <p><code>container_memory_working_set_bytes{id="/kubepods.slice"} / container_spec_memory_limit_bytes{id="/kubepods.slice"}</code></p>
+
+  <p>
+    Alert on that ratio, not on per-pod usage. A node can sit at 96% of
+    <code>kubepods.slice</code> with every single pod under 40% of its own limit,
+    and every per-pod dashboard you own will look healthy right up to the
+    kill. The corresponding cgroup file, and the one that will not lie to you
+    about scrape intervals, is the <code>max</code> counter in
+    <code>memory.events</code>.
+  </p>
+
+  <p>
+    Finally, the two structural questions worth asking of any pod spec before
+    you ship it. Does every container declare <code>limits.memory</code>? If not
+    the pod cgroup has no limit at all, and the next ceiling above your
+    container is the node's. And how many processes does your container run? On
+    a node whose binding limit is <code>kubepods.slice</code> that number is a
+    survival parameter, and on
+    [[k8s-cpu-limits-throttling|the CPU side of the same tree]] it is the
+    parameter that decides how fast you burn a quota. It is the same number
+    pulling in two directions, which is a fair summary of what the unified
+    hierarchy did to capacity planning.
+  </p>
+
+  <div class="dc-quiz" id="dc-cgtree-quiz">
+    <p class="dc-quiz-q">
+      A Burstable pod with <code>requests.memory: 256Mi</code>,
+      <code>limits.memory: 4Gi</code> is OOMKilled while using 900 MiB. The
+      kernel log shows <code>oom_memcg=/kubepods.slice</code> and
+      <code>task_memcg=/kubepods.slice/kubepods-burstable.slice/…</code>. What
+      changes the outcome?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="limit">Raise <code>limits.memory</code> to 8Gi — the container clearly needs more headroom</button>
+      <button type="button" data-choice="request" data-correct="1">Raise <code>requests.memory</code>, or make the pod Guaranteed — the limit is not in this ranking</button>
+      <button type="button" data-choice="node">Nothing on this pod — the node is full and only draining it helps</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next, the two limits that live in this same tree and behave nothing like
+    each other: [[k8s-memory-limits-oomkill|the memory limit that kills the
+    container]] and [[k8s-cpu-limits-throttling|the CPU limit that only stops
+    it]].
+  </p>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-cgtree-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    limit: "The two cgroup paths in that log line rule this out. oom_memcg is /kubepods.slice, so the charge failed at the node level, and limits.memory is not an input to oom_badness() there — it only sets the container's own memory.max, which was never reached at 900 MiB of 4 GiB. Raising it to 8Gi changes the pod cgroup's memory.max and nothing else.",
+    request: "Right. oom_score_adj is the only knob on this pod that appears in the node-level ranking, and the kubelet computes it as 1000 - 1000 x request / nodeCapacity for Burstable, or -997 for Guaranteed. At the kubepods.slice level each point is worth memory.max/1000, so on a 16 GiB node moving the request from 256Mi to 4Gi buys about 3.5 GiB of head start and going Guaranteed buys roughly twice the machine. Splitting the workload across more processes lowers the largest task's rss and helps too, for the same reason.",
+    node: "Half right, and the useful half is wrong. Draining does fix it, but the pod is not powerless: oom_score_adj is a per-pod number that appears directly in the node-level ranking, and this pod has one of the worst possible values for it, because a 256Mi request on a 16 GiB node gives adj 985 against a neighbour on a 4Gi request at 750. The pod is near the front of the queue by its own configuration."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>
+
+</section>

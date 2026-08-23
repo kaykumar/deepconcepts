@@ -1,0 +1,152 @@
+{
+  "slug": "llm-positional-encoding",
+  "title": "Raising max_position_embeddings Does Not Extend Context",
+  "aliases": [
+    "RoPE",
+    "rotary position embedding",
+    "rope_theta",
+    "rope_scaling",
+    "max_position_embeddings",
+    "inv_freq",
+    "position interpolation",
+    "NTK-aware scaling",
+    "YaRN",
+    "beta_fast",
+    "beta_slow",
+    "sinusoidal positional encoding",
+    "ALiBi",
+    "context window extension"
+  ],
+  "technology": "LLM internals",
+  "subsystem": [
+    "model",
+    "position"
+  ],
+  "difficulty": 5,
+  "readMinutes": 16,
+  "status": "published",
+  "tier": "pro",
+  "summary": "RoPE gives each pair of head dimensions its own rotation frequency, theta_j = base^(-2j/d), and rotates the query and key at position m by m*theta_j — so the score between two tokens depends only on the angle between them, and the trained range of that angle is a per-dimension fact, not a number in a config file.",
+  "misconception": "That a model's context length is the value of max_position_embeddings, so raising it extends the window. RoPE has no per-position parameters to run out of; the limit is that roughly a quarter to a half of the dimension pairs never complete a single full rotation inside the training window, so at any longer position they are rotated to angles the model has never been asked to interpret. For Llama 2 7B that is 18 of the 64 pairs. The scaling methods are not conveniences — position interpolation removes every unseen angle but shrinks the separation between adjacent positions to 0.1% of what it was at a scale factor of 32, and YaRN exists because those two failures live in different halves of the frequency ladder.",
+  "symptoms": [
+    "I raised max_position_embeddings and the output became gibberish",
+    "perplexity explodes just past the trained context length",
+    "model repeats itself after 4096 tokens",
+    "what is rope_theta and should I change it",
+    "rope_scaling config for llama, which type",
+    "YaRN vs linear vs dynamic rope scaling",
+    "factor beta_fast beta_slow original_max_position_embeddings",
+    "does RoPE encode absolute or relative position",
+    "why is positional encoding added and not concatenated",
+    "do I need to fine-tune after position interpolation",
+    "how do I extend the context window of a model",
+    "why did they change rope_theta from 10000 to 500000",
+    "long context model gets worse at short prompts"
+  ],
+  "edges": [
+    {
+      "slug": "llm-attention",
+      "kind": "next",
+      "note": "The rotation exists only to change the query-key dot product; that dot product is the subject of the attention lesson."
+    },
+    {
+      "slug": "llm-multi-head-attention",
+      "kind": "next",
+      "note": "The frequency ladder is laid out across head_dim, so the head size decides how many frequencies there are."
+    },
+    {
+      "slug": "llm-linear-attention",
+      "kind": "contrasts-with",
+      "note": "A different answer to long sequences: change the score function rather than the position signal fed into it."
+    },
+    {
+      "slug": "llm-kv-cache",
+      "kind": "mentions",
+      "note": "Positions are indices into the cache, and extending the window multiplies what the cache has to hold."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://arxiv.org/abs/2104.09864",
+      "source": "docs",
+      "signal": "primary source: RoFormer — Enhanced Transformer with Rotary Position Embedding (Su et al., 2021)",
+      "note": "Defines the rotation, the relative-position property that the score depends only on m - n, and the long-term decay analysis this lesson's kernel panel computes.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://arxiv.org/abs/2309.00071",
+      "source": "docs",
+      "signal": "primary source: YaRN — Efficient Context Window Extension of Large Language Models (Peng, Quesnelle, Fan, Shippole, 2023)",
+      "note": "States the misconception as a fact — 'these models fail to generalize past the sequence length they were trained on' — and supplies the beta_fast / beta_slow ramp the simulation runs.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://arxiv.org/abs/2306.15595",
+      "source": "docs",
+      "signal": "primary source: Extending Context Window of Large Language Models via Positional Interpolation (Chen, Wong, Chen, Tian, 2023)",
+      "note": "The linear method the simulation labels position interpolation, together with the finding that it needs fine-tuning, 'within 1000 steps'.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://arxiv.org/abs/2108.12409",
+      "source": "docs",
+      "signal": "primary source: Train Short, Test Long — ALiBi (Press, Smith, Lewis, 2021)",
+      "note": "Frames the whole question the lesson is about: how a model could ever handle sequences longer than it saw in training.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/tree/main/vllm/model_executor/layers/rotary_embedding",
+      "source": "docs",
+      "signal": "primary source: vLLM's rotary_embedding package — nineteen files, one per scaling scheme in production use",
+      "note": "The formulas in the simulation are read from base.py, common.py and yarn_scaling_rope.py rather than from any description of them.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/NVIDIA/Megatron-LM/issues/1418",
+      "source": "github",
+      "signal": "15 comments on NVIDIA/Megatron-LM, opened 2025-02-19, closed",
+      "weight": 15,
+      "note": "Titled 'Dual meaning of max_position_embeddings, computing both embedding shape & yarn scaling base' — the config key does two unrelated jobs, which is why changing it does something other than what people expect.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/11337",
+      "source": "github",
+      "signal": "17 comments on vllm-project/vllm, opened 2024-12-19, closed",
+      "weight": 17,
+      "note": "'How to expand inference context length to longer (such as 128k, 256k)' — asked as a serving question, answered as a retraining one.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/modelscope/ms-swift/issues/5146",
+      "source": "github",
+      "signal": "13 comments on modelscope/ms-swift, opened 2025-07-29, closed",
+      "weight": 13,
+      "note": "'Should I manually change the max_position_embeddings for training long context?' — the misconception stated as a question, by someone doing the training.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/meta-llama/llama/issues/359",
+      "source": "github",
+      "signal": "9 comments on meta-llama/llama, opened 2023-07-18, still open",
+      "weight": 9,
+      "note": "Llama 2's own repository arguing about what the field is supposed to say, three years on.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/search?q=%22rope_scaling%22+in%3Atitle+type%3Aissue&type=issues",
+      "source": "github",
+      "signal": "80 issues across GitHub titled rope_scaling; 68 titled max_position_embeddings (GitHub search API, 2026-08-20)",
+      "weight": 80,
+      "note": "Two configuration keys, one of which people believe is the context limit and the other of which actually governs it.",
+      "capturedAt": "2026-08-20"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-21",
+  "review": {
+    "passedAt": "2026-08-21",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "Every formula in the panel was read against vLLM main and the papers, not against a description of them. vllm/model_executor/layers/rotary_embedding/base.py: 'inv_freq = 1.0 / (base ** (torch.arange(0, self.rotary_dim, 2, dtype=torch.float) / self.rotary_dim))', which is the lesson's theta_j = base^(-2j/d). common.py yarn_find_correction_dim is '(dim * log(max_position_embeddings / (num_rotations * 2 * pi))) / (2 * log(base))' — identical to the sim's corr(), including that it takes the FULL rotary dim while the ramp is applied across dim//2 entries, and including the floor/ceil and the clamp to dim - 1. yarn_scaling_rope.py has 'beta_fast: int = 32' and 'beta_slow: int = 1' verbatim, and its extrapolation/interpolation blend is what the sim computes. yarn_get_mscale is '0.1 * math.log(scale) + 1.0'. dynamic_ntk_scaling_rope.py exists as described. CORRECTED — the biggest error in the lesson. It said the mscale factor means 'attention logits are multiplied by it before the softmax', and labelled the 1.3466 readout 'attention temperature'. vLLM applies mscale to the rotation tables — 'cos = freqs.cos() * self.mscale' and the same for sin — so BOTH the rotated query and the rotated key carry it and the logit is multiplied by mscale squared, 1.8133 at scale 32, not 1.3466. That squaring is the point: yarn_get_mscale computes YaRN's sqrt(1/t), and scaling the embeddings by sqrt(1/t) is how 1/t lands on the logit without touching the softmax. A reader following the old sentence would have reproduced the wrong number. Prose rewritten, the readout relabelled 'mscale, YaRN's sqrt(1/t)', and the sim's own summary row now states both factors. Papers, quoted and located: Vaswani et al. section 3.5 — the lesson had truncated 'We chose this function because we hypothesized it would allow the model to easily learn to attend by relative positions' at a comma and closed it with a full stop; CORRECTED to the complete sentence including the 'since for any fixed offset k' clause. YaRN abstract confirmed verbatim for both 'these models fail to generalize past the sequence length they were trained on' and '10x less tokens and 2.5x less training steps than previous methods'. Position-interpolation abstract confirmed verbatim for 'within 1000 steps'. ALiBi title confirmed. Model configs read from HuggingFace, not quoted from memory. Qwen3-8B: head_dim 128, rope_theta 1000000, max_position_embeddings 40960. Llama 3 8B: rope_theta 500000, 8192, hidden 4096 / 32 heads = head_dim 128. Llama 2 7B: max_position_embeddings 4096, hidden 4096 / 32 heads, and NO rope_theta field at all — the lesson's caveat about the 10,000 being a library default is right, and I TIGHTENED it, because the default itself has moved: transformers 4.x had rope_theta=10000.0 on LlamaConfig, current transformers has replaced that field with rope_parameters and reaches 10,000 through RotaryEmbeddingConfigMixin.default_theta. The lesson now names both and carries the date. Re-check that claim after 2027-08-21. DOCUMENT-ORDER REPLAY (scripts/replay.mjs, cumulative control state): 21 assertions, all passing after two carry-over defects and three rounding mismatches were CORRECTED. 'Leave the frequencies alone ... 18 pairs are rotated past their arc' addressed a reader standing on Llama 3 8B, where the hero readout says 29 / 64 — two paragraphs earlier told them to switch models and never told them to switch back. 'Switch the model to Llama 3 8B and it becomes 29 of 64' was given while the reader was on position interpolation, where no visible row carries that count at all (only the chart's aria-label does); the instruction to put the method back is now in the sentence. The readout shows '32.0x' where the prose said '32x' twice, the panel rounds pair 45 to '1.00 turns' where the prose said '1.004', and 867.2 degrees is 2.41 revolutions, not 'two and a half'. INSTRUMENT vs THESIS: swept all 72 reachable states (3 models x 6 target contexts x 4 methods). At every scale above 1 there is NO method other than YaRN that reaches zero unseen pairs with separation above 95% — position interpolation gets the unseen count to zero at 26%, 6.5%, 1.6%, 0.4% and 0.1% separation, and NTK-aware never gets below 17 unseen. The lesson's strongest claim is unreachable without the mechanism that earns it. Every one of the 72 states produces an interpretation line, and none produces NaN, undefined or Infinity in any readout, log row or aria-label. FIXED a display defect the sweep found: separation between 99% and 100% was rounded to one decimal, so YaRN at scale 2 (99.9643%) presented itself as a flat '100.0%'. It floors now. The prose's 99.9% at scale 32 is unaffected. ACCESSIBILITY — CORRECTED. Both .dc-bars charts set an aria-label from script but carried no role, so a screen reader met an unnamed generic div before JS ran and an unreliably-labelled one after; every other lesson in this corpus puts role=\"img\" plus a static aria-label on its .dc-bars. Both now do. No plural-agreement defects found: the counted nouns are all of the form 'N of 64 pairs', which reads correctly at every N. Palette: unseen pairs are data-kind=\"max\" (--hot), YaRN's ramped band is data-kind=\"spill\" (--warm), everything trusted is --calm, and the kernel chart turns the delta=1 bar hot exactly when adjacent tokens become indistinguishable. Correct throughout. GRAPH — llm-attention and llm-linear-attention were both declared edges that the prose never linked; both are now linked on first mention. llm-attention declares this lesson a prerequisite while this lesson declares it 'next', which is the valid non-cyclic pairing. llm-linear-attention is still queued with no edges, so its reciprocal contrasts-with does not exist yet — for the writer of that lesson to add. SPOT-CHECKED ARITHMETIC independently in node: PI at scale 32 gives a delta=1 self-similarity of 0.999969, which is the '1.000 to three decimal places' the prose claims; deltas 1, 4 and 16 give 1.000, 1.000 and 0.992; sepPct is 0.1024%; lambda_63 is 54,417 tokens against the panel's 54,410. DELIBERATELY SIMPLIFIED, and the lesson says so in its own boundary section: the panel is geometry, not quality. It computes real frequencies, real angles and the real long-term-decay average, and it cannot and does not predict perplexity. Verified 2026-08-21 against vLLM main and the arXiv versions of the four papers. Lesson file sha256 c4be527772438df4ec1ece6aabda7d50b3eaea153aa60cebe3d4d2973b551dad at the time these notes were written."
+  }
+}

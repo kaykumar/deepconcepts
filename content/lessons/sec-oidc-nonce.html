@@ -1,0 +1,871 @@
+<section>
+  <p class="dc-lede">
+    The <code>nonce</code> is not a second <code>state</code> parameter. It is
+    checked at a different moment, against a different artifact, by a different
+    piece of your code. <code>state</code> is compared when the browser comes
+    back from the redirect. <code>nonce</code> is compared after the token endpoint
+    replies, against a claim inside the ID Token. There is an attack that walks
+    straight through the first check and is stopped only by the second.
+  </p>
+
+  <p>
+    OpenID Connect — OIDC, the identity layer that sits on top of OAuth 2.0 —
+    adds one JSON Web Token to the [[sec-oauth-authorization-code-flow|authorization code flow]]:
+    the <b>ID Token</b>, a signed statement from the identity provider saying who
+    just authenticated. The <code>nonce</code> is a value your client makes up,
+    sends with the authentication request, and expects to find copied verbatim
+    into that ID Token. Comparing the two is how the client knows the ID Token
+    describes <em>this</em> login and not some other one.
+  </p>
+
+  <p>
+    The panel below is a relying party — a client application that logs users in
+    through an identity provider. Choose where it keeps the nonce, how many tabs
+    the user opened, and what is happening to it. The log prints every check the
+    client ran and the reason for its verdict, including the ones contributed by
+    <code>state</code> and by [[sec-oauth-pkce-state|PKCE]], the Proof Key for
+    Code Exchange, so you can see which control actually did the work.
+  </p>
+
+  <p>
+    Start with no attacker at all. Set the store to <b>one slot per browser
+    session</b> and drag <b>tabs</b> to 3.
+  </p>
+
+  <div class="dc-sim" id="dc-nonce">
+    <div class="dc-controls">
+      <fieldset class="dc-nfs">
+        <legend class="dc-ctl-label">What is happening</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-nonce-threat" value="none" checked> <span>Nothing — the user is just logging in</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-nonce-threat" value="inject"> <span>Authorization code injection: someone starts their own flow with this client and swaps in a code taken from the user (RFC 9700 §4.5)</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-nonce-threat" value="replay3p"> <span>An ID Token captured from the user is posted to the client from a different browser</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-nonce-threat" value="replaysame"> <span>The same ID Token is posted a second time from the user's own browser session</span></label>
+      </fieldset>
+
+      <fieldset class="dc-nfs">
+        <legend class="dc-ctl-label">Where the client keeps the nonce</legend>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Nonce store</span>
+          <select data-in="store">
+            <option value="none">none — no nonce parameter is sent</option>
+            <option value="slot">one slot per browser session — each new request overwrites it</option>
+            <option value="perreq" selected>one entry per authentication request, keyed by state</option>
+            <option value="hashed">a hash of the session cookie (OIDC Core §15.5.2)</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Tabs the user opened before any callback returned <b data-out="tabsv">1</b></span>
+          <input type="range" data-in="tabs" min="1" max="4" step="1" value="1">
+        </label>
+        <p class="dc-help">
+          Every tab starts its own authentication request. All of them are sent
+          before the first one comes back — which is what happens when someone
+          middle-clicks three links out of an email.
+        </p>
+      </fieldset>
+
+      <fieldset class="dc-nfs">
+        <legend class="dc-ctl-label">The client</legend>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="compare" checked> <span>Compares the <code>nonce</code> claim in the ID Token</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="confidential" checked> <span>Confidential — it has a secret and the token endpoint authenticates it</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="pkce"> <span>Also sends PKCE — a <code>code_challenge</code>, then a <code>code_verifier</code></span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="defer"> <span>Creates the session from <code>UserInfo</code> first, validates the ID Token after</span></label>
+        </div>
+        <div class="dc-npresets">
+          <button type="button" data-preset="typical">A typical library default</button>
+          <button type="button" data-preset="bcp">RFC 9700 §2.1.1</button>
+          <button type="button" data-preset="off">Nonce check turned off</button>
+        </div>
+      </fieldset>
+    </div>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="verdict">—</b><span>outcome</span></div>
+      <div class="dc-readout"><b data-out="logins">—</b><span>logins completed</span></div>
+      <div class="dc-readout"><b data-out="broken">—</b><span>honest logins rejected</span></div>
+      <div class="dc-readout"><b data-out="stopped">—</b><span>attack stopped at</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>What the client did, in order</figcaption>
+      <div class="dc-nlog" data-out="log" aria-live="polite"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> the control did its job ·
+        <span class="dc-swatch dc-swatch--warm"></span> the check ran and could not help here ·
+        <span class="dc-swatch dc-swatch--hot"></span> where the harm happened ·
+        <span class="dc-swatch dc-swatch--merged"></span> nothing to check
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>The same run, against all four stores</figcaption>
+      <div class="dc-nstores" data-out="stores" aria-live="polite"></div>
+      <p class="dc-caption">
+        Two axes, and they pull against each other: a store that holds one value
+        cannot serve concurrent tabs, and a store that never expires an entry
+        cannot detect a second use of it. In this model the client always keeps
+        <code>state</code> per request, so the nonce store is the only thing
+        changing — see the last section for what happens when a real
+        implementation keeps both in the same slot.
+      </p>
+    </figure>
+
+    <p class="dc-nsays" data-out="effect" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Three tabs against a single session slot completes <b>one</b> login and
+    rejects <b>two</b>. Nobody attacked anything. The third request overwrote
+    the nonce the first two were waiting on, so when their ID Tokens arrive
+    carrying <code>n-1</code> and <code>n-2</code> the client is holding
+    <code>n-3</code> and refuses them both. Move the slider to 4 and three
+    logins break. This is what most <q>intermittent nonce mismatch</q> bug
+    reports actually are, and the reason the popular fix is to turn the check
+    off. Put the slider back to <b>3</b> and untick <b>Compares the
+    <code>nonce</code> claim</b>: you do indeed get 3 logins and 0 rejections,
+    and you have handed away everything the parameter was for.
+  </p>
+
+  <p>
+    Tick <b>Compares the <code>nonce</code> claim</b> again before you read on.
+    Everything from here is about what that check is for, and with it off the
+    panel will agree with the attacker in every scenario below.
+  </p>
+
+<style>
+  .dc-nfs { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.7rem; }
+  .dc-nfs legend { padding: 0; margin-bottom: 0.4rem; }
+  .dc-sim select {
+    width: 100%;
+    font: inherit;
+    font-size: 0.85rem;
+    padding: 0.35rem 0.4rem;
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+  }
+  .dc-npresets { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.3rem; }
+  .dc-npresets button {
+    font: 500 0.72rem/1 var(--mono);
+    padding: 0.42rem 0.6rem;
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+    cursor: pointer;
+  }
+  .dc-npresets button:hover { border-color: var(--ink); }
+  .dc-nlog { border-top: 1px solid var(--rule); font: 400 0.78rem/1.55 var(--mono); }
+  .dc-nrow {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.45rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-ntag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+    color: var(--muted);
+  }
+  .dc-nrow[data-kind="ok"] .dc-ntag { color: var(--calm); }
+  .dc-nrow[data-kind="warn"] .dc-ntag { color: var(--warm); }
+  .dc-nrow[data-kind="bad"] .dc-ntag { color: var(--hot); }
+  .dc-nrow[data-kind="bad"] { background: var(--hot-wash); }
+  .dc-nrow[data-kind="none"] .dc-ntag,
+  .dc-nrow[data-kind="none"] .dc-ntext { color: var(--muted); }
+  .dc-nstores { border-top: 1px solid var(--rule); font-size: 0.85rem; }
+  .dc-nsrow {
+    display: grid;
+    grid-template-columns: 1fr 5.5rem 5.5rem 8rem;
+    gap: 0.6rem;
+    align-items: baseline;
+    padding: 0.5rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-nsrow span { font: 400 0.72rem/1.4 var(--mono); color: var(--muted); }
+  .dc-nsrow b { font: 600 0.72rem/1.4 var(--mono); text-transform: uppercase; letter-spacing: 0.04em; }
+  .dc-nsrow[data-here="1"] { background: var(--calm-wash); }
+  .dc-nsrow b[data-v="ok"] { color: var(--calm); }
+  .dc-nsrow b[data-v="bad"] { color: var(--hot); }
+  .dc-nsrow b[data-v="none"] { color: var(--muted); }
+  .dc-nsays { margin: 1.25rem 0 0; font-size: 0.9rem; line-height: 1.6; min-height: 1.2em; color: var(--muted); }
+  .dc-nsays[data-kind="bad"] { color: var(--hot); }
+  .dc-readout--hero[data-state="ok"] b { color: var(--calm); }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-nonce");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  // A model of a relying party's nonce bookkeeping. Every identifier below is a
+  // short illustrative placeholder, never a real token or verifier.
+  function run(cfg) {
+    var seq = 0;
+    var cookie = { user: "c-user", atk: "c-atk" };
+    var slot = {};
+    var perreq = { user: {}, atk: {} };
+    var outstanding = { user: {}, atk: {} };
+    var log = [];
+    function add(tag, kind, text) { log.push({ tag: tag, kind: kind, text: text }); }
+
+    function mint(browser, state) {
+      if (cfg.store === "none") return null;
+      if (cfg.store === "hashed") return "H(" + cookie[browser] + ")";
+      var n = "n-" + (++seq);
+      if (cfg.store === "slot") slot[browser] = n; else perreq[browser][state] = n;
+      return n;
+    }
+    function expected(browser, state) {
+      if (cfg.store === "none") return null;
+      if (cfg.store === "hashed") return "H(" + cookie[browser] + ")";
+      if (cfg.store === "slot") return slot[browser];
+      return perreq[browser][state];
+    }
+    function consume(browser, state) {
+      if (cfg.store === "slot") delete slot[browser];
+      else if (cfg.store === "perreq") delete perreq[browser][state];
+    }
+
+    var reqs = [];
+    for (var i = 1; i <= cfg.tabs; i++) {
+      var st = "st-" + i;
+      outstanding.user[st] = true;
+      var n = mint("user", st);
+      reqs.push({ tab: i, state: st, nonce: n, code: "code-" + i });
+      add("request", "none",
+        "Tab " + i + " starts an authentication request. state=" + st +
+        (cfg.store === "none" ? ", no nonce sent" : ", nonce=" + n) +
+        (cfg.store === "slot" ? " — this overwrites the session's only nonce slot" : ""));
+    }
+
+    if (cfg.threat === "inject") {
+      outstanding.atk["st-atk"] = true;
+      var na = mint("atk", "st-atk");
+      add("request", "none",
+        "The other party starts an ordinary flow with this same client, from their own browser. state=st-atk" +
+        (cfg.store === "none" ? ", no nonce sent" : ", nonce=" + na));
+    }
+
+    var logins = 0, broken = 0, outcome = null, stopped = "—";
+
+    reqs.forEach(function (r) {
+      add("callback", "none", "Tab " + r.tab + " callback: code=" + r.code + ", state=" + r.state);
+      add("state", "ok", "state " + r.state + " matches an outstanding request in this browser.");
+      add("token", "none", "Token endpoint returns an ID Token" +
+        (cfg.store === "none" ? " with no nonce claim." : " with nonce=" + r.nonce + "."));
+      if (cfg.store === "none") {
+        logins++;
+        add("nonce", "none", "No nonce was sent, so there is nothing to compare. Session created.");
+        return;
+      }
+      if (!cfg.compare) {
+        logins++;
+        add("nonce", "warn", "The client never compares the nonce claim, so the value it stored does nothing. Session created.");
+        return;
+      }
+      var exp = expected("user", r.state);
+      if (exp === undefined) {
+        broken++;
+        add("nonce", "bad", "No nonce on file for " + r.state + " — rejected.");
+        return;
+      }
+      if (exp !== r.nonce) {
+        broken++;
+        add("nonce", "bad",
+          "ID Token carries nonce=" + r.nonce + ", the store holds " + exp +
+          " — rejected. Nobody attacked anything: the store cannot hold " +
+          cfg.tabs + " transactions at once.");
+        return;
+      }
+      consume("user", r.state);
+      logins++;
+      add("nonce", "ok", "nonce=" + r.nonce + " matches. Session created for the user.");
+    });
+
+    if (cfg.threat === "inject") {
+      var victim = reqs[0];
+      add("callback", "none",
+        "Their callback arrives, but they have replaced their own code with the user's " +
+        victim.code + ", keeping their own state=st-atk.");
+      if (!cfg.confidential) {
+        stopped = "no injection needed";
+        add("token", "bad",
+          "This is a public client, so the token endpoint authenticates nobody. There is no need to " +
+          "inject the code into a client at all — " + victim.code + " is redeemed directly. " +
+          "The client's nonce store is never consulted.");
+        if (cfg.pkce) {
+          stopped = "token endpoint (PKCE)";
+          outcome = "blocked";
+          log[log.length - 1].kind = "warn";
+          add("token", "ok",
+            "PKCE: " + victim.code + " is bound to the user's code_challenge and nobody else has the " +
+            "matching code_verifier. invalid_grant.");
+        } else {
+          outcome = "tokens";
+        }
+      } else {
+        add("state", "warn",
+          "state st-atk matches an outstanding request — in their browser. The state check passes, " +
+          "because they really did start this flow.");
+        if (cfg.pkce) {
+          stopped = "token endpoint (PKCE)";
+          outcome = "blocked";
+          add("token", "ok",
+            "Token endpoint: " + victim.code + " is bound to the user's code_challenge, and this client " +
+            "sends its own code_verifier. invalid_grant — no ID Token is ever issued.");
+        } else {
+          add("token", "none",
+            "Token endpoint accepts it: the client authenticated correctly and " + victim.code +
+            " was issued to this client_id. The ID Token comes back with nonce=" +
+            (cfg.store === "none" ? "(absent)" : victim.nonce) + " — the user's.");
+          if (cfg.defer) {
+            add("session", "warn",
+              "The client calls UserInfo with the access token and creates the session before " +
+              "validating the ID Token. That session now belongs to the user.");
+          }
+          if (cfg.store === "none") {
+            stopped = "nothing"; outcome = "session";
+            add("nonce", "bad", "No nonce was sent. Nothing distinguishes this ID Token from a legitimate one.");
+          } else if (!cfg.compare) {
+            stopped = "nothing"; outcome = "session";
+            add("nonce", "bad", "The client does not compare the nonce claim. The injected identity is accepted.");
+          } else {
+            var expA = expected("atk", "st-atk");
+            if (expA !== undefined && expA === victim.nonce) {
+              stopped = "nothing"; outcome = "session";
+              add("nonce", "bad", "nonce=" + victim.nonce + " matches this session's stored value. Accepted.");
+            } else {
+              add("nonce", "ok",
+                "ID Token carries nonce=" + victim.nonce + ", this session is holding " +
+                (expA === undefined ? "no nonce for st-atk" : expA) + " — rejected.");
+              if (cfg.defer) {
+                stopped = "too late"; outcome = "session";
+                add("session", "bad",
+                  "The check ran and failed, but the session was created before it. RFC 9700 §4.5.3.2 " +
+                  "clause 2: all tokens MUST be disregarded unless and until this check succeeds.");
+              } else {
+                stopped = "nonce check"; outcome = "blocked";
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (cfg.threat === "replay3p" || cfg.threat === "replaysame") {
+      var same = cfg.threat === "replaysame";
+      var browser = same ? "user" : "atk";
+      var tok = reqs[0];
+      add("callback", "none",
+        "A captured ID Token (nonce=" + (cfg.store === "none" ? "(absent)" : tok.nonce) +
+        ") is posted to the client's sign-in-with-an-ID-Token endpoint" +
+        (same ? ", from the user's own browser session." : ", from a different browser."));
+      add("state", "none", "There is no authorization response here, so there is no state to check.");
+      add("token", "none", "There is no code exchange here, so PKCE has nothing to bind.");
+      if (cfg.store === "none") {
+        stopped = "nothing"; outcome = same ? "replay" : "session";
+        add("nonce", "bad", "No nonce was ever sent, so the token carries no claim to compare. Accepted.");
+      } else if (!cfg.compare) {
+        stopped = "nothing"; outcome = same ? "replay" : "session";
+        add("nonce", "bad", "The client does not compare the nonce claim. Accepted.");
+      } else {
+        var expR = expected(browser, tok.state);
+        if (expR === undefined) {
+          stopped = "nonce check"; outcome = "blocked";
+          add("nonce", "ok",
+            "No nonce on file for this session — the entry was deleted the first time it was used. Rejected.");
+        } else if (expR === tok.nonce) {
+          stopped = "nothing"; outcome = same ? "replay" : "session";
+          add("nonce", "bad",
+            "nonce=" + tok.nonce + " still matches " + expR +
+            ". This nonce is per session, not per transaction, so a second presentation is " +
+            "indistinguishable from the first. Accepted.");
+        } else {
+          stopped = "nonce check"; outcome = "blocked";
+          add("nonce", "ok",
+            "ID Token carries nonce=" + tok.nonce + ", this session holds " + expR + " — rejected.");
+        }
+      }
+    }
+
+    var verdict;
+    if (outcome === "tokens") verdict = "the user's tokens are taken";
+    else if (outcome === "session") verdict = "logged in as the user";
+    else if (outcome === "replay") verdict = "the same ID Token accepted twice";
+    else if (outcome === "blocked") verdict = "rejected";
+    else verdict = broken > 0
+      ? broken + (broken === 1 ? " login broken" : " logins broken")
+      : "clean";
+
+    return { logins: logins, broken: broken, verdict: verdict, stopped: stopped, log: log, outcome: outcome };
+  }
+
+  // --- wiring ---------------------------------------------------------------
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  function el(name) { return root.querySelector('[data-in="' + name + '"]'); }
+
+  var STORES = [
+    ["none", "no nonce at all"],
+    ["slot", "one slot per session"],
+    ["perreq", "one entry per request"],
+    ["hashed", "hash of the session cookie"]
+  ];
+  var TAGS = { request: "request", callback: "callback", state: "state", token: "token", nonce: "nonce", session: "session" };
+
+  function config() {
+    return {
+      store: el("store").value,
+      tabs: parseInt(el("tabs").value, 10),
+      threat: root.querySelector('input[name="dc-nonce-threat"]:checked').value,
+      compare: el("compare").checked,
+      confidential: el("confidential").checked,
+      pkce: el("pkce").checked,
+      defer: el("defer").checked
+    };
+  }
+
+  function esc(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  function render() {
+    var cfg = config();
+    var r = run(cfg);
+
+    out.tabsv.textContent = cfg.tabs;
+    out.verdict.textContent = r.verdict;
+    out.logins.textContent = r.logins + " / " + cfg.tabs;
+    out.broken.textContent = String(r.broken);
+    out.stopped.textContent = r.stopped;
+    out.verdict.parentNode.setAttribute(
+      "data-state",
+      r.outcome === "blocked" || (!r.outcome && r.broken === 0) ? "ok" : ""
+    );
+
+    out.log.innerHTML = r.log.map(function (e) {
+      return '<div class="dc-nrow" data-kind="' + e.kind + '">' +
+        '<span class="dc-ntag">' + esc(TAGS[e.tag] || e.tag) + "</span>" +
+        '<span class="dc-ntext">' + esc(e.text) + "</span></div>";
+    }).join("");
+    out.log.setAttribute(
+      "aria-label",
+      "Decision log: " + r.log.length + " steps, outcome " + r.verdict
+    );
+
+    out.stores.innerHTML = STORES.map(function (s) {
+      var alt = run(Object.assign({}, cfg, { store: s[0] }));
+      var caught;
+      if (cfg.threat === "none") caught = ["—", "none"];
+      else if (alt.outcome === "blocked") caught = ["stopped", "ok"];
+      else caught = ["got through", "bad"];
+      return '<div class="dc-nsrow" data-here="' + (s[0] === cfg.store ? "1" : "0") + '">' +
+        "<span>" + esc(s[1]) + "</span>" +
+        "<span>" + alt.logins + " / " + cfg.tabs + " in</span>" +
+        '<b data-v="' + (alt.broken ? "bad" : "none") + '">' + alt.broken + " broken</b>" +
+        '<b data-v="' + caught[1] + '">' + caught[0] + "</b>" +
+        "</div>";
+    }).join("");
+    out.stores.setAttribute(
+      "aria-label",
+      "Comparison of four nonce stores under the current scenario, columns: logins completed, honest logins rejected, whether the attack was stopped"
+    );
+
+    var says = "";
+    if (r.outcome === "session" || r.outcome === "tokens") {
+      says = "This configuration hands the session over. Read the log for the row in magenta — that is the check that was not there, or was there and came too late.";
+    } else if (r.outcome === "replay") {
+      says = "The token is accepted a second time. Nothing here is an authorization response, so state and PKCE never get a turn; the nonce is the only control in the path, and this store cannot tell a first use from a second.";
+    } else if (r.outcome === "blocked") {
+      says = "The nonce did the work here. Note which rows above are amber: those checks ran and had nothing useful to say about this threat.";
+    } else if (r.broken > 0) {
+      says = "No attacker at all. Every one of those rejections is a real person being told to try again.";
+    } else {
+      says = "Clean run. Change the threat, or open more tabs against a store that only holds one value.";
+    }
+    out.effect.textContent = says;
+    out.effect.setAttribute("data-kind", r.outcome === "blocked" || !r.outcome ? "" : "bad");
+  }
+
+  var PRESETS = {
+    typical: { store: "slot", compare: true, confidential: true, pkce: false, defer: false },
+    bcp: { store: "perreq", compare: true, confidential: true, pkce: true, defer: false },
+    off: { store: "slot", compare: false, confidential: true, pkce: false, defer: false }
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("[data-preset]"), function (b) {
+    b.addEventListener("click", function () {
+      var p = PRESETS[b.getAttribute("data-preset")];
+      el("store").value = p.store;
+      el("compare").checked = p.compare;
+      el("confidential").checked = p.confidential;
+      el("pkce").checked = p.pkce;
+      el("defer").checked = p.defer;
+      render();
+    });
+  });
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+<section>
+  <h2>What state cannot see</h2>
+
+  <p>
+    Set the threat to <b>authorization code injection</b>, set the store back to
+    <b>one entry per authentication request</b>, and read the trace. The outcome
+    readout should say <b>rejected</b>, stopped at the <b>nonce check</b>; if it
+    says anything else, the nonce comparison is still unticked from the last
+    section.
+  </p>
+
+  <p>
+    The attack is RFC 9700 §4.5.1, where it is numbered in six steps. Someone obtains an
+    authorization code belonging to a user — from a referrer header, a proxy log,
+    a shared device, a mis-registered redirect URI. From their own browser they
+    start a completely ordinary login with your client. When the authorization
+    response comes back through their own device, they replace the code in it
+    with the stolen one. Your client sends that code to the token endpoint with
+    its correct client credentials. The authorization server checks the
+    credentials, checks the code was issued to this <code>client_id</code>,
+    checks the redirect URI, and issues tokens. Your client now holds the user's
+    tokens and binds them to the attacker's session.
+  </p>
+
+  <p>
+    The <code>state</code> row in the log is amber, and that is the whole point.
+    <code>state</code> did exactly what it is for: it confirmed that the callback
+    belongs to a flow this browser started. It <em>does</em> belong to a flow
+    this browser started. The attacker started it. RFC 9700 §4.5.2 walks through
+    the server-side checks for the same reason and reaches the same conclusion —
+    client authentication does not stop this, because the legitimate client is
+    the one authenticating.
+  </p>
+
+  <p>
+    The nonce sees it because the nonce is compared against something that came
+    back from the <em>token</em> endpoint, not the redirect. The code was minted
+    against the user's authentication request, so the ID Token the token endpoint
+    returns carries the user's nonce. The attacker's session is holding its own.
+    Two different values, and the client refuses. RFC 9700 §4.5.3.2 states the
+    assumption this rests on in one line: <q>an attacker cannot get hold of the
+    user agent state on the victim's device</q>.
+  </p>
+
+  <p>
+    Which is also why OpenID Connect Core §3.1.2.1 marking <code>nonce</code> as
+    <b>OPTIONAL</b> for the code flow is so misleading in practice. It is optional
+    to <em>send</em>. §2 is not optional about what happens once you do:
+    <q>If present in the ID Token, Clients MUST verify that the nonce Claim Value
+    is equal to the value of the nonce parameter sent in the Authentication
+    Request.</q> And the authorization server has a matching MUST — if a nonce
+    was in the request, a <code>nonce</code> claim goes in the ID Token, and
+    §2 adds that servers <q>SHOULD perform no other processing on nonce values
+    used</q>. The value is yours. Its meaning is entirely a property of what your
+    client does with it when it comes home.
+  </p>
+</section>
+<section>
+  <h2>Four places to keep a nonce, and what each one costs</h2>
+
+  <p>
+    The store is the whole mechanism. The comparison is one line of code; where
+    the left-hand side of that comparison lives decides everything.
+  </p>
+
+  <p>
+    <b>No nonce.</b> Every threat in the panel gets through. This is the default
+    for plain OAuth clients that never asked for an ID Token, and it is fine
+    right up until someone adds <code>scope=openid</code> and starts logging
+    people in with the result.
+  </p>
+
+  <p>
+    <b>One slot per browser session.</b> One cookie, one value, overwritten by
+    each new authentication request. It catches all three threats. It also
+    cannot count: at 3 tabs it completes 1 login and rejects 2, and at 4 tabs it
+    rejects 3. The rejections are indistinguishable in the logs from a real
+    attack, which is why these bug reports run to twenty comments before anyone
+    says the word <q>tabs</q>.
+  </p>
+
+  <p>
+    <b>One entry per authentication request, keyed by <code>state</code>.</b>
+    The store becomes a small map, and the client deletes the entry the moment it
+    uses it. At 3 tabs: 3 logins, 0 rejections. It stops the injection, it stops
+    a replay from another browser, and because the entry is gone after first use
+    it stops the same ID Token being presented twice in the session that
+    legitimately obtained it. This is the shape RFC 9700 §2.1.1 requires when it
+    says the nonce <q>MUST be transaction-specific and securely bound to the
+    client and the user agent in which the transaction was started</q>. The cost
+    is real: you now have per-transaction state with a lifetime, which is what
+    <q>login worked, then failed after the tab sat open for twenty minutes</q>
+    bug reports are made of. OIDC Core §3.1.3.7 gives you the lever for that —
+    the <code>iat</code> claim can reject tokens issued too far in the past,
+    <q>limiting the amount of time that nonces need to be stored</q>.
+  </p>
+
+  <p>
+    <b>A hash of the session cookie.</b> OIDC Core §15.5.2 describes this one
+    directly: store a cryptographically random value as an HttpOnly session
+    cookie and send a cryptographic hash of it as the nonce, so that <q>the nonce
+    in the returned ID Token is compared to the hash of the session cookie to
+    detect ID Token replay by third parties</q>. No server-side state, no map, no
+    expiry to get wrong, and at 3 tabs it completes 3 logins and rejects 0,
+    because every tab in one session legitimately gets the same value.
+  </p>
+
+  <p>
+    Now switch the threat to <b>the same ID Token posted a second time from the
+    user's own browser session</b> and watch that store alone let it through. The
+    spec's own wording is precise and worth re-reading: it detects replay
+    <em>by third parties</em>. A different browser has a different session cookie
+    and therefore a different hash, so that case is caught. The same browser has
+    the same cookie, so the same hash, so a token presented twice matches twice.
+    Nothing is being violated — §15.5.2 never claimed otherwise — but a nonce
+    that is per session is not transaction-specific, and RFC 9700 §2.1.1, written
+    eleven years later, asks for transaction-specific. The 2014 implementation
+    note and the 2025 best-current-practice do not agree, and if you implemented
+    §15.5.2 you should know which of the two you are complying with.
+  </p>
+
+  <p>
+    OIDC Core §3.1.3.7 is where this is left to you, in as many words:
+    <q>The Client SHOULD check the nonce value for replay attacks. The precise
+    method for detecting replay attacks is Client specific.</q> Comparing is
+    mandatory. Not reusing is a SHOULD with no algorithm attached, and the
+    difference between the last two rows of the comparison strip is the entire
+    content of that sentence.
+  </p>
+</section>
+<section>
+  <h2>Where the nonce stops working</h2>
+
+  <p>
+    <b>Public clients.</b> Untick <b>Confidential</b> with the injection threat
+    running. The log stops saying <q>rejected</q> and starts saying <q>no
+    injection needed</q>. A public client — a single-page app, a mobile app,
+    anything that cannot keep a secret — has a token endpoint that authenticates
+    nobody, so there is nothing to inject <em>into</em>. Whoever holds the code
+    redeems it themselves. RFC 9700 §4.5.3.2 ends on exactly this:
+    <q>nonce does not protect authorization codes of public clients, as an
+    attacker does not need to execute an authorization code injection attack.</q>
+    Tick <b>Also sends PKCE</b> and the run is stopped at the token endpoint
+    instead, because PKCE binds the code itself rather than the identity
+    assertion that follows it. This is why §2.1.1 says public clients MUST use
+    PKCE and only lets confidential OpenID Connect clients use nonce
+    <q>with additional precautions</q>.
+  </p>
+
+  <p>
+    <b>Validating after you have already acted.</b> Put the client back the way
+    it was first — tick <b>Confidential</b> again and untick <b>Also sends
+    PKCE</b>, so the injection is once more being stopped by the nonce and
+    nothing else — then tick <b>Creates the session from <code>UserInfo</code>
+    first</b>. The nonce check still runs, still
+    fails, still logs a rejection — and the outcome readout still says the
+    attacker is logged in as the user, because the session was created from the
+    access token before the check completed. RFC 9700 §4.5.3.2 spells out two
+    clauses, and this is the second: a client MUST <q>ensure that, unless and
+    until that check succeeds, all tokens (ID Tokens and the access token) are
+    disregarded and not used for any other purpose.</q> The first clause is
+    subtler and the panel does not model it: if you use a hybrid response type
+    and receive an ID Token in the authorization response as well, you MUST
+    validate the nonce in the one from the <em>token endpoint</em>, because that
+    is the one bound to the code you exchanged.
+  </p>
+
+  <p>
+    <b>An attacker who can set the nonce.</b> RFC 9700 §4.5.4 is honest about the
+    limit of both countermeasures: someone who can modify the nonce or the
+    <code>code_challenge</code> in the user's authorization request can set them
+    to values from their own session, and then injection works even with PKCE and
+    nonce in place. It requires the victim's flow to start after theirs and close
+    interaction between the two, and it is the reason the RFC still insists on
+    keeping authorization responses unreadable in the first place rather than
+    treating nonce as the last line.
+  </p>
+
+  <p>
+    <b>The store is usually a cookie, so cookie rules apply.</b> A nonce kept in a
+    cookie on a cross-site redirect from the identity provider needs
+    [[sec-csrf-samesite-cookies|SameSite=None]] and Secure, or the browser will
+    not send it back and every login fails with a mismatch that looks like an
+    attack. That is one of the most common real causes of these reports, and it
+    has nothing to do with OIDC at all.
+  </p>
+
+  <p>
+    <b>Refresh does not carry it.</b> OIDC Core §12.2 says an ID Token obtained
+    by refreshing <q>SHOULD NOT have a nonce Claim, even when the ID Token issued
+    at the time of the original authentication contained nonce</q>, and that if
+    one is present its value MUST match the original. A validator that requires a
+    nonce claim unconditionally will fail every silent renewal — which is one of
+    the two things behind the intermittent failures people fix by disabling the
+    check. The nonce is a control on [[sec-jwt-validation|the authentication event]],
+    not on every token that descends from it, and the same is true of every other
+    lifecycle question in [[sec-token-revocation|calling a token back]].
+  </p>
+</section>
+<section>
+  <h2>Checking it in a real system</h2>
+
+  <p>
+    Everything below is a thing you can look at tomorrow, in order of how much
+    it tells you.
+  </p>
+
+  <p>
+    <b>1. Decode a real ID Token from your own login and look for the claim.</b>
+    Take the token from your identity provider's response — not from a library
+    log line, from the wire — base64url-decode the payload, and check whether
+    <code>nonce</code> is present. If your client sends the parameter and the
+    claim is absent, your authorization server is violating a MUST in OIDC Core
+    §2 and no amount of client code will save you. If the claim is present,
+    the next question is whether anything in your code reads it.
+  </p>
+
+  <p>
+    <b>2. Find the comparison, or prove it does not exist.</b> Grep for the place
+    your library reads the value back, not the place it generates it. Three
+    concrete ones:
+  </p>
+
+  <ul>
+    <li>
+      <b>Spring Security</b> compares in
+      <code>OidcAuthorizationCodeAuthenticationProvider.validateNonce</code>. It
+      reads the stored value out of the authorization request attributes, and
+      the first thing it does is <code>if (requestNonce == null) return;</code> —
+      no stored nonce, no check, no error. What it sends as the
+      <code>nonce</code> parameter is <code>createHash</code> of the stored
+      value, a SHA-256 digest, so the raw value never leaves the server. The
+      failure is an <code>OAuth2Error</code> with code
+      <code>invalid_nonce</code>. Grep your logs for that string.
+    </li>
+    <li>
+      <b>ASP.NET Core</b> puts the switch at
+      <code>OpenIdConnectOptions.ProtocolValidator.RequireNonce</code>, and the
+      error when it fires is <code>IDX21323</code>. That identifier appearing in
+      a pull request diff next to the word <code>false</code> is worth a
+      conversation.
+    </li>
+    <li>
+      <b>openid-client</b> for Node takes the expected nonce as an input at the
+      callback step rather than remembering it for you. If you never pass one in,
+      nothing is compared, and nothing tells you so.
+    </li>
+  </ul>
+
+  <p>
+    If you cannot point at the line that compares two values, you do not have a
+    nonce; you have a query parameter.
+  </p>
+
+  <p>
+    <b>3. Work out which of the four stores you actually have.</b> Read the
+    repository your library saves the authorization request into, and ask one
+    question: can it hold two at once? Spring Security's default,
+    <code>HttpSessionOAuth2AuthorizationRequestRepository</code>, stores a single
+    <code>OAuth2AuthorizationRequest</code> under one session attribute — not a
+    map — and <code>loadAuthorizationRequest</code> returns it only when the
+    incoming <code>state</code> parameter equals the stored request's state. That
+    is the single-slot row of the comparison strip, with one difference worth
+    knowing before you go looking: because <code>state</code> lives in the same
+    slot as the nonce, the second tab fails on the lookup rather than on the
+    comparison, and the error you get is
+    <code>authorization_request_not_found</code>, not
+    <code>invalid_nonce</code>. Same cause, different message, and the message is
+    the reason nobody connects it to the nonce. If you need concurrent
+    authorizations you supply your own repository keyed by state — which is
+    exactly the third row of the strip.
+  </p>
+
+  <p>
+    <b>4. Count your mismatches and split them by user agent and by elapsed
+    time.</b> This is the measurement that settles the argument. Emit one metric
+    with the reason attached, then look at the distribution. Mismatches
+    concentrated in sessions with several near-simultaneous authorization
+    requests are the single-slot store, and the fix is the store, not the check.
+    Mismatches concentrated at a fixed age — twenty minutes, an hour — are an
+    expiry, and the fix is either a longer lifetime or an
+    <code>iat</code>-based bound as §3.1.3.7 suggests. Mismatches concentrated in
+    a particular browser or in third-party-cookie-blocking mode are the
+    <code>SameSite</code> problem. A mismatch with no such cluster, arriving with
+    a valid <code>state</code>, is the one worth waking someone for.
+  </p>
+
+  <p>
+    <b>5. Test the injection directly.</b> In a staging environment, start a
+    login in browser A and stop at the callback. Start a login in browser B and,
+    at its callback, replace the <code>code</code> parameter with A's while
+    leaving B's <code>state</code> untouched. A correct client rejects it at the
+    nonce comparison and logs a mismatch. A client that logs you in as A's user
+    has just told you what your production configuration does. If it rejects at
+    the token endpoint with <code>invalid_grant</code> instead, PKCE caught it
+    first, which is also a pass — and if it rejects on <code>state</code>, your
+    test is wrong, because you changed something you should not have.
+  </p>
+
+  <p>
+    <b>6. Check what happens on renewal.</b> Leave a session open past the access
+    token's lifetime and confirm the silent refresh does not fail on a missing
+    nonce claim. That is the failure that gets the check turned off six months
+    after someone correctly turned it on.
+  </p>
+
+  <div class="dc-quiz" id="dc-nonce-quiz">
+    <p class="dc-quiz-q">
+      A confidential client stores one nonce per authentication request, deletes
+      it on use, and compares it correctly. It calls <code>UserInfo</code> with
+      the access token to build the user's profile, creates the session, and then
+      validates the ID Token. Under authorization code injection, what happens?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-q="a">The nonce check fails and the attack is stopped.</button>
+      <button type="button" data-q="b">The nonce check fails, and the attacker is still logged in as the user.</button>
+      <button type="button" data-q="c">The <code>state</code> check fails first, so the ordering does not matter.</button>
+      <button type="button" data-q="d">Nothing happens; injection needs a public client.</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="fb" aria-live="polite"></p>
+  </div>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-nonce-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var fb = root.querySelector('[data-out="fb"]');
+  var TEXT = {
+    a: "No — the check fails, but it fails after the session exists. Run the panel with the last checkbox ticked: the outcome readout still says logged in as the user.",
+    b: "Yes. RFC 9700 §4.5.3.2 clause 2 exists for exactly this: all tokens MUST be disregarded unless and until the nonce check succeeds. A check whose result you act on too late is not a control.",
+    c: "No. The attacker started their own flow, so their own state comes back and matches. That is what makes this attack interesting.",
+    d: "No, the reverse. Against a public client there is no need to inject at all — the stolen code is redeemed directly, because the token endpoint authenticates nobody."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("[data-q]"), function (b) {
+    b.addEventListener("click", function () {
+      var k = b.getAttribute("data-q");
+      Array.prototype.forEach.call(root.querySelectorAll("[data-q]"), function (o) {
+        o.removeAttribute("data-state");
+      });
+      b.setAttribute("data-state", k === "b" ? "right" : "wrong");
+      fb.textContent = TEXT[k];
+    });
+  });
+})();
+</script>
+</section>

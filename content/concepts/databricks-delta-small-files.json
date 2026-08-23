@@ -1,0 +1,164 @@
+{
+  "slug": "databricks-delta-small-files",
+  "title": "Delta Small Files and Bin-Packing OPTIMIZE",
+  "aliases": [
+    "small files problem",
+    "delta small files",
+    "bin-packing optimize",
+    "optimize.minFileSize",
+    "delta.targetFileSize",
+    "autoOptimize.autoCompact",
+    "autoCompact.minNumFiles"
+  ],
+  "technology": "Databricks",
+  "subsystem": [
+    "delta lake",
+    "data layout",
+    "optimize"
+  ],
+  "difficulty": 4,
+  "readMinutes": 15,
+  "status": "published",
+  "tier": "pro",
+  "summary": "Bin-packing OPTIMIZE groups files inside one partition directory at a time and then discards any group that ended up holding a single file, so the number of files a partition receives per run — not the target file size and not how often you run it — decides whether compaction happens at all.",
+  "misconception": "That the small-file problem is a scan-throughput problem, fixed by running OPTIMIZE more often or raising the target file size. Both levers frequently do nothing. OPTIMIZE never merges across a partition boundary and drops any bin holding one file, so a table partitioned finely enough that each directory receives one or two files per batch is uncompactable by construction. The cost being paid is mostly not throughput either: it is per-file task overhead in the query planner and one checkpoint row per live file on every table open.",
+  "symptoms": [
+    "Databricks OPTIMIZE does nothing",
+    "OPTIMIZE ran but numFilesAdded is 0",
+    "the table still has 400,000 files after OPTIMIZE",
+    "why is my Spark job launching 30,000 tasks for 60 GB",
+    "streaming writes create thousands of tiny parquet files",
+    "should I set optimizeWrite or autoCompact or both",
+    "delta.targetFileSize has no effect on my table",
+    "OPTIMIZE takes hours and the file count barely moves",
+    "each micro-batch writes one file per partition",
+    "table size on storage is much larger than the data",
+    "queries got slower after we partitioned by hour",
+    "auto compaction never triggers on my table"
+  ],
+  "edges": [
+    {
+      "slug": "databricks-transaction-log",
+      "kind": "prerequisite",
+      "note": "The checkpoint carries one row per live file, which is where most of the small-file cost is actually paid."
+    },
+    {
+      "slug": "spark-partitioning",
+      "kind": "prerequisite",
+      "note": "Spark's file-splitting cost model, and openCostInBytes in particular, is what turns a file count into a task count."
+    },
+    {
+      "slug": "databricks-liquid-clustering",
+      "kind": "next",
+      "note": "Removing partition directories is what makes the whole table one bin-packing scope again."
+    },
+    {
+      "slug": "databricks-zorder-data-skipping",
+      "kind": "contrasts-with",
+      "note": "Same command, different candidate rule: ZORDER makes every file in a partition a candidate, bin-packing keeps only small ones."
+    },
+    {
+      "slug": "databricks-deletion-vectors",
+      "kind": "mentions",
+      "note": "OPTIMIZE also rewrites files whose deleted-row ratio passes a threshold, which is a second, unrelated candidate rule."
+    },
+    {
+      "slug": "spark-aqe",
+      "kind": "mentions",
+      "note": "Adaptive query execution coalesces shuffle partitions at write time, which changes how many files a batch produces."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://stackoverflow.com/questions/77813662/databricks-optimize-does-nothing",
+      "source": "stackoverflow",
+      "signal": "2 votes, 1,861 views, 1 answer",
+      "weight": 1861,
+      "note": "The title is the misconception. OPTIMIZE reported success and the file count did not move, and the asker has no way to find out which rule excluded their files.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/77072481/any-reason-to-set-optimizewrite-true-when-autocompact-auto-and-no-parti",
+      "source": "stackoverflow",
+      "signal": "2 votes, 1,255 views, 1 answer",
+      "weight": 1255,
+      "note": "Optimized writes and auto compaction are routinely treated as two names for one feature; they run at different times with different targets.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/77015473/merge-optimization-on-azure-databricks",
+      "source": "stackoverflow",
+      "signal": "1 vote, 1,501 views, 1 answer, not accepted",
+      "weight": 1501,
+      "note": "A MERGE-heavy table whose file count keeps climbing; the accepted-answer-shaped hole is the interaction between rewrite amplification and compaction.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/73337453/how-to-clean-up-extremely-large-delta-log-checkpoints-and-many-small-files",
+      "source": "stackoverflow",
+      "signal": "4 votes, 1,716 views, 0 answers",
+      "weight": 1716,
+      "note": "Names both halves of the cost in one title — the checkpoint and the file count — and receives no answer at all.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/69803503/run-both-databricks-optimize-and-vacuum",
+      "source": "stackoverflow",
+      "signal": "4 votes, 3,275 views, 1 answer, accepted",
+      "weight": 3275,
+      "note": "Evidence that the OPTIMIZE-then-VACUUM relationship, and the storage the tombstones hold in between, is not obvious.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/62152569/vacuum-not-deleting-old-parquet-files",
+      "source": "stackoverflow",
+      "signal": "2 votes, 3,205 views, 1 answer, accepted",
+      "weight": 3205,
+      "note": "The other end of the same story: after compaction the old files are still on storage for the retention window, and people read that as a bug.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/delta-io/delta/blob/master/spark/src/main/scala/org/apache/spark/sql/delta/commands/OptimizeTableCommand.scala",
+      "source": "github",
+      "signal": "primary implementation of bin packing",
+      "note": "groupFilesIntoBins packs per partition and then filters with 'bin.size > 1 || (bin.size == 1 && reorg.nonEmpty) || isMultiDimClustering' — the single-file drop rule the simulation models.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/delta-io/delta/blob/master/spark/src/main/scala/org/apache/spark/sql/delta/sources/DeltaSQLConf.scala",
+      "source": "github",
+      "signal": "primary source of the open-source thresholds",
+      "note": "optimize.minFileSize and optimize.maxFileSize both default to 1 GiB; optimize.maxDeletedRowsRatio to 0.05; autoCompact.maxFileSize to 128 MB and autoCompact.minNumFiles to 50.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://docs.databricks.com/aws/en/delta/tune-file-size",
+      "source": "docs",
+      "signal": "official file-size tuning reference, page updated 2026-07-21",
+      "note": "Source for the autotuned target sizes (256 MB below 2.56 TB, linear to 1 GB at 10 TB) and for the admission that existing files are not re-optimized when the target grows.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/apache/spark/blob/master/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala",
+      "source": "github",
+      "signal": "primary source of the scan-planning defaults",
+      "note": "spark.sql.files.maxPartitionBytes defaults to 128MB and spark.sql.files.openCostInBytes to 4MB, described in the docstring as 'the estimated cost to open a file, measured by the number of bytes could be scanned in the same time'.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=45920881",
+      "source": "hackernews",
+      "signal": "263 points, 107 comments, posted 2025-11-13",
+      "weight": 263,
+      "note": "A 650 GB Delta-on-S3 comparison whose comment thread keeps returning to file counts and per-file overhead rather than raw scan speed.",
+      "capturedAt": "2026-08-13"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-13",
+  "review": {
+    "passedAt": "2026-08-21",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "RETROACTIVE AUDIT, 2026-08-21. This lesson was flipped to published by an orchestrator after the authoring agent hit a session limit, with the record itself admitting no accuracy gate had run. This is that gate. Document-order replay with scripts/replay.mjs (37 assertions), a 9,216-state sweep, and every quoted default checked against Delta and Spark source rather than docs. Corrected, not unpublished: the mechanism the simulation implements is the real one, and the defects were in the prose's coupling to it. BLOCKING DEFECT, the lesson's headline demonstration did not reproduce. The prose said 'move output files per micro-batch down to 1 with five-minute partitions and watch OPTIMIZE do nothing at all', then claimed 'each directory receives exactly one file, every bin holds one file, every bin is dropped, and the hero number does not move'. At those two controls the panel leaves micro-batches per hour at 60, so each five-minute directory receives FIVE files, no bin is dropped, and the table goes 1,440 to 288 - OPTIMIZE does plenty. One file per directory needs micro-batches per hour = 12 as well, which the prose never mentioned. Both paragraphs now name all three controls, and the reproducing state is asserted: 288 files in, 288 out, 288 bins dropped, numFilesAdded 0, and it holds at all four target file sizes. BLOCKING DEFECT, every figure in the free preview's closing paragraph was wrong. 'On the defaults, 48 files in an hourly partition become 12, and the day's scan drops from about 570 tasks to 290.' On the defaults an hourly partition holds 480 files averaging 1.0 MB, they pack into two bins, the table goes 11,520 to 48, and the scan goes 454 tasks to 96. The '48' was the table-wide after-count and the paragraph had attached it to a single partition. Rewritten with the measured numbers. MODELLING DEFECT, corrected. The panel computed partitions = min(scheme partitions, files per day) and files-per-partition = round(files per day / partitions), so the table's total file count changed when the reader changed only the partition scheme - in 10 percent of the swept configurations, and the whole argument of the lesson is a cross-scheme comparison. The write model is now bounded by micro-batches rather than files: a micro-batch lands in whichever directory is open, so the number of directories that receive anything is min(scheme partitions, batches x 24). One micro-batch an hour fills 24 directories whether they are hourly or five-minute ones, which is both the physics and the fix. Average file size is now derived from the file count actually drawn, so the day's bytes are conserved; previously up to 25 percent of them vanished. Every figure the prose quotes is unchanged by this fix - the 37-assertion replay passes identically before and after - because all the named states divide evenly. Residual: at 90 micro-batches an hour with five-minute partitions, 2,160 does not divide by 288, and the drawn count rounds to 2,304; that is 24 of 1,152 configurations and is inherent to drawing one representative partition, which the panel's help text states. THREE CARRY-OVER DEFECTS from reading the lesson in order. The target-file-size section said 'leave four files per micro-batch' when the reader had just been told to set it to 1. The tombstone paragraph invented '44 files into 11' rather than pointing at the readout, and now names the state the previous section leaves the reader in (5,760 rewritten into 576, readout 5,760). The structural-fix section said 'set the scheme to no partition columns and every other control stays where it is: the file count collapses' - standing where the reader actually is, that is 576 to 488, not a collapse. It now walks them back to the uncompactable table first, where the same change reads 288 to 50 with the dropped-bin count going 288 to 0 and the scan 103 tasks to 96. PLURAL AGREEMENT, four sites, all screen-reader-visible: the bins chart's aria-label read '1 bins in this partition' whenever the partition packed into a single bin; the output log read '1 files rewritten into 1' and 'goes from 1 files to 1' under the REORG toggle; the commit log read '1 remove actions'; the candidates log read '1 of 1 files ... are below optimize.minFileSize'. 2,864 of 9,216 swept states hit at least one. Fixed with a plural helper. Post-fix sweep: 9,216 states, zero defects of any kind - no throw, no NaN, no missing aria-label, no state where OPTIMIZE increases the file count. QUIZ. The marked-correct option (drop region from the partitioning, make it a clustering key) is correct under its own premise and is demonstrable in the panel. Its distractor feedback for the lower-the-target option gave a false mechanism - 'a smaller target means each file is more likely to fill a bin on its own' - which is not true at the 7 MB per directory its own premise establishes. Rewritten to the real reason (a bin is whatever the directory contains; the target is an upper bound on a bin, not a way to create one) with a reproducing recipe: five-minute partitions, 100 MB an hour, 12 micro-batches, one file each gives 288 directories holding one 8.3 MB file, and the readout stays at 288 from 128 MB to 1 GB. The auto-compaction distractor's 50-file trigger is correct. PRIMARY SOURCES, all verified against source rather than documentation. Delta OSS DeltaSQLConf.scala: optimize.minFileSize createWithDefault(1024*1024*1024), so 1 GiB; optimize.maxFileSize the same 1 GiB, which is the lesson's 'open-source OPTIMIZE default'; optimize.maxDeletedRowsRatio createWithDefault(0.05d); autoCompact.minNumFiles createWithDefault(50); autoCompact.maxFileSize 128 MB. OptimizeTableCommand.scala: the quoted three-clause filter is verbatim - bin.size > 1, bin.size == 1 && optimizeContext.reorg.nonEmpty, isMultiDimClustering - and the bin-packing loop is exactly the one the panel implements, 'if (file.size + currentBinSize > maxBinSize)'. filterCandidateFileList uses addFile.size < minFileSize, strictly less, as the panel does, and short-circuits to all files when isMultiDimClustering. OptimizeTableStrategy.scala: prepareFilesPerPartition is inputFiles.sortBy(_.size), documented as 'By default it sorts files on the size for the binpack', so the ascending-sort claim is exact; ZOrderStrategy sets maxBinSize to Long.MaxValue. DeltaConfig.scala: deletedFileRetentionDuration defaults to 'interval 1 week'. Spark SQLConf.scala: spark.sql.files.maxPartitionBytes default 128MB, spark.sql.files.openCostInBytes default 4MB, and the lesson's quotation of its doc string - 'the estimated cost to open a file, measured by the number of bytes could be scanned in the same time' - is word for word correct. Databricks docs confirm verbatim: autotuned target 256 MB below 2.56 TB growing linearly to 1 GB at 10 TB then flat; 'When the target file size for a table grows, existing files are not re-optimized into larger files by the OPTIMIZE command'; 128 MB for both optimized writes and auto compaction; 'If you use optimized writes, Databricks recommends that you don't run coalesce(n) or repartition(n) just before a write'; 'With less than 1 TB of data, don't partition' and 'Verify that each partition contains at least 1 GB of data'. RESERVE-THE-STRONG-WORD. The lesson's central claim is that a directory receiving one file per batch is uncompactable by construction. Across all 120 reachable states where the panel draws exactly one file per directory with REORG off, OPTIMIZE never changes the file count. Not a defect, recorded rather than edited: in 104 of 1,152 configurations five-minute partitioning yields FEWER files after OPTIMIZE than no partitioning at all. That is real and it is the boundary the lesson teaches - with a 128 MB target and 63 MB files, the unpartitioned scope's ascending first-fit strands 94 of its 136 bins as singletons, while four files in a small directory pair up cleanly. The decision log names the count and the reason at every one of those states. Likewise the unpartitioned scope does drop bins in 412 configurations, which is correct - a file at or above the target always ends up alone, which the prose already explains. DELIBERATELY SIMPLIFIED. File sizes are a deterministic pseudo-random draw around the average, reseeded by the controls, so the packer's behaviour is not a formula; the panel says so. The task count is ceil((bytes + files x openCostInBytes) / maxPartitionBytes), which is Spark's charged-bytes accounting but not its full split planner - real maxSplitBytes is min(maxPartitionBytes, max(openCostInBytes, bytesPerCore)), so the panel's figure is a floor on the task count rather than the exact number. The panel draws one partition in full and multiplies for table-wide figures."
+  }
+}

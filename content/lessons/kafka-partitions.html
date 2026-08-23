@@ -1,0 +1,1027 @@
+<section>
+  <p class="dc-lede">
+    A partition is two things at once, and they pull in opposite directions. It
+    is the unit of parallelism — a consumer group hands each partition to
+    exactly one member, so the partition count is a hard ceiling on how many
+    consumers can do work. It is also the unit of ordering — Kafka guarantees
+    the order records were written only inside one partition. Turning the first
+    dial up is how you break the second guarantee, and Kafka will not let you
+    turn it back down.
+  </p>
+
+  <p>
+    The reason is one line of the producer.
+    <code>BuiltInPartitioner.partitionForKey</code> is
+    <code>Utils.toPositive(Utils.murmur2(serializedKey)) % numPartitions</code>:
+    hash the key's bytes, mask off the sign bit, take the remainder. Nothing in
+    that expression remembers where the key went last week. Change
+    <code>numPartitions</code> and you change the divisor, and most keys land
+    somewhere else — while every record they have already written stays exactly
+    where it was.
+  </p>
+
+  <p>
+    Below is a topic with 6 partitions, 240 distinct keys and a consumer group
+    of 4. The hashing is real: the simulation runs a port of Kafka's
+    <code>murmur2</code>, checked against Kafka's own test vectors, so the
+    partition each key lands in is the partition your producer would pick. Tick
+    <b>apply the expansion</b> to run
+    <code>kafka-topics.sh --alter --partitions 12</code> and watch what happens
+    to the keys.
+  </p>
+
+  <div class="dc-sim" id="dc-part">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">partitions now<b data-out="p1">6</b></span>
+          <input type="range" min="1" max="24" value="6" step="1" data-in="p1">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">--alter --partitions<b data-out="p2">12</b></span>
+          <input type="range" min="1" max="48" value="12" step="1" data-in="p2">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">consumers in the group<b data-out="cons">4</b></span>
+          <input type="range" min="1" max="16" value="4" step="1" data-in="cons">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">distinct keys<b data-out="keys">240</b></span>
+          <input type="range" min="8" max="2048" value="240" step="8" data-in="keys">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">key skew — Zipf s<b data-out="skew">0.0</b></span>
+          <input type="range" min="0" max="16" value="0" step="1" data-in="skew">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">backlog per partition<b data-out="lag">20,000</b></span>
+          <input type="range" min="0" max="200000" value="20000" step="1000" data-in="lag">
+        </label>
+      </div>
+
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">partition.assignment.strategy</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-part-asg" value="range" checked> <span>RangeAssignor</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-part-asg" value="rr"> <span>RoundRobinAssignor</span></label>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="expand"> <span>apply the expansion</span></label>
+        </div>
+      </fieldset>
+    </div>
+
+    <p class="dc-help">
+      Keys are <code>user-0</code> … <code>user-N</code>, hashed with Kafka's
+      <code>murmur2</code> and placed with
+      <code>toPositive(hash) % partitions</code>. <em>Zipf s</em> is how unevenly
+      traffic is spread across keys: 0 means every key is equally busy, 1.2 is a
+      realistic long tail where the top few per cent of keys carry most of the
+      volume. <em>Backlog</em> is how many records are already waiting on each
+      existing partition when the expansion lands; consumers are modelled at
+      2,000 records per second each, which is the only illustrative number here.
+      Everything else — the hash, the mapping, the assignment, which keys
+      move — is exact.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="moved">—</b><span>keys that changed partition</span></div>
+      <div class="dc-readout"><b data-out="par">—</b><span>effective parallelism</span></div>
+      <div class="dc-readout"><b data-out="idle">—</b><span>consumers with nothing</span></div>
+      <div class="dc-readout"><b data-out="hot">—</b><span>busiest partition's share</span></div>
+      <div class="dc-readout"><b data-out="window">—</b><span>reordering window</span></div>
+      <div class="dc-readout"><b data-out="split">—</b><span>keys with a split history</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption data-out="loadcap">Traffic per partition</figcaption>
+      <div class="dc-bars" data-out="loadbars" role="img" aria-label="records per partition"></div>
+      <p class="dc-caption">
+        One bar per partition, height is its share of all records.
+        <span class="dc-swatch dc-swatch--hot"></span> the busiest partition, which is what sets your worst-case lag ·
+        <span class="dc-swatch dc-swatch--calm"></span> the rest ·
+        <span class="dc-swatch dc-swatch--merged"></span> a partition that exists but has no consumer assigned to it.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption data-out="asgcap">Who owns what</figcaption>
+      <div class="dc-owners" data-out="owners" role="img" aria-label="partition assignment per consumer"></div>
+      <p class="dc-caption">
+        Each row is one consumer and the partitions the assignor gave it. A row
+        in magenta owns nothing at all: there were more members than partitions,
+        and the extra members are running, heartbeating and consuming zero
+        records.
+      </p>
+    </figure>
+
+    <label class="dc-ctl">
+      <span class="dc-ctl-label">follow one key<b data-out="keyname">user-0</b></span>
+      <input type="range" min="0" max="239" value="0" step="1" data-in="key">
+    </label>
+
+    <figure class="dc-panel">
+      <figcaption data-out="tracecap">One key's records, in the order the group delivers them</figcaption>
+      <div class="dc-trace" data-out="trace" role="img" aria-label="record delivery order for the selected key"></div>
+      <p class="dc-caption">
+        Six records for one key, three written before the expansion and three
+        after. The number on the right is when a consumer reaches that record:
+        its position in its partition's queue divided by 2,000 records per
+        second. Records are listed in delivery order, and
+        <span class="dc-swatch dc-swatch--hot"></span> marks every one that
+        arrives after a record that was written later than it.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+  <p>
+    Tick the expansion box. Six partitions become twelve, and <b>53% of the keys
+    move to a different partition</b> — 127 of 240, on the gentlest expansion
+    there is. Every one of those keys now has its old records in one partition
+    and its new records in another, and the two are read by different consumers
+    at different rates. Follow <code>user-0</code>: <code>murmur2("user-0")</code>
+    is 637506763, which is 1 modulo 6 and 7 modulo 12. Its first three records
+    are in partition 1, behind a 20,000-record backlog. Its next three are in
+    partition 7, which was created empty a moment ago. The consumer on partition
+    7 reaches the head of its log immediately; the consumer on partition 1 needs
+    ten seconds. For ten seconds this key's history is delivered backwards, and
+    the trace panel lists it in the order it actually arrives.
+  </p>
+
+<style>
+  #dc-part .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.45rem; }
+  #dc-part .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  #dc-part .dc-fieldset .dc-toggles { margin-top: 0.5rem; padding-top: 0.5rem; border-top: 1px solid var(--rule); }
+  #dc-part .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+
+  #dc-part .dc-bar[data-kind="orphan"] { background: var(--ink); opacity: 0.35; }
+  #dc-part .dc-bars { align-items: flex-end; }
+
+  #dc-part .dc-owners { display: flex; flex-direction: column; gap: 3px; }
+  #dc-part .dc-owner {
+    display: grid;
+    grid-template-columns: 4.2rem 1fr 5.5rem;
+    gap: 0.8rem;
+    align-items: center;
+    font: 400 0.72rem/1.4 var(--mono);
+    padding: 0.28rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  #dc-part .dc-owner:last-child { border-bottom: 0; }
+  #dc-part .dc-owner-name { color: var(--muted); text-align: right; }
+  #dc-part .dc-owner-share { color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+  #dc-part .dc-owner[data-kind="idle"] .dc-owner-name,
+  #dc-part .dc-owner[data-kind="idle"] .dc-owner-parts,
+  #dc-part .dc-owner[data-kind="idle"] .dc-owner-share { color: var(--hot); }
+  #dc-part .dc-owner[data-kind="hot"] .dc-owner-share { color: var(--hot); font-weight: 600; }
+
+  #dc-part .dc-trace {
+    border: 1px solid var(--rule);
+    font: 400 0.74rem/1.5 var(--mono);
+  }
+  #dc-part .dc-tr-row {
+    display: grid;
+    grid-template-columns: 7rem 5.5rem 1fr 5rem;
+    gap: 0.5rem 1rem;
+    padding: 0.42rem 0.9rem;
+    border-bottom: 1px solid var(--rule);
+  }
+  #dc-part .dc-tr-row:last-child { border-bottom: 0; }
+  #dc-part .dc-tr-row[data-kind="head"] { color: var(--muted); font-size: 0.62rem; letter-spacing: 0.05em; text-transform: uppercase; }
+  #dc-part .dc-tr-row[data-kind="bad"] { background: var(--hot-wash); }
+  #dc-part .dc-tr-row[data-kind="bad"] .dc-tr-seq { color: var(--hot); font-weight: 600; }
+  #dc-part .dc-tr-when { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+  #dc-part .dc-tr-note { color: var(--muted); }
+
+  #dc-part .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.76rem/1.55 var(--mono);
+    max-height: 22rem;
+    overflow-y: auto;
+  }
+  #dc-part .dc-log-row {
+    display: grid;
+    grid-template-columns: 6.6rem 1fr;
+    gap: 0.8rem;
+    padding: 0.42rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  #dc-part .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.62rem;
+    padding-top: 0.25rem;
+  }
+  #dc-part .dc-log-row[data-kind="break"] .dc-log-tag { color: var(--hot); }
+  #dc-part .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  #dc-part .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  #dc-part .dc-log-row[data-kind="note"] .dc-log-tag { color: var(--muted); }
+  #dc-part .dc-log b { font-weight: 600; }
+  #dc-part .dc-log code { background: none; border: 0; padding: 0; }
+
+  @media (max-width: 640px) {
+    #dc-part .dc-owner { grid-template-columns: 3.4rem 1fr; }
+    #dc-part .dc-owner-share { grid-column: 1 / -1; text-align: left; }
+    #dc-part .dc-tr-row { grid-template-columns: 1fr 1fr; }
+    #dc-part .dc-log-row { grid-template-columns: 1fr; gap: 0.2rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-part");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var RATE = 2000;          // records per second per consumer, illustrative
+  function plural(n, one, many) { return n + " " + (n === 1 ? one : many); }
+  var TRACE_BEFORE = 3;     // records written for the followed key before the change
+  var TRACE_AFTER = 3;
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  // --- Kafka's murmur2, ported ------------------------------------------------
+  // org.apache.kafka.common.utils.Utils.murmur2: seed 0x9747b28c, little-endian
+  // 4-byte reads. Verified against Kafka's own UtilsTest vectors, e.g.
+  // murmur2("foobar") === -790332482 and murmur2("abc") === 479470107.
+  function murmur2(bytes) {
+    var length = bytes.length, m = 0x5bd1e995, r = 24;
+    var h = (0x9747b28c ^ length) | 0;
+    var length4 = length >> 2;
+    for (var i = 0; i < length4; i++) {
+      var i4 = i << 2;
+      var k = (bytes[i4] & 0xff) | ((bytes[i4 + 1] & 0xff) << 8) |
+              ((bytes[i4 + 2] & 0xff) << 16) | ((bytes[i4 + 3] & 0xff) << 24);
+      k = Math.imul(k, m);
+      k ^= k >>> r;
+      k = Math.imul(k, m);
+      h = Math.imul(h, m);
+      h ^= k;
+    }
+    var index = length4 << 2;
+    switch (length - index) {
+      case 3: h ^= (bytes[index + 2] & 0xff) << 16;
+      /* falls through */
+      case 2: h ^= (bytes[index + 1] & 0xff) << 8;
+      /* falls through */
+      case 1: h ^= bytes[index] & 0xff; h = Math.imul(h, m);
+    }
+    h ^= h >>> 13;
+    h = Math.imul(h, m);
+    h ^= h >>> 15;
+    return h | 0;
+  }
+  function bytesOf(s) {
+    var a = [];
+    for (var i = 0; i < s.length; i++) a.push(s.charCodeAt(i) & 0xff);
+    return a;
+  }
+  function partitionForKey(key, n) {
+    return (murmur2(bytesOf(key)) & 0x7fffffff) % n;
+  }
+
+  // --- assignors --------------------------------------------------------------
+  // RangeAssignor over a single topic: contiguous blocks, the first
+  // (P % C) members get one extra. RoundRobinAssignor: deal partitions out one
+  // at a time across members sorted by id.
+  function assign(P, C, kind) {
+    var owned = [];
+    var i;
+    for (i = 0; i < C; i++) owned.push([]);
+    if (kind === "rr") {
+      for (i = 0; i < P; i++) owned[i % C].push(i);
+    } else {
+      var q = Math.floor(P / C), rem = P % C, next = 0;
+      for (i = 0; i < C; i++) {
+        var take = q + (i < rem ? 1 : 0);
+        for (var k = 0; k < take; k++) owned[i].push(next++);
+      }
+    }
+    return owned;
+  }
+
+  function parts(list) {
+    if (!list.length) return "nothing";
+    var s = list.slice().sort(function (a, b) { return a - b; }), runs = [], i = 0;
+    while (i < s.length) {
+      var j = i;
+      while (j + 1 < s.length && s[j + 1] === s[j] + 1) j++;
+      runs.push(i === j ? "p" + s[i] : "p" + s[i] + "–p" + s[j]);
+      i = j + 1;
+    }
+    return runs.join(", ");
+  }
+
+  function config() {
+    var a = root.querySelector('input[name="dc-part-asg"]:checked');
+    return {
+      p1: +input("p1").value,
+      p2: +input("p2").value,
+      cons: +input("cons").value,
+      keys: +input("keys").value,
+      skew: +input("skew").value / 10,
+      lag: +input("lag").value,
+      expand: input("expand").checked,
+      asg: a ? a.value : "range",
+      key: +input("key").value
+    };
+  }
+
+  function model(c, applied) {
+    var P = applied ? c.p2 : c.p1;
+    var names = [], weights = [], before = [], after = [], total = 0;
+    for (var i = 0; i < c.keys; i++) {
+      var name = "user-" + i;
+      names.push(name);
+      // Zipf: the i-th key gets weight 1/(i+1)^s, so s=0 is uniform traffic.
+      var w = 1 / Math.pow(i + 1, c.skew);
+      weights.push(w);
+      total += w;
+      before.push(partitionForKey(name, c.p1));
+      after.push(partitionForKey(name, c.p2));
+    }
+
+    var current = applied ? after : before;
+    var load = new Array(P);
+    for (i = 0; i < P; i++) load[i] = 0;
+    var moved = 0;
+    for (i = 0; i < c.keys; i++) {
+      load[current[i]] += weights[i] / total;
+      if (before[i] !== after[i]) moved++;
+    }
+
+    var owned = assign(P, c.cons, c.asg);
+    var ownerOf = new Array(P);
+    for (i = 0; i < P; i++) ownerOf[i] = -1;
+    owned.forEach(function (list, ci) { list.forEach(function (p) { ownerOf[p] = ci; }); });
+
+    var idle = 0;
+    owned.forEach(function (l) { if (!l.length) idle++; });
+    var hottest = 0;
+    for (i = 0; i < P; i++) if (load[i] > load[hottest]) hottest = i;
+
+    // The reordering window: an existing partition has a backlog to work
+    // through, a partition created by the expansion starts empty.
+    var oldPartitions = Math.min(c.p1, P);
+    var win = applied ? c.lag / RATE : 0;
+
+    return {
+      c: c, applied: applied, P: P, names: names, weights: weights, total: total,
+      before: before, after: after, current: current, load: load,
+      moved: moved, movedPct: c.keys ? (moved / c.keys) * 100 : 0,
+      owned: owned, ownerOf: ownerOf, idle: idle, hottest: hottest,
+      oldPartitions: oldPartitions, win: win,
+      par: Math.min(P, c.cons)
+    };
+  }
+
+  // --- one key's records ------------------------------------------------------
+  function trace(m) {
+    var c = m.c;
+    var ki = Math.min(c.key, c.keys - 1);
+    var name = m.names[ki];
+    var pOld = m.before[ki], pNew = m.after[ki];
+    var recs = [], i;
+
+    // Before the change every record goes to pOld and sits behind the backlog.
+    for (i = 0; i < TRACE_BEFORE; i++) {
+      recs.push({
+        seq: i + 1, part: pOld, when: "before",
+        // Older records are deeper in the backlog, so they come out first.
+        pos: Math.max(0, c.lag - (TRACE_BEFORE - i) * 40)
+      });
+    }
+    // After the change, records go wherever the current partition count sends
+    // them. A partition that already existed still has its backlog in front.
+    var landsOn = m.applied ? pNew : pOld;
+    var fresh = m.applied && landsOn >= m.oldPartitions;
+    for (i = 0; i < TRACE_AFTER; i++) {
+      recs.push({
+        seq: TRACE_BEFORE + i + 1, part: landsOn, when: "after",
+        pos: (fresh ? 0 : c.lag) + i * 40 + 1
+      });
+    }
+    recs.forEach(function (r) { r.t = r.pos / RATE; });
+
+    var delivered = recs.slice().sort(function (a, b) {
+      return a.t - b.t || a.seq - b.seq;
+    });
+    var worst = 0, seen = 0;
+    delivered.forEach(function (r) {
+      r.inverted = r.seq < seen;
+      if (r.inverted) worst++;
+      if (r.seq > seen) seen = r.seq;
+    });
+    return { name: name, pOld: pOld, pNew: pNew, landsOn: landsOn, fresh: fresh, rows: delivered, inversions: worst };
+  }
+
+  // --- rendering --------------------------------------------------------------
+  function loadBars(m) {
+    var max = Math.max.apply(null, m.load.concat([1e-9]));
+    return m.load.map(function (v, i) {
+      var kind = m.ownerOf[i] < 0 ? "orphan" : i === m.hottest && m.P > 1 ? "max" : "";
+      return '<div class="dc-bar" data-kind="' + kind + '" style="height:' +
+        Math.max(2, (v / max) * 100).toFixed(1) + '%" title="p' + i + ": " +
+        (v * 100).toFixed(1) + '% of traffic"></div>';
+    }).join("");
+  }
+
+  function owners(m) {
+    return m.owned.map(function (list, ci) {
+      var share = list.reduce(function (s, p) { return s + m.load[p]; }, 0);
+      var kind = !list.length ? "idle" : share > 1.6 / m.c.cons ? "hot" : "";
+      return '<div class="dc-owner" data-kind="' + kind + '">' +
+        '<span class="dc-owner-name">c' + ci + "</span>" +
+        '<span class="dc-owner-parts">' + parts(list) + "</span>" +
+        '<span class="dc-owner-share">' + (share * 100).toFixed(1) + "%</span></div>";
+    }).join("");
+  }
+
+  function traceHtml(tr) {
+    var rows = '<div class="dc-tr-row" data-kind="head"><span>record</span><span>partition</span>' +
+      '<span>written</span><span class="dc-tr-when">read at</span></div>';
+    rows += tr.rows.map(function (r) {
+      return '<div class="dc-tr-row"' + (r.inverted ? ' data-kind="bad"' : "") + '>' +
+        '<span class="dc-tr-seq">' + tr.name + " #" + r.seq + "</span>" +
+        '<span>p' + r.part + "</span>" +
+        '<span class="dc-tr-note">' + (r.when === "before" ? "written earlier" : "written later") +
+        (r.inverted ? " — out of order" : "") + "</span>" +
+        '<span class="dc-tr-when">' + r.t.toFixed(2) + " s</span></div>";
+    }).join("");
+    return rows;
+  }
+
+  function log(m, tr) {
+    var c = m.c, rows = [];
+    var ki = Math.min(c.key, c.keys - 1);
+    var h = murmur2(bytesOf(tr.name));
+
+    rows.push({
+      tag: "hash", kind: "note",
+      text: "<code>murmur2(\"" + tr.name + "\") = " + h + "</code>; " +
+        "<code>toPositive</code> masks the sign bit to <b>" + (h & 0x7fffffff) + "</b>. " +
+        "Modulo " + c.p1 + " that is <b>p" + m.before[ki] + "</b>" +
+        (c.p2 > c.p1 ? ", modulo " + c.p2 + " it is <b>p" + m.after[ki] + "</b>." : ".") +
+        " The key is not stored anywhere; this arithmetic is redone for every single record."
+    });
+
+    if (m.applied) {
+      rows.push({
+        tag: "alter", kind: m.moved ? "break" : "ok",
+        text: "<code>kafka-topics.sh --alter --partitions " + c.p2 + "</code> succeeded. <b>" +
+          m.moved + " of " + c.keys + " keys</b> (" + m.movedPct.toFixed(0) +
+          "%) now hash to a different partition. Their existing records did not move — Kafka " +
+          "\"will not attempt to automatically redistribute existing data\" — so each of those " +
+          "keys now has a history split across two logs that are read independently."
+      });
+      rows.push({
+        tag: "empty", kind: "warn",
+        text: "partitions <b>" + parts(range(c.p1, c.p2)) + "</b> were created empty. A consumer " +
+          "reaches the head of an empty log immediately, while the older partitions still have <b>" +
+          c.lag.toLocaleString() + " records</b> of backlog each. At " + RATE.toLocaleString() +
+          " records per second that is <b>" + m.win.toFixed(1) + " s</b> during which anything " +
+          "written to a new partition is delivered ahead of everything written before it."
+      });
+      if (tr.fresh) {
+        rows.push({
+          tag: "inversion", kind: "break",
+          text: "<b>" + tr.name + "</b> moved from p" + tr.pOld + " to p" + tr.landsOn +
+            ", and p" + tr.landsOn + " is one of the new empty ones. Its records #" +
+            (TRACE_BEFORE + 1) + "–#" + (TRACE_BEFORE + TRACE_AFTER) +
+            " are delivered <b>before</b> #1–#" + TRACE_BEFORE +
+            ". A consumer keeping per-key state now applies this key's updates backwards."
+        });
+      } else if (tr.pOld !== tr.landsOn) {
+        rows.push({
+          tag: "moved", kind: "warn",
+          text: "<b>" + tr.name + "</b> moved from p" + tr.pOld + " to p" + tr.landsOn +
+            ", but p" + tr.landsOn + " already existed and carries the same backlog, so this " +
+            "key happens to stay in order here. That is luck, not a guarantee: the two " +
+            "partitions are consumed by " +
+            (m.ownerOf[tr.pOld] === m.ownerOf[tr.landsOn]
+              ? "the same member, in an order Kafka does not define across partitions."
+              : "<b>c" + m.ownerOf[tr.pOld] + "</b> and <b>c" + m.ownerOf[tr.landsOn] +
+                "</b>, two separate processes with separate speeds.")
+        });
+      } else {
+        rows.push({
+          tag: "stayed", kind: "ok",
+          text: "<b>" + tr.name + "</b> hashes to p" + tr.pOld +
+            " both before and after, so this key's ordering survived. The fraction of keys " +
+            "that keep their partition is <code>gcd(" + c.p1 + ", " + c.p2 + ") / " + c.p2 +
+            "</code> = <b>" + ((gcd(c.p1, c.p2) / c.p2) * 100).toFixed(0) +
+            "%</b>, so about one key in " + (c.p2 / gcd(c.p1, c.p2)).toFixed(0) + " is this lucky."
+        });
+      }
+    }
+
+    if (c.expand && c.p2 < c.p1) {
+      rows.push({
+        tag: "rejected", kind: "break",
+        text: "the controller rejected it. <code>ReplicationControlManager.createPartitions</code> " +
+          "throws <code>InvalidPartitionsException: The topic orders currently has " + c.p1 +
+          " partition(s); " + c.p2 + " would not be an increase.</code> This is enforced in the " +
+          "controller, not the CLI, so no client and no tool can get around it. The topic " +
+          "keeps " + plural(c.p1, "partition", "partitions") + " and the simulation below shows it unchanged."
+      });
+    }
+    if (c.expand && c.p2 === c.p1) {
+      rows.push({
+        tag: "rejected", kind: "note",
+        text: "<code>InvalidPartitionsException: Topic already has " + c.p1 + " partition(s).</code>"
+      });
+    }
+
+    if (m.idle > 0) {
+      rows.push({
+        tag: "idle", kind: "break",
+        text: "<b>" + m.idle + " of " + plural(c.cons, "consumer owns", "consumers own") +
+          " nothing.</b> There are " + plural(m.P, "partition", "partitions") + " and " +
+          plural(c.cons, "member", "members") + ", and a partition goes to exactly one member " +
+          "of a group. The extra members are alive, heartbeating and reading zero records; " +
+          "adding more changes nothing at all. Effective parallelism is <b>" + m.par + "</b>."
+      });
+    } else if (m.P > c.cons) {
+      rows.push({
+        tag: "capacity", kind: "ok",
+        text: plural(m.P, "partition", "partitions") + " across " +
+          plural(c.cons, "consumer", "consumers") + ", so each member holds " +
+          (m.P / c.cons).toFixed(1) + " on average. You have room to scale out to <b>" + m.P +
+          "</b> members before the count becomes the ceiling."
+      });
+    }
+
+    var hotShare = m.load[m.hottest] * 100;
+    var evenShare = 100 / m.P;
+    if (hotShare > evenShare * 1.5 && m.P > 1) {
+      rows.push({
+        tag: "skew", kind: "warn",
+        text: "partition <b>p" + m.hottest + "</b> carries <b>" + hotShare.toFixed(1) +
+          "%</b> of the traffic where an even split would be " + evenShare.toFixed(1) +
+          "%. Adding partitions cannot fix this: the hot key hashes to exactly one of them, " +
+          "and " + (c.skew >= 0.8
+            ? "at this skew a single key is a large fraction of the topic."
+            : "a bucket that happens to collect several busy keys stays crowded.") +
+          " The consumer holding p" + m.hottest + " is your slowest, whatever the count is."
+      });
+    }
+
+    return rows.map(function (r) {
+      return '<div class="dc-log-row" data-kind="' + r.kind + '">' +
+        '<span class="dc-log-tag">' + r.tag + "</span><span>" + r.text + "</span></div>";
+    }).join("");
+  }
+
+  function range(a, b) {
+    var r = [];
+    for (var i = a; i < b; i++) r.push(i);
+    return r;
+  }
+  function gcd(a, b) { return b ? gcd(b, a % b) : a; }
+
+  function render() {
+    var c = config();
+    // Shrinking is not something the controller will do, so an --alter to a
+    // lower count leaves the topic exactly as it was and the log says why.
+    var m = model(c, c.expand && c.p2 > c.p1);
+    var tr = trace(m);
+
+    out.p1.textContent = c.p1;
+    out.p2.textContent = c.p2;
+    out.cons.textContent = c.cons;
+    out.keys.textContent = c.keys;
+    out.skew.textContent = c.skew.toFixed(1) + (c.skew === 0 ? " (uniform)" : "");
+    out.lag.textContent = c.lag.toLocaleString();
+    out.keyname.textContent = tr.name;
+
+    var keySlider = input("key");
+    keySlider.max = String(c.keys - 1);
+    if (+keySlider.value > c.keys - 1) keySlider.value = String(c.keys - 1);
+
+    var effective = m.applied;
+    out.moved.textContent = effective ? m.movedPct.toFixed(0) + "%" : "—";
+    out.par.textContent = m.par + " of " + c.cons;
+    out.idle.textContent = m.idle;
+    out.hot.textContent = (m.load[m.hottest] * 100).toFixed(1) + "%";
+    out.window.textContent = effective ? m.win.toFixed(1) + " s" : "—";
+    out.split.textContent = effective ? m.moved : "—";
+
+    out.moved.parentNode.dataset.state = effective && m.movedPct > 25 ? "warn" : "";
+    out.idle.parentNode.dataset.state = m.idle > 0 ? "warn" : "";
+    out.hot.parentNode.dataset.state = m.load[m.hottest] * m.P > 1.5 ? "warn" : "";
+    out.split.parentNode.dataset.state = effective && m.moved > 0 ? "warn" : "";
+
+    out.loadbars.innerHTML = loadBars(m);
+    out.loadcap.textContent = "Traffic across " + plural(m.P, "partition", "partitions") +
+      (effective ? " — after the expansion" : "") +
+      ", busiest holds " + (m.load[m.hottest] * 100).toFixed(1) + "%";
+    out.loadbars.setAttribute("aria-label",
+      plural(m.P, "partition", "partitions") + ". The busiest, p" + m.hottest + ", carries " +
+      (m.load[m.hottest] * 100).toFixed(1) + " percent of records against an even share of " +
+      (100 / m.P).toFixed(1) + " percent. " +
+      (m.idle
+        ? plural(m.idle, "consumer owns", "consumers own") + " nothing."
+        : "Every consumer owns at least one partition."));
+
+    out.owners.innerHTML = owners(m);
+    out.asgcap.textContent = (c.asg === "rr" ? "RoundRobinAssignor" : "RangeAssignor") +
+      " over " + plural(m.P, "partition", "partitions") + " and " +
+      plural(c.cons, "consumer", "consumers");
+
+    out.trace.innerHTML = traceHtml(tr);
+    out.tracecap.textContent = tr.inversions
+      ? tr.name + ": " + tr.inversions + " of 6 records delivered out of order"
+      : tr.name + ": delivered in the order it was written";
+
+    out.log.innerHTML = log(m, tr);
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>The ceiling, and why extra consumers are silent about it</h2>
+
+  <p>
+    Untick <b>apply the expansion</b> first — the free preview left it on, and
+    with it on the topic has 12 partitions rather than the count you are about
+    to set, which is not the ceiling this section is about. Then set
+    <b>partitions now</b> to 4 and drag <b>consumers in the group</b> from 1 to
+    16. Effective parallelism climbs to 4 and then stops dead. At 16 consumers,
+    twelve of them own nothing.
+  </p>
+
+  <p>
+    This is not a tuning limit; it is what a consumer group is. Kafka's design
+    document puts it in one sentence: a topic is "divided into a set of totally
+    ordered partitions, each of which is consumed by exactly one consumer within
+    each subscribing consumer group at any given time". One consumer per
+    partition is what lets a group's entire progress be stored as one integer
+    per partition rather than per-message acknowledgements. The parallelism
+    ceiling is the price of that design, and the operations documentation states
+    the consequence plainly: "the partition count impacts the maximum
+    parallelism of your consumers".
+  </p>
+
+  <p>
+    What makes this expensive to discover is that the extra members do not fail.
+    They join the group, they are assigned an empty set, they heartbeat happily,
+    their liveness probes pass and their dashboards are green. A deployment
+    scaled from 4 replicas to 16 will show 16 healthy pods and exactly the
+    throughput of 4. The only place it shows is
+    <code>kafka-consumer-groups.sh --describe</code>, where the extra members
+    appear with no partitions beside them.
+  </p>
+
+  <p>
+    Switch the assignor between <b>RangeAssignor</b> and
+    <b>RoundRobinAssignor</b> with 7 partitions and 4 consumers. Range hands out
+    contiguous blocks and gives the first 7 mod 4 = 3 members an extra one, so
+    c0 gets p0–p1, c1 p2–p3, c2 p4–p5, c3 p6. Round robin deals them one at a
+    time, so c0 gets p0 and p4, c1 gets p1 and p5, c2 gets p2 and p6, c3 gets
+    p3. Same counts, different partitions, and the per-consumer traffic shares
+    differ because different keys land together. Neither invents a fifth worker.
+    The assignor decides who gets what; it has no say in how many there are to
+    give.
+  </p>
+
+  <p>
+    The consequence for capacity planning is that the partition count is a
+    decision about your <em>maximum future</em> consumer fleet, taken at topic
+    creation, when you know least. That is why teams over-provision — and why
+    they cannot over-provision freely, because each partition is a directory of
+    segment files on a broker, with its own index, its own leader election and
+    its own entry in cluster metadata. The trade-off is real in both directions,
+    which is the whole reason anyone ends up needing to expand a live topic.
+  </p>
+</section>
+
+<section>
+  <h2>The expansion is one-way</h2>
+
+  <p>
+    Set <b>partitions now</b> to 12 and <b>--alter --partitions</b> to 6 — below
+    the current count — then tick the box. The controller refuses:
+  </p>
+
+  <pre class="dc-src"><code>InvalidPartitionsException: The topic orders currently has 12 partition(s);
+  6 would not be an increase.</code></pre>
+
+  <p>
+    That message comes from
+    <code>ReplicationControlManager.createPartitions</code> in the KRaft
+    controller — the component that owns cluster metadata since ZooKeeper was
+    removed — and not from the command-line tool. There is no client library, no
+    admin API and no flag that reaches past it. The Kafka documentation's own
+    sentence is "Kafka does not currently support reducing the number of
+    partitions for a topic."
+  </p>
+
+  <p>
+    The reason is that a partition is a durable log, not a routing rule. Deleting
+    partition 11 would mean deleting or relocating every record in it, and every
+    consumer group's committed offset for it, and every producer's idempotence
+    state keyed to it. There is no correct place to put those records: appending
+    them to another partition would put them after records written later, which
+    is precisely the guarantee the partition exists to provide.
+  </p>
+
+  <p>
+    So the only way back is a new topic with the count you want, a copy job, and
+    a cutover for every producer and consumer. Plan the expansion as a migration
+    even when the command is one line, because reverting it is a migration
+    whether you planned one or not.
+  </p>
+</section>
+
+<section>
+  <h2>What "same key, same partition" actually promises</h2>
+
+  <p>
+    Put the counts back to 6 and 12 and untick the expansion. The claim everyone
+    builds on is that records with the same key go to the same partition, so a
+    single consumer sees one key's events in order, so per-key state machines
+    work. All of that is true, and every clause of it is conditional on
+    <code>numPartitions</code> holding still.
+  </p>
+
+  <p>
+    The mapping is stateless. There is no table of key assignments anywhere in a
+    broker, and no consistent hash ring with virtual nodes of the sort a sharded
+    database uses to keep most keys in place when a shard is added. It is
+    <code>hash % n</code>, recomputed on the producer for every record. Tick the
+    expansion and read the hero number: at 6 to 12, <b>53% of keys move</b> —
+    127 of the 240.
+    That is not a bug in the choice of hash — a good hash is exactly what makes
+    the remainder change when the divisor does.
+  </p>
+
+  <p>
+    There is an exact law here, and it is worth carrying around. A key keeps its
+    partition only when <code>h % p1</code> and <code>h % p2</code> are the same
+    number. That requires <code>h</code> to be congruent to some
+    <code>r &lt; p1</code> modulo both counts, which by the Chinese remainder
+    theorem pins <code>h</code> to one residue class modulo
+    <code>lcm(p1, p2)</code> for each of the <code>p1</code> possible values of
+    <code>r</code>. So the fraction of keys that stay is
+    <code>gcd(p1, p2) / p2</code>.
+  </p>
+
+  <p>
+    Test it in the panel. 6 to 12: <code>gcd</code> is 6, so 50% stay, and the
+    readout says 53% moved. 6 to 18: 33% stay. 6 to 24: 25%. 6 to 7, which
+    shares no factor: 1 in 7, and 89% of your keys move for one extra partition.
+    Two things fall out of that formula. <b>Doubling is the best expansion
+    available</b> — no other choice keeps more keys — and even doubling moves
+    half of them. And an expansion to a coprime count, which is what you get by
+    nudging 6 to 7 because a dashboard said the partitions were a bit hot, is
+    close to the worst thing you can do.
+  </p>
+
+  <p>
+    Now follow what happens to one of the keys that moved. Its old records are
+    in the partition it used to hash to. Kafka does not move them: the
+    documentation says the broker "will not attempt to automatically redistribute
+    existing data". Its new records are in the partition it hashes to now. Those
+    are two independent logs, and Kafka's ordering guarantee says nothing at all
+    about the relative order of two partitions.
+  </p>
+
+  <p>
+    In the steady state that is a small risk — two consumers, two slightly
+    different latencies, a race measured in milliseconds. At the moment of the
+    expansion it is not small, and the <b>reordering window</b> readout is why.
+    The partitions created by an expansion are <em>empty</em>. Whatever backlog
+    the existing partitions are working through, the new ones have none, so a
+    consumer assigned to a new partition is at the head of its log
+    instantaneously. Set the backlog to 20,000 records and the window is ten
+    seconds; set it to 200,000, which is one bad afternoon on a busy topic, and
+    it is 100 seconds. For that entire window, for every key that moved onto a
+    new partition, later records are delivered before earlier ones.
+  </p>
+
+  <p>
+    Drag <b>follow one key</b> along and watch the trace panel switch between
+    three verdicts: the key stayed put and is fine; the key moved to another
+    old partition and happens to be fine; the key moved to a new partition and
+    its updates arrive backwards. What a per-key state machine does with the
+    third case depends entirely on what it is — a last-write-wins cache serves
+    stale data and then corrects itself, an account balance built by applying
+    deltas is simply wrong, and a deduplicating consumer that tracks "highest
+    sequence seen" silently discards the older records forever.
+  </p>
+
+  <p>
+    Two smaller consequences show up in the same moment. The expansion changes
+    the topic's metadata, which triggers
+    [[kafka-consumer-rebalancing|a rebalance of the whole group]] — so the
+    reordering window overlaps with a period in which partitions are being
+    revoked and reassigned. And a brand-new partition has no committed offset
+    for your group, so where consumption starts is decided by
+    [[kafka-offset-commits|auto.offset.reset]]. With the common setting of
+    <code>latest</code>, anything produced to the new partitions between their
+    creation and your consumers noticing them is skipped. The Kafka
+    documentation calls this out and now recommends
+    <code>auto.offset.reset=by_duration:&lt;duration&gt;</code> instead, sized
+    above <code>metadata.max.age.ms</code> — five minutes by default — for
+    classic consumer groups.
+  </p>
+</section>
+
+<section>
+  <h2>Where more partitions does not buy anything</h2>
+
+  <p>
+    <b>Skew.</b> Drag <b>key skew</b> to 1.2 with 6 partitions and no expansion.
+    The busiest partition holds 35.0% of the traffic where an even split would
+    be 16.7%. Now expand: at 12 partitions it is 32.5%, at 24 it is 26.2%, and
+    at 48 — the top of the slider, eight times the original count — it is
+    25.7%. It stops there. The floor is 25.6%, which is what the single hottest
+    key carries by itself, and no partition count gets below it, not even one
+    partition per key: that key hashes to exactly one partition and no number of
+    partitions splits it. You octupled the count to buy the last nine percentage
+    points and there is nothing further to buy. This is the same wall as
+    [[spark-partitioning|a skewed shuffle in Spark]], with one difference that
+    matters — Spark can repartition the data with a different scheme on the next
+    run, and a Kafka topic's history is already written.
+  </p>
+
+  <p>
+    The fix here is never the count. It is the key: a composite key like
+    <code>customer-7741#3</code> that spreads one customer over a few partitions,
+    accepting that you have given up ordering for that customer on purpose
+    rather than by accident. Or a custom
+    <code>partitioner.class</code>, which is the one supported way to control
+    the mapping — and the only way to make an expansion preserve affinity, by
+    keeping a key's placement stable across the change.
+  </p>
+
+  <p>
+    <b>A slow consumer.</b> If one member is CPU-bound on your processing code,
+    splitting its partition in two does not make it faster; it makes two
+    partitions that will be assigned to the same member until you also add
+    members. Watch the per-consumer share column while you raise the partition
+    count without raising the consumer count: the distribution gets smoother and
+    the total does not move.
+  </p>
+
+  <p>
+    <b>Ordering you did not know you needed.</b> The most expensive version of
+    this is a topic where nobody set a key at all. With a null key the producer
+    does not hash anything — <code>partitionForKey</code> is not called and the
+    built-in partitioner picks a partition by its own sticky batching logic — so
+    there is no per-key ordering to break and the expansion is harmless. Teams
+    read that as "expansions are safe", and then apply the same reasoning to the
+    topic next door that does use keys.
+  </p>
+
+  <p>
+    <b>Internal topics.</b> Never run <code>--alter --partitions</code> against
+    <code>__consumer_offsets</code>, <code>__transaction_state</code>,
+    <code>__share_group_state</code> or <code>__cluster_metadata</code>. The
+    Kafka documentation's word is that doing so "can break coordinator mapping
+    logic, cause state inconsistencies, and lead to data corruption or system
+    failures", and the mechanism is exactly the one on this page: a group's
+    coordinator is chosen by hashing the group id modulo the partition count of
+    <code>__consumer_offsets</code>, so changing the count moves every group's
+    coordinator away from the partition holding its committed offsets.
+  </p>
+</section>
+
+<section>
+  <h2>Doing it safely, and checking it afterwards</h2>
+
+  <p>
+    Before you expand, answer one question: does anything downstream depend on
+    per-key ordering? Not "do we use keys" — plenty of topics set a key purely
+    for log compaction — but does a consumer hold state per key, or write to a
+    store keyed the same way, or deduplicate on a sequence number.
+  </p>
+
+  <p>
+    If the answer is no, expand and move on. If the answer is yes, the choices
+    in decreasing order of safety:
+  </p>
+
+  <ul>
+    <li><b>New topic, new count, dual write, cut over.</b> Produce to both for a
+      period, let consumers drain the old topic completely, then switch. This is
+      the only option that never delivers a key's records out of order, because
+      no key ever spans two topics that are both live for the same consumer.</li>
+    <li><b>Expand during a genuine quiet period, with the backlog at zero.</b>
+      Set the simulation's backlog to 0 and read the reordering window: it goes
+      to zero too. The risk that remains is the ordinary cross-partition race,
+      which is milliseconds rather than minutes. Verify the backlog is actually
+      zero rather than assuming it — that is what the lag check below is
+      for.</li>
+    <li><b>Stop the producers, drain to zero, expand, restart.</b> The
+      brute-force version of the same idea, and the one most teams can actually
+      arrange at 3 a.m.</li>
+    <li><b>A custom partitioner that preserves the old mapping</b> for existing
+      keys and uses the new count only for keys first seen after the change.
+      Correct, and you now maintain a key-placement table forever.</li>
+  </ul>
+
+  <p>
+    Afterwards, three commands settle whether it went as intended.
+  </p>
+
+  <p>
+    <code>kafka-topics.sh --bootstrap-server b:9092 --describe --topic orders</code>
+    lists every partition with its leader and ISR. The partitions added by an
+    expansion are at the end of the list and their leaders are assigned by the
+    controller, so check that they did not all land on the same broker — an
+    expansion that puts four new partitions on one broker has moved your hot
+    spot rather than removed it.
+  </p>
+
+  <p>
+    <code>kafka-consumer-groups.sh --bootstrap-server b:9092 --describe --group g</code>
+    prints one row per partition with <code>CURRENT-OFFSET</code>,
+    <code>LOG-END-OFFSET</code>, <code>LAG</code> and the
+    <code>CONSUMER-ID</code> that owns it. Two things to read here. Any row with
+    a dash in the consumer column is a partition nobody is consuming. Any member
+    that appears with no rows at all is a replica you are paying for and not
+    using — that is the parallelism ceiling, visible. And the per-partition
+    <code>LAG</code> column is the honest version of
+    [[kafka-consumer-lag|consumer lag]]: a total across partitions hides the one
+    partition that is not moving.
+  </p>
+
+  <p>
+    Then verify the mapping rather than trusting it. For any key you care about:
+  </p>
+
+  <pre class="dc-src"><code>kafka-console-consumer.sh --bootstrap-server b:9092 --topic orders \
+  --partition 8 --from-beginning \
+  --property print.key=true --property print.partition=true</code></pre>
+
+  <p>
+    If a key you expected to find only in partition 2 also appears in partition
+    8, you are looking at a split history, and the timestamps on the two halves
+    will tell you exactly when the expansion happened.
+  </p>
+
+  <div class="dc-quiz" id="dc-part-quiz">
+    <p class="dc-quiz-q">
+      A topic has 12 partitions and a consumer group of 12, and one partition is
+      consistently three times busier than the rest because a single large
+      customer's id hashes to it. Someone proposes going to 24 partitions and 24
+      consumers. What happens to that customer's throughput?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="half">It halves the hot partition's load, because its keys are spread over two partitions now</button>
+      <button type="button" data-choice="same" data-correct="1">It does not change, because one key hashes to exactly one partition whatever the count is</button>
+      <button type="button" data-choice="better">It improves, because 24 consumers can share the work of the hot partition</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: the number everyone watches to decide whether any of this worked, and
+    what it actually measures — [[kafka-consumer-lag|consumer lag]]. Underneath
+    both sits the mechanism that hands partitions to members in the first place,
+    [[kafka-consumer-groups|the consumer group]].
+  </p>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-part-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    half: "That would be true if the load came from many keys that happened to share a partition — and you can see that case in the simulation by raising the partition count at low skew, where the busiest share does fall. It is not true when one key is the load. murmur2 of one customer id modulo 24 is a single number.",
+    same: "Right. The customer's records still all go to one partition, that partition still goes to one member, and that member is still the group's slowest. What did change: roughly half the other keys moved partitions — gcd(12,24)/24 says half of them keep their partition and half do not — their histories are split, and there are now 24 partitions you can never go back from. The fix is a composite key that deliberately spreads that one customer across several partitions, at the cost of that customer's ordering.",
+    better: "A partition is consumed by exactly one member of a group at a time. Twelve extra consumers cannot share one partition; if the count of members exceeds the count of partitions, the extras own nothing at all."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>
+
+</section>

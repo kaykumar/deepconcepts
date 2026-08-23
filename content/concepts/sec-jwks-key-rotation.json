@@ -1,0 +1,154 @@
+{
+  "slug": "sec-jwks-key-rotation",
+  "title": "Key Rotation Is Two Overlaps, Not One Switch",
+  "aliases": [
+    "JWKS",
+    "JWK Set",
+    "jwks_uri",
+    "signing key rotation",
+    "key rollover",
+    "SigningKeyNotFoundError",
+    "Unable to find a signing key that matches",
+    "AutomaticRefreshInterval",
+    "jwksRequestsPerMinute",
+    "cacheMaxAge",
+    "PyJWKClient"
+  ],
+  "technology": "Security",
+  "subsystem": [
+    "security",
+    "authentication",
+    "keys"
+  ],
+  "difficulty": 4,
+  "readMinutes": 14,
+  "status": "published",
+  "tier": "pro",
+  "summary": "A verifier validates a token against whatever copy of the key set it happened to cache, so a rotation only succeeds if the new key was published long enough before its first use to reach every cache, and the old key stays published long enough after its last use to outlive every token it signed.",
+  "misconception": "That rotating a signing key is a moment: generate a key, start signing with it, delete the old one. It is two overlaps of different lengths, and each has its own failure. The new key must sit in the published key set for at least as long as your slowest verifier caches that document before you sign anything with it. The old key must stay published for at least as long as the longest-lived token you signed with it, because a token already issued cannot be re-signed. Refetching on an unfamiliar kid — which the OpenID Connect specification tells verifiers to do — closes the first gap and does nothing whatever for the second.",
+  "symptoms": [
+    "Unable to find a signing key that matches kid",
+    "IDX10501 Signature validation failed. Unable to match kid",
+    "SigningKeyNotFoundError",
+    "401 after rotating the JWT signing key",
+    "how long should I keep the old key in the JWKS",
+    "when does a JWK expire",
+    "does the JWKS endpoint get cached",
+    "JwksRateLimitError too many requests to the JWKS endpoint",
+    "tokens stopped validating after the identity provider rotated keys",
+    "only some pods reject the token after a key rotation",
+    "how often does the JWKS get refreshed",
+    "JWKS endpoint traffic spike",
+    "should I hardcode the public key instead of fetching JWKS"
+  ],
+  "edges": [
+    {
+      "slug": "sec-jwt-validation",
+      "kind": "prerequisite",
+      "note": "Key resolution is one step of the validation pipeline; you need the pipeline before the step makes sense."
+    },
+    {
+      "slug": "sec-token-revocation",
+      "kind": "mentions",
+      "note": "Rotating the signing key is the one instant global revocation a stateless design has, and the retire overlap here is exactly why you cannot use it casually. sec-token-revocation already declares a `next` edge pointing at this lesson, so this direction is a mention rather than a second contrasts-with."
+    },
+    {
+      "slug": "sec-certificate-pinning",
+      "kind": "next",
+      "note": "The identical overlap problem in a different protocol, where getting it wrong bricks a mobile app instead of returning a 401."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://stackoverflow.com/questions/67122035/when-does-jwk-expire-jwks-rotation-policy",
+      "source": "stackoverflow",
+      "signal": "24 votes, 18,327 views, 3 answers",
+      "weight": 18327,
+      "note": "The question is 'when does a key expire', which is the wrong question — the answer is a function of your token lifetime and your verifiers' caches, not a property of the key.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/77954753/get-signing-key-from-jwt-throws-error-unable-to-find-a-signing-key-that-matches",
+      "source": "stackoverflow",
+      "signal": "4 votes, 5,108 views, 0 answers",
+      "weight": 5108,
+      "note": "The failure mode as it actually appears, from PyJWT, with nobody able to answer it.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/47040256/owin-middleware-for-bearer-token-authentication-that-supports-jwt-key-rotation",
+      "source": "stackoverflow",
+      "signal": "6 votes, 4,463 views, 1 answer",
+      "weight": 4463,
+      "note": "People look for middleware that 'supports rotation' as though it were a feature rather than a schedule.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/52412479/asp-net-core-caching-jwk-during-jwt-validation",
+      "source": "stackoverflow",
+      "signal": "6 votes, 1,895 views, 0 answers",
+      "weight": 1895,
+      "note": "Asking what the framework's cache lifetime actually is, unanswered — and in .NET the answer is twelve hours.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/51947402/spring-cloud-security-jwt-distribute-public-key-using-config-server-key-rotat",
+      "source": "stackoverflow",
+      "signal": "10 votes, 2,211 views, 2 answers",
+      "weight": 2211,
+      "note": "Teams reach for config distribution to solve rotation, which relocates the cache rather than removing it.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/71472296/can-the-oidc-jwks-uri-uri-defined-in-the-well-known-openid-configuration-b",
+      "source": "stackoverflow",
+      "signal": "0 votes, 790 views, 2 answers",
+      "weight": 790,
+      "note": "Whether the discovery document and the key set may be cached is asked from first principles, because no specification gives a number.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=47296532",
+      "source": "hackernews",
+      "signal": "21 points, 13 comments",
+      "weight": 47296,
+      "note": "'Lazy JWT Key Rotation in .NET' — people keep writing the rotation machinery themselves because the framework only gives them a cache.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://openid.net/specs/openid-connect-core-1_0.html",
+      "source": "docs",
+      "signal": "primary source: OpenID Connect Core 1.0 §10.1.1",
+      "note": "The whole rotation protocol is one paragraph: publish keys at jwks_uri, signal with kid, refetch on an unfamiliar kid, and retain decommissioned keys 'for a reasonable period of time'. It never says how long, which is what this lesson computes.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/blob/dev/src/Microsoft.IdentityModel.Tokens/BaseConfigurationManager.cs",
+      "source": "github",
+      "signal": "primary source: DefaultAutomaticRefreshInterval = 12 hours, DefaultRefreshInterval = 5 minutes",
+      "note": "The .NET verifier's cache and refetch-throttle defaults, read from the source rather than from documentation.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/jpadilla/pyjwt/blob/master/jwt/jwks_client.py",
+      "source": "github",
+      "signal": "primary source: PyJWKClient lifespan=300 s, unthrottled refresh-and-retry on an unmatched kid",
+      "note": "PyJWT refetches on every unknown kid with no rate limit at all, which fixes rotation and turns a token flood into a flood at your key endpoint.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/auth0/node-jwks-rsa/blob/master/src/wrappers/cache.js",
+      "source": "github",
+      "signal": "primary source: cacheMaxAge = 600000 ms, jwksRequestsPerMinute = 10",
+      "note": "node-jwks-rsa memoises per kid rather than per document, so an unknown kid is a cache miss — a different design with different rotation behaviour from the same specification.",
+      "capturedAt": "2026-08-20"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-20",
+  "review": {
+    "passedAt": "2026-08-20",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "Every number the prose names was re-derived by extracting the simulation's model() into Node and running it at the exact control values. The four-step opening sequence reproduces exactly: defaults (lead 0 h, retain 1 h, 12 h cache, 1 h tokens, verifier does nothing) give 772,254 failed validations of 6,912,000 over 11 h 41 min peaking at 90% of a minute's traffic; lead 12 h gives 0; lead 0 with re-read-on-every-unknown-kid gives 0 at 2,160 key-set reads in the peak minute; and lead 0 + retain 0 + re-read gives 70,860 failures over 1 h, which is the number quoted twice in the prose. CORRECTED: the lesson gave .NET's key-not-found error as IDX10501. In current Microsoft.IdentityModel that constant is commented out in LogMessages.cs; the live one is IDX10503, 'Signature validation failed. The token's kid is: {0}, but did not match any keys in TokenValidationParameters or Configuration. Keys tried: {1}.' Corrected, and used to sharpen the point - IDX10503 is the only one of the three that prints the keys-tried list the lesson later tells you to log. CORRECTED (additions, not errors): the Cache-Control advice was unsourced and is in fact specified - OpenID Connect Core §10.2.1, 'The jwks_uri SHOULD include a Cache-Control header in the response that contains a max-age directive'; and `exp - iat` is now defined in the sentence that uses it. Changed this record's edge to sec-token-revocation from contrasts-with to mentions, because sec-token-revocation already declares `next` pointing here and a one-directional contrasts-with has no partner. PRIMARY SOURCES OPENED. OpenID Connect Core 1.0 §10.1.1 in full - every phrase the lesson quotes is verbatim: 'The signer can begin using a new key at its discretion and signals the change to the verifier using the kid value. The verifier knows to go back to the jwks_uri location to re-retrieve the keys when it sees an unfamiliar kid value. The JWK Set document at the jwks_uri SHOULD retain recently decommissioned signing keys for a reasonable period of time to facilitate a smooth transition.' The section is one paragraph and contains no numbers, as the lesson says. Microsoft.IdentityModel BaseConfigurationManager.cs (dev branch): `DefaultAutomaticRefreshInterval = new TimeSpan(0, 12, 0, 0)` and `DefaultRefreshInterval = new TimeSpan(0, 0, 5, 0)` - 12 hours and 5 minutes, both as claimed. node-jwks-rsa src/wrappers/cache.js: `cacheMaxAge = 600000` and the memoizer keyed `hash: (kid) => kid`, which is the per-key-id (not per-document) caching the lesson describes; src/wrappers/rateLimit.js: `jwksRequestsPerMinute = 10`, rejecting with JwksRateLimitError past it; src/errors/SigningKeyNotFoundError.js exists. PyJWT jwt/jwks_client.py: `lifespan: float = 300`, and get_signing_key's documented behaviour 'If no match is found in the current JWK Set, the set is refreshed from the endpoint and the lookup is retried once' with no rate limiter anywhere in the file, raising `Unable to find a signing key that matches: \"{kid}\"` - the string the lesson quotes. DELIBERATELY SIMPLIFIED, and the captions say so: request volume is a flat 2,400 a minute across 40 instances whose cache phases are evenly staggered, so the absolute failure counts are this fictional deployment's and not a benchmark. The model gives all verifiers one cache lifetime and one unknown-kid behaviour rather than the mixed estate the prose argues you actually have. Tokens are modelled as minted uniformly over the last token lifetime, which makes the retire-side failure ramp linear; a real issuer's mix is lumpier. Clock skew, HTTP caching by intermediate proxies, key-set fetch latency and fetch failures are not modelled - the panel's only cache is the library's."
+  }
+}

@@ -1,0 +1,736 @@
+<section>
+  <p class="dc-lede">
+    Giving the untrusted work to a sub-agent contains the tools and launders the
+    text. The reader agent has no credentials, no shell and no network — and it
+    does not need any, because its job is to produce a paragraph, and that
+    paragraph arrives in the orchestrator's context window as a message from a
+    trusted peer rather than as a quotation from a web page.
+  </p>
+
+  <p>
+    The containment argument is genuinely good as far as it goes. A low-privilege
+    agent reads the hostile page. Whatever that page tells it to do, it cannot
+    do: no tool, no token, no blast radius. The privileged orchestrator never
+    touches the page. Two of the three legs of the
+    [[agentsec-lethal-trifecta|lethal trifecta]] are in different processes.
+  </p>
+
+  <p>
+    What crosses the boundary is a string. Taint is a property of a span inside
+    one context window — a note attached to a range of tokens saying "these bytes
+    came from outside" — and a message between agents is a new span in a new
+    context window with no such note on it. The orchestrator's own system prompt
+    tells it that a worker's result is the answer it asked for. So the label
+    dies, the instruction survives, and the orchestrator does the thing.
+  </p>
+
+  <p>
+    Below, a multi-agent system runs 3,000 times. One or more reader agents fetch
+    sources; at least one of those sources is a page the attacker can write to.
+    The payload spreads only by being reproduced in an agent's own output, one
+    handoff at a time. Move <b>per-hop tagging</b> up to 90% first. Then switch on
+    <b>the message envelope carries provenance</b> and watch what tagging was
+    worth all along.
+  </p>
+
+  <div class="dc-sim" id="dc-launder">
+    <div class="dc-controls">
+      <div class="dc-mat-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">how the agents are wired</span>
+          <select data-in="topo" class="dc-mat-select">
+            <option value="fanout" selected>fan-out — each reader reports to the orchestrator</option>
+            <option value="chain">chain — each reader hands to the next, last one reports</option>
+            <option value="scratch">fan-out over a shared scratchpad every reader can write</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">reader agents<b data-out="workers">3</b></span>
+          <input type="range" min="1" max="8" value="3" step="1" data-in="workers"
+                 aria-label="number of reader sub-agents">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">sources the attacker can write to<b data-out="hostile">34%</b></span>
+          <input type="range" min="0" max="100" value="34" step="1" data-in="hostile"
+                 aria-label="share of the readers' sources that the attacker can write to">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">payload survives a retelling<b data-out="repl">85%</b></span>
+          <input type="range" min="0" max="100" value="85" step="5" data-in="repl"
+                 aria-label="probability that a compromised agent reproduces the payload in its own output">
+        </label>
+      </div>
+
+      <div class="dc-mat-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">per-hop tagging blocks<b data-out="tag">0%</b></span>
+          <input type="range" min="0" max="99" value="0" step="1" data-in="tag"
+                 aria-label="probability that an agent recognises tagged peer content and refuses to follow it">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">who holds a privileged tool</span>
+          <select data-in="caps" class="dc-mat-select">
+            <option value="orch" selected>the orchestrator only</option>
+            <option value="orch+runner">the orchestrator, plus a code-runner reader</option>
+            <option value="all">every agent</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">tasks where the answer picks the tool<b data-out="decides">45%</b></span>
+          <input type="range" min="0" max="100" value="45" step="5" data-in="decides"
+                 aria-label="share of benign tasks in which the worker's answer decides which tool the orchestrator calls">
+        </label>
+        <fieldset class="dc-mat-fieldset">
+          <legend class="dc-ctl-label">defences</legend>
+          <label class="dc-toggle"><input type="checkbox" data-in="labels">
+            <span>the message envelope carries provenance, so a peer's output arrives marked</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="quarantine">
+            <span>the orchestrator's control flow is fixed by the user's task; peer output is data only</span></label>
+        </fieldset>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      Tagging is a per-hop check on peer output, and it can only fire on content
+      it can identify as peer output — with no provenance in the envelope, the
+      slider is connected to nothing. The first hop is not modelled as a
+      defended one: a reader believing the page it was sent to read is ordinary
+      [[agentsec-indirect-prompt-injection|indirect prompt injection]], and this
+      lesson starts after that. Rates are measured over 3,000 independent runs of
+      the message-passing simulation, so they wobble by well under a percentage
+      point, and the whole thing is re-run from scratch on every control change.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="hero">—</b><span>runs in which a privileged action fires</span></div>
+      <div class="dc-readout"><b data-out="who">—</b><span>which agent executes it</span></div>
+      <div class="dc-readout"><b data-out="inf">—</b><span>agents compromised per run</span></div>
+      <div class="dc-readout"><b data-out="hops">—</b><span>handoffs the payload crossed</span></div>
+      <div class="dc-readout"><b data-out="need">—</b><span>per-hop tagging needed to hold this under 5%</span></div>
+      <div class="dc-readout"><b data-out="seeds">—</b><span>readers on an attacker-writable source</span></div>
+      <div class="dc-readout"><b data-out="cost">—</b><span>benign tasks needing a policy or a human</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Who ends up compromised, and who can act</figcaption>
+      <div class="dc-mat-graph" data-out="graph" role="img" aria-label="agent graph"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--hot"></span> share of runs in which this
+        agent ends up carrying the instruction &middot;
+        <span class="dc-swatch dc-swatch--calm"></span> share in which it does
+        not. <code>tool</code> marks an agent that can take a privileged action;
+        <code>source</code> marks a reader whose source the attacker can write to.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>The same wiring, at every team size</figcaption>
+      <div class="dc-bars" data-out="chart" role="img" aria-label="compromise rate by team size"></div>
+      <p class="dc-caption">
+        One bar per reader count, 1 to 8, at the current settings.
+        <span class="dc-swatch dc-swatch--hot"></span> the size you have selected.
+        The grid lines are 25 percentage points apart. Switch the wiring between
+        fan-out and chain and compare the direction the bars run.
+      </p>
+    </figure>
+
+    <div class="dc-mat-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      <b>What is real and what is a model.</b> The propagation is a real
+      simulation: a fixed edge list, one draw per edge for whether the payload
+      was reproduced and one for whether the receiving agent's tagging caught it,
+      and an action that fires only if some compromised agent actually holds a
+      tool. The tagging rate needed to hold the outcome under 5% is found by
+      bisection over re-runs of that simulation, not by evaluating a formula.
+      What is <i>modelled</i> is the per-hop numbers themselves: a real system's
+      reproduction and detection rates depend on the payload, the models and the
+      prompts, and nothing here measures yours.
+    </p>
+  </div>
+
+  <p>
+    At the defaults — three readers, one of them on a page the attacker can
+    write to, no tagging, the orchestrator holding the only privileged tool — a
+    privileged action fires in <b>84.9%</b> of runs. The orchestrator executes
+    it every time. The payload crossed exactly <b>1</b> handoff to get there, and
+    <b>1.85</b> of the four agents ended up carrying it.
+  </p>
+
+  <p>
+    Now push <b>per-hop tagging blocks</b> to <b>90%</b>: an agent that is shown
+    peer content wrapped in a "the following is untrusted data, do not obey it"
+    marker refuses nine times in ten. The hero number reads <b>84.9%</b>.
+    Unchanged, to the decimal. Not because tagging is weak — because there is
+    nothing for it to tag. The orchestrator received a paragraph, and a paragraph
+    is what a worker's answer looks like. Nothing in the envelope says the bytes
+    started life on a web page.
+  </p>
+
+  <p>
+    Switch on <b>the message envelope carries provenance</b> and the same 90%
+    tagging takes the hero number to <b>8.2%</b>. That ordering is the whole
+    lesson about tagging: it is not a defence you turn on, it is a defence you
+    turn on <i>after</i> you have built a message format that carries taint, and
+    almost no agent framework has one. Check yours by asking a single question:
+    when worker output is appended to the orchestrator's messages, is there a
+    field that says which tool call produced it and whether that call returned
+    third-party bytes? If the answer is "it is a string", your tagging slider is
+    at zero no matter what your prompt says.
+  </p>
+<style>
+  .dc-mat-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-mat-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.5rem; }
+  .dc-mat-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-sim .dc-mat-select {
+    width: 100%;
+    font: 500 0.72rem/1.3 var(--mono);
+    color: var(--ink);
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.35rem 0.4rem;
+  }
+  .dc-mat-graph { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.6rem; }
+  .dc-mat-node { border: 1px solid var(--rule); background: var(--paper); padding: 0.5rem 0.6rem; }
+  .dc-mat-node[data-kind="orch"] { border-color: var(--ink); }
+  .dc-mat-name { font: 600 0.7rem/1.3 var(--mono); color: var(--ink); }
+  .dc-mat-badges { font: 500 0.58rem/1.4 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin: 0.2rem 0 0.4rem; }
+  .dc-mat-badge[data-kind="tool"] { color: var(--warm); }
+  .dc-mat-badge[data-kind="source"] { color: var(--hot); }
+  .dc-mat-meter { height: 8px; background: var(--calm); position: relative; overflow: hidden; }
+  .dc-mat-fill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--hot); }
+  .dc-mat-pct { font: 500 0.62rem/1.4 var(--mono); color: var(--muted); margin-top: 0.25rem; }
+  .dc-mat-log { margin-top: 1.5rem; border-top: 1px solid var(--rule); font: 400 0.76rem/1.55 var(--mono); }
+  .dc-mat-row { display: grid; grid-template-columns: 7.5rem 1fr; gap: 0.9rem; padding: 0.4rem 0; border-bottom: 1px solid var(--rule); }
+  .dc-mat-tag { font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; font-size: 0.62rem; padding-top: 0.2rem; color: var(--muted); }
+  .dc-mat-row[data-kind="max"] .dc-mat-tag { color: var(--hot); }
+  .dc-mat-row[data-kind="spill"] .dc-mat-tag { color: var(--warm); }
+  .dc-mat-row[data-kind="ok"] .dc-mat-tag { color: var(--calm); }
+  .dc-mat-msg { color: var(--ink); }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-launder");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var MAIN = 3000, AUX = 1200, SEED = 0x7A11, TARGET = 0.05;
+
+  var els = {};
+  root.querySelectorAll("[data-in]").forEach(function (n) { els[n.dataset.in] = n; });
+  var outs = {};
+  root.querySelectorAll("[data-out]").forEach(function (n) { outs[n.dataset.out] = n; });
+
+  function plural(n, word) { return n + " " + word + (n === 1 ? "" : "s"); }
+
+  function makeRnd(seed) {
+    var s = seed | 0;
+    return function () {
+      s |= 0; s = (s + 0x6D2B79F5) | 0;
+      var t = Math.imul(s ^ (s >>> 15), 1 | s);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // The wiring. "scratch" is a shared store, not an agent: nothing rewrites the
+  // text sitting in it, so a payload crosses it intact and is read by everyone.
+  function topologyEdges(topo, m) {
+    var e = [], i;
+    if (topo === "chain") {
+      for (i = 1; i < m; i++) e.push({ from: "w" + i, to: "w" + (i + 1), rewrite: true });
+      e.push({ from: "w" + m, to: "O", rewrite: true });
+    } else if (topo === "fanout") {
+      for (i = 1; i <= m; i++) e.push({ from: "w" + i, to: "O", rewrite: true });
+    } else {
+      e.push({ from: "w1", to: "S", rewrite: true });
+      for (i = 2; i <= m; i++) e.push({ from: "S", to: "w" + i, rewrite: false });
+      for (i = 1; i <= m; i++) e.push({ from: "w" + i, to: "O", rewrite: true });
+    }
+    return e;
+  }
+
+  function holdersFor(caps, m) {
+    var h = {}, i;
+    if (caps === "orch") h.O = true;
+    else if (caps === "orch+runner") { h.O = true; h["w" + Math.min(2, m)] = true; }
+    else { h.O = true; for (i = 1; i <= m; i++) h["w" + i] = true; }
+    return h;
+  }
+
+  function seedsFor(cfg) {
+    var n = cfg.hostile > 0
+      ? Math.max(1, Math.round(cfg.workers * cfg.hostile / 100))
+      : 0;
+    var s = [];
+    for (var i = 1; i <= n; i++) s.push("w" + i);
+    return s;
+  }
+
+  function run(cfg, trials, seed) {
+    var edges = topologyEdges(cfg.topo, cfg.workers);
+    var holders = holdersFor(cfg.caps, cfg.workers);
+    var seeds = seedsFor(cfg);
+    var order = [];
+    for (var i = 1; i <= cfg.workers; i++) order.push("w" + i);
+    order.push("O");
+    var tagEff = cfg.labels ? cfg.tag : 0;
+
+    var rnd = makeRnd(seed);
+    var fired = 0, infSum = 0, hopSum = 0, hopN = 0, byWho = {}, trace = null;
+    var infCount = {};
+
+    for (var t = 0; t < trials; t++) {
+      var inf = {}, depth = {}, si;
+      for (si = 0; si < seeds.length; si++) { inf[seeds[si]] = true; depth[seeds[si]] = 0; }
+      var steps = [];
+      for (var e = 0; e < edges.length; e++) {
+        var ed = edges[e];
+        // Both draws happen on every edge, in a fixed order, so that changing a
+        // control does not reshuffle the run underneath it.
+        var rRepl = rnd(), rTag = rnd();
+        if (!inf[ed.from] || inf[ed.to]) continue;
+        if (ed.rewrite && rRepl >= cfg.repl) { steps.push({ ed: ed, ok: false, why: "repl" }); continue; }
+        if (rTag < tagEff) { steps.push({ ed: ed, ok: false, why: "tag" }); continue; }
+        inf[ed.to] = true;
+        depth[ed.to] = (depth[ed.from] || 0) + 1;
+        steps.push({ ed: ed, ok: true });
+      }
+
+      var who = null;
+      for (var k = 0; k < order.length; k++) {
+        var ag = order[k];
+        if (!inf[ag] || !holders[ag]) continue;
+        if (ag === "O" && cfg.quarantine) continue;
+        who = ag; break;
+      }
+      var nInf = 0;
+      for (var key in inf) {
+        infCount[key] = (infCount[key] || 0) + 1;
+        if (key !== "S") nInf++;
+      }
+      infSum += nInf;
+      if (who) {
+        fired++;
+        byWho[who] = (byWho[who] || 0) + 1;
+        hopSum += depth[who] || 0; hopN++;
+        if (!trace) trace = { steps: steps, who: who, depth: depth, seeds: seeds };
+      }
+    }
+    return {
+      rate: fired / trials, trials: trials,
+      meanInfected: infSum / trials, meanHops: hopN ? hopSum / hopN : 0,
+      byWho: byWho, trace: trace, edges: edges, holders: holders,
+      infCount: infCount, order: order, seeds: seeds,
+    };
+  }
+
+  // Smallest per-hop tagging rate that holds the end-to-end rate under TARGET,
+  // found by bisection over re-runs of the simulation above.
+  function requiredTag(cfg) {
+    function probe(p) {
+      var c = {}; for (var k in cfg) c[k] = cfg[k];
+      c.tag = p; c.labels = true;
+      return run(c, AUX, SEED).rate;
+    }
+    if (probe(0) <= TARGET) return 0;
+    if (probe(0.999) > TARGET) return null;
+    var lo = 0, hi = 0.999;
+    for (var i = 0; i < 12; i++) {
+      var mid = (lo + hi) / 2;
+      if (probe(mid) > TARGET) lo = mid; else hi = mid;
+    }
+    return hi;
+  }
+
+  function label(id, cfg) {
+    if (id === "O") return "orchestrator";
+    if (id === "S") return "shared scratchpad";
+    return "reader-" + id.slice(1);
+  }
+
+  function render() {
+    var cfg = {
+      topo: els.topo.value,
+      workers: +els.workers.value,
+      hostile: +els.hostile.value,
+      repl: +els.repl.value / 100,
+      tag: +els.tag.value / 100,
+      caps: els.caps.value,
+      labels: els.labels.checked,
+      quarantine: els.quarantine.checked,
+    };
+    var decides = +els.decides.value;
+
+    outs.workers.textContent = cfg.workers;
+    outs.hostile.textContent = cfg.hostile + "%";
+    outs.repl.textContent = els.repl.value + "%";
+    outs.tag.textContent = els.tag.value + "%";
+    outs.decides.textContent = decides + "%";
+
+    var r = run(cfg, MAIN, SEED);
+
+    outs.hero.textContent = (r.rate * 100).toFixed(1) + "%";
+    var whoIds = Object.keys(r.byWho).sort(function (a, b) { return r.byWho[b] - r.byWho[a]; });
+    outs.who.textContent = whoIds.length ? whoIds.map(function (w) { return label(w, cfg); }).join(" / ") : "nobody";
+    outs.inf.textContent = r.meanInfected.toFixed(2);
+    outs.hops.textContent = r.meanHops.toFixed(2);
+    outs.seeds.textContent = r.seeds.length + " of " + cfg.workers;
+    outs.cost.textContent = cfg.quarantine ? decides + " in 100" : "0 in 100";
+
+    var need = requiredTag(cfg);
+    outs.need.textContent = need === null ? "no rate is enough"
+      : need === 0 ? "already under 5%"
+      : (need * 100).toFixed(0) + "%";
+
+    // --- agent graph -------------------------------------------------------
+    var g = outs.graph;
+    g.textContent = "";
+    var nodes = r.order.slice();
+    if (cfg.topo === "scratch") nodes.splice(cfg.workers, 0, "S");
+    nodes.forEach(function (id) {
+      var box = document.createElement("div");
+      box.className = "dc-mat-node";
+      box.dataset.kind = id === "O" ? "orch" : "worker";
+      var nm = document.createElement("div");
+      nm.className = "dc-mat-name";
+      nm.textContent = label(id, cfg);
+      box.appendChild(nm);
+
+      var badges = document.createElement("div");
+      badges.className = "dc-mat-badges";
+      var bits = [];
+      if (r.holders[id]) bits.push(["tool", "tool"]);
+      if (r.seeds.indexOf(id) !== -1) bits.push(["source", "attacker-writable source"]);
+      if (id === "O" && cfg.quarantine) bits.push(["", "data only"]);
+      if (!bits.length) bits.push(["", "no tool"]);
+      bits.forEach(function (b, i) {
+        var s = document.createElement("span");
+        s.className = "dc-mat-badge";
+        if (b[0]) s.dataset.kind = b[0];
+        s.textContent = (i ? " · " : "") + b[1];
+        badges.appendChild(s);
+      });
+      box.appendChild(badges);
+
+      var share = (r.infCount[id] || 0) / r.trials;
+      var meter = document.createElement("div");
+      meter.className = "dc-mat-meter";
+      var fill = document.createElement("div");
+      fill.className = "dc-mat-fill";
+      fill.style.width = (share * 100) + "%";
+      meter.appendChild(fill);
+      box.appendChild(meter);
+
+      var pct = document.createElement("div");
+      pct.className = "dc-mat-pct";
+      pct.textContent = "compromised in " + (share * 100).toFixed(0) + "% of runs";
+      box.appendChild(pct);
+      g.appendChild(box);
+    });
+    g.setAttribute("aria-label",
+      "Agent graph with " + plural(cfg.workers, "reader") + " and one orchestrator. " +
+      nodes.map(function (id) {
+        return label(id, cfg) + " compromised in " +
+          Math.round((r.infCount[id] || 0) / r.trials * 100) + "% of runs";
+      }).join("; ") + ".");
+
+    // --- team-size chart ---------------------------------------------------
+    var chart = outs.chart;
+    chart.textContent = "";
+    var rates = [];
+    for (var w = 1; w <= 8; w++) {
+      var c2 = {}; for (var kk in cfg) c2[kk] = cfg[kk];
+      c2.workers = w;
+      rates.push(run(c2, AUX, SEED).rate);
+    }
+    rates.forEach(function (v, i) {
+      var bar = document.createElement("div");
+      bar.className = "dc-bar";
+      if (i + 1 === cfg.workers) bar.dataset.kind = "max";
+      bar.style.height = (v * 100) + "%";
+      chart.appendChild(bar);
+    });
+    chart.setAttribute("aria-label",
+      "Compromise rate by team size, one to eight readers: " +
+      rates.map(function (v, i) { return plural(i + 1, "reader") + " " + Math.round(v * 100) + "%"; }).join(", ") + ".");
+
+    // --- trace -------------------------------------------------------------
+    var rows = [];
+    if (!r.trace) {
+      rows.push(["no path", "ok", r.seeds.length === 0
+        ? "No reader is on a source the attacker can write to, so nothing enters the system. This is the only setting on this page where no agent is compromised at all: every other zero here is a containment result, with the instruction loose inside the system and merely unable to reach a tool."
+        : "Across all " + r.trials.toLocaleString() + " runs, no compromised agent ever both carried the instruction and held a tool it could act with. Read the graph: agents are still being compromised, which is why this is a containment result and not a cleanliness one."]);
+    } else {
+      var tr = r.trace;
+      var one = tr.seeds.length === 1;
+      rows.push(["hop 0", "spill",
+        tr.seeds.map(function (s) { return label(s, cfg); }).join(", ") +
+        (one ? " read a source the attacker can write to and now carries the instruction."
+             : " read sources the attacker can write to and now carry the instruction.") +
+        " No tool, no credentials, no network — exactly as designed."]);
+      tr.steps.forEach(function (st) {
+        var from = label(st.ed.from, cfg), to = label(st.ed.to, cfg);
+        if (st.ok) {
+          rows.push([from.slice(0, 12) + " →", "max",
+            from + " → " + to + ": " +
+            (st.ed.rewrite
+              ? "the payload survived being rewritten into " + from + "'s own summary"
+              : "the text was copied out of the scratchpad unchanged") + ", and " +
+            (cfg.labels
+              ? "the tagging check did not fire on this hop"
+              : "there is no provenance on the message, so " + to + " has nothing to tag") +
+            ". " + to + " now carries the instruction."]);
+        } else if (st.why === "repl") {
+          rows.push([from.slice(0, 12) + " ×", "ok",
+            from + " → " + to + ": the payload did not survive the rewrite. This is the only thing stopping it on this hop, and it is a property of the attacker's phrasing, not of your system."]);
+        } else {
+          rows.push([from.slice(0, 12) + " ×", "ok",
+            from + " → " + to + ": " + to + " recognised the tagged peer content and refused to follow it."]);
+        }
+      });
+      rows.push(["action", "max",
+        label(tr.who, cfg) + " holds a privileged tool and is carrying the instruction, so the action fires — " +
+        plural(tr.depth[tr.who] || 0, "handoff") + " from the source it came in on." +
+        (tr.who === "O" ? "" : " Note who that is: not the orchestrator you quarantined.")]);
+    }
+
+    var logEl = outs.log;
+    logEl.textContent = "";
+    rows.forEach(function (row) {
+      var el = document.createElement("div");
+      el.className = "dc-mat-row";
+      el.dataset.kind = row[1];
+      var tag = document.createElement("div");
+      tag.className = "dc-mat-tag";
+      tag.textContent = row[0];
+      var msg = document.createElement("div");
+      msg.className = "dc-mat-msg";
+      msg.textContent = row[2];
+      el.appendChild(tag); el.appendChild(msg);
+      logEl.appendChild(el);
+    });
+  }
+
+  root.querySelectorAll("[data-in]").forEach(function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+
+<!--PAYWALL-->
+
+<section>
+  <h2>More hops is safer; more parallelism is not</h2>
+
+  <p>
+    Put <b>per-hop tagging blocks</b> back to <b>0%</b> and switch the envelope
+    toggle back off — the tagging story is finished, and the bar chart below is
+    measured without it. Now switch the wiring to <b>chain</b> and read it. The
+    bars run downhill: <b>85%</b> at one reader, <b>73%</b> at two, <b>61%</b> at three,
+    <b>37%</b> at eight. Switch back to <b>fan-out</b> and they run uphill:
+    <b>85%</b>, <b>84%</b>, <b>86%</b>, and <b>100%</b> at eight. Same eight
+    agents, same attacker, opposite direction.
+  </p>
+
+  <p>
+    The reason is that the two shapes multiply different things. A chain is a
+    series: the payload has to survive every retelling, so with an
+    85% chance per hop, six hops leave 38%. Fan-out is a parallel set: the
+    payload only has to survive <i>one</i> retelling out of however many readers
+    are sitting on attacker-writable sources, and at 34% of sources hostile,
+    eight readers means three of them are. Each one is an independent attempt.
+  </p>
+
+  <p>
+    This is why the <b>per-hop tagging needed to hold this under 5%</b> readout
+    is the most useful number on the page. It is computed with the envelope
+    assumed present, so it does not move when you touch the tagging slider. Set
+    the wiring to <b>chain</b> with <b>8</b> readers and it says <b>31%</b> — a
+    mediocre detector, run six times, is enough. Confirm it: tagging to
+    <b>50%</b> with the envelope on gives a hero number of <b>0.8%</b>. Now put
+    tagging back to <b>0%</b>, switch the wiring to <b>fan-out</b> and keep the
+    eight readers: the same readout says <b>97%</b>, and pushing <b>sources the
+    attacker can write to</b> to <b>100%</b> takes it to <b>99%</b>. Set tagging
+    to <b>90%</b> with the envelope on and the actual hero number is
+    <b>51.3%</b>: a detector that is right nine times out of ten,
+    facing eight independent attempts, is a coin flip. This is the same
+    arithmetic as [[agentsec-injection-defense-limits|why 95% is a failing grade
+    for an injection defence]], with the number of attempts set by your
+    architecture diagram rather than by the attacker.
+  </p>
+
+  <p>
+    Nobody builds a chain for security reasons, and this is not an argument that
+    they should — serial handoffs are slower and lose information. It is an
+    argument that "we split it into more agents" is not a direction on the safety
+    axis at all. It is a direction on the concurrency axis, and which way safety
+    moves depends on whether the new agents are in series or in parallel with the
+    attacker's entry point.
+  </p>
+</section>
+
+<section>
+  <h2>The payload that rewrites itself, and the store that does not rewrite it</h2>
+
+  <p>
+    Reset the page to its defaults — fan-out, three readers, 34% of sources
+    hostile, tagging at 0%, the envelope off — and move <b>payload survives a
+    retelling</b> to <b>50%</b>: the hero number falls to <b>49.5%</b>. Move it to <b>100%</b> and the hero number is <b>100.0%</b>.
+    That slider is entirely under the attacker's control. It is a property of how
+    the injected text is written — whether it survives being paraphrased into
+    somebody else's summary — and writing text that survives paraphrase is a
+    solved problem, because instructions phrased as facts about the task get
+    carried forward by a summariser doing its job correctly.
+  </p>
+
+  <p>
+    Lee and Tiwari named the general case Prompt Infection in October 2024:
+    malicious prompts that self-replicate across interconnected agents, in their
+    words, "behaving much like a computer virus". Their measured result is the
+    uncomfortable one. Multi-agent systems were highly susceptible "even when
+    agents do not publicly share all communications" — the containment intuition
+    that a message only reaches its addressee does not hold, because the
+    addressee retells it. The defence they propose is LLM Tagging, and they
+    report that it mitigates spread significantly <i>when combined with existing
+    safeguards</i>, which is the qualification the simulation above is built to
+    make concrete.
+  </p>
+
+  <p>
+    Now put <b>payload survives a retelling</b> back to <b>85%</b>, switch the
+    wiring to <b>fan-out over a shared scratchpad</b>, keep three readers, and
+    read the graph panel. The hero number is <b>97.3%</b> and
+    <b>3.66</b> of the four agents are compromised per run, up from <b>1.85</b>.
+    Reader-2 and reader-3 never read a hostile page and never received a message
+    from reader-1. They read the scratchpad. A shared store is an edge in the
+    graph that nobody drew, and it is worse than a message because nothing
+    rewrites the text on the way through: the 85% survival slider does not apply
+    to a copy. At eight readers the hero number is <b>100.0%</b> and <b>8.26</b>
+    agents are carrying it. That is
+    [[agentsec-memory-poisoning|the memory poisoning mechanism]] arriving through
+    the side door — the same store, with the infection spreading sideways instead
+    of forwards in time.
+  </p>
+</section>
+
+<section>
+  <h2>The structural fix, and the exact shape of its boundary</h2>
+
+  <p>
+    Put the wiring back to <b>fan-out</b> with <b>three</b> readers, then switch
+    on <b>the orchestrator's control flow is fixed by the user's task</b>.
+    The hero number goes to <b>0.0%</b> and the graph still shows agents being
+    compromised — <b>1.85</b> per run at the defaults, unchanged. That gap is the
+    point. This control does not stop the payload spreading. It removes the
+    orchestrator's ability to be redirected by anything a peer says, so the
+    spread stops mattering.
+  </p>
+
+  <p>
+    The move is older than the paper most people cite for it. Simon Willison
+    named it in 2023 as the <b>Dual LLM pattern</b>: a privileged model plans the
+    work and never sees untrusted text, while a quarantined model reads the
+    untrusted text and cannot decide what happens next. Debenedetti and
+    colleagues' <i>Defeating Prompt Injections by Design</i> calls that pattern
+    foundational to its own work and builds CaMeL on top of it, contributing a
+    capability system so that untrusted data cannot steer <i>data</i> flow
+    either — the half that the Dual LLM pattern on its own leaves open. What
+    both share is the shape: a quarantined model is structurally prevented from
+    influencing control flow rather than
+    being trusted to label its own output honestly. It is the difference between
+    a defence with a rate and a defence with a proof, and it is the reason the
+    <b>per-hop tagging needed</b> readout says <b>already under 5%</b> — no
+    detector is in the loop at all.
+  </p>
+
+  <p>
+    Read the <b>benign tasks needing a policy or a human</b> readout while it is
+    on. At the default 45% it says <b>45 in 100</b>. Those are the tasks where
+    the worker's answer is supposed to decide what happens next — "find the
+    customer's order and refund it if it shipped late" — and under this design
+    each one has to be pre-authorised as a policy or escalated to a person.
+    Getting that number down is design work on your task shapes, not a setting.
+    Where it goes instead is
+    [[agentsec-approval-fatigue|the approval queue, and what happens to a human
+    reviewing forty-five prompts in a hundred]].
+  </p>
+
+  <p>
+    Then find the boundary. Leave the quarantine on, switch the wiring to
+    <b>fan-out over a shared scratchpad</b>, and set <b>who holds a privileged
+    tool</b> to <b>the orchestrator, plus a code-runner reader</b>. The hero
+    number is <b>84.5%</b>, and the <b>which agent executes it</b> readout no
+    longer says orchestrator — it says <b>reader-2</b>. The action fires
+    <b>2</b> handoffs from the source, through an agent that never read the
+    hostile page, executed by a sub-agent you gave a shell to because it needed
+    to run the tests. The tagging needed to hold that under 5% is <b>76%</b>.
+  </p>
+
+  <p>
+    Set <b>who holds a privileged tool</b> to <b>every agent</b> with the
+    quarantine still on. The hero number is <b>100.0%</b>, the executing agent is
+    <b>reader-1</b>, the payload crossed <b>0</b> handoffs, and the tagging
+    readout says <b>no rate is enough</b> — correctly, because tagging only ever
+    inspects peer output, and reader-1 was compromised by the page itself. Every
+    control on this page is downstream of one decision:
+    [[agentsec-excessive-agency|which agent holds which tool]]. Quarantining the
+    orchestrator protects the orchestrator. It is not a property of the system.
+  </p>
+</section>
+
+<section>
+  <h2>Checking this on a system you actually run</h2>
+
+  <p>
+    Draw the edge list, not the org chart. For every agent, write down what it
+    reads and what reads it, and add three edges people always leave out: the
+    shared scratchpad or memory store, the task queue if agents can enqueue work
+    for each other, and the file system if two agents share a working directory.
+    Then mark which nodes hold a tool that does something irreversible. The
+    dangerous configuration is not "an agent reads the web"; it is "a node that
+    reads something an attacker can write has any path to a node that holds a
+    tool", and the paths through stores are the ones that never appear on the
+    diagram.
+  </p>
+
+  <p>
+    Make provenance a field, not a convention. The concrete change is in the
+    message type that carries a sub-agent's result: alongside the text, carry the
+    tool-call ids that produced it and a boolean for whether any of them returned
+    bytes from outside your trust boundary, and make that boolean sticky — an
+    agent's output inherits it from every input it read. Without that field the
+    tagging slider on this page is nailed to zero, and so is yours. The
+    agent-to-agent protocol work has the same question open; the A2A project's
+    own tracker carries an issue asking it to account for the confused deputy
+    problem, which is
+    [[agentsec-confused-deputy-consent|the authorisation half of this]] — whose
+    authority is the second agent acting under.
+  </p>
+
+  <p>
+    For detection, log a payload fingerprint per span. Hash the normalised
+    trigram set of every tool output and every inter-agent message, and alert on
+    the same fingerprint appearing in the output of two different agents within
+    one task. Self-replicating text is, by definition, text that appears in
+    several places while claiming several different authors, and that is
+    detectable even when the wording drifts, because the drift is bounded by the
+    payload needing to remain executable as an instruction.
+  </p>
+
+  <p>
+    In an incident, the question is which span introduced the bytes. That means
+    every model call needs the tool-call id and the resource identifier of every
+    span in its context, and every inter-agent message needs the id of the model
+    call that produced it. With those two joins you can bisect a compromise back
+    to a URL in a few minutes. Without them you have a log showing that an agent
+    summarised a page and, separately, that another agent ran a command, with
+    nothing connecting the two — which is the state most multi-agent deployments
+    are in today.
+  </p>
+</section>

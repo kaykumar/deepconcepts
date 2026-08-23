@@ -1,0 +1,979 @@
+<section>
+  <p class="dc-lede">
+    A reranker retrieves nothing. It is a scoring function that takes a query and
+    one document and returns one number, and it has to be called once per
+    document. Everything strange about reranking — the cost, the depth
+    parameter, the fact that adding one sometimes makes your results worse —
+    follows from that single sentence.
+  </p>
+
+  <p>
+    The thing in your vector index is a <b>bi-encoder</b>: a model that turns one
+    piece of text into one vector, on its own. It saw your chunk at index time,
+    months before anyone typed a question, and it had to compress that chunk into
+    a single point that would have to serve every query anyone would ever ask.
+    Retrieval is then a geometry problem —
+    [[rag-cosine-similarity-relevance|find the nearest points to the query's
+    point]] — which is why it is fast.
+  </p>
+
+  <p>
+    A <b>cross-encoder</b> refuses that bargain. It takes the query and the
+    document, joins them into one input, and runs them through the network
+    together, so
+    [[llm-attention|every query token can attend to every document token]] and
+    the document's internal representation is allowed to depend on what you
+    asked. The output is not an embedding. It is one relevance score for that one
+    pair. There is nothing to store and nothing to index.
+  </p>
+
+  <p>
+    Below is a 25-chunk internal handbook with both models running on it. The
+    left column is what the bi-encoder returns; the right column is what comes
+    back after the joint scorer reorders the candidates it was handed. Start with
+    the default query and move <b>candidates sent to the reranker</b> first.
+  </p>
+
+  <div class="dc-sim" id="dc-rr">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">the query</span>
+          <select data-in="query" class="dc-select">
+            <option value="replica" selected>p99 latency spike after adding a read replica</option>
+            <option value="pooldeploy">connection pool exhausted during a rolling deploy</option>
+            <option value="maxconn">does raising max_connections fix pool exhaustion</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">candidates sent to the reranker<b data-out="depth">10</b></span>
+          <input type="range" min="1" max="25" value="10" step="1" data-in="depth">
+        </label>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="whole"> <span>score every chunk in the corpus instead</span></label>
+        </div>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">how sharply the joint scorer attends &beta;<b data-out="beta">6</b></span>
+          <input type="range" min="0" max="30" value="6" step="1" data-in="beta">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">a real corpus, for the cost projection<b data-out="corpus">100k</b></span>
+          <input type="range" min="2" max="7" value="5" step="1" data-in="corpus">
+        </label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      <b>&beta;</b> controls how much the scorer is allowed to concentrate on the
+      part of a chunk that matches your query. At <b>&beta; = 0</b> it is not
+      allowed to concentrate at all, and the joint scorer becomes the bi-encoder
+      exactly — same numbers, same order. That is the whole architectural
+      difference, on one slider.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="final">&mdash;</b><span>final rank of the answer</span></div>
+      <div class="dc-readout"><b data-out="stage1">&mdash;</b><span>rank from the bi-encoder</span></div>
+      <div class="dc-readout"><b data-out="ceiling">&mdash;</b><span>in the candidate window?</span></div>
+      <div class="dc-readout"><b data-out="pairs">&mdash;</b><span>pairs the scorer ran</span></div>
+      <div class="dc-readout"><b data-out="gpu">&mdash;</b><span>rerank time added</span></div>
+      <div class="dc-readout"><b data-out="whole">&mdash;</b><span>same policy on a real corpus</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Two stages, and what survives between them</figcaption>
+      <div class="dc-cols" data-out="cols" role="img" aria-label="The bi-encoder ranking and the reranked result"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> the chunk that answers
+        the question &middot;
+        <span class="dc-swatch dc-swatch--hot"></span> whatever outranks it
+        &middot;
+        <span class="dc-swatch dc-swatch--merged"></span> everything else. Rows
+        below the rule in the left column were never sent to the reranker and
+        cannot appear on the right.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption data-out="attcap">Inside the joint scorer</figcaption>
+      <div class="dc-att" data-out="att" role="img" aria-label="Attention weight over the sentences of the answer chunk"></div>
+      <p class="dc-caption">
+        How much of the chunk's vector each sentence contributes, <em>for this
+        query</em>. At &beta; = 0 the weights are simply each sentence's share of
+        the tokens, which is mean pooling — the bi-encoder. Raise &beta; and the
+        weight moves onto the sentence that matches, which is the one thing a
+        precomputed vector can never do.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      <b>The corpus is synthetic; the arithmetic is not.</b> Each vocabulary term
+      is assigned a vector by hand over nine named axes — pool, deploy, latency,
+      replica, memory, index, auth, billing, backup — and that hand-assignment is
+      the synthetic part. Everything after it is computed: sentence vectors are
+      summed term vectors, the bi-encoder's chunk vector is the L2-normalised
+      token mean, scores are cosines, and the joint scorer pools sentences with
+      weights <code>w<sub>s</sub> &prop; n<sub>s</sub> &middot; e<sup>&beta;
+      &middot; cos(q, s)</sup></code>, where <code>n<sub>s</sub></code> is the
+      sentence's token count. Setting &beta; = 0 makes those weights
+      <code>n<sub>s</sub>/N</code>, which reproduces the token mean to machine
+      precision — the two columns agree to sixteen decimal places, not by
+      construction but by algebra. This is a one-layer cartoon of cross-attention
+      and it is weaker than a real cross-encoder in ways the lesson names below.
+      The latency figures come from a published measurement, not from this page;
+      they are a cost model, not a benchmark.
+    </p>
+  </div>
+
+  <p>
+    Read the default state. The answer to "p99 latency spike after adding a read
+    replica" is <code>handbook#replica-notes</code>, a page about read replicas
+    that spends most of its length on storage billing, snapshot retention, access
+    reviews and vault secrets, and one sentence on the thing you asked about. The
+    bi-encoder puts it <b>seventh</b>, at 0.627, behind
+    <code>guide#latency-budget</code> at 0.857 — a page that defines the latency
+    alerting threshold and has nothing to say about replicas.
+  </p>
+
+  <p>
+    That is not the embedding failing. It is the embedding doing exactly what it
+    was asked to do. Mean pooling gave the one useful sentence 21 of the chunk's
+    81 tokens, so it contributed 25.9% of the vector and the billing sentences
+    contributed the rest. The chunk's single point in space is a compromise
+    between seven topics, and it had to be struck before your query existed.
+  </p>
+
+  <p>
+    Now look at the attention panel. At &beta; = 6, sentence 6 — "A new replica
+    serves reads with a cold cache, so the p99 latency spike on replica reads
+    lasts about an hour" — carries <b>94.8%</b> of the weight, because its cosine
+    against this query is 0.941 and the next best sentence in the chunk manages
+    0.381. The chunk's vector is recomputed around that sentence and the score
+    goes from 0.627 to 0.936. It moves to rank 1. Nothing was retrieved; one of
+    the ten candidates was re-described.
+  </p>
+
+  <p>
+    Then drag <b>candidates sent to the reranker</b> down to 5, and watch the
+    answer vanish. Not drop — vanish. It was seventh.
+  </p>
+
+<style>
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-sim .dc-select {
+    width: 100%;
+    font: 500 0.72rem/1.3 var(--mono);
+    color: var(--ink);
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.35rem 0.4rem;
+  }
+
+  .dc-cols {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.6rem;
+  }
+  .dc-col-head {
+    font: 600 0.64rem/1.3 var(--mono);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink);
+    border-bottom: 1px solid var(--ink);
+    padding-bottom: 0.35rem;
+    margin-bottom: 0.5rem;
+  }
+  .dc-col-head span { display: block; color: var(--muted); font-weight: 500; letter-spacing: 0.04em; text-transform: none; }
+  .dc-col-row {
+    display: grid;
+    grid-template-columns: 1.3rem 1fr auto;
+    gap: 0.45rem;
+    align-items: baseline;
+    padding: 0.22rem 0.3rem;
+    font: 500 0.68rem/1.35 var(--mono);
+    border-left: 2px solid transparent;
+  }
+  .dc-col-row[data-kind="gold"] { border-left-color: var(--calm); background: var(--calm-wash); }
+  .dc-col-row[data-kind="max"] { border-left-color: var(--hot); background: var(--hot-wash); }
+  .dc-col-n { color: var(--muted); text-align: right; }
+  .dc-col-id { color: var(--ink); overflow-wrap: anywhere; }
+  .dc-col-s { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .dc-col-cut {
+    border-top: 1px dashed var(--muted);
+    margin: 0.3rem 0;
+    font: 500 0.58rem/1.6 var(--mono);
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .dc-col-none { font: 400 0.68rem/1.5 var(--mono); color: var(--muted); padding: 0.3rem; }
+
+  .dc-att { display: flex; flex-direction: column; gap: 0.3rem; }
+  .dc-att-row {
+    display: grid;
+    grid-template-columns: 1.2rem 4.2rem 1fr;
+    gap: 0.6rem;
+    align-items: center;
+    font: 400 0.7rem/1.4 var(--mono);
+  }
+  .dc-att-n { color: var(--muted); text-align: right; }
+  .dc-att-w { color: var(--ink); font-variant-numeric: tabular-nums; text-align: right; }
+  .dc-att-track { position: relative; min-width: 0; }
+  .dc-att-fill {
+    display: block;
+    height: 0.5rem;
+    background: var(--ink);
+    opacity: 0.35;
+    margin-bottom: 0.15rem;
+  }
+  .dc-att-row[data-kind="max"] .dc-att-fill { background: var(--calm); opacity: 1; }
+  .dc-att-text { color: var(--muted); display: block; }
+  .dc-att-row[data-kind="max"] .dc-att-text { color: var(--ink); }
+
+  .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 7rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="blocked"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="info"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+
+  @media (max-width: 720px) {
+    .dc-cols { grid-template-columns: minmax(0, 1fr); }
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+    .dc-att-row { grid-template-columns: 1.2rem 3.4rem 1fr; }
+  }
+</style><script>
+(function () {
+  var root = document.getElementById("dc-rr");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  // Nine named axes. Assigning a vector to each vocabulary term by hand is the
+  // synthetic part; pooling, attention and cosine below are real arithmetic.
+  var AX = ["pool", "deploy", "latency", "replica", "memory", "index", "auth", "billing", "backup"];
+  var D = AX.length;
+  function zero() { var a = new Array(D); for (var i = 0; i < D; i++) a[i] = 0; return a; }
+  function v(o) { var a = zero(); for (var k in o) a[AX.indexOf(k)] = o[k]; return a; }
+
+  var LEX = {
+    pool: v({pool:.92}), pools: v({pool:.90}), pooled: v({pool:.88}),
+    pooling: v({pool:.86}), connection: v({pool:.74, latency:.16}),
+    connections: v({pool:.76, latency:.14}), max_connections: v({pool:.70, memory:.30}),
+    exhausted: v({pool:.62, memory:.28}), exhaustion: v({pool:.64, memory:.26}),
+    checkout: v({pool:.58}), "checked": v({pool:.54}), saturated: v({pool:.50, latency:.34}),
+    pgbouncer: v({pool:.80, deploy:.14}), sized: v({pool:.44, memory:.30}),
+    size: v({pool:.36, memory:.34}), sizing: v({pool:.40, memory:.32}),
+    deploy: v({deploy:.90}), deploys: v({deploy:.90}), deployment: v({deploy:.88}),
+    rolling: v({deploy:.72}), rollout: v({deploy:.74}), pods: v({deploy:.62, memory:.18}),
+    pod: v({deploy:.62, memory:.18}), drain: v({deploy:.58, pool:.30}),
+    restart: v({deploy:.56}), restarts: v({deploy:.56}), canary: v({deploy:.66}),
+    release: v({deploy:.64}), fleet: v({deploy:.52}), old: v({deploy:.24}),
+    latency: v({latency:.92}), p99: v({latency:.84}), p95: v({latency:.82}),
+    slow: v({latency:.70}), spike: v({latency:.66}), spikes: v({latency:.66}),
+    timeout: v({latency:.62, pool:.22}), timeouts: v({latency:.62, pool:.22}),
+    tail: v({latency:.58}), milliseconds: v({latency:.54}), ms: v({latency:.50}),
+    seconds: v({latency:.46}), queries: v({latency:.40, index:.34}),
+    query: v({latency:.38, index:.36}),
+    replica: v({replica:.92}), replicas: v({replica:.92}), replication: v({replica:.86}),
+    primary: v({replica:.62, deploy:.12}), standby: v({replica:.74}),
+    lag: v({replica:.68, latency:.34}), failover: v({replica:.70, deploy:.20}),
+    streaming: v({replica:.60}), promote: v({replica:.58, deploy:.22}),
+    promotion: v({replica:.58, deploy:.22}),
+    read: v({replica:.44, index:.20}), reads: v({replica:.46, index:.20}),
+    memory: v({memory:.90}), ram: v({memory:.86}), heap: v({memory:.82}),
+    oom: v({memory:.78, deploy:.24}), work_mem: v({memory:.72, latency:.24}),
+    cache: v({memory:.62, latency:.30}), buffers: v({memory:.64}),
+    allocation: v({memory:.58}), gb: v({memory:.48}), mb: v({memory:.46}),
+    index: v({index:.90}), indexes: v({index:.90}), indices: v({index:.88}),
+    scan: v({index:.72, latency:.28}), scans: v({index:.72, latency:.28}),
+    sequential: v({index:.60, latency:.26}), planner: v({index:.66}),
+    vacuum: v({index:.54, memory:.24}), bloat: v({index:.56, memory:.28}),
+    analyze: v({index:.58}), analysis: v({index:.50}), statistics: v({index:.56}),
+    auth: v({auth:.90}), authentication: v({auth:.90}), token: v({auth:.78}),
+    tokens: v({auth:.78}), key: v({auth:.72}), keys: v({auth:.72}),
+    signing: v({auth:.68}), rotate: v({auth:.64, deploy:.18}),
+    rotated: v({auth:.64, deploy:.18}), rotation: v({auth:.66, deploy:.16}),
+    credential: v({auth:.74}), credentials: v({auth:.74}), secret: v({auth:.72}),
+    secrets: v({auth:.72}), jwt: v({auth:.80}), expiry: v({auth:.52, latency:.22}),
+    billing: v({billing:.90}), invoice: v({billing:.84}), invoices: v({billing:.84}),
+    charge: v({billing:.76}), charges: v({billing:.76}), plan: v({billing:.66}),
+    seat: v({billing:.70}), seats: v({billing:.70}), refund: v({billing:.74}),
+    refunds: v({billing:.74}), finance: v({billing:.68}), monthly: v({billing:.56}),
+    usage: v({billing:.58}),
+    backup: v({backup:.90}), backups: v({backup:.90}), snapshot: v({backup:.82}),
+    snapshots: v({backup:.82}), schedules: v({backup:.40}), policy: v({backup:.30}),
+    restore: v({backup:.78, deploy:.18}), retention: v({backup:.70}),
+    archive: v({backup:.72}), nightly: v({backup:.54}), utc: v({backup:.32}),
+    wal: v({backup:.62, replica:.34}),
+    errors: v({latency:.22, pool:.18}), error: v({latency:.22, pool:.18}),
+    server: v({pool:.18, deploy:.18}), application: v({pool:.24}),
+    limit: v({pool:.26, memory:.22}), limits: v({pool:.26, memory:.22}),
+    minutes: v({latency:.24}), open: v({pool:.24}), holding: v({pool:.28}),
+    connect: v({pool:.30}), rate: v({latency:.24}),
+    traffic: v({latency:.30, deploy:.16}), load: v({latency:.34, memory:.22}),
+    peak: v({latency:.30}), month: v({billing:.24}),
+    cluster: v({deploy:.28, replica:.24}), node: v({deploy:.30, memory:.20}),
+    nodes: v({deploy:.30, memory:.20}), service: v({deploy:.24}),
+    api: v({auth:.24, deploy:.16}), gateway: v({deploy:.22, pool:.20}),
+    metric: v({latency:.26}), metrics: v({latency:.26}),
+    alert: v({latency:.28}), alerts: v({latency:.28}),
+    routed: v({replica:.30}), route: v({replica:.30}), routing: v({replica:.32}),
+    warm: v({memory:.34, latency:.24}), cold: v({memory:.34, latency:.28}),
+    stale: v({replica:.34, latency:.22}), storage: v({backup:.34, memory:.22}),
+    vault: v({auth:.56}), mounted: v({auth:.30}), serves: v({replica:.20})
+  };
+
+  var DOCS = [
+    ["handbook#ops-misc",
+     "Nightly backups run at 02:00 UTC and take about forty minutes. Invoices are generated on the first of the month and billing questions go to the finance channel. During a rolling deploy the old pods keep their database connections until the drain window expires, so the connection pool is briefly sized for twice the fleet and exhausts. Office wifi credentials are rotated every quarter."],
+    ["runbook#pool-exhausted",
+     "Connection pool exhausted errors mean every pooled connection is checked out. Check for slow queries holding connections open."],
+    ["config#limits",
+     "Defaults: max_connections 200, statement_timeout 30 seconds, work_mem 4MB, idle timeout 60 seconds."],
+    ["guide#max-connections",
+     "Raising max_connections does not fix pool exhaustion. The pool is sized by the application. The server limit only caps how many pools can connect at once."],
+    ["guide#pgbouncer",
+     "Run pgbouncer in transaction pooling mode. Application connections are multiplexed onto fewer server connections."],
+    ["runbook#deploy-canary",
+     "A canary release routes one percent of traffic to the new pods. Promote the rollout only after the canary error rate settles."],
+    ["runbook#deploy-drain",
+     "Pods are given a drain window of thirty seconds during a rolling deploy. Traffic is removed from the pod before the restart."],
+    ["handbook#replica-notes",
+     "Replica storage is charged monthly and appears on the plan invoice. Snapshot retention for a replica is thirty days. Access reviews for replica credentials run every quarter. Secrets for the replica are mounted from the vault at deploy time. Nightly backups are taken from the replica rather than the primary. A new replica serves reads with a cold cache, so the p99 latency spike on replica reads lasts about an hour. Replica seats are billed per node on the monthly plan."],
+    ["runbook#replica-lag",
+     "Replication lag above sixty seconds pages the oncall. Check the primary for long running queries holding WAL."],
+    ["guide#replica-routing",
+     "Route read only queries to a replica. Writes must go to the primary."],
+    ["runbook#failover",
+     "Failover promotes a standby to primary. The old primary must be rebuilt from a snapshot."],
+    ["guide#latency-budget",
+     "The p99 latency budget for the api gateway is 300 milliseconds. Alerts fire when the metric is over budget for two windows."],
+    ["runbook#slow-query",
+     "A slow query is usually a sequential scan. Run analyze so the planner has fresh statistics, then add an index."],
+    ["guide#index-bloat",
+     "Index bloat grows with update traffic. Vacuum reclaims space but does not return it to the operating system."],
+    ["runbook#oom",
+     "A pod killed for memory shows OOM in the node events. Lower work_mem or raise the memory limit."],
+    ["guide#memory-limits",
+     "Each pod is given 4GB of RAM. The heap and the page cache share that allocation."],
+    ["guide#cache-warm",
+     "A cold page cache raises read latency until the buffers warm. Peak traffic warms the cache fastest."],
+    ["runbook#tail-latency",
+     "A p99 latency spike with a flat p50 is a queueing problem. Check pool checkout time and the slow query log."],
+    ["runbook#key-rotation",
+     "Rotate the api signing key by creating a new key, publishing both keys for one day, then removing the old key."],
+    ["guide#auth-tokens",
+     "A jwt token expires after one hour. The client must refresh the token before expiry."],
+    ["handbook#security-misc",
+     "Secrets are stored in the vault and mounted into pods at deploy time. Do not check credentials into the repository. Access reviews run every quarter."],
+    ["guide#billing-plan",
+     "Seats are charged monthly. Usage above the plan limit is charged per seat at the end of the month."],
+    ["runbook#invoice-dispute",
+     "An invoice dispute goes to finance. A refund is issued to the original charge."],
+    ["handbook#faq-index",
+     "This page indexes the runbooks and guides maintained by the platform team. Connection pool exhausted during a rolling deploy: see the ops handbook. Memory limits, OOM events, node sizing and the work_mem setting are covered in the pod sizing guide. Index bloat, vacuum, planner statistics and slow query analysis are covered in the storage guide. Replication lag, failover, standby promotion and snapshot restore are covered in the database runbooks. Backup retention, nightly snapshot schedules and archive policy are covered in the backup guide. Billing, seats, invoices, refunds and monthly usage go to the finance channel. Api tokens, jwt expiry, signing key rotation and vault secrets are covered in the security handbook."],
+    ["guide#backup-restore",
+     "Restore from a snapshot into a new cluster. Never restore over a running primary."]
+  ];
+
+  var QUERIES = {
+    replica:    { text: "p99 latency spike after adding a read replica",
+                  gold: "handbook#replica-notes",
+                  note: "the answer is one sentence of a seven-sentence page about replica billing and retention" },
+    pooldeploy: { text: "connection pool exhausted during a rolling deploy",
+                  gold: "handbook#ops-misc",
+                  note: "the corpus also contains an index page whose table of contents restates this query" },
+    maxconn:    { text: "does raising max_connections fix pool exhaustion",
+                  gold: "guide#max-connections",
+                  note: "a short chunk that is on topic in every sentence, so there is nothing for pooling to dilute" }
+  };
+
+  function tok(s) { return s.toLowerCase().match(/[a-z0-9_]+/g) || []; }
+  function splitSents(s) {
+    return s.split(".").map(function (x) { return x.trim(); })
+      .filter(function (x) { return x.length; })
+      .map(function (x) { return x + "."; });
+  }
+  function dot(a, b) { var s = 0; for (var i = 0; i < D; i++) s += a[i] * b[i]; return s; }
+  function len(a) { return Math.sqrt(dot(a, a)); }
+  function nrm(a) { var n = len(a); if (n === 0) return a.slice();
+    var o = new Array(D); for (var i = 0; i < D; i++) o[i] = a[i] / n; return o; }
+  function cos(a, b) { var n = len(a) * len(b); return n === 0 ? 0 : dot(a, b) / n; }
+  function vecOf(t) { return LEX.hasOwnProperty(t) ? LEX[t] : zero(); }
+  function sumVec(ts) { var o = zero();
+    for (var j = 0; j < ts.length; j++) { var x = vecOf(ts[j]);
+      for (var i = 0; i < D; i++) o[i] += x[i]; }
+    return o; }
+
+  var INDEX = DOCS.map(function (d) {
+    var ss = splitSents(d[1]).map(function (s) {
+      var ts = tok(s), sum = sumVec(ts);
+      return { text: s, n: ts.length, sum: sum, vec: nrm(sum) };
+    });
+    var tot = zero(), nTok = 0;
+    ss.forEach(function (s) { nTok += s.n; for (var i = 0; i < D; i++) tot[i] += s.sum[i]; });
+    // The bi-encoder vector: mean-pooled tokens, L2-normalised, computed once.
+    return { id: d[0], ss: ss, nTok: nTok, vec: nrm(tot) };
+  });
+  var N = INDEX.length;
+
+  // One layer of query-conditioned pooling. beta = 0 reproduces the token mean
+  // exactly, which is why the two columns coincide at the left end of the slider.
+  function attend(doc, qv, beta) {
+    var rel = doc.ss.map(function (s) { return cos(qv, s.vec); });
+    var ex = doc.ss.map(function (s, i) { return s.n * Math.exp(beta * rel[i]); });
+    var Z = 0; ex.forEach(function (e) { Z += e; });
+    var w = ex.map(function (e) { return e / Z; });
+    var acc = zero();
+    doc.ss.forEach(function (s, j) {
+      for (var i = 0; i < D; i++) acc[i] += w[j] * s.sum[i] / s.n;
+    });
+    return { w: w, rel: rel, vec: nrm(acc) };
+  }
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  function f(x, n) { return x.toFixed(n); }
+  function human(ms) {
+    if (ms < 1000) return f(ms, 0) + " ms";
+    if (ms < 90000) return f(ms / 1000, 1) + " s";
+    if (ms < 5400000) return f(ms / 60000, 1) + " min";
+    return f(ms / 3600000, 1) + " h";
+  }
+  function humanN(c) {
+    if (c >= 1000000) return (c / 1000000) + "M";
+    if (c >= 1000) return (c / 1000) + "k";
+    return String(c);
+  }
+
+  var MS_PER_PAIR = 10.7; // ColBERT Table 1: 10,700 ms for 1,000 passages, BERT-base, one V100.
+
+  function compute() {
+    var qk = input("query").value;
+    var depth = +input("depth").value;
+    var beta = +input("beta").value;
+    var whole = input("whole").checked;
+    var corpus = Math.pow(10, +input("corpus").value);
+
+    var Q = QUERIES[qk];
+    var qv = nrm(sumVec(tok(Q.text)));
+
+    var bi = INDEX.map(function (d) { return { id: d.id, s: cos(qv, d.vec), d: d }; })
+      .sort(function (a, b) { return b.s - a.s; });
+
+    var sent = whole ? bi.slice() : bi.slice(0, depth);
+    var inWindow = {};
+    sent.forEach(function (x) { inWindow[x.id] = 1; });
+
+    var ce = sent.map(function (x) {
+      var a = attend(x.d, qv, beta);
+      return { id: x.id, s: cos(qv, a.vec), d: x.d, a: a, bi: x.s };
+    }).sort(function (a, b) { return b.s - a.s; });
+
+    function rankIn(list, id) {
+      for (var i = 0; i < list.length; i++) if (list[i].id === id) return i + 1;
+      return 0;
+    }
+    var gBi = rankIn(bi, Q.gold);
+    var gFin = rankIn(ce, Q.gold);
+
+    var pairs = sent.length;
+    var gpuMs = pairs * MS_PER_PAIR;
+    var wholeMs = corpus * MS_PER_PAIR;
+
+    // Attention detail for the answer chunk, whether or not it survived.
+    var goldDoc = INDEX.filter(function (d) { return d.id === Q.gold; })[0];
+    var goldAtt = attend(goldDoc, qv, beta);
+    var goldScore = cos(qv, goldAtt.vec);
+
+    var log = [];
+    log.push({ kind: "info", tag: "query",
+      text: '"' + Q.text + '" &mdash; ' + Q.note + ". The corpus is " + N +
+        " chunks; the bi-encoder vectors were computed at index time and do not depend on this query." });
+
+    log.push({ kind: gBi <= 3 ? "info" : "warn", tag: "stage 1",
+      text: "<b>" + Q.gold + "</b> is rank " + gBi + " at " + f(bi[gBi - 1].s, 3) +
+        ". Rank 1 is <b>" + bi[0].id + "</b> at " + f(bi[0].s, 3) + "." });
+
+    if (!whole && gBi > depth) {
+      log.push({ kind: "blocked", tag: "window",
+        text: "the window is " + depth + " and the answer is rank " + gBi +
+          ". <b>It was never sent to the scorer.</b> The scorer would have given it " +
+          f(goldScore, 3) + ", which is " +
+          (goldScore > ce[0].s ? "higher than the " + f(ce[0].s, 3) + " that won" : "not enough to win anyway") +
+          " &mdash; but it was never asked. No reranker recovers a document the first stage did not return." });
+    } else {
+      var top = goldAtt.w.indexOf(Math.max.apply(null, goldAtt.w));
+      log.push({ kind: "info", tag: "attention",
+        text: "of the answer chunk's " + goldDoc.ss.length + " sentences, sentence " + (top + 1) +
+          " carries <b>" + f(goldAtt.w[top] * 100, 1) + "%</b> of the pooled vector at &beta; = " + beta +
+          " (its cosine against the query is " + f(goldAtt.rel[top], 3) + "; at &beta; = 0 it would carry " +
+          f(goldDoc.ss[top].n / goldDoc.nTok * 100, 1) + "%, its share of the tokens). Score " +
+          f(bi[gBi - 1].s, 3) + " &rarr; " + f(goldScore, 3) + "." });
+    }
+
+    if (beta === 0) {
+      log.push({ kind: "info", tag: "beta = 0",
+        text: "with no attention the pooling weights are each sentence's token share, so the joint scorer " +
+          "computes the token mean &mdash; the bi-encoder's own vector. Both columns agree to machine " +
+          "precision. <b>A cross-encoder with its attention removed is a bi-encoder.</b>" });
+    }
+
+    if (ce.length && ce[0].id !== Q.gold) {
+      var w = ce[0];
+      var wt = w.a.w.indexOf(Math.max.apply(null, w.a.w));
+      log.push({ kind: "warn", tag: "winner",
+        text: "<b>" + w.id + "</b> won at " + f(w.s, 3) + " on the strength of one sentence &mdash; &ldquo;" +
+          w.d.ss[wt].text + "&rdquo; &mdash; which holds " + f(w.a.w[wt] * 100, 1) +
+          "% of its pooled vector. It was rank " + rankIn(bi, w.id) + " for the bi-encoder at " +
+          f(w.bi, 3) + "." });
+    }
+
+    log.push({ kind: "info", tag: "cost",
+      text: "the scorer ran <b>" + pairs + "</b> forward passes, one per candidate. At ColBERT's measured " +
+        "10.7 ms per query-passage pair for BERT-base on a V100 that is <b>" + human(gpuMs) +
+        "</b> added before generation starts. The same policy over " + humanN(corpus) +
+        " chunks would be " + human(wholeMs) + " per query, which is why this is a second stage." });
+
+    log.push({ kind: gFin === 1 ? "ok" : (gFin > 0 ? "warn" : "blocked"), tag: "result",
+      text: gFin === 1
+        ? "<b>" + Q.gold + "</b> is first at " + f(ce[0].s, 3) +
+          (ce[1] ? ", ahead of " + ce[1].id + " by " + f(ce[0].s - ce[1].s, 3) : ", alone") + "."
+        : gFin === 0
+          ? "<b>" + Q.gold + "</b> is not in the output. This is a recall failure and the reranker is not the stage that can fix it."
+          : "<b>" + ce[0].id + "</b> is first at " + f(ce[0].s, 3) + "; the answer is rank " + gFin +
+            " at " + f(ce[gFin - 1].s, 3) + ", behind by " + f(ce[0].s - ce[gFin - 1].s, 3) + "." });
+
+    return { Q: Q, bi: bi, ce: ce, gBi: gBi, gFin: gFin, depth: depth, beta: beta,
+             whole: whole, pairs: pairs, gpuMs: gpuMs, wholeMs: wholeMs, corpus: corpus,
+             goldDoc: goldDoc, goldAtt: goldAtt, log: log };
+  }
+
+  function col(title, sub, rows, goldId, cut) {
+    var html = '<div><div class="dc-col-head">' + title + "<span>" + sub + "</span></div>";
+    if (!rows.length) {
+      html += '<p class="dc-col-none">empty</p>';
+    }
+    rows.forEach(function (x, i) {
+      if (cut && i === cut) html += '<div class="dc-col-cut">not sent to the reranker</div>';
+      var kind = x.id === goldId ? "gold" : (i === 0 ? "max" : "");
+      html += '<div class="dc-col-row" data-kind="' + kind + '">' +
+        '<span class="dc-col-n">' + (i + 1) + "</span>" +
+        '<span class="dc-col-id">' + x.id + "</span>" +
+        '<span class="dc-col-s">' + f(x.s, 3) + "</span></div>";
+    });
+    return html + "</div>";
+  }
+
+  function render() {
+    var s = compute();
+
+    out.depth.textContent = s.whole ? "all " + N : s.depth;
+    out.beta.textContent = s.beta;
+    out.corpus.textContent = humanN(s.corpus);
+
+    out.final.textContent = s.gFin === 0 ? "gone" : s.gFin;
+    out.stage1.textContent = s.gBi;
+    out.stage1.parentNode.dataset.state = s.gBi > 3 ? "warn" : "";
+    var inWin = s.whole || s.gBi <= s.depth;
+    out.ceiling.textContent = inWin ? "yes" : "no";
+    out.ceiling.parentNode.dataset.state = inWin ? "" : "warn";
+    out.pairs.textContent = s.pairs;
+    out.gpu.textContent = human(s.gpuMs);
+    out.gpu.parentNode.dataset.state = s.gpuMs > 1000 ? "warn" : "";
+    out.whole.textContent = human(s.wholeMs);
+    out.whole.parentNode.dataset.state = s.wholeMs > 1000 ? "warn" : "";
+
+    out.cols.innerHTML =
+      col("1 &middot; bi-encoder", "cosine on vectors built at index time",
+          s.bi, s.Q.gold, s.whole ? 0 : s.depth) +
+      col("2 &middot; after the joint scorer", "&beta; = " + s.beta + ", " + s.pairs + " pairs scored",
+          s.ce, s.Q.gold, 0);
+
+    out.cols.setAttribute("aria-label",
+      "The answer, " + s.Q.gold + ", is rank " + s.gBi + " for the bi-encoder and " +
+      (s.gFin === 0 ? "absent from the reranked list because it was outside the candidate window"
+                    : "rank " + s.gFin + " after reranking") +
+      ". The reranked list is headed by " + (s.ce.length ? s.ce[0].id : "nothing") + ".");
+
+    var maxW = Math.max.apply(null, s.goldAtt.w);
+    out.attcap.innerHTML = "Inside the joint scorer &mdash; " + s.Q.gold;
+    out.att.innerHTML = s.goldDoc.ss.map(function (sn, i) {
+      var w = s.goldAtt.w[i];
+      return '<div class="dc-att-row" data-kind="' + (w === maxW ? "max" : "") + '">' +
+        '<span class="dc-att-n">s' + (i + 1) + "</span>" +
+        '<span class="dc-att-w">' + f(w * 100, 1) + "%</span>" +
+        '<span class="dc-att-track">' +
+          '<i class="dc-att-fill" style="width:' + Math.max(0.6, w * 100) + '%"></i>' +
+          '<span class="dc-att-text">' + sn.text + " <em>(" + sn.n + " tokens, cos " +
+          f(s.goldAtt.rel[i], 3) + ")</em></span>" +
+        "</span></div>";
+    }).join("");
+    out.att.setAttribute("aria-label",
+      "Sentence " + (s.goldAtt.w.indexOf(maxW) + 1) + " of " + s.goldDoc.ss.length +
+      " carries " + f(maxW * 100, 1) + " percent of the answer chunk's pooled vector at beta " + s.beta + ".");
+
+    out.log.innerHTML = s.log.map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Why the score cannot be precomputed</h2>
+
+  <p>
+    Set &beta; to 0 and compare the two columns. They are identical, to every
+    decimal the panel prints and eleven more it does not. The joint scorer with
+    its attention switched off <em>is</em> the bi-encoder. Everything a
+    cross-encoder can do that a bi-encoder cannot is contained in the freedom to
+    weight the document differently depending on the query.
+  </p>
+
+  <p>
+    And that freedom is precisely what makes it uncacheable. The bi-encoder's
+    output for a chunk is a function of the chunk alone, so you compute it once
+    and store it. The cross-encoder's output is a function of the pair, so there
+    are as many outputs as there are pairs. The sentence-transformers
+    documentation puts the consequence bluntly: "A Cross-Encoder does not produce
+    a sentence embedding. Also, we are not able to pass individual sentences to a
+    Cross-Encoder." Their own worked example is clustering 10,000 sentences —
+    about 50 million pairs, roughly 65 hours with a cross-encoder, against 5
+    seconds of bi-encoder embedding followed by ordinary vector arithmetic.
+  </p>
+
+  <p>
+    The original passage reranker, Nogueira and Cho's 2019 "Passage Re-ranking
+    with BERT", is a two-page description of doing exactly this. They "feed the
+    query as sentence A and the passage text as sentence B", take the
+    <code>[CLS]</code> vector through a single linear layer to get the
+    probability that the passage is relevant, and — the load-bearing sentence —
+    "compute this probability for each passage independently". It took the top
+    spot on the MS MARCO leaderboard, 35.8 MRR@10 on the evaluation set against
+    the previous best of 28.1, which is the 27% relative improvement the paper is
+    remembered for.
+  </p>
+
+  <p>
+    Two details from that paper are worth carrying into your own pipeline,
+    because they are still true of every cross-encoder API you can buy. The query
+    is truncated to 64 tokens. The query, passage and separators together are
+    truncated to 512. If your chunks are pages, the reranker is scoring the first
+    part of the page and guessing about the rest, which is one more reason that
+    [[rag-chunking-boundaries|where you cut the document]] decides what the rest
+    of the pipeline is allowed to do.
+  </p>
+</section>
+
+<section>
+  <h2>The arithmetic that forces it to be a second stage</h2>
+
+  <p>
+    Khattab and Zaharia measured it in the ColBERT paper. Reranking the official
+    BM25 top-1000 for a single MS MARCO query with BERT-base took <b>10,700
+    ms</b> and 97 teraFLOPs of arithmetic on one Tesla V100. BERT-large took
+    32,900 ms and 340 teraFLOPs. ColBERT, which keeps a vector per token and
+    scores with a cheap interaction instead of a joint forward pass, took 61 ms
+    and 7 gigaFLOPs — 175 times faster and about 14,000 times less arithmetic —
+    for 34.9 MRR@10 against BERT-base's 34.7.
+  </p>
+
+  <p>
+    Divide 10,700 by 1,000 and you get the number this whole architecture is
+    built around: <b>10.7 ms per query-document pair</b>. That is the figure the
+    panel's cost model uses, and it is why the readouts behave the way they do.
+    Ten candidates is 107 ms. A hundred is 1.07 seconds. MS MARCO's collection is
+    8,841,823 passages, so scoring all of them for one query is about 26 hours.
+    Drag <b>a real corpus, for the cost projection</b> and watch the number cross
+    from "a latency budget" into "a batch job" somewhere around ten thousand
+    chunks.
+  </p>
+
+  <p>
+    Be careful how you carry that number around. It is a 2020 measurement of
+    BERT-base on a V100, and a 2026 reranker is a smaller distilled model on
+    faster hardware with better batching, so the absolute figure is long out of
+    date. The <em>shape</em> is not. Cost is linear in the number of candidates,
+    it is paid on every query, and it cannot be amortised across queries the way
+    an index can, because the thing being computed depends on the query. No
+    hardware generation changes that; it is the definition of the model.
+  </p>
+
+  <p>
+    The middle of the panel's &beta; slider is, loosely, where
+    [[rag-late-interaction-colbert|late interaction]] lives: enough
+    query-dependence to fix the pooling problem, cheap enough to run wide. That
+    is a real architectural family and it deserves its own page.
+  </p>
+</section>
+
+<section>
+  <h2>The candidate window is a ceiling, and it defaults to 10</h2>
+
+  <p>
+    Put the query back on the replica question, keep &beta; at 6, and set the
+    candidate slider to 5. The final list's top result is
+    <code>runbook#tail-latency</code> at 0.869 and the answer is not in the list
+    at any position. The scorer that would have ranked it first at 0.936 was
+    never given it. Tick <b>score every chunk in the corpus instead</b> and it
+    returns to rank 1 — the answer was always findable, it was always scorable,
+    and the only thing standing between you and it was a number in a config file.
+  </p>
+
+  <p>
+    That number is smaller than most people think. Elasticsearch's
+    <code>text_similarity_reranker</code> retriever takes a
+    <code>rank_window_size</code> parameter described as "the number of top
+    documents to consider in the re-ranking process", and it <b>defaults to
+    10</b>. If you added a reranker to an Elasticsearch query and did not set
+    that parameter, your expensive cross-encoder is reordering ten documents.
+  </p>
+
+  <p>
+    Two consequences follow, and they point in opposite directions from what
+    people expect.
+  </p>
+
+  <p>
+    <b>Recall is fixed before the reranker starts.</b> Whatever fraction of your
+    queries have their answer inside the window is the best the whole pipeline
+    can do, and no reranker improves it by a single query. ColBERT's Table 2
+    gives the numbers for BM25 on MS MARCO: recall of <b>59.2</b> at depth 50,
+    <b>73.8</b> at 200, and <b>85.7</b> at 1000. Read those as ceilings. Rerank a
+    window of 50 and four queries in ten are unanswerable no matter how good your
+    reranker is. Even at a window of 1000 — ten seconds of V100 time per query —
+    one query in seven has no correct document in the set being reordered.
+    Nogueira and Cho say the same thing about their own setup in one clause:
+    "some of the relevant passages might not be retrieved by BM25."
+  </p>
+
+  <p>
+    <b>And your window is not even the true top-k.</b> If the first stage is an
+    approximate index, it has already dropped candidates before the window is
+    applied, so the effective ceiling is lower than the exhaustive recall figure
+    you looked up. That is
+    [[rag-ann-recall-hnsw|the recall of the approximate index]], and it composes
+    multiplicatively with everything here. The only stage that can genuinely
+    raise recall is widening the retrieval, which is what
+    [[rag-hybrid-retrieval-fusion|running a second retriever and fusing the
+    lists]] does: fusion changes the candidate set, reranking changes its order.
+    Only one of them can help a query whose answer is at rank 340.
+  </p>
+</section>
+
+<section>
+  <h2>The two ways a reranker makes things worse</h2>
+
+  <p>
+    <b>One: it promotes the page that restates your question.</b> Switch the
+    query to "connection pool exhausted during a rolling deploy". The answer,
+    <code>handbook#ops-misc</code>, is at bi-encoder rank 4. At &beta; = 6 the
+    reranker moves it up — to rank <em>2</em>, at 0.974, behind
+    <code>handbook#faq-index</code> at 0.998.
+  </p>
+
+  <p>
+    Look at what <code>handbook#faq-index</code> is. It is a table of contents.
+    One of its lines reads "Connection pool exhausted during a rolling deploy:
+    see the ops handbook." That line is a near-perfect match for the query
+    because it <em>is</em> the query, and once the scorer is allowed to
+    concentrate, it concentrates there and scores the chunk on that line alone.
+    The bi-encoder never had this problem: mean pooling diluted that one line
+    across seven other lines about memory limits, index bloat and billing, and
+    put the index page at rank 8.
+  </p>
+
+  <p>
+    This is the mechanism behind every report of the form "my reranker keeps
+    promoting the FAQ / the glossary / the changelog / the docs index". Resemblance
+    to the query and answering the query are different properties, and a scorer
+    with sharper attention gets better at measuring the first one. Drag &beta;
+    down: at 3 the answer is first at 0.9728 against 0.9540, at 2 it is first at
+    0.9677 against 0.8513, and at 4 it loses to 0.9861. The useful band is narrow and nothing in
+    the API tells you where it is.
+  </p>
+
+  <p>
+    A production cross-encoder handles this case better than the panel's
+    one-layer cartoon does, because it was trained on query-passage relevance
+    judgements and has therefore seen many examples of a title that restates a
+    question and does not answer it. Better, though, is not solved: an unanswered
+    Stack Overflow question titled "Azure AI Search semantic ranker degrades
+    vector search quality" is exactly this failure met in production, and the
+    reason nobody answered it is that the answer requires measuring the stage
+    separately rather than reading a config page.
+  </p>
+
+  <p>
+    <b>Two: it changes nothing and you pay for it anyway.</b> Switch to "does
+    raising max_connections fix pool exhaustion". The bi-encoder already returns
+    <code>guide#max-connections</code> first at 0.998, because that chunk is
+    short, on-topic in every sentence, and has nothing to dilute. Move &beta;
+    across its entire range. The answer stays at rank 1 and the top of the list
+    never changes. You have added 107 milliseconds to the critical path, before
+    generation has started, to confirm a decision that was already correct.
+  </p>
+
+  <p>
+    Both failures share a shape: a reranker is a precision instrument, and most
+    RAG pipelines that feel broken are broken on recall. Before you add one,
+    measure how often the answer is already in the window and how often the
+    stage-1 top-1 is already right. Those two numbers tell you the maximum and
+    the minimum benefit available, and they take an afternoon to produce.
+  </p>
+
+  <p>
+    There is one more control worth trying here, because it is genuinely
+    counterintuitive. Keep the pool-and-deploy query at &beta; = 6 and pull the
+    candidate window from 10 down to 7. The answer jumps to rank 1. Narrowing the
+    window did not improve the reranker; it removed the distractor, which sat at
+    bi-encoder rank 8. Tuning rerank depth against a small evaluation set will
+    find effects like this and present them as improvements. They do not
+    generalise, because they are facts about which distractor happened to sit
+    just inside the boundary.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    Every diagnosis in this lesson is the same measurement: instrument the two
+    stages separately and record the rank of a known-good document in each.
+  </p>
+
+  <p>
+    <b>Measure the ceiling before you measure the reranker.</b> Take fifty
+    queries with the correct chunk labelled, run only stage 1, and report the
+    fraction of queries whose answer appears within your candidate window. That
+    is [[rag-evaluation-recall-at-k|recall at k]] where k is your rerank depth,
+    and it is the reranker's maximum achievable top-1 rate. If it is 0.62, then
+    38% of your queries are lost before the reranker is called and the reranker
+    is not the thing to fix. Report it at several depths — 10, 50, 200 — and the
+    shape of that curve tells you what widening the window is worth in your
+    corpus, which is a completely different number from what it is worth in MS
+    MARCO.
+  </p>
+
+  <p>
+    <b>Elasticsearch.</b> Check whether <code>rank_window_size</code> appears in
+    your <code>text_similarity_reranker</code> block at all; if it does not, it
+    is 10. Set it well above <code>size</code> — the examples in Elastic's own
+    documentation use 100 — and note that raising it multiplies your inference
+    bill and your latency linearly, so this is a budget decision with a quality
+    side effect rather than the reverse. The retriever also accepts
+    <code>min_score</code>, and the documentation's warning about it is the
+    important part: "score calculations vary depending on the model used." Which
+    brings us to the next thing.
+  </p>
+
+  <p>
+    <b>Do not threshold or alert on cross-encoder scores.</b> A cross-encoder
+    emits a per-pair logit or probability from a model trained on a particular
+    relevance distribution. It is not calibrated across queries, it is not
+    comparable across models, and it changes meaning when you change the model
+    version. A cutoff of 0.5 that drops 3% of results today can drop 40% after a
+    model upgrade with no code change and no error. If you need a cutoff, derive
+    it per deployment from a labelled set and re-derive it whenever the model
+    changes.
+  </p>
+
+  <p>
+    <b>Log both ranks, per query.</b> For every request, record the stage-1 rank
+    and the final rank of whatever the user ended up clicking or the answer ended
+    up citing. Three buckets fall out and each has a different fix: the answer
+    was outside the window (widen retrieval, or fuse a second retriever — the
+    reranker is irrelevant to this bucket); the answer was inside the window and
+    the reranker demoted it (your distractors resemble the query more than your
+    answers do, which is usually a chunking or a boilerplate problem); the
+    reranker left the order alone (you are paying for nothing on these queries
+    and could route them past it).
+  </p>
+
+  <p>
+    <b>Budget the depth twice.</b> The candidate window costs you inference time
+    before generation starts, and the documents you keep afterwards cost you
+    again in [[llm-kv-cache|the KV cache]] during generation. Those are the same
+    slider from two directions, which is the actual argument for the funnel
+    shape: retrieve wide, because recall is set there and cannot be recovered;
+    rerank a window you have measured; pass five good chunks to the model rather
+    than twenty mediocre ones, because prefill is charged per token and attention
+    quality falls off with irrelevant context.
+  </p>
+
+  <div class="dc-quiz" id="dc-rr-quiz">
+    <p class="dc-quiz-q">
+      Your evaluation set says recall@50 for stage 1 is 0.74 and your reranker's
+      top-1 accuracy over a window of 50 is 0.61. Your manager asks for a better
+      reranker to get top-1 above 0.80. What do you tell them?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="better">A stronger cross-encoder should close most of that gap</button>
+      <button type="button" data-choice="ceiling" data-correct="1">0.74 is the ceiling; a perfect reranker gets 0.74 and 0.80 requires widening the window</button>
+      <button type="button" data-choice="depth">Lower the window to 20 so the reranker has fewer distractors</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+</section>
+
+
+
+
+
+<script>
+(function () {
+  var root = document.getElementById("dc-rr-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    better: "A reranker can only reorder the 50 documents it was given. On the 26% of queries where the answer is not among them, every reranker in existence scores zero, because the document it would have to promote is not in the list. The most a perfect reranker achieves here is 0.74.",
+    ceiling: "Right. Recall@50 is the reranker's ceiling: it is the fraction of queries where a correct answer is even present in the set being reordered. You are at 0.61 of an available 0.74, so there is 0.13 of reranker headroom and 0.26 that only a wider or better first stage can reach. Measure recall at 100 and 200 before spending anything on the reranker, and check whether an approximate index is losing candidates before the window is even applied.",
+    depth: "Narrowing the window removes distractors, so it can raise top-1 on a small evaluation set — this lesson's panel shows exactly that effect at depth 8. But it lowers the ceiling: recall@20 is necessarily no higher than recall@50, so you are trading a real bound for a local artefact of which distractor sat where. It cannot get you to 0.80 if recall@20 is below 0.80."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

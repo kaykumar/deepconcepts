@@ -1,0 +1,1361 @@
+<section>
+  <p class="dc-lede">
+    Attention is a lookup in which nothing is looked up. Every position asks a
+    question, every position advertises an answer, and instead of picking the
+    best match the model keeps all of them and takes a weighted average. That
+    single design choice is why a transformer trains in parallel, why processing
+    a prompt costs the square of its length, and why generating the next token
+    after it does not.
+  </p>
+
+  <p>
+    Three vectors come out of each position, produced by three different learned
+    matrices applied to the same input. The <b>query</b> is what this position
+    is looking for. The <b>key</b> is what this position offers to anyone
+    looking. The <b>value</b> is what actually gets copied if someone looks. The
+    query and the key are separate projections of the same token, which is the
+    part that surprises people: a token advertises something different from what
+    it asks for, so attention from position 3 to position 1 is not the same
+    number as attention from 1 to 3.
+  </p>
+
+  <p>
+    The operation itself is four steps, and Vaswani et al. wrote it on one line
+    in 2017:
+  </p>
+
+  <p class="dc-attn-formula">
+    Attention(Q, K, V) = softmax( Q K<sup>T</sup> / √<b>d<sub>k</sub></b> ) V
+  </p>
+
+  <p>
+    Read right to left. <code>Q K<sup>T</sup></code> is one dot product for
+    every (query, key) pair — a raw score saying how well position i's question
+    matches position j's advertisement. Dividing by
+    <code>√d<sub>k</sub></code>, the square root of the key vector's length,
+    keeps those scores in a range the softmax can work with. The softmax turns
+    each row of scores into weights that are positive and sum to 1. Multiplying
+    by <code>V</code> averages the value vectors using those weights. The output
+    for position i is a blend of every value it was allowed to see.
+  </p>
+
+  <p>
+    Below is one attention head with real numbers in it. Eight words, each a
+    real 8-dimensional vector; three real projection matrices; real dot
+    products; a real softmax. Nothing is drawn from a formula — the heatmap is
+    the arithmetic. Start by moving <b>inspect query</b> to position 2 and
+    reading the panel underneath it, then turn the <b>causal mask</b> off.
+  </p>
+
+  <div class="dc-sim" id="dc-attn">
+    <div class="dc-controls">
+      <div class="dc-attn-seqwrap">
+        <span class="dc-ctl-label">the sequence — pick any word at any position</span>
+        <div class="dc-attn-seq">
+          <label class="dc-attn-slot" data-slot="0"><span>0</span><select class="dc-attn-select" data-tok="0"><option>the</option><option>cat</option><option>fish</option><option>mat</option><option>sat</option><option>ate</option><option>on</option><option>it</option></select></label>
+          <label class="dc-attn-slot" data-slot="1"><span>1</span><select class="dc-attn-select" data-tok="1"><option>the</option><option selected>cat</option><option>fish</option><option>mat</option><option>sat</option><option>ate</option><option>on</option><option>it</option></select></label>
+          <label class="dc-attn-slot" data-slot="2"><span>2</span><select class="dc-attn-select" data-tok="2"><option>the</option><option>cat</option><option>fish</option><option>mat</option><option selected>sat</option><option>ate</option><option>on</option><option>it</option></select></label>
+          <label class="dc-attn-slot" data-slot="3"><span>3</span><select class="dc-attn-select" data-tok="3"><option>the</option><option>cat</option><option>fish</option><option>mat</option><option>sat</option><option>ate</option><option selected>on</option><option>it</option></select></label>
+          <label class="dc-attn-slot" data-slot="4"><span>4</span><select class="dc-attn-select" data-tok="4"><option selected>the</option><option>cat</option><option>fish</option><option>mat</option><option>sat</option><option>ate</option><option>on</option><option>it</option></select></label>
+          <label class="dc-attn-slot" data-slot="5"><span>5</span><select class="dc-attn-select" data-tok="5"><option>the</option><option>cat</option><option>fish</option><option selected>mat</option><option>sat</option><option>ate</option><option>on</option><option>it</option></select></label>
+          <label class="dc-attn-slot" data-slot="6"><span>6</span><select class="dc-attn-select" data-tok="6"><option>the</option><option>cat</option><option>fish</option><option>mat</option><option>sat</option><option>ate</option><option>on</option><option selected>it</option></select></label>
+          <label class="dc-attn-slot" data-slot="7"><span>7</span><select class="dc-attn-select" data-tok="7"><option>the</option><option>cat</option><option>fish</option><option>mat</option><option>sat</option><option selected>ate</option><option>on</option><option>it</option></select></label>
+        </div>
+      </div>
+
+      <div class="dc-attn-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">sequence length<b data-out="n">6</b></span>
+          <input type="range" min="3" max="8" value="6" step="1" data-in="n">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">inspect query<b data-out="row">2 · sat</b></span>
+          <input type="range" min="0" max="7" value="2" step="1" data-in="row">
+        </label>
+      </div>
+
+      <fieldset class="dc-attn-fieldset">
+        <legend class="dc-ctl-label">phase</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-attn-phase" value="prefill" checked> <span>prefill — all positions in one pass</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-attn-phase" value="decode"> <span>decode — one new token, keys cached</span></label>
+      </fieldset>
+
+      <div class="dc-toggles">
+        <label class="dc-toggle"><input type="checkbox" data-in="causal" checked> <span>causal mask</span></label>
+        <label class="dc-toggle"><input type="checkbox" data-in="scale" checked> <span>divide scores by √d<sub>k</sub></span></label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      The head is 5-dimensional on the key side and 4-dimensional on the value
+      side, so you can read every number. The projection matrices are built by
+      hand rather than trained: verbs query for animate nouns, prepositions
+      query for verbs, pronouns query for animate nouns, and function words
+      advertise being function words. The arithmetic is exactly what a real head
+      does; only the matrices are hand-picked, so that the pattern means
+      something in English.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="dots">—</b><span>dot products this step</span></div>
+      <div class="dc-readout"><b data-out="top">—</b><span>strongest source</span></div>
+      <div class="dc-readout"><b data-out="eff">—</b><span>effective tokens attended</span></div>
+      <div class="dc-readout"><b data-out="maxs">—</b><span>largest score into softmax</span></div>
+      <div class="dc-readout"><b data-out="waste">—</b><span>pairs computed then discarded</span></div>
+      <div class="dc-readout"><b data-out="phase">—</b><span>what this step is</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Attention weights — row = the position asking, column = the position answering</figcaption>
+      <div class="dc-attn-heat" data-out="heat" role="img" aria-label="Attention weight matrix"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> weight on a position the
+        query is allowed to see, darker meaning more weight ·
+        <span class="dc-swatch dc-swatch--hot"></span> weight on a position in
+        the query's future, which only appears when the causal mask is off ·
+        <span class="dc-swatch dc-swatch--merged"></span> a row computed on an
+        earlier step and not recomputed. A dot is a pair the mask removed. Every
+        row sums to 1.000, which the right-hand column checks.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>The arithmetic behind the inspected row</figcaption>
+      <div class="dc-attn-log" data-out="log" aria-live="polite"></div>
+    </figure>
+
+    <p class="dc-caption">
+      Every figure here is computed in the page from the vectors above: the dot
+      products, the division by √5, the exponentials, the normalising sum and
+      the weighted average of the value vectors. The words and the projection
+      matrices are a teaching fixture, not a trained model, and a real head has
+      a key dimension of 128 rather than 5 — noted where that changes the size
+      of an effect.
+    </p>
+  </div>
+
+  <p>
+    With the defaults, row 2 — the query from <code>sat</code> — puts 0.77 of
+    its weight on <code>cat</code> and 0.07 on <code>the</code>. The verb found
+    its subject. It did not find it by searching; it computed three dot
+    products, exponentiated them, and divided by their sum. That is the whole
+    mechanism, and the reason it is called soft: <code>the</code> did not lose,
+    it got 7%.
+  </p>
+
+  <p>
+    Now switch the <b>causal mask</b> off. Row 2 hands 0.23 of its weight to
+    <code>mat</code>, a word three positions in its future. Row 0 and row 4 —
+    both the token <code>the</code> — become numerically identical, because
+    without the mask the two positions see exactly the same set of tokens and
+    attention has no notion of order to tell them apart. Order enters a
+    transformer through [[llm-positional-encoding|positional encoding]], not
+    through this operation.
+  </p>
+
+<style>
+  .dc-attn-formula {
+    font: 500 0.95rem/1.7 var(--mono);
+    background: var(--surface);
+    border-left: 2px solid var(--calm);
+    padding: 0.8rem 0.9rem;
+    margin: 1.2rem 0;
+  }
+  .dc-attn-formula b { color: var(--hot); font-weight: 600; }
+
+  .dc-attn-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-attn-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-attn-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-attn-seqwrap { grid-column: 1 / -1; }
+  .dc-attn-seq { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+  .dc-attn-slot { display: flex; flex-direction: column; gap: 0.2rem; }
+  .dc-attn-slot > span {
+    font: 500 0.62rem/1 var(--mono);
+    letter-spacing: 0.08em;
+    color: var(--muted);
+  }
+  .dc-attn-slot[data-off="1"] { display: none; }
+  .dc-attn-select {
+    font: 500 0.76rem/1.3 var(--mono);
+    color: var(--ink);
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.3rem 0.35rem;
+  }
+
+  .dc-attn-heat { overflow-x: auto; }
+  .dc-attn-htable { border-collapse: collapse; font: 500 0.72rem/1 var(--mono); }
+  .dc-attn-htable th, .dc-attn-htable td {
+    border: 1px solid var(--rule);
+    padding: 0.42rem 0.3rem;
+    text-align: center;
+    min-width: 3.4rem;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+  .dc-attn-htable th { color: var(--muted); font-size: 0.64rem; letter-spacing: 0.04em; }
+  .dc-attn-htable th[scope="row"] { text-align: right; color: var(--ink); }
+  .dc-attn-hcell { color: var(--ink); transition: background-color 140ms ease; }
+  .dc-attn-hcell[data-kind="masked"] { color: var(--muted); background: var(--surface); }
+  .dc-attn-hcell[data-kind="cached"] { color: var(--muted); }
+  .dc-attn-htable tr[data-sel="1"] th[scope="row"] { color: var(--hot); }
+  .dc-attn-htable tr[data-sel="1"] td { border-top-color: var(--ink); border-bottom-color: var(--ink); }
+  .dc-attn-hsum { color: var(--muted); font-size: 0.66rem; }
+
+  .dc-attn-log {
+    margin-top: 0.2rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-attn-log-row {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-attn-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-attn-log-row[data-kind="ok"] .dc-attn-log-tag { color: var(--calm); }
+  .dc-attn-log-row[data-kind="warn"] .dc-attn-log-tag { color: var(--warm); }
+  .dc-attn-log-row[data-kind="blocked"] .dc-attn-log-tag { color: var(--hot); }
+  .dc-attn-log-row[data-kind="info"] .dc-attn-log-tag { color: var(--muted); }
+  .dc-attn-log b { font-weight: 600; }
+
+  .dc-attn-split { display: flex; flex-direction: column; gap: 1.1rem; }
+  .dc-attn-srow { display: flex; flex-direction: column; gap: 0.35rem; }
+  .dc-attn-stitle {
+    font: 600 0.68rem/1 var(--mono);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink);
+  }
+  .dc-attn-strack { display: flex; height: 20px; border: 1px solid var(--ink); overflow: hidden; }
+  .dc-attn-sseg { height: 100%; transition: width 140ms ease; }
+  .dc-attn-sseg[data-kind="attn"] { background: var(--hot); }
+  .dc-attn-sseg[data-kind="rest"] { background: var(--ink); opacity: 0.35; }
+  .dc-attn-sfoot {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.2rem 1.2rem;
+    font: 500 0.7rem/1.4 var(--mono);
+    color: var(--muted);
+  }
+  .dc-attn-sfoot b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+  .dc-attn-var { display: flex; flex-direction: column; gap: 1.1rem; }
+  .dc-attn-vrow { display: flex; flex-direction: column; gap: 0.35rem; }
+  .dc-attn-vbars { display: flex; align-items: flex-end; gap: 2px; height: 96px; border-bottom: 1px solid var(--ink); }
+  .dc-attn-vbar { flex: 1 1 0; min-width: 2px; background: var(--calm); transition: height 140ms ease; }
+  .dc-attn-vbar[data-kind="max"] { background: var(--hot); }
+
+  @media (max-width: 640px) {
+    .dc-attn-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+    .dc-attn-htable th, .dc-attn-htable td { min-width: 2.7rem; padding: 0.32rem 0.18rem; font-size: 0.66rem; }
+  }
+</style><script>
+(function () {
+  var root = document.getElementById("dc-attn");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  // Eight named feature dimensions. A trained model learns an opaque basis;
+  // these are named so the arithmetic can be read.
+  var FEAT = ["DET", "NOUN", "VERB", "PREP", "ANIM", "PRON", "EDIBLE", "PLACE"];
+  var VOCAB = {
+    the:  [1, 0, 0, 0, 0, 0, 0, 0],
+    cat:  [0, 1, 0, 0, 1, 0, 0, 0],
+    fish: [0, 1, 0, 0, 1, 0, 1, 0],
+    mat:  [0, 1, 0, 0, 0, 0, 0, 1],
+    sat:  [0, 0, 1, 0, 0, 0, 0, 0],
+    ate:  [0, 0, 1, 0, 0, 0, 1, 0],
+    on:   [0, 0, 0, 1, 0, 0, 0, 0],
+    it:   [0, 0, 0, 0, 0, 1, 0, 0]
+  };
+  // Key/query channels: what a position advertises, and what it looks for.
+  var KCH = ["subject", "thing", "place", "action", "function"];
+  var VCH = ["animacy", "thing", "place", "action"];
+  var WK = {
+    DET:    [0, 0, 0, 0, 1.0],
+    NOUN:   [0.8, 1.0, 0, 0, 0],
+    VERB:   [0, 0, 0, 1.0, 0],
+    PREP:   [0, 0, 0, 0, 0.5],
+    ANIM:   [0.8, 0, 0, 0, 0],
+    PRON:   [0, 0.4, 0, 0, 0],
+    EDIBLE: [0, 0.4, 0, 0, 0],
+    PLACE:  [0, 0, 1.2, 0, 0]
+  };
+  var WQ = {
+    DET:    [0, 0.9, 0, 0, -0.6],
+    NOUN:   [0, 0, 0, 1.6, -0.6],
+    VERB:   [2.2, 0, 0, 0, -1.8],
+    PREP:   [0, 0, 0, 2.0, -1.2],
+    ANIM:   [0, 0, 0, 0, 0],
+    PRON:   [2.4, 0, 0, 0, -1.8],
+    EDIBLE: [0, 1.0, 0, 0, 0],
+    PLACE:  [0, 0, 0, 0, 0]
+  };
+  var WV = {
+    DET:    [0, 0, 0, 0],
+    NOUN:   [0, 1, 0, 0],
+    VERB:   [0, 0, 0, 1],
+    PREP:   [0, 0, 0, 0],
+    ANIM:   [1, 0, 0, 0],
+    PRON:   [0, 0, 0, 0],
+    EDIBLE: [0, 0, 0, 0],
+    PLACE:  [0, 0, 1, 0]
+  };
+  var DK = KCH.length, DV = VCH.length;
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  var slots = root.querySelectorAll(".dc-attn-slot");
+  var sels = root.querySelectorAll(".dc-attn-select");
+
+  function proj(x, W, d) {
+    var o = [], c, f;
+    for (c = 0; c < d; c++) o.push(0);
+    for (f = 0; f < FEAT.length; f++) {
+      if (!x[f]) continue;
+      var row = W[FEAT[f]];
+      for (c = 0; c < d; c++) o[c] += x[f] * row[c];
+    }
+    return o;
+  }
+  function dot(a, b) {
+    var s = 0;
+    for (var i = 0; i < a.length; i++) s += a[i] * b[i];
+    return s;
+  }
+  function vec(v, dp) {
+    return "[" + v.map(function (x) { return x.toFixed(dp === undefined ? 2 : dp); }).join(", ") + "]";
+  }
+
+  // One attention head, computed exactly as written: scores, scale, mask,
+  // softmax, weighted sum of values.
+  function head(seq, causal, scale) {
+    var n = seq.length, i, j;
+    var q = [], k = [], v = [];
+    for (i = 0; i < n; i++) {
+      q.push(proj(VOCAB[seq[i]], WQ, DK));
+      k.push(proj(VOCAB[seq[i]], WK, DK));
+      v.push(proj(VOCAB[seq[i]], WV, DV));
+    }
+    var s = scale ? 1 / Math.sqrt(DK) : 1;
+    var W = [], O = [], EFF = [], RAW = [], SC = [];
+    for (i = 0; i < n; i++) {
+      var lim = causal ? i : n - 1;
+      var raw = [], sc = [];
+      for (j = 0; j < n; j++) {
+        if (j <= lim) { raw.push(dot(q[i], k[j])); sc.push(dot(q[i], k[j]) * s); }
+        else { raw.push(null); sc.push(null); }
+      }
+      var m = -Infinity;
+      for (j = 0; j < n; j++) if (sc[j] !== null && sc[j] > m) m = sc[j];
+      var ex = [], Z = 0;
+      for (j = 0; j < n; j++) {
+        var e = sc[j] === null ? 0 : Math.exp(sc[j] - m);
+        ex.push(e); Z += e;
+      }
+      var w = [];
+      for (j = 0; j < n; j++) w.push(ex[j] / Z);
+      W.push(w); RAW.push(raw); SC.push(sc);
+      var o = [], c;
+      for (c = 0; c < DV; c++) o.push(0);
+      for (j = 0; j < n; j++) for (c = 0; c < DV; c++) o[c] += w[j] * v[j][c];
+      O.push(o);
+      var H = 0;
+      for (j = 0; j < n; j++) if (w[j] > 0) H -= w[j] * Math.log(w[j]) / Math.LN2;
+      EFF.push(Math.pow(2, H));
+    }
+    return { q: q, k: k, v: v, W: W, O: O, EFF: EFF, RAW: RAW, SC: SC, Z: null };
+  }
+
+  function state() {
+    var n = +input("n").value;
+    var seq = [];
+    for (var i = 0; i < n; i++) seq.push(sels[i].value);
+    var causal = input("causal").checked;
+    var scale = input("scale").checked;
+    var phase = root.querySelector('input[name="dc-attn-phase"]:checked');
+    phase = phase ? phase.value : "prefill";
+    var row = Math.min(+input("row").value, n - 1);
+    if (phase === "decode") row = n - 1;
+    return { n: n, seq: seq, causal: causal, scale: scale, phase: phase, row: row };
+  }
+
+  function render() {
+    var st = state();
+    var n = st.n, i, j;
+
+    for (i = 0; i < slots.length; i++) {
+      slots[i].setAttribute("data-off", i < n ? "0" : "1");
+    }
+    input("row").max = String(n - 1);
+    if (+input("row").value > n - 1) input("row").value = String(n - 1);
+
+    var r = head(st.seq, st.causal, st.scale);
+    // Effective causal mask: during decode the new token is last, so every key
+    // that exists is legal and the mask is a no-op.
+    var maskActive = st.causal || st.phase === "decode";
+    var rDec = head(st.seq, true, st.scale);
+    var W = st.phase === "decode" ? rDec.W : r.W;
+    var SC = st.phase === "decode" ? rDec.SC : r.SC;
+    var RAW = st.phase === "decode" ? rDec.RAW : r.RAW;
+    var O = st.phase === "decode" ? rDec.O : r.O;
+    var EFF = st.phase === "decode" ? rDec.EFF : r.EFF;
+    var act = st.phase === "decode" ? rDec : r;
+
+    // Counters.
+    var dots = st.phase === "decode" ? n : n * n;
+    var discarded = 0;
+    if (st.phase === "prefill" && st.causal) discarded = (n * n - n * (n + 1) / 2);
+    out.dots.textContent = dots.toLocaleString("en-US");
+    out.waste.textContent = discarded + " of " + (st.phase === "decode" ? n : n * n);
+    out.waste.parentNode.dataset.state = discarded > 0 ? "warn" : "";
+    out.phase.textContent = st.phase === "decode"
+      ? "1 query × " + n + " keys"
+      : n + " queries × " + n + " keys";
+
+    var row = st.row;
+    var w = W[row];
+    var best = 0;
+    for (j = 0; j < n; j++) if (w[j] > w[best]) best = j;
+    out.top.textContent = st.seq[best] + " · " + w[best].toFixed(2);
+    out.eff.textContent = EFF[row].toFixed(2) + " of " + (st.causal || st.phase === "decode" ? row + 1 : n);
+    var maxSc = -Infinity;
+    for (j = 0; j < n; j++) if (SC[row][j] !== null && SC[row][j] > maxSc) maxSc = SC[row][j];
+    out.maxs.textContent = maxSc.toFixed(3);
+    out.row.textContent = row + " · " + st.seq[row];
+    out.n.textContent = String(n);
+
+    // Heatmap.
+    var html = '<table class="dc-attn-htable"><thead><tr><th></th>';
+    for (j = 0; j < n; j++) html += "<th>" + j + " " + st.seq[j] + "</th>";
+    html += '<th class="dc-attn-hsum">Σ</th></tr></thead><tbody>';
+    for (i = 0; i < n; i++) {
+      var cached = st.phase === "decode" && i < n - 1;
+      html += '<tr data-sel="' + (i === row ? "1" : "0") + '"><th scope="row">' + i + " " + st.seq[i] + "</th>";
+      var sum = 0;
+      for (j = 0; j < n; j++) {
+        var legal = maskActive ? j <= i : true;
+        var val = W[i][j];
+        sum += val;
+        var kind, colour;
+        if (!legal) { kind = "masked"; colour = "transparent"; }
+        else if (cached) { kind = "cached"; colour = "color-mix(in srgb, var(--ink) " + Math.round(8 + 22 * val) + "%, transparent)"; }
+        else if (j > i) { kind = "leak"; colour = "color-mix(in srgb, var(--hot) " + Math.round(12 + 78 * val) + "%, transparent)"; }
+        else { kind = "live"; colour = "color-mix(in srgb, var(--calm) " + Math.round(10 + 80 * val) + "%, transparent)"; }
+        html += '<td class="dc-attn-hcell" data-kind="' + kind + '" style="background:' + colour + '">' +
+          (legal ? val.toFixed(2) : "·") + "</td>";
+      }
+      html += '<td class="dc-attn-hsum">' + sum.toFixed(3) + "</td></tr>";
+    }
+    html += "</tbody></table>";
+    out.heat.innerHTML = html;
+    out.heat.setAttribute("aria-label",
+      "Attention weights for " + st.seq.join(" ") + ". " +
+      (st.phase === "decode"
+        ? "Only row " + row + " is computed this step; earlier rows are cached."
+        : (st.causal ? "Causal mask on, so row i uses only positions 0 to i."
+                     : "Causal mask off, so every row uses every position.")) +
+      " Row " + row + " puts its largest weight, " + w[best].toFixed(2) +
+      ", on position " + best + ", " + st.seq[best] + ".");
+
+    // The arithmetic behind the inspected row.
+    var log = [];
+    var qv = act.q[row];
+    log.push({
+      kind: "info", tag: "query",
+      text: "position " + row + " is <b>" + st.seq[row] + "</b>. Its query vector over " +
+        "(" + KCH.join(", ") + ") is <b>" + vec(qv) + "</b>. Read it as what this " +
+        "position is looking for."
+    });
+
+    var lim = maskActive ? row : n - 1;
+    var terms = [];
+    for (j = 0; j <= lim; j++) {
+      terms.push(st.seq[j] + " " + RAW[row][j].toFixed(2));
+    }
+    log.push({
+      kind: "info", tag: "scores",
+      text: "one dot product against each visible key: " + terms.join(" · ") +
+        ". These are raw <code>q · k</code>, before any scaling."
+    });
+
+    var sMax = -Infinity, sMaxJ = 0;
+    for (j = 0; j <= lim; j++) if (SC[row][j] > sMax) { sMax = SC[row][j]; sMaxJ = j; }
+    log.push({
+      kind: st.scale ? "ok" : "warn", tag: "scale",
+      text: st.scale
+        ? "divided by √d<sub>k</sub> = √" + DK + " = " + Math.sqrt(DK).toFixed(3) +
+          ". The largest score is now <b>" + sMax.toFixed(3) + "</b> on <b>" + st.seq[sMaxJ] + "</b>."
+        : "<b>not divided.</b> Scores are √" + DK + " = " + Math.sqrt(DK).toFixed(2) +
+          "× larger than they should be; the largest is <b>" + sMax.toFixed(3) +
+          "</b>. Watch the weights below concentrate."
+    });
+
+    var expTerms = [], Z = 0;
+    for (j = 0; j <= lim; j++) { Z += Math.exp(SC[row][j] - sMax); }
+    for (j = 0; j <= lim; j++) {
+      expTerms.push(st.seq[j] + " " + Math.exp(SC[row][j] - sMax).toFixed(3));
+    }
+    log.push({
+      kind: "info", tag: "softmax",
+      text: "exponentiate, relative to the largest for numerical safety: " +
+        expTerms.join(" · ") + ". They sum to <b>" + Z.toFixed(3) +
+        "</b>, and dividing each by that sum gives the weights in the row above. " +
+        "Nothing was chosen and nothing was dropped — every visible key kept a share."
+    });
+
+    var contrib = [];
+    for (j = 0; j <= lim; j++) {
+      if (w[j] < 0.001) continue;
+      contrib.push(w[j].toFixed(2) + " × " + vec(act.v[j], 0) + " <span class=\"dc-attn-hsum\">" + st.seq[j] + "</span>");
+    }
+    log.push({
+      kind: "info", tag: "output",
+      text: "the output is the weighted average of the value vectors: " +
+        contrib.join(" + ") + " = <b>" + vec(O[row]) + "</b> over (" + VCH.join(", ") +
+        "). Position " + row + " leaves this head carrying " +
+        (O[row][0] > 0.5 ? "mostly animate-noun content" :
+         O[row][3] > 0.5 ? "mostly action content" :
+         O[row][2] > 0.3 ? "place content" : "a diffuse blend") +
+        " drawn from the positions above."
+    });
+
+    // Truncation check: under the mask, row i must not depend on anything after
+    // i. At the last position there is nothing after it, so the check is
+    // vacuous and says so rather than claiming a result it did not earn.
+    if (st.phase === "prefill") {
+      if (row >= n - 1) {
+        log.push({
+          kind: "info", tag: "truncate",
+          text: "the check that row " + row + " does not depend on anything after it is vacuous " +
+            "at the last position, because there is nothing after it. Move <b>inspect query</b> " +
+            "to an earlier row and this line will recompute that row over a truncated sequence " +
+            "and compare."
+        });
+      } else {
+        var trunc = head(st.seq.slice(0, row + 1), maskActive, st.scale);
+        var diff = 0;
+        for (j = 0; j <= row; j++) diff = Math.max(diff, Math.abs(trunc.W[row][j] - W[row][j]));
+        log.push({
+          kind: diff < 1e-12 ? "ok" : "blocked", tag: "truncate",
+          text: diff < 1e-12
+            ? "recomputing this row over only positions 0–" + row + ", with positions " + (row + 1) +
+              "–" + (n - 1) + " deleted, gives the same weights — largest disagreement <b>" +
+              diff.toExponential(0) + "</b>. That equality is what the causal mask is for: a parallel " +
+              "pass over " + n + " tokens produces the row a sequential model would have produced at step " +
+              row + "."
+            : "recomputing this row over only positions 0–" + row + " gives <b>different</b> weights — " +
+              "largest disagreement <b>" + diff.toFixed(3) + "</b>. Without the mask, row " + row +
+              " depends on tokens that had not been generated yet, so a parallel pass no longer " +
+              "matches a sequential one and the model would be reading its own answer."
+        });
+      }
+    }
+
+    if (st.phase === "decode") {
+      log.push({
+        kind: "ok", tag: "mask",
+        text: "the causal mask toggle is doing nothing here, and that is the point. The new token " +
+          "sits at position " + (n - 1) + ", the end of the sequence, so every key that exists is " +
+          "one it is allowed to see. A single-token decode step passes no mask at all. It also " +
+          "computes only <b>" + n + "</b> dot products instead of " + (n * n) +
+          ", because the other " + (n - 1) + " rows were computed on earlier steps and their keys " +
+          "and values were kept."
+      });
+    } else if (st.causal) {
+      log.push({
+        kind: discarded > 0 ? "warn" : "info", tag: "cost",
+        text: "this pass computed <b>" + (n * n) + "</b> dot products and kept " +
+          (n * (n + 1) / 2) + ". The <b>" + discarded + "</b> above the diagonal were computed, " +
+          "overwritten with −∞ and exponentiated to zero. A kernel that knows the mask is " +
+          "triangular skips those blocks; a naive one pays for them."
+      });
+    } else {
+      log.push({
+        kind: "blocked", tag: "leak",
+        text: "with the mask off, <b>" + (n * n - n * (n + 1) / 2) + "</b> of the " + (n * n) +
+          " weights point forward in time. Cells drawn in magenta above are positions reading " +
+          "tokens that, at generation time, will not exist yet."
+      });
+    }
+
+    out.log.innerHTML = log.map(function (l) {
+      return '<div class="dc-attn-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-attn-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>What the causal mask actually masks</h2>
+
+  <p>
+    The mask sets a score to negative infinity before the softmax, not after it.
+    That ordering is the whole trick. <code>exp(−∞)</code> is 0, so the masked
+    position contributes nothing to the normalising sum, and the surviving
+    weights still add to exactly 1. Zeroing weights after the softmax would
+    leave a row summing to less than 1 and quietly rescale every output. The
+    2017 paper says it in one clause: they implement it "inside of scaled
+    dot-product attention by masking out (setting to −∞) all values in the input
+    of the softmax which correspond to illegal connections."
+  </p>
+
+  <p>
+    What that buys is not privacy and not speed. It is this: <b>row i of a
+    masked pass over n tokens is bit-for-bit the row you would get from a pass
+    over only the first i + 1 tokens.</b> The simulation checks that claim on
+    every render — the <code>truncate</code> line in the arithmetic panel
+    recomputes the inspected row against a sequence cut off at that position and
+    compares the two. With the mask on they agree. Turn the mask off and the
+    same line reports a mismatch and prints the largest disagreement.
+  </p>
+
+  <p>
+    That equality is why a transformer can be trained on a whole sentence in one
+    forward pass and still be a next-token predictor, and it is why prefill —
+    pushing an entire prompt through in a single pass — produces exactly the
+    state that n sequential steps would have produced. Without it you would have
+    to run the model once per token during training, and there would be no
+    transformer.
+  </p>
+
+  <p>
+    Two things the mask does <em>not</em> do. It does not save arithmetic in a
+    naive implementation: the score above the diagonal is computed, then
+    overwritten with −∞, then exponentiated to zero. The readout labelled
+    <b>pairs computed then discarded</b> counts exactly those. Put the
+    <b>causal mask</b> back on — the paragraph above turned it off — and the
+    sequence length to 8: it is 28 of 64 pairs, thrown away after being paid
+    for. With the mask off the same readout is 0 of 64, because nothing is being
+    discarded. Kernels
+    that know the mask is triangular skip whole blocks above the diagonal and do
+    get the saving; that is one of the things
+    [[llm-flash-attention|FlashAttention]] does, alongside never writing the
+    full square of scores — one number for every ordered pair of positions — to
+    memory at all.
+  </p>
+
+  <p>
+    And it does not apply during decode. Switch the <b>phase</b> control to
+    decode: the mask toggle stops changing anything, and the log says why. The
+    new token is at the end of the sequence, so every key that exists is a key
+    it is allowed to see. There is nothing in its future to hide. This is the
+    answer to a question people keep asking about generation code — the causal
+    mask is a prefill and training construct, and a single-token decode step
+    passes no mask at all.
+  </p>
+</section>
+
+<section>
+  <h2>Where the n² actually lives</h2>
+
+  <p>
+    Watch the hero readout as you drag <b>sequence length</b> from 3 to 8 in
+    prefill: dot products go 9, 16, 25, 36, 49, 64. Now switch to decode and
+    drag it again: 3, 4, 5, 6, 7, 8. Same model, same mask, same context. The
+    quadratic term is a property of <em>how many queries you run at once</em>,
+    not of the context length.
+  </p>
+
+  <p>
+    Write n for the number of tokens in the sequence. Prefill runs n queries
+    against n keys, so it does n² dot products. A decode step runs one query
+    against n keys, so it does n. The [[llm-kv-cache|KV cache]] — the keys and
+    values of every earlier position, kept in memory instead of recomputed — is
+    what makes the second number possible. Positions 0 to n−2 were projected on
+    earlier steps and their keys and values were retained, so the new token only
+    has to produce its own.
+  </p>
+
+  <p>
+    Generating a whole response is still quadratic in total — the steps cost
+    n, n+1, n+2, … and that sum grows with the square of the length. But it is a
+    sum of linear steps, and that distinction is what people are measuring when
+    they report that their decode looks linear. It does, because each step is.
+  </p>
+
+  <p>
+    The second thing people get wrong is how much of the bill attention is. The
+    panel below counts floating-point operations for a real model, splitting
+    them into the attention scores plus the weighted sum of values, and
+    everything else — the query, key, value and output projections, the
+    feed-forward network and the output layer, all of which are linear in n.
+  </p>
+
+  <div class="dc-sim" id="dc-attn-cost">
+    <div class="dc-controls">
+      <fieldset class="dc-attn-fieldset">
+        <legend class="dc-ctl-label">model — from the published config.json</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-attn-model" value="gpt2"> <span>GPT-2 small — 12L, 12 heads × 64, ctx 1,024</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-attn-model" value="qwen3-8b" checked> <span>Qwen3-8B — 36L, 32 heads × 128</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-attn-model" value="qwen3-32b"> <span>Qwen3-32B — 64L, 64 heads × 128</span></label>
+      </fieldset>
+
+      <div class="dc-attn-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">prompt tokens<b data-out="n">4,096</b></span>
+          <input type="range" min="8" max="18" value="12" step="1" data-in="n">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">tokens generated<b data-out="g">512</b></span>
+          <input type="range" min="4" max="14" value="9" step="1" data-in="g">
+        </label>
+      </div>
+
+      <div class="dc-toggles">
+        <label class="dc-toggle"><input type="checkbox" data-in="skip" checked> <span>kernel skips masked blocks</span></label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      <b>kernel skips masked blocks</b> is the difference between a naive
+      implementation that computes the whole n × n matrix and throws half away,
+      and a triangular one that never computes the upper half. It halves the
+      attention term in prefill and changes nothing in decode, where nothing is
+      masked.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="share">—</b><span>attention share of prefill</span></div>
+      <div class="dc-readout"><b data-out="cross">—</b><span>crossover prompt length</span></div>
+      <div class="dc-readout"><b data-out="pf">—</b><span>prefill work</span></div>
+      <div class="dc-readout"><b data-out="dshare">—</b><span>attention share of a decode step</span></div>
+      <div class="dc-readout"><b data-out="ramp">—</b><span>last decode step vs first</span></div>
+      <div class="dc-readout"><b data-out="split">—</b><span>prefill share of the request</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Floating-point operations, attention against everything else</figcaption>
+      <div class="dc-attn-split" data-out="bars" role="img" aria-label="Attention share of prefill and decode"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--hot"></span> scores and weighted sum —
+        the term that grows with n ·
+        <span class="dc-swatch dc-swatch--merged"></span> projections,
+        feed-forward network and output layer — the term that does not. Both
+        rows are drawn to the same scale within themselves, and the figures
+        beside them carry the same information without colour.
+      </p>
+    </figure>
+
+    <div class="dc-attn-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      Layer counts, head counts, head dimensions, feed-forward widths and
+      vocabulary sizes are read from each model's published
+      <code>config.json</code>; GPT-2's feed-forward width is the
+      <code>4 × n_embd</code> default it does not state. Parameter counts are
+      derived from those and come out at 124M, 8.19B and 32.76B, matching the
+      published sizes. The counts here are floating-point operations, not
+      seconds — how long they take depends on
+      [[llm-arithmetic-intensity|arithmetic intensity]] and the hardware, and
+      prefill and decode sit on opposite sides of that question.
+    </p>
+  </div>
+
+  <p>
+    At a 4,096-token prompt on Qwen3-8B, attention is <b>7.4%</b> of prefill
+    arithmetic. Everything else — the projections and the feed-forward network —
+    is the other 93%. Push the prompt to 32,768 and attention reaches 39%; at
+    131,072 it is 72%. The crossover, where the quadratic term finally equals
+    everything else, sits at <b>51,324 tokens</b> for a kernel that skips the
+    masked blocks, and half that — 25,662 — for a naive one that computes them.
+    Below that length, "attention is quadratic" is true and irrelevant.
+  </p>
+
+  <p>
+    The crossover is not a constant of nature. It is
+    <code>matmul_params ÷ (2 × layers × heads × head_dim)</code>, doubled when
+    the kernel is triangular, so it moves with the shape of the model. Select
+    GPT-2 small: the crossover falls to 13,404 tokens, a factor of 3.8, because
+    a 124M-parameter model has very little "everything else" to hide the
+    quadratic term behind. But GPT-2's maximum position count is 1,024, where
+    attention is 7.1% of prefill. The quadratic term was in the architecture
+    from the beginning and was simply never reachable.
+  </p>
+
+  <p>
+    <b>The boundary.</b> The reason none of this settles the performance
+    question is that floating-point operations are not time. Put the model back
+    to <b>Qwen3-8B</b> — the paragraph above left you on GPT-2 — set the prompt
+    to 256 and generate 4,096 tokens: attention is 0.50% of prefill and 0.99% of
+    a decode step, under 1% in both phases, and yet that request is dominated by decode, which is slow for
+    a reason this panel cannot show — every step re-reads the whole weight set
+    and the whole cache from memory. The [[llm-kv-cache|KV cache]] lesson is
+    where that argument lives. Attention <em>arithmetic</em> and attention <em>bytes</em> are
+    different constraints, and the second one usually wins.
+  </p>
+</section>
+
+<section>
+  <h2>Why the square root, and what happens without it</h2>
+
+  <p>
+    Put the first simulation back to <b>prefill</b>, sequence length <b>6</b>,
+    inspect query <b>2</b>, causal mask on — the sequence-length ladder above
+    left it in decode at 8 — and then turn off <b>divide scores by
+    √d<sub>k</sub></b>. Row 2's weight on <code>cat</code> goes from 0.77 to
+    0.97, and effective tokens attended falls from 1.98 to 1.17. The distribution collapsed toward putting
+    everything on one token. In a 5-dimensional head that is a mild effect,
+    because removing the divisor multiplies every score by only √5 ≈ 2.24.
+  </p>
+
+  <p>
+    In a real head it is not mild. The paper's argument is about variance: if
+    the components of q and k are independent with mean 0 and variance 1, then
+    <code>q · k</code> is a sum of d<sub>k</sub> such products, so it has mean 0
+    and variance d<sub>k</sub> — standard deviation √d<sub>k</sub>. At the
+    head_dim of 128 that Qwen3 and Llama both use, unscaled scores swing about
+    ±34 across three standard deviations. The ratio between the largest and
+    smallest exponential in that range is e<sup>68</sup>, roughly 10<sup>29</sup>.
+    Softmax of that is one-hot to within rounding, its gradient is zero
+    everywhere, and training stops. The paper's words for it are that the dot
+    products "grow large in magnitude, pushing the softmax function into regions
+    where it has extremely small gradients."
+  </p>
+
+  <p>
+    The panel below is that argument as arithmetic. It draws a query and n keys
+    with independent unit-variance components from a fixed pseudo-random
+    generator — the paper's assumption, literally — computes the real dot
+    products, and softmaxes them with and without the divisor. Drag
+    d<sub>k</sub> and watch the two rows separate.
+  </p>
+
+  <div class="dc-sim" id="dc-attn-var">
+    <div class="dc-controls dc-controls--tight">
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">d<sub>k</sub> — key dimension<b data-out="dk">64</b></span>
+        <input type="range" min="2" max="9" value="6" step="1" data-in="dk">
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">keys attended over<b data-out="n">16</b></span>
+        <input type="range" min="4" max="64" value="16" step="4" data-in="n">
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">draw shown below<b data-out="seed">1</b></span>
+        <input type="range" min="1" max="24" value="1" step="1" data-in="seed">
+      </label>
+    </div>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="effu">—</b><span>effective keys, unscaled</span></div>
+      <div class="dc-readout"><b data-out="effs">—</b><span>effective keys, scaled</span></div>
+      <div class="dc-readout"><b data-out="sd">—</b><span>score standard deviation</span></div>
+      <div class="dc-readout"><b data-out="maxu">—</b><span>largest weight, unscaled</span></div>
+      <div class="dc-readout"><b data-out="maxs">—</b><span>largest weight, scaled</span></div>
+      <div class="dc-readout"><b data-out="verdict">—</b><span>gradient</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Attention weights over the same random keys — one draw</figcaption>
+      <div class="dc-attn-var" data-out="bars" role="img" aria-label="Softmax weights with and without scaling"></div>
+      <p class="dc-caption">
+        Top row is <code>softmax(q · k)</code>, bottom row is
+        <code>softmax(q · k / √d<sub>k</sub>)</code>, over identical scores.
+        Bars are on a shared 0-to-1 axis. The numbers beside each row say the
+        same thing without colour.
+      </p>
+    </figure>
+
+    <p class="dc-caption">
+      One draw is mostly luck, so the readouts above average <b>400</b>
+      independent draws while the chart shows the single draw the slider
+      selects. Vectors come from a deterministic generator, so moving
+      d<sub>k</sub> changes the dimension and nothing else. Every score is a
+      real dot product of real vectors, and the standard deviation shown is
+      measured from them rather than assumed.
+    </p>
+  </div>
+
+  <p>
+    Over 16 keys, the unscaled softmax spreads across 6.68 effective keys at
+    d<sub>k</sub> = 4, 2.84 at 16, 1.44 at 128 and 1.19 at 512. It is
+    collapsing onto one key, monotonically, as the dimension rises. The scaled
+    row over the same scores gives 11.19, 10.96, 10.71 and 10.76 — it does not
+    move. That flatness is the result worth taking away: dividing by
+    √d<sub>k</sub> makes the sharpness of attention <em>independent of the head
+    dimension</em>, so the architect can widen a head without also changing how
+    peaked its attention is. Nothing about the vectors changed across that
+    sweep except how many components the dot product sums over.
+  </p>
+
+  <p>
+    The measured standard deviation of the scores tracks √d<sub>k</sub> the
+    whole way — 1.82 against 2.00 at d<sub>k</sub> = 4, 10.72 against 11.31 at
+    128, 21.48 against 22.63 at 512. It runs a few percent low because it is
+    estimated from only 16 samples per draw, not because the theory is off.
+  </p>
+
+  <p>
+    This also explains a failure mode that looks like a bug elsewhere. A head
+    whose scores have drifted large produces attention that is effectively a
+    hard argmax, so gradients vanish for every key but one and the head stops
+    learning. The fix has never been to clip the weights; it is to keep the
+    scores in range, which is why the divisor is inside the operation rather
+    than a training trick bolted on outside it.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    The numbers in the cost panel come from four fields of a
+    <code>config.json</code>, and you can compute them for your own model in a
+    minute. Attention arithmetic per (query, key) pair is
+    <code>4 × num_hidden_layers × num_attention_heads × head_dim</code>. For
+    Qwen3-8B that is 4 × 36 × 32 × 128 = 589,824 floating-point operations.
+    Multiply by n² for a prefill and by n for one decode step. Note it is
+    <code>num_attention_heads</code> here, the query heads — unlike the KV cache
+    formula, which uses <code>num_key_value_heads</code>. Under
+    [[llm-grouped-query-attention|grouped-query attention]] the keys are shared
+    across query heads but every query head still does its own dot products, so
+    grouped-query attention shrinks the cache without reducing this term at all.
+  </p>
+
+  <p>
+    To see the split in a running server rather than on paper, read time to
+    first token against inter-token latency as you vary prompt length alone. If
+    doubling the prompt from 2k to 4k roughly doubles time to first token,
+    prefill is still in its linear regime and attention is a minority of the
+    work. When the same doubling starts to cost closer to four times, you have
+    crossed into the quadratic regime and are past the number the panel calls
+    the crossover. In vLLM that transition is also where
+    [[llm-chunked-prefill|chunked prefill]] stops being free, because the chunk
+    that gets folded into a decode step now carries real arithmetic.
+  </p>
+
+  <p>
+    In a PyTorch model, the concrete thing to check is which kernel you are
+    getting. <code>torch.nn.functional.scaled_dot_product_attention</code> has
+    three implementations behind one call — FlashAttention-2, a
+    memory-efficient kernel, and the one the docs call "the PyTorch C++
+    implementation", which the backend enum names
+    <code>SDPBackend.MATH</code> — and it "attempts to automatically select the most optimal
+    implementation based on the inputs." Each fused kernel has input
+    limitations, and when none of them qualifies you get the math one, which
+    builds the whole n × n score matrix in memory. PyTorch does warn: the docs
+    promise that "in the event that a fused implementation is not available, a
+    warning will be raised with the reasons why the fused implementation cannot
+    run." That warning is emitted once and is easy to lose in a training log,
+    which is why it is worth reading deliberately.
+  </p>
+
+  <p>
+    Two specifics worth knowing before you write the call. Setting both
+    <code>attn_mask</code> and <code>is_causal=True</code> raises an error
+    rather than combining them, so a causal model passes one or the other.
+    Passing your own triangular tensor where <code>is_causal=True</code> would
+    have done is the common way to lose the fast path, and it costs the
+    block-skipping saving as well, because a generic additive mask tells the
+    kernel nothing about which blocks are empty. If you need a guarantee rather
+    than a preference, wrap the call in
+    <code>torch.nn.attention.sdpa_kernel</code> with the math backend disabled —
+    the documentation's own recommendation — which converts a silent
+    degradation into an exception.
+  </p>
+
+  <p>
+    If you want to look at the weights themselves you have to give up the fused
+    kernels entirely, because they never build the matrix you are asking to
+    see. In Hugging Face transformers that means loading with
+    <code>attn_implementation="eager"</code>. Understand what you are buying:
+    the score matrix is <code>batch × heads × n² × bytes</code> per layer, which
+    at a 4,096-token prompt on a 32-head model is 1 GiB per layer in bfloat16
+    for a single sequence — and the eager path upcasts the softmax to float32,
+    so the peak is larger than that. Ask for attention weights on a long prompt
+    and you will reproduce, exactly, the quadratic memory problem that
+    FlashAttention exists to remove.
+  </p>
+
+  <div class="dc-quiz" id="dc-attn-quiz">
+    <p class="dc-quiz-q">
+      You serve Qwen3-8B and cut the number of key-value heads from 8 to 2,
+      leaving the 32 query heads alone. The KV cache per token drops fourfold.
+      What happens to the attention floating-point operations in a decode step?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="quarter">They drop fourfold too, in step with the cache</button>
+      <button type="button" data-choice="same" data-correct="1">They do not change</button>
+      <button type="button" data-choice="up">They rise, because keys are read more times</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: the cache that makes a decode step linear,
+    [[llm-kv-cache|the KV cache]]; the kernel that computes this operation
+    without ever writing the matrix down,
+    [[llm-flash-attention|FlashAttention]]; and the same head run many times
+    over slices of one vector,
+    [[llm-multi-head-attention|multi-head attention]]. For a lookup that does
+    the opposite of this one — hard top-k, everything else discarded — see
+    [[rag-vector-retrieval|vector retrieval]]. For the architectures that give
+    up the n × n matrix entirely, [[llm-linear-attention|linear attention]].
+  </p>
+</section>
+
+
+
+
+
+<script>
+(function () {
+  var root = document.getElementById("dc-attn-cost");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  // Every field below is read from the model's published config.json. GPT-2's
+  // feed-forward width is the 4 x n_embd default the file leaves unstated, and
+  // its embedding is tied to the output layer.
+  var MODELS = {
+    gpt2: { name: "GPT-2 small", L: 12, hidden: 768, headDim: 64, q: 12, ffn: 3072, vocab: 50257, gated: false, tied: true, ctx: 1024 },
+    "qwen3-8b": { name: "Qwen3-8B", L: 36, hidden: 4096, headDim: 128, q: 32, kv: 8, ffn: 12288, vocab: 151936, gated: true, tied: false, ctx: 40960 },
+    "qwen3-32b": { name: "Qwen3-32B", L: 64, hidden: 5120, headDim: 128, q: 64, kv: 8, ffn: 25600, vocab: 151936, gated: true, tied: false, ctx: 40960 }
+  };
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  function num(n) { return Math.round(n).toLocaleString("en-US"); }
+  function flops(f) {
+    if (f >= 1e15) return (f / 1e15).toFixed(1) + " PFLOP";
+    if (f >= 1e12) return (f / 1e12).toFixed(1) + " TFLOP";
+    if (f >= 1e9) return (f / 1e9).toFixed(1) + " GFLOP";
+    return (f / 1e6).toFixed(1) + " MFLOP";
+  }
+  function pct(x) {
+    var v = x * 100;
+    return (v >= 10 ? v.toFixed(0) : v >= 1 ? v.toFixed(1) : v.toFixed(2)) + "%";
+  }
+
+  function compute() {
+    var key = root.querySelector('input[name="dc-attn-model"]:checked');
+    var m = MODELS[key ? key.value : "qwen3-8b"];
+    var n = Math.pow(2, +input("n").value);
+    var g = Math.pow(2, +input("g").value);
+    var skip = input("skip").checked;
+
+    var qDim = m.q * m.headDim;
+    var kvDim = (m.kv || m.q) * m.headDim;
+    // Weights that actually take part in a matmul. The embedding table is a
+    // lookup and costs no arithmetic; the output layer is a matmul either way.
+    var perLayer = m.hidden * qDim + 2 * m.hidden * kvDim + qDim * m.hidden +
+      (m.gated ? 3 : 2) * m.hidden * m.ffn;
+    var mmParams = m.L * perLayer + m.vocab * m.hidden;
+    var allParams = m.L * perLayer + m.vocab * m.hidden * (m.tied ? 1 : 2);
+
+    // Attention arithmetic per (query, key) pair: 2 FLOPs for the score dot
+    // product and 2 for the weighted sum of values, per head, per layer.
+    var perPair = 4 * m.L * qDim;
+    var pairs = skip ? n * (n + 1) / 2 : n * n;
+    var pfAttn = perPair * pairs;
+    var pfRest = 2 * mmParams * n;
+    var crossover = mmParams / (perPair / 2);
+
+    var dcAttn = perPair * n;
+    var dcRest = 2 * mmParams;
+
+    var genAttn = 0;
+    for (var t = 0; t < g; t++) genAttn += perPair * (n + t);
+    var genRest = 2 * mmParams * g;
+
+    return {
+      m: m, n: n, g: g, skip: skip, perPair: perPair, mmParams: mmParams, allParams: allParams,
+      pfAttn: pfAttn, pfRest: pfRest, crossover: crossover,
+      dcAttn: dcAttn, dcRest: dcRest, genAttn: genAttn, genRest: genRest,
+      pairs: pairs, qDim: qDim
+    };
+  }
+
+  function bar(title, attn, rest, note) {
+    var tot = attn + rest;
+    return '<div class="dc-attn-srow"><span class="dc-attn-stitle">' + title + "</span>" +
+      '<div class="dc-attn-strack">' +
+      '<div class="dc-attn-sseg" data-kind="attn" style="width:' + (attn / tot * 100).toFixed(2) + '%"></div>' +
+      '<div class="dc-attn-sseg" data-kind="rest" style="width:' + (rest / tot * 100).toFixed(2) + '%"></div>' +
+      "</div>" +
+      '<div class="dc-attn-sfoot"><span>attention <b>' + flops(attn) + "</b> (" + pct(attn / tot) + ")</span>" +
+      "<span>everything else <b>" + flops(rest) + "</b></span>" +
+      "<span>" + note + "</span></div></div>";
+  }
+
+  function render() {
+    var s = compute();
+    out.n.textContent = num(s.n);
+    out.g.textContent = num(s.g);
+
+    var pfTot = s.pfAttn + s.pfRest;
+    var dcTot = s.dcAttn + s.dcRest;
+    var genTot = s.genAttn + s.genRest;
+
+    out.share.textContent = pct(s.pfAttn / pfTot);
+    out.share.parentNode.dataset.state = s.pfAttn / pfTot > 0.5 ? "warn" : "";
+    out.cross.textContent = num(s.skip ? s.crossover * 2 : s.crossover);
+    out.pf.textContent = flops(pfTot);
+    out.dshare.textContent = pct(s.dcAttn / dcTot);
+    var first = s.perPair * s.n + 2 * s.mmParams;
+    var last = s.perPair * (s.n + s.g - 1) + 2 * s.mmParams;
+    out.ramp.textContent = (last / first).toFixed(3) + "×";
+    out.split.textContent = pct(pfTot / (pfTot + genTot));
+
+    out.bars.innerHTML =
+      bar("Prefill — " + num(s.n) + " tokens in one pass", s.pfAttn, s.pfRest,
+        num(s.pairs) + " query-key pairs") +
+      bar("Decode — one token at context " + num(s.n), s.dcAttn, s.dcRest,
+        num(s.n) + " query-key pairs") +
+      bar("The whole generation — " + num(s.g) + " tokens", s.genAttn, s.genRest,
+        "steps cost " + num(s.n) + " pairs up to " + num(s.n + s.g - 1));
+    out.bars.setAttribute("aria-label",
+      "On " + s.m.name + " with a " + num(s.n) + " token prompt, attention is " +
+      pct(s.pfAttn / pfTot) + " of prefill arithmetic and " + pct(s.dcAttn / dcTot) +
+      " of a decode step.");
+
+    var log = [];
+    log.push({
+      kind: "info", tag: "shape",
+      text: s.m.name + ": <b>" + s.m.L + "</b> layers × <b>" + s.m.q + "</b> query heads × <b>" +
+        s.m.headDim + "</b> head_dim. One query-key pair costs 4 × " + s.m.L + " × " + s.m.q +
+        " × " + s.m.headDim + " = <b>" + num(s.perPair) + "</b> floating-point operations — " +
+        "2 for the score and 2 for the weighted sum of values, per head, per layer. " +
+        "The model has " + (s.allParams / 1e9).toFixed(3) + "B parameters, of which " +
+        (s.mmParams / 1e9).toFixed(3) + "B take part in a matmul."
+    });
+    log.push({
+      kind: "info", tag: "prefill",
+      text: num(s.n) + " tokens go through as <b>" + num(s.pairs) + "</b> query-key pairs" +
+        (s.skip ? " — the triangular half of " + num(s.n * s.n) + ", because the kernel skips the masked blocks."
+                : " — the full square, because a naive kernel computes the masked half and discards it.") +
+        " That is " + flops(s.pfAttn) + " against " + flops(s.pfRest) +
+        " for the projections, feed-forward network and output layer."
+    });
+    log.push({
+      kind: s.pfAttn > s.pfRest ? "warn" : "ok", tag: "crossover",
+      text: s.pfAttn > s.pfRest
+        ? "attention has <b>overtaken</b> everything else. It does so above <b>" +
+          num(s.skip ? s.crossover * 2 : s.crossover) + "</b> tokens on this model, and you are at " +
+          num(s.n) + ". Past here, doubling the prompt more than doubles the prefill bill."
+        : "attention is still the minority term. It overtakes everything else at <b>" +
+          num(s.skip ? s.crossover * 2 : s.crossover) + "</b> tokens on this model; you are at " +
+          num(s.n) + ", so doubling the prompt roughly doubles the prefill bill rather than quadrupling it." +
+          (s.m.ctx && (s.skip ? s.crossover * 2 : s.crossover) > s.m.ctx
+            ? " On this model the crossover is beyond its own " + num(s.m.ctx) +
+              "-token context limit, so the quadratic term can never dominate a single request."
+            : "")
+    });
+    log.push({
+      kind: "info", tag: "decode",
+      text: "one decode step runs <b>1</b> query against <b>" + num(s.n) + "</b> keys: " +
+        flops(s.dcAttn) + " of attention against a fixed " + flops(s.dcRest) +
+        " of weights. Per step that is linear in context, not quadratic — the step at the end of " +
+        "a " + num(s.g) + "-token generation costs <b>" +
+        ((s.perPair * (s.n + s.g - 1) + 2 * s.mmParams) / (s.perPair * s.n + 2 * s.mmParams)).toFixed(3) +
+        "×</b> the first one."
+    });
+    log.push({
+      kind: "info", tag: "total",
+      text: "summed over " + num(s.g) + " steps the attention term is " + flops(s.genAttn) +
+        ", which does grow with the square of the total length — but as a sum of linear steps. " +
+        "Prefill is <b>" + pct(pfTot / (pfTot + genTot)) + "</b> of this request's arithmetic and " +
+        "the " + num(s.g) + " decode steps are the rest."
+    });
+    if (s.m.ctx && s.n > s.m.ctx) {
+      log.push({
+        kind: "blocked", tag: "context",
+        text: "a prompt of " + num(s.n) + " tokens does not fit " + s.m.name +
+          ", whose published maximum position count is <b>" + num(s.m.ctx) +
+          "</b>. The arithmetic above is what it <em>would</em> cost, which is the honest way to " +
+          "compare architectures, but this is not a request you could actually send."
+      });
+    }
+
+    out.log.innerHTML = log.map(function (l) {
+      return '<div class="dc-attn-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-attn-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-attn-var");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  // Deterministic generator, so moving d_k changes the dimension and nothing
+  // else. Box-Muller on a hashed counter gives unit-variance components.
+  function rng(seed) {
+    var s = seed >>> 0;
+    return function () {
+      s += 0x6d2b79f5;
+      var t = s;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function normal(r) {
+    var u = 1 - r(), v = r();
+    return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+  }
+
+  function softmax(x) {
+    var m = -Infinity, i;
+    for (i = 0; i < x.length; i++) if (x[i] > m) m = x[i];
+    var e = [], Z = 0;
+    for (i = 0; i < x.length; i++) { e.push(Math.exp(x[i] - m)); Z += e[i]; }
+    for (i = 0; i < x.length; i++) e[i] /= Z;
+    return e;
+  }
+  function eff(w) {
+    var H = 0;
+    for (var i = 0; i < w.length; i++) if (w[i] > 0) H -= w[i] * Math.log(w[i]) / Math.LN2;
+    return Math.pow(2, H);
+  }
+
+  function row(title, w, label) {
+    var m = 0, i;
+    for (i = 0; i < w.length; i++) if (w[i] > m) m = w[i];
+    var bars = "";
+    for (i = 0; i < w.length; i++) {
+      bars += '<div class="dc-attn-vbar" data-kind="' + (w[i] === m ? "max" : "") +
+        '" style="height:' + (w[i] * 100).toFixed(2) + '%"></div>';
+    }
+    return '<div class="dc-attn-vrow"><span class="dc-attn-stitle">' + title + "</span>" +
+      '<div class="dc-attn-vbars">' + bars + "</div>" +
+      '<div class="dc-attn-sfoot">' + label + "</div></div>";
+  }
+
+  // One draw: a query and n keys with independent unit-variance components, and
+  // the real dot products between them.
+  function draw(dk, n, seed) {
+    var r = rng(seed * 7919 + 13);
+    var q = [], i, j;
+    for (i = 0; i < dk; i++) q.push(normal(r));
+    var scores = [];
+    for (j = 0; j < n; j++) {
+      var s = 0;
+      for (i = 0; i < dk; i++) s += q[i] * normal(r);
+      scores.push(s);
+    }
+    var scaled = [];
+    for (j = 0; j < n; j++) scaled.push(scores[j] / Math.sqrt(dk));
+    return { scores: scores, wu: softmax(scores), ws: softmax(scaled) };
+  }
+
+  var TRIALS = 400;
+
+  function render() {
+    var dk = Math.pow(2, +input("dk").value);
+    var n = +input("n").value;
+    var seed = +input("seed").value;
+    out.dk.textContent = String(dk);
+    out.n.textContent = String(n);
+    out.seed.textContent = String(seed);
+
+    // A single draw is mostly luck, so the statistics are averaged over many
+    // independent ones and only the chart shows an individual draw.
+    var eu = 0, es = 0, mu = 0, ms = 0, sd = 0, t, j;
+    for (t = 0; t < TRIALS; t++) {
+      var d = draw(dk, n, 1000 + t);
+      eu += eff(d.wu); es += eff(d.ws);
+      mu += Math.max.apply(null, d.wu); ms += Math.max.apply(null, d.ws);
+      var mean = 0;
+      for (j = 0; j < n; j++) mean += d.scores[j];
+      mean /= n;
+      var varr = 0;
+      for (j = 0; j < n; j++) varr += (d.scores[j] - mean) * (d.scores[j] - mean);
+      sd += Math.sqrt(varr / n);
+    }
+    eu /= TRIALS; es /= TRIALS; mu /= TRIALS; ms /= TRIALS; sd /= TRIALS;
+
+    var one = draw(dk, n, seed);
+    var oneU = Math.max.apply(null, one.wu), oneS = Math.max.apply(null, one.ws);
+
+    out.effu.textContent = eu.toFixed(2) + " of " + n;
+    out.effu.parentNode.dataset.state = eu < 1.5 ? "warn" : "";
+    out.effs.textContent = es.toFixed(2) + " of " + n;
+    out.sd.textContent = sd.toFixed(2) + " · √dₖ = " + Math.sqrt(dk).toFixed(2);
+    out.maxu.textContent = mu.toFixed(4);
+    out.maxs.textContent = ms.toFixed(4);
+    out.verdict.textContent = mu > 0.98 ? "gone" : mu > 0.85 ? "nearly gone" : "usable";
+    out.verdict.parentNode.dataset.state = mu > 0.85 ? "warn" : "";
+
+    out.bars.innerHTML =
+      row("Unscaled — softmax(q · k)", one.wu,
+        "<span>largest weight <b>" + oneU.toFixed(4) + "</b></span><span>effective keys <b>" +
+        eff(one.wu).toFixed(2) + "</b> of " + n + "</span>") +
+      row("Scaled — softmax(q · k / √dₖ)", one.ws,
+        "<span>largest weight <b>" + oneS.toFixed(4) + "</b></span><span>effective keys <b>" +
+        eff(one.ws).toFixed(2) + "</b> of " + n + "</span>");
+    out.bars.setAttribute("aria-label",
+      "At key dimension " + dk + ", averaged over " + TRIALS + " draws, the unscaled softmax " +
+      "spreads over " + eu.toFixed(2) + " effective keys of " + n + " and the scaled one over " +
+      es.toFixed(2) + ". The chart shows draw " + seed + ".");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", render);
+  });
+  render();
+})();
+</script>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-attn-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    quarter: "That is the cache, not the arithmetic. Cutting key-value heads shrinks what you store and re-read, which is the whole point of grouped-query attention — but all 32 query heads still run, and each one still does a dot product against every position. The keys are shared, not skipped.",
+    same: "Right. The attention term is 4 x layers x query_heads x head_dim per query-key pair, and num_key_value_heads does not appear in it. You bought memory, not FLOPs — which is the trade worth making, because a decode step is limited by bytes moved rather than arithmetic done.",
+    up: "Nothing is read more times. A shared key vector is loaded once and used by four query heads inside the same kernel; that is cheaper in memory traffic, not more expensive. The arithmetic is unchanged either way."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

@@ -1,0 +1,185 @@
+{
+  "slug": "ebpf-verifier",
+  "title": "The eBPF Verifier Rejects Correct Programs",
+  "aliases": [
+    "bpf verifier",
+    "eBPF verifier",
+    "verifier log",
+    "BPF_COMPLEXITY_LIMIT_INSNS",
+    "BPF_COMPLEXITY_LIMIT_JMP_SEQ",
+    "MAX_BPF_STACK",
+    "MAX_CALL_FRAMES",
+    "bpf_loop",
+    "bpf_check_cfg",
+    "insn_processed",
+    "back-edge from insn",
+    "infinite loop detected at insn",
+    "BPF program is too large",
+    "bpf bounded loops",
+    "verifier state pruning",
+    "bpf_capable"
+  ],
+  "technology": "Linux kernel",
+  "subsystem": [
+    "bpf",
+    "verifier",
+    "program load"
+  ],
+  "difficulty": 5,
+  "readMinutes": 19,
+  "status": "review",
+  "tier": "pro",
+  "summary": "Every eBPF program is symbolically executed at load time by a kernel proof engine that must show safety on every path it can reach, so a program is accepted when the proof succeeds and rejected when the proof runs out of budget — which is a different question from whether the program is correct.",
+  "misconception": "That eBPF means running your own code in the kernel, so a program that compiles and is correct will load. It will not. The verifier walks every reachable path and must prove termination, memory safety and helper eligibility on all of them within a fixed budget: 1,000,000 instruction steps, 512 bytes of stack, 8,192 nested branch states. Correct, non-malicious code is rejected constantly — a loop that obviously terminates to a human is rejected because the trip count is not visible to the verifier; a pointer that is never null in practice is rejected because nothing on the path proves it; a body of trivially fine branches is rejected because their product exceeds the budget. Engineers read the rejection as a bug report and go hunting for a logic error that is not there. The fix is almost always to make an existing fact provable, not to change what the program does.",
+  "symptoms": [
+    "bpf verifier rejected program",
+    "back-edge in program",
+    "back-edge from insn 12 to 4",
+    "R1 invalid mem access",
+    "R0 invalid mem access 'map_value_or_null'",
+    "too many instructions",
+    "BPF program is too large. Processed 1000001 insn",
+    "unbounded loop bpf",
+    "infinite loop detected at insn",
+    "the sequence of jumps is too complex",
+    "looks like the bpf stack limit of 512 bytes is exceeded",
+    "combined stack size of 2 calls is 544. Too large",
+    "cannot call GPL-restricted function from non-GPL compatible program",
+    "my ebpf program compiles but will not load",
+    "libbpf failed to load program permission denied",
+    "how do I read the bpf verifier log",
+    "program of this type cannot use helper",
+    "unreachable insn"
+  ],
+  "edges": [
+    {
+      "slug": "ebpf-hooks-and-enforcement",
+      "kind": "next",
+      "note": "Once you can get a program accepted, the next question is what the attach point lets it observe and whether it can change the outcome."
+    },
+    {
+      "slug": "agentsec-ebpf-agent-enforcement",
+      "kind": "next",
+      "note": "The agent-security use of eBPF sits on top of this: every policy program in that lesson had to pass the proof engine described here first."
+    },
+    {
+      "slug": "agentsec-sandbox-isolation-layers",
+      "kind": "mentions",
+      "note": "eBPF is one of the kernel-level enforcement points that lesson enumerates, and the load-time proof is why that point behaves differently from a userland allowlist."
+    },
+    {
+      "slug": "k8s-cgroup-v2",
+      "kind": "mentions",
+      "note": "The other place a Kubernetes operator meets a hard kernel-side limit they did not choose."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://docs.kernel.org/bpf/verifier.html",
+      "source": "docs",
+      "signal": "primary source: Documentation/bpf/verifier.rst, read at Linux v7.2",
+      "note": "The kernel's own account of the two-step check (control-flow-graph validation, then descend all possible paths), the pruning algorithm, and a catalogue of real rejection messages with the exact programs that produce them.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://github.com/torvalds/linux/blob/v7.2/kernel/bpf/cfg.c",
+      "source": "github",
+      "signal": "primary source for the back-edge rejection, read at v7.2",
+      "note": "push_insn() rejects a back-edge with \"back-edge from insn %d to %d\" only after `if (env->bpf_capable) return DONE_EXPLORING;` — the unconditional loop rejection every guide describes now applies to unprivileged programs alone.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://github.com/torvalds/linux/blob/v7.2/kernel/bpf/states.c",
+      "source": "github",
+      "signal": "primary source for pruning, the infinite-loop heuristic and BPF_COMPLEXITY_LIMIT_STATES, read at v7.2",
+      "note": "bpf_is_state_visited() carries the documented `while (x--) {}` example as a program that is and will be detected as infinitely looping, and the 64-states-per-instruction cap is applied only when !env->bpf_capable.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://github.com/torvalds/linux/commit/c04c0d2b968ac45d6ef020316808ef6c82325a82",
+      "source": "github",
+      "signal": "primary source: the commit that set the 1M limit, first released in v5.2",
+      "note": "\"bpf: increase complexity limit and maximum program size\" — records that users were binary-searching a #define MAX_FOO against the verifier, which is the behaviour this lesson exists to replace.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://github.com/torvalds/linux/commit/2589726d12a1b12eaaa93c7f1ea64287e383c7a5",
+      "source": "github",
+      "signal": "primary source: bounded loops, first released in v5.3",
+      "note": "\"Instead let the verifier simulate all iterations of the loop\" — the change that turned loop support from a compiler trick into a budget question.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://github.com/torvalds/linux/commit/e6f2dd0f80674e9d5960337b3e9c2a242441b326",
+      "source": "github",
+      "signal": "primary source: bpf_loop, first released in v5.17",
+      "note": "The helper whose callback is verified as one subprogram instead of once per iteration, which is why it converts an instruction-budget rejection into an acceptance without changing the logic.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/70841631/bpf-verifier-says-program-exceeds-1m-instruction",
+      "source": "stackoverflow",
+      "signal": "4 votes, 2,584 views, 1 answer",
+      "weight": 2584,
+      "note": "\"BPF verifier says program exceeds 1M instruction\" on a program of a few dozen lines — the path-explosion rejection read as a size problem.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/56872436/bpf-verifier-rejecting-xdp-program-due-to-back-edge-even-though-pragma-unroll-is",
+      "source": "stackoverflow",
+      "signal": "2 votes, 1,593 views, 1 answer",
+      "weight": 1593,
+      "note": "Someone who did the documented workaround — #pragma unroll — and still got \"back-edge\", because whether the loop is unrolled is the compiler's decision and not theirs.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/70922932/is-there-a-way-to-increase-the-size-of-ebpf-stack-getting-error-looks-like-the",
+      "source": "stackoverflow",
+      "signal": "2 votes, 3,491 views, 1 answer",
+      "weight": 3491,
+      "note": "\"Is there a way to increase the size of ebpf stack\" — 3,491 people looking for a tunable that does not exist; MAX_BPF_STACK is a compile-time constant.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/76553013/ebpf-bpf-stack-limit-exceeded-when-storing-stack-variable-in-map",
+      "source": "stackoverflow",
+      "signal": "4 votes, 1,866 views, 1 answer",
+      "weight": 1866,
+      "note": "The 512-byte limit hit by declaring one ordinary struct as a local, which is the most common first collision with it.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/68752893/how-to-read-understand-the-bpf-kernel-verifier-analysis-to-debug-the-error",
+      "source": "stackoverflow",
+      "signal": "2 votes, 1,855 views, 1 answer",
+      "weight": 1855,
+      "note": "\"How to read/understand the bpf kernel verifier analysis to debug the error?\" — the log is the primary diagnostic and it is not self-explanatory to anyone.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/67679109/keep-getting-bpf-failed-to-load-program-permission-denied-when-trying-to-run-e",
+      "source": "stackoverflow",
+      "signal": "4 votes, 9,446 views, 1 answer",
+      "weight": 9446,
+      "note": "The rejection reaches most people as \"Permission denied\" — EACCES from the verifier, indistinguishable at the call site from a capability problem. 9,446 views on the confusion.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://github.com/iovisor/bcc/issues/2463",
+      "source": "github",
+      "signal": "18 comments, opened 2019-07-17",
+      "weight": 18,
+      "note": "\"verifier failure for a xdp code computing udp checksum\" — eighteen comments of experts reading a rejection off correct arithmetic.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://github.com/bpftrace/bpftrace/issues/4767",
+      "source": "github",
+      "signal": "4 comments, opened 2025-10-24",
+      "weight": 4,
+      "note": "Titled \"Infinite loop (according to the verifier)\" — the parenthesis is the whole misconception in three words.",
+      "capturedAt": "2026-08-22"
+    }
+  ],
+  "discoveredAt": "2026-08-22"
+}

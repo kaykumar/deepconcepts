@@ -1,0 +1,107 @@
+{
+  "slug": "spark-shuffle",
+  "title": "Spark Shuffle",
+  "aliases": [
+    "shuffle stage",
+    "spark.sql.shuffle.partitions",
+    "Exchange operator"
+  ],
+  "technology": "Spark",
+  "subsystem": [
+    "execution",
+    "shuffle"
+  ],
+  "difficulty": 4,
+  "readMinutes": 14,
+  "status": "published",
+  "tier": "free",
+  "summary": "A shuffle redistributes rows by hash(key) % numPartitions so that every row with the same key reaches the same task; the stage then finishes when its slowest task finishes.",
+  "misconception": "That a slow shuffle is a network or partition-count problem, so raising spark.sql.shuffle.partitions or calling repartition() will fix it. Neither divides a single hot key, which is what is actually gating the stage.",
+  "edges": [
+    {
+      "slug": "spark-partitioning",
+      "kind": "prerequisite",
+      "note": "You need to know how a row is assigned to a partition before skew makes sense."
+    },
+    {
+      "slug": "spark-aqe",
+      "kind": "next",
+      "note": "The automatic mitigation, and the precise cases where it gives up."
+    },
+    {
+      "slug": "spark-broadcast-join",
+      "kind": "contrasts-with",
+      "note": "The way to have no shuffle at all when one side is small."
+    },
+    {
+      "slug": "spark-executor-memory",
+      "kind": "mentions",
+      "note": "Where spill lands and why raising memory hides rather than fixes skew."
+    },
+    {
+      "slug": "kafka-consumer-rebalancing",
+      "kind": "contrasts-with",
+      "note": "Same 'slowest member gates the group' shape in a different system."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://stackoverflow.com/questions/68899346/slow-join-in-pyspark-tried-repartition",
+      "source": "stackoverflow",
+      "signal": "5 votes, 15,180 views",
+      "weight": 15180,
+      "note": "The title is the misconception verbatim: the author reached for repartition first and the join stayed slow.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/38960599/apache-spark-handling-skewed-data",
+      "source": "stackoverflow",
+      "signal": "10 votes, 9,318 views",
+      "weight": 9318,
+      "note": "Long-lived canonical question on skew with answers that disagree about whether partition count helps.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/49490720/how-to-handle-data-skew-in-the-spark-data-frame-for-outer-join",
+      "source": "stackoverflow",
+      "signal": "5 votes, 6,320 views",
+      "weight": 6320,
+      "note": "Outer-join variant; shows people hit this again once salting no longer applies cleanly.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/43081465/spark-container-executor-ooms-during-reducebykey",
+      "source": "stackoverflow",
+      "signal": "5 votes, 3,011 views",
+      "weight": 3011,
+      "note": "Skew surfacing as an executor OOM rather than as slowness, which is why it gets misdiagnosed as a memory problem.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://spark.apache.org/docs/latest/sql-performance-tuning.html",
+      "source": "docs",
+      "signal": "official tuning page",
+      "note": "Documents the knobs without saying which failure each one addresses, which is the gap this lesson fills.",
+      "capturedAt": "2026-08-12"
+    }
+  ],
+  "discoveredAt": "2026-08-12",
+  "publishedAt": "2026-08-12",
+  "review": {
+    "passedAt": "2026-08-21",
+    "reviewer": "adversarial audit (document-order replay)",
+    "accuracyNotes": "AUDIT 2026-08-21 — four blocking defects found and corrected; lesson stays published.\n(1) The AQE section's central claim was FALSE. It said a partition that is large because it holds one key 'has nothing to slice' and 'AQE hands you back the same single task'. OptimizeSkewedJoin.scala (apache/spark master) states the opposite in its own header: 'divide each skew partition into smaller partitions and replicate its matching partition on the other side of the join so that they can run in parallel tasks.' The replication is exactly what makes a single-key partition divisible. Rewritten around the real mechanism, with the real boundaries: canSplitLeftSide covers Inner/Cross/LeftSemi/LeftAnti/LeftOuter and canSplitRightSide covers Inner/Cross/RightOuter, so FULL OUTER is in neither; the rule is join-only so a groupBy/reduceByKey/window shuffle is genuinely indivisible; and a partition cannot be cut into more ranges than there are map-side blocks.\n(2) The simulation contradicted its own caption. At skew 100 it printed 'AQE tried to split the hot partition and could not' while the model DID split it (64 tasks -> 81) and wall clock fell 46.0s -> 7.7s. The split branch fired whenever the bucket held more than one key and then divided rows evenly, which is physically impossible for a single key and was the opposite of the sentence beside it. The AQE model now splits by map-block range with other-side replication, is gated on a new Shuffle control (inner join / full outer join / groupBy aggregation), and prints a decision log naming which of the four outcomes applies. The lesson's strongest claim ('the single task stands') is now unreachable on an inner join, which is what earns it.\n(3) The 'uniform' baseline was not uniform. hash() was FNV-1a with no finalisation mix; the low bits of FNV barely move across 'k0'..'k239', so at skew 0 / 16 partitions the largest task read 14.8x the median and 4 of 16 tasks spilled, at the free preview's default state, while the help text said rows were spread evenly. The ratio < 1.6 'even distribution' branch was unreachable. Added a murmur3 fmix32 finalisation (Spark's own HashPartitioner uses Murmur3): skew 0 now reads 1.6x and no spill.\n(4) Figures falsified by the corrected model or by document-order replay: 'wall clock goes up by an order of magnitude' was 3.6x (now genuinely 4.7s -> 46.1s); 'total CPU barely moves' was +19% then and is +84% now, stated as a number; 'turn skew up until the spill readout lights amber' was already amber at the default and got LESS amber as skew rose (now: none through skew 20, 1 of 16 at skew 30); the salt caption claimed 'the hot key was split into 4 salted keys' even at skew 0 where no key qualified; 'four million blocks, most of them a few kilobytes' contradicted the sim's own readout of 100 KB. The partitions slider was dragged to 64 in section 2 and never restored, so sections 3-5 ran at 64 while their prose assumed the default; every later section now names the full control state.\n(5) Salting reduces total CPU in this model (60.8s -> 47.4s), not raises it as the old prose asserted, because the straggler was spilling and the salted tasks are not. Published as the finding, with an explicit note that the model follows the skewed side only and does not charge the n-fold explosion of the other side, which is the cost the usual warning is about.\nDefaults verified against SQLConf.scala on apache/spark master, 2026-08-21: shuffle.partitions 200, adaptive.enabled true, adaptive.skewJoin.enabled true, skewedPartitionFactor 5.0, skewedPartitionThresholdInBytes 256MB, forceOptimizeSkewedJoin false. Version-pinned in the prose with that date. Quiz premise re-checked: median 12s / p75 15s / max 38m is internally consistent and doubling cores leaves the 38m task on one core.\nSimulation remains a teaching model, not a Spark cost model; absolute timings are illustrative and the help text now says so. Document-order replay: 30 assertions, 0 mismatches (scripts/replay.mjs, dc-shuffle). Free preview served anonymously contains dc-shuffle."
+  },
+  "symptoms": [
+    "spark job stuck at 99%",
+    "one task taking forever",
+    "stage takes hours last task",
+    "data skew join slow",
+    "repartition did not help",
+    "shuffle read size max much larger than median",
+    "spark job slow after adding more executors",
+    "FetchFailedException",
+    "spill to disk spark",
+    "why is my spark join so slow"
+  ]
+}

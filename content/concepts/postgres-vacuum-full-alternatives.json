@@ -1,0 +1,208 @@
+{
+  "slug": "postgres-vacuum-full-alternatives",
+  "title": "Getting the Disk Back: VACUUM FULL, pg_repack and What They Really Lock",
+  "aliases": [
+    "VACUUM FULL",
+    "pg_repack",
+    "pg_squeeze",
+    "repack_trigger",
+    "--wait-timeout",
+    "--no-kill-backend",
+    "switch-threshold",
+    "max_xlock_time",
+    "pg_stat_progress_cluster",
+    "online table rewrite",
+    "CLUSTER USING"
+  ],
+  "technology": "Postgres",
+  "subsystem": [
+    "storage",
+    "vacuum",
+    "locking"
+  ],
+  "difficulty": 4,
+  "readMinutes": 17,
+  "status": "published",
+  "tier": "pro",
+  "summary": "Returning bloat to the operating system means rewriting the table, and every tool that does it takes an ACCESS EXCLUSIVE lock at some point: VACUUM FULL holds it for the whole rewrite, pg_repack takes it twice for a few seconds each and cancels whatever is in its way, and pg_squeeze takes it once at the end and cancels nobody.",
+  "misconception": "That VACUUM FULL costs you exactly as long as the rewrite takes, so a quiet window makes it safe, and that pg_repack is the lock-free version. Both halves are wrong. The ACCESS EXCLUSIVE request queues behind whatever query is already running, and because a request that conflicts with a waiting request must also wait, every query arriving after it queues too — so the outage starts before the rewrite does and lasts the running query plus the rewrite. pg_repack still needs ACCESS EXCLUSIVE twice, resolves the wait by cancelling and then terminating your backends, and needs twice the size of the table in free disk, which is the one thing you do not have.",
+  "edges": [
+    {
+      "slug": "postgres-mvcc-vacuum",
+      "kind": "prerequisite",
+      "note": "Why the file never shrinks on its own, which is the reason anyone reaches for a rewrite."
+    },
+    {
+      "slug": "postgres-index-bloat",
+      "kind": "prerequisite",
+      "note": "Usually a third of what you are trying to reclaim is in the indexes, and that part has a much cheaper fix."
+    },
+    {
+      "slug": "postgres-autovacuum-tuning",
+      "kind": "next",
+      "note": "A rewrite is a one-off; not needing a second one is a tuning problem."
+    },
+    {
+      "slug": "postgres-replication-slots",
+      "kind": "mentions",
+      "note": "pg_squeeze reads changes through a logical decoding slot, which retains WAL and holds catalog_xmin while it runs."
+    },
+    {
+      "slug": "postgres-hot-updates",
+      "kind": "mentions",
+      "note": "A rewrite packs the table to fillfactor, which is exactly the free space HOT needs; VACUUM FULL packs it to 100 and removes that."
+    },
+    {
+      "slug": "postgres-free-space-map",
+      "kind": "mentions",
+      "note": "What plain VACUUM does with the space instead of returning it."
+    },
+    {
+      "slug": "postgres-transaction-isolation-levels",
+      "kind": "mentions",
+      "note": "Whether a session is still holding the lock you are queued behind depends on what it opened and at which isolation level."
+    },
+    {
+      "slug": "postgres-table-partitioning",
+      "kind": "next",
+      "note": "The way to never need a rewrite: make the bloat a partition you can DROP."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://dba.stackexchange.com/questions/17057/i-need-to-run-vacuum-full-with-no-available-disk-space",
+      "source": "stackoverflow",
+      "signal": "47 votes, 65,940 views, 5 answers",
+      "weight": 65940,
+      "note": "The highest-traffic form of the trap: people reach for VACUUM FULL precisely when they are out of disk, which is the one condition under which it cannot run.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/37028/vacuum-returning-disk-space-to-operating-system",
+      "source": "stackoverflow",
+      "signal": "37 votes, 59,948 views, 1 answer",
+      "weight": 59948,
+      "note": "Establishes that returning space to the OS is a separate operation from vacuuming, which is where this lesson starts.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/109449/postgesql-9-3-is-it-safe-to-stop-vacuum-full",
+      "source": "stackoverflow",
+      "signal": "23 votes, 16,212 views, 1 answer",
+      "weight": 16212,
+      "note": "Asked by someone already inside the outage, which is the moment most people discover that the lock is held for the whole rewrite.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/160274/how-to-minimize-access-exclusive-table-locks-while-reducing-bloat-or-alter-ing",
+      "source": "stackoverflow",
+      "signal": "9 votes, 1,144 views, 0 answers",
+      "weight": 1144,
+      "note": "Nine votes and zero answers: the question this lesson answers is one practitioners recognise and nobody wanted to write up.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/174659/alternative-to-cluster-without-table-lock",
+      "source": "stackoverflow",
+      "signal": "6 votes, 3,084 views, 2 answers",
+      "weight": 3084,
+      "note": "Shows people assume CLUSTER differs from VACUUM FULL in its locking. It does not; both take ACCESS EXCLUSIVE.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/182840/repacking-rds-database-with-pg-repack-isnt-online",
+      "source": "stackoverflow",
+      "signal": "5 votes, 2,801 views, 2 answers",
+      "weight": 2801,
+      "note": "The pg_repack half of the misconception in the title itself: a tool sold as online took a lock the author did not expect.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/74622853/is-it-possible-to-run-vacuum-full-for-a-short-while-and-get-some-benefit",
+      "source": "stackoverflow",
+      "signal": "4 votes, 4,682 views, 2 answers",
+      "weight": 4682,
+      "note": "Assumes the rewrite makes incremental progress you can keep. Cancel it and every byte written is discarded.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/70526724/pg-repack-is-running-for-a-full-week-is-this-expected-behavior",
+      "source": "stackoverflow",
+      "signal": "2 votes, 2,869 views, 1 answer",
+      "weight": 2869,
+      "note": "The catch-up divergence in the wild: on a write-heavy table the log table gains rows faster than the replay drains it.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=33081709",
+      "source": "hackernews",
+      "signal": "63 points, 16 comments",
+      "weight": 63,
+      "note": "pg_squeeze's front-page thread, where the argument is entirely about which lock each tool takes and for how long.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=40735092",
+      "source": "hackernews",
+      "signal": "45 points, 8 comments",
+      "weight": 45,
+      "note": "The lock queue itself as a front-page topic: engineers are surprised that a pending exclusive request blocks everything behind it.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=40186418",
+      "source": "hackernews",
+      "signal": "31 points, 12 comments",
+      "weight": 31,
+      "note": "A direct pg_repack versus pg_squeeze comparison thread, which is the decision this lesson's instrument makes concrete.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/current/sql-vacuum.html",
+      "source": "docs",
+      "signal": "official reference, PostgreSQL 18",
+      "note": "States the rewrite, the ACCESS EXCLUSIVE lock and the extra-disk requirement, but says nothing about the request queueing behind a running query.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://reorg.github.io/pg_repack/",
+      "source": "docs",
+      "signal": "official reference, pg_repack 1.5.3",
+      "note": "The seven-step full-table repack, the two ACCESS EXCLUSIVE windows, --wait-timeout's cancel-then-terminate behaviour and the twice-the-table disk requirement.",
+      "capturedAt": "2026-08-14"
+    },
+    {
+      "url": "https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/storage/lmgr/lock.c",
+      "source": "github",
+      "signal": "REL_18_STABLE, lock.c lines 1088-1097",
+      "note": "The rule the whole lesson rests on, in the comment itself: if a lock request conflicts with locks requested by waiters, it must join the wait queue.",
+      "capturedAt": "2026-08-14"
+    }
+  ],
+  "symptoms": [
+    "table not shrinking after delete",
+    "disk space not freed after delete",
+    "pg_total_relation_size unchanged",
+    "deleted rows but file size same",
+    "vacuum full locks the table",
+    "how to reclaim disk space in postgres without downtime",
+    "ERROR: could not extend file \"base/16384/16401\": No space left on device",
+    "everything queued behind one query postgres",
+    "pg_repack running for days and never finishing",
+    "ERROR: canceling statement due to user request",
+    "pg_repack is not online after all",
+    "ERROR: \"squeeze_max_xlock_time\" prevented squeeze from completion",
+    "ERROR: relation \"orders\" must have a primary key or not-null unique keys",
+    "how much free disk does vacuum full need",
+    "is it safe to cancel vacuum full",
+    "CLUSTER blocks reads on the table",
+    "FATAL: sorry, too many clients already"
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-20",
+  "review": {
+    "passedAt": "2026-08-20",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "SOURCES OPENED: PostgreSQL 18 documentation (explicit-locking.html, sql-reindex.html, progress-reporting.html, runtime-config-connection.html) and the postgres source at REL_18_STABLE — src/backend/storage/lmgr/lock.c, src/include/storage/lock.h, src/backend/commands/cluster.c, src/backend/access/nbtree/README; the pg_repack documentation at reorg.github.io/pg_repack; and the pg_squeeze source (pg_squeeze.c, worker.c on master). No claim rests on a blog post. VERIFIED FROM POSTGRES: the lesson's lock.c excerpt is exact — \"If lock requested conflicts with locks requested by waiters, must join wait queue. Otherwise, check for conflict with already-held locks. (That's last because most complex check.)\" followed by `if (lockMethodTable->conflictTab[lockmode] & lock->waitMask)` — and lock.h defines waitMask as \"bitmask for all lock types currently awaited on this object\", which is the union the lesson describes. ACCESS EXCLUSIVE is \"Acquired by the DROP TABLE, TRUNCATE, REINDEX, CLUSTER, VACUUM FULL, and REFRESH MATERIALIZED VIEW (without CONCURRENTLY) commands\" and \"Conflicts with locks of all modes\". SHARE UPDATE EXCLUSIVE is acquired by VACUUM (without FULL), ANALYZE, CREATE INDEX CONCURRENTLY and REINDEX CONCURRENTLY, and conflicts with itself, SHARE, SHARE ROW EXCLUSIVE, EXCLUSIVE and ACCESS EXCLUSIVE — which is why the lesson can say autovacuum stops during a pg_repack copy but not during a pg_squeeze copy. REINDEX CONCURRENTLY \"will rebuild the index without taking any locks that prevent concurrent inserts, updates, or deletes on the table\", and a failed run leaves an invalid index \"suffixed _ccnew\". The claim that pg_stat_progress_cluster is empty while VACUUM FULL waits — asserted in the prose and load-bearing for the quiz — is settled by cluster.c: cluster_rel() opens with Assert(CheckRelationLockedByMe(OldHeap, AccessExclusiveLock, false)) and only then calls pgstat_progress_start_command(PROGRESS_COMMAND_CLUSTER, tableOid), so no row can exist before the lock is granted. \"A B-tree never merges half-empty pages\" is the nbtree README verbatim: \"We consider deleting an entire page from the btree only when it's become completely empty of items. (Merging partly-full pages would allow better space reuse, but it seems impractical...)\". max_connections is documented as \"typically 100 connections, but might be less if your kernel settings will not support it\". VERIFIED FROM pg_repack: the seven-step procedure is quoted in the tool's own order; \"pg_repack will only hold an ACCESS EXCLUSIVE lock for a short period during initial setup (steps 1 and 2 above) and during the final swap-and-drop phase (steps 6 and 7)\"; \"Performing a full-table repack requires free disk space about twice as large as the target table(s) and its indexes\"; --wait-timeout defaults to 60 seconds, cancels conflicting queries, and \"will fall back to using pg_terminate_backend() to disconnect any remaining backends after twice this timeout has passed\"; --no-kill-backend \"Skip to repack table if the lock cannot be taken\"; --switch-threshold exists \"to avoid the inability to catchup with write-heavy tables\"; and the primary-key requirement with its error text. VERIFIED FROM pg_squeeze SOURCE: squeeze.max_xlock_time is defined with a boot value of 0 and gated by `if (squeeze_max_xlock_time > 0)`, so 0 genuinely means no bound; the retry loop is literally `for (i = 0; i < 4; i++)`, so \"four times\" is the code and not a setting; the failure is errmsg(\"\\\"squeeze_max_xlock_time\\\" prevented squeeze from completion\"); the GUC's own description is \"The maximum time the processed table may be locked exclusively\", confirming it bounds hold time and not wait time; and neither pg_cancel_backend nor pg_terminate_backend appears anywhere in the source, which is the primary-source basis for \"pg_squeeze cancels nobody\". RE-DERIVED FROM THE SIMULATION: 16 min stall / 393,067 queries at the defaults, 11 min / 273,075 at hold 0, 61 s for pg_repack at --wait-timeout 60 and 5 min at 300, \"never caught up\" for pg_repack at 3,000 writes/s, the disk inversion at 60 GB free (VACUUM FULL completes needing 20 GB, pg_repack fails needing 100 GB), 120 ms for pg_squeeze at the defaults, zero stall for REINDEX CONCURRENTLY, and 11 GB / 20 GB / nothing reclaimed at index shares of 35% / 65% / 0%. A 3,840-point sweep of the control space produced no exceptions and no NaN/undefined/Infinity. CORRECTED: (1) the pg_squeeze walkthrough told the reader to set writes to 3,000 to see the max_xlock_time failure, but at 3,000 writes/s the model takes the \"never caught up\" branch and never reaches the final merge at all — the instruction now says 2,000, and the 3,000 case is described separately for what it actually shows. (2) The out-of-disk walkthrough said VACUUM FULL locks the table \"for six minutes\"; the model holds it for 14 minutes (five waiting, nine writing a copy it discards) and the prose now says so. (3) The lock table listed plain REINDEX as taking SHARE on the table; sql-reindex.html says only that it \"locks out writes but not reads of the index's parent table\" plus ACCESS EXCLUSIVE on each index, so the row now uses the documentation's own wording. (4) \"It does wait for transactions... twice, once per pass\" understated the documented procedure, which waits around each build pass and again before dropping the old index. (5) wal_level = logical is now qualified as a PostgreSQL 18-and-earlier requirement, per pg_squeeze's README. (6) Clarity pass: TOAST and fillfactor were used undefined and now carry a gloss; a phase label said \"the WAL\" and now spells it out; the free preview had no concept link on the first mention of why the file is bloated and now links postgres-mvcc-vacuum. (7) The cluster.c ordering above is now cited in the prose so the pg_stat_progress_cluster claim carries its own source. DELIBERATELY SIMPLIFIED: the rewrite rate (30 MB/s of live data) and the log-replay rate (3,000 rows/s) are flat illustrative constants, not measurements, and the panel's help text says so — no timing here should be read as a benchmark. Ordinary traffic is a uniform 400 queries/s of 20 ms statements, so \"queries locked out\" is a rate multiplied by a duration rather than a queueing model. Autovacuum is modelled as never joining the lock queue, on the grounds that Postgres cancels an autovacuum the moment it blocks anyone. pg_repack's disk requirement is charged as exactly twice the total relation size, matching the documentation's \"about twice\"; pg_squeeze's final-merge hold time is a backlog-over-apply-rate estimate with a 100 ms floor. The model does not simulate the visibility horizon — the lesson notes in prose that a pinned horizon makes every rewrite copy the bloat forward, but the panel does not let you reach that case."
+  }
+}

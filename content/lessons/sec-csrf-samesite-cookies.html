@@ -1,0 +1,778 @@
+<section>
+  <p class="dc-lede">
+    Cross-site request forgery — CSRF, where a page you did not write causes
+    your browser to send an authenticated request to a site you are logged
+    into — is supposed to be over. Browsers default cookies to
+    <code>SameSite=Lax</code> now, so the forged request arrives without the
+    session cookie and fails. That sentence is true of Chrome. It is not true
+    of Firefox, and it has never been true of Safari.
+  </p>
+
+  <p>
+    The cookie specification does define the rule. It does not tell a browser
+    to apply that rule to a cookie whose <code>Set-Cookie</code> header never
+    mentioned <code>SameSite</code>. Chrome decided to; Firefox ships the
+    preference <code>network.cookie.sameSite.laxByDefault</code> set to
+    <code>false</code>; Safari never implemented it. So "we rely on the
+    default" is a statement about one browser's product decision, not about
+    the web.
+  </p>
+
+  <p>
+    The panel below is a browser. It holds one session cookie for
+    <code>https://bank.example</code> and runs eight concrete requests at it —
+    six that a hostile page can cause, two that your own users and your own
+    identity provider cause every day. For each one it applies the retrieval
+    rule from the cookie specification, then your server-side check, and prints
+    which rule decided the outcome.
+  </p>
+
+  <p>
+    Start with the defaults — no <code>SameSite</code> attribute, Chrome, a
+    45-second-old session, no server-side check. Three of the six forged
+    requests reach the handler. Now change <b>only the browser</b> to Firefox.
+    It becomes four, and your server did not change.
+  </p>
+
+  <div class="dc-sim" id="dc-samesite">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">the Set-Cookie header</span>
+          <select data-in="ss" aria-label="SameSite attribute on the session cookie">
+            <option value="default">no SameSite attribute at all</option>
+            <option value="lax">SameSite=Lax, set explicitly</option>
+            <option value="strict">SameSite=Strict</option>
+            <option value="none">SameSite=None; Secure</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">the browser your user has</span>
+          <select data-in="br" aria-label="Browser">
+            <option value="chrome">Chrome</option>
+            <option value="firefox">Firefox</option>
+            <option value="safari">Safari</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">session cookie age <b data-out="agev">45 s</b></span>
+          <input type="range" data-in="age" min="0" max="300" step="5" value="45"
+                 aria-label="Seconds since the session cookie was created">
+          <span class="dc-mini">how long ago the user signed in and the cookie was created</span>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">what the server checks</span>
+          <select data-in="chk" aria-label="Server-side CSRF check">
+            <option value="none">nothing — the cookie is the whole authorisation</option>
+            <option value="origin">Origin header must match, on unsafe methods</option>
+            <option value="naive">naive double-submit cookie, on unsafe methods</option>
+            <option value="signed">session-bound token, on unsafe methods</option>
+            <option value="all">session-bound token, and no route changes state on GET</option>
+          </select>
+        </label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      "Safe" is the HTTP specification's word for a method whose semantics are
+      read-only; RFC 9110 §9.2.1 names GET, HEAD, OPTIONS and TRACE, and
+      everything else — POST included — is unsafe. Most frameworks exempt GET
+      from the token check automatically,
+      which is why the last option is a separate choice and not a stricter
+      version of the one above it.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="open">—</b><span>forged requests that reach the handler</span></div>
+      <div class="dc-readout"><b data-out="broken">—</b><span>real flows broken</span></div>
+      <div class="dc-readout"><b data-out="attached">—</b><span>requests carrying the cookie</span></div>
+      <div class="dc-readout"><b data-out="rule">—</b><span>this browser's default rule</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Eight requests, one cookie</figcaption>
+      <div class="dc-rows" data-out="rows" role="table"
+           aria-label="Per-request outcome: whether the session cookie was attached and whether the request reached the handler"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--hot"></span> a forged request that reached the handler with the session ·
+        <span class="dc-swatch dc-swatch--warm"></span> a legitimate flow that broke ·
+        <span class="dc-swatch dc-swatch--calm"></span> the intended outcome.
+        Cookie-store behaviour is modelled at the level the vendors document; storage-access
+        grants and per-site exceptions are not simulated.
+      </p>
+    </figure>
+
+    <p class="dc-verdict" data-out="verdict" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Two things come out of that panel that no documentation page states
+    together. First, changing nothing but the browser changes the answer,
+    because the missing-attribute case is vendor policy rather than
+    specification. Second, the row that survives every value of
+    <code>SameSite</code> — including <code>Strict</code> — is the one where
+    the request comes from a subdomain, because the attribute is defined over
+    <em>sites</em> and a subdomain is the same site.
+  </p>
+
+<style>
+  .dc-stack { display: flex; flex-direction: column; gap: 1rem; }
+  .dc-sim select {
+    width: 100%;
+    font: inherit;
+    font-size: 0.85rem;
+    padding: 0.35rem 0.4rem;
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+  }
+  .dc-mini {
+    display: block;
+    margin-top: 0.35rem;
+    font: 400 0.72rem/1.4 var(--mono);
+    color: var(--muted);
+  }
+  .dc-rows { border-top: 1px solid var(--rule); }
+  .dc-row {
+    display: grid;
+    grid-template-columns: 1.9rem minmax(0, 1.15fr) minmax(0, 1fr) 5.5rem;
+    gap: 0.5rem 0.9rem;
+    align-items: baseline;
+    padding: 0.6rem 0.5rem;
+    border-bottom: 1px solid var(--rule);
+    font-size: 0.84rem;
+    line-height: 1.5;
+  }
+  .dc-row[data-verdict="open"] { background: var(--hot-wash); }
+  .dc-row[data-verdict="broke"] { background: var(--warm-wash); }
+  .dc-rid { font: 600 0.66rem/1.6 var(--mono); color: var(--muted); letter-spacing: 0.05em; }
+  .dc-row[data-verdict="open"] .dc-rid { color: var(--hot); }
+  .dc-row[data-verdict="broke"] .dc-rid { color: var(--warm); }
+  .dc-what code { white-space: normal; }
+  .dc-why { color: var(--muted); font-size: 0.8rem; }
+  .dc-why b { color: var(--ink); font-weight: 600; }
+  .dc-out {
+    font: 600 0.66rem/1.6 var(--mono);
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    text-align: right;
+    color: var(--calm);
+  }
+  .dc-row[data-verdict="open"] .dc-out { color: var(--hot); }
+  .dc-row[data-verdict="broke"] .dc-out { color: var(--warm); }
+  .dc-verdict { margin: 1.25rem 0 0; font-size: 0.9rem; line-height: 1.6; min-height: 1.2em; }
+  .dc-verdict[data-kind="bad"] { color: var(--hot); }
+  .dc-verdict[data-kind="warn"] { color: var(--warm); }
+  .dc-verdict[data-kind="ok"] { color: var(--muted); }
+  .dc-readout--hero[data-state="ok"] b { color: var(--calm); }
+  .dc-readout[data-state="warn"] b { color: var(--warm); }
+  @media (max-width: 720px) {
+    .dc-row { grid-template-columns: 1.7rem minmax(0, 1fr) 4.6rem; }
+    .dc-why { grid-column: 2 / span 2; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-samesite");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  // Browser behaviour as the vendors document and ship it.
+  //   laxByDefault  - is a cookie with no SameSite attribute treated as Lax?
+  //   unsafeWindow  - seconds of "Lax-allowing-unsafe" grace for such a cookie
+  //   schemeful     - does the scheme count as part of the site?
+  //   thirdParty    - what happens to a cookie on a cross-site subresource
+  var BROWSERS = {
+    chrome: {
+      name: "Chrome", laxByDefault: true, unsafeWindow: 120, schemeful: true,
+      thirdParty: "allowed",
+      rule: "Lax-allowing-unsafe",
+      tpNote: "Chrome still allows third-party cookies; the April 2025 decision left that as a user choice."
+    },
+    firefox: {
+      name: "Firefox", laxByDefault: false, unsafeWindow: 0, schemeful: false,
+      thirdParty: "partitioned",
+      rule: "no default",
+      tpNote: "Firefox partitions third-party cookies by top-level site (Total Cookie Protection, on by default since Firefox 103)."
+    },
+    safari: {
+      name: "Safari", laxByDefault: false, unsafeWindow: 0, schemeful: false,
+      thirdParty: "blocked",
+      rule: "no default",
+      tpNote: "Safari has blocked cookies for cross-site resources outright since Safari 13.1."
+    }
+  };
+
+  var ROWS = [
+    {
+      id: "A1", kind: "attack", site: "evil.example", scheme: "https", safe: true, top: false,
+      origin: null,
+      what: "A hostile page loads <code>&lt;img src=\"https://bank.example/session/close\"&gt;</code>."
+    },
+    {
+      id: "A2", kind: "attack", site: "evil.example", scheme: "https", safe: false, top: true,
+      origin: "https://evil.example",
+      what: "A hostile page auto-submits a <code>&lt;form method=\"POST\"&gt;</code> at <code>/transfer</code> in the top window."
+    },
+    {
+      id: "A3", kind: "attack", site: "evil.example", scheme: "https", safe: true, top: true,
+      origin: null,
+      what: "A hostile page opens <code>https://bank.example/transfer?to=…</code> in the top window — a route that changes state on GET."
+    },
+    {
+      id: "A4", kind: "attack", site: "evil.example", scheme: "https", safe: false, top: false,
+      origin: "https://evil.example",
+      what: "A hostile page calls <code>fetch</code> with <code>credentials: \"include\"</code> and <code>mode: \"no-cors\"</code>, POSTing to <code>/api/transfer</code>."
+    },
+    {
+      id: "A5", kind: "attack", site: "bank.example", scheme: "https", safe: false, top: false,
+      origin: "https://promo.bank.example",
+      what: "A marketing page on <code>https://promo.bank.example</code>, running someone else's template code, POSTs to <code>/transfer</code>."
+    },
+    {
+      id: "A6", kind: "attack", site: "bank.example", scheme: "http", safe: false, top: false,
+      origin: "http://bank.example",
+      what: "A page injected into plain <code>http://bank.example</code> on a hostile network POSTs to the <code>https</code> origin."
+    },
+    {
+      id: "L1", kind: "legit", site: "webmail.example", scheme: "https", safe: true, top: true,
+      origin: null, readonly: true,
+      what: "Your user clicks a link in their webmail to <code>https://bank.example/statements</code> — a page that only reads."
+    },
+    {
+      id: "L2", kind: "legit", site: "idp.example", scheme: "https", safe: false, top: true,
+      origin: "https://idp.example", exempt: true,
+      what: "Your identity provider finishes sign-in by POSTing to <code>/auth/callback</code> in the top window."
+    }
+  ];
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (n) { return root.querySelector('[data-in="' + n + '"]'); };
+
+  // The retrieval rule from the cookie specification, plus the two places
+  // browsers deviate from it: whether "no attribute" means Lax, and what a
+  // cookie store does with a cross-site subresource request.
+  function cookie(row, ss, br, age) {
+    var crossSite = row.site !== "bank.example" || (br.schemeful && row.scheme !== "https");
+
+    if (crossSite && !row.top) {
+      if (br.thirdParty === "blocked") {
+        return [false, "Cross-site subresource. <b>Safari blocks it</b> before SameSite is consulted."];
+      }
+      if (br.thirdParty === "partitioned") {
+        return [false, "Cross-site subresource. <b>Firefox hands it a partitioned jar</b> keyed to " + row.site + ", which does not hold the session."];
+      }
+    }
+    if (!crossSite) {
+      return [true, "<b>Same-site request</b> — same registrable domain" +
+        (br.schemeful ? " and same scheme" : ", and this browser ignores the scheme") +
+        ". SameSite never applies."];
+    }
+    if (ss === "none") {
+      return [true, "<b>SameSite=None</b> asks for the cookie on cross-site requests, and it got it."];
+    }
+    if (ss === "default" && !br.laxByDefault) {
+      return [true, "The header set no SameSite attribute and <b>" + br.name +
+        " applies no default</b>, so the cookie behaves as it did before the attribute existed."];
+    }
+    if (ss === "strict") {
+      return [false, "<b>Strict</b>: cross-site, so the cookie is withheld with no exceptions."];
+    }
+    if (row.top && row.safe) {
+      return [true, "Lax sends the cookie on a <b>cross-site top-level navigation with a safe method</b>. This is the carve-out, not a bug."];
+    }
+    if (ss === "default" && br.unsafeWindow > 0 && row.top && !row.safe) {
+      if (age <= br.unsafeWindow) {
+        return [true, "<b>Lax-allowing-unsafe</b>: no attribute was set and the cookie is " + age +
+          " s old, inside " + br.name + "'s " + br.unsafeWindow + " s window, so an unsafe method is allowed through."];
+      }
+      return [false, "Lax by default. The cookie is " + age + " s old, past " + br.name + "'s " +
+        br.unsafeWindow + " s Lax-allowing-unsafe window, so the unsafe method is refused."];
+    }
+    return [false, "<b>Lax</b>: cross-site and " +
+      (row.top ? "an unsafe method" : "not a top-level navigation") + ", so the cookie is withheld."];
+  }
+
+  function server(row, mode) {
+    if (mode === "none") return [true, "No server-side check. The cookie is the whole authorisation."];
+    if (row.exempt) {
+      return [true, "This route is exempt by design — a sign-in callback is bound by the flow's own <code>state</code> parameter instead."];
+    }
+    if (row.readonly) return [true, "A read-only page; nothing to forge."];
+    if (row.safe && mode !== "all") {
+      return [true, "<b>The check exempts safe methods</b>, and this is a GET."];
+    }
+    if (row.safe && mode === "all") {
+      return [false, "There is no state-changing GET route left to aim at."];
+    }
+    if (mode === "origin") {
+      if (!row.origin) return [true, "No <code>Origin</code> header on this request, and the check cannot reject what it cannot see."];
+      var ok = row.origin === "https://bank.example";
+      return [ok, ok
+        ? "<code>Origin: " + row.origin + "</code> matches."
+        : "<code>Origin: " + row.origin + "</code> is not <code>https://bank.example</code>. <b>Rejected</b> — the header is origin-based, so scheme and subdomain both count."];
+    }
+    if (mode === "naive") {
+      // Nothing binds the token to the session, so anyone who can write a
+      // cookie on this registrable domain can supply both halves of the pair.
+      var sameSitePage = row.site === "bank.example";
+      return [sameSitePage, sameSitePage
+        ? "A page on this registrable domain can <b>write a cookie</b> for <code>bank.example</code>, so it supplies both halves of the pair."
+        : "The token cookie cannot be read across sites, so the form field cannot be made to match. <b>Rejected</b>."];
+    }
+    return [false, "The token is bound to this session and is not readable from another origin. <b>Rejected</b>."];
+  }
+
+  function model(ss, brKey, age, mode) {
+    var br = BROWSERS[brKey];
+    var open = 0, broken = 0, attached = 0;
+    var rows = ROWS.map(function (r) {
+      var c = cookie(r, ss, br, age);
+      var s = server(r, mode);
+      var reaches = c[0] && s[0];
+      if (c[0]) attached++;
+      var verdict;
+      if (r.kind === "attack") {
+        verdict = reaches ? "open" : "held";
+        if (reaches) open++;
+      } else {
+        verdict = reaches ? "held" : "broke";
+        if (!reaches) broken++;
+      }
+      return {
+        id: r.id, what: r.what, verdict: verdict,
+        cookieWhy: c[1], serverWhy: s[1], sent: c[0], passed: s[0],
+        label: r.kind === "attack"
+          ? (reaches ? "reaches handler" : (c[0] ? "check rejects" : "no cookie"))
+          : (reaches ? "works" : (c[0] ? "check rejects" : "no cookie"))
+      };
+    });
+    return { rows: rows, open: open, broken: broken, attached: attached, br: br };
+  }
+
+  function render() {
+    var ss = input("ss").value;
+    var brKey = input("br").value;
+    var age = Number(input("age").value);
+    var mode = input("chk").value;
+    var m = model(ss, brKey, age, mode);
+
+    out.agev.textContent = age + " s";
+    out.open.textContent = m.open;
+    out.broken.textContent = m.broken;
+    out.attached.textContent = m.attached + " of 8";
+    out.rule.textContent = ss === "default" ? m.br.rule : "attribute is explicit";
+
+    out.open.parentNode.dataset.state = m.open === 0 ? "ok" : "bad";
+    out.broken.parentNode.dataset.state = m.broken === 0 ? "" : "warn";
+
+    out.rows.innerHTML = m.rows.map(function (r) {
+      return '<div class="dc-row" data-verdict="' + r.verdict + '" role="row">' +
+        '<span class="dc-rid">' + r.id + "</span>" +
+        '<span class="dc-what">' + r.what + "</span>" +
+        '<span class="dc-why">' + r.cookieWhy + " " + r.serverWhy + "</span>" +
+        '<span class="dc-out">' + r.label + "</span>" +
+        "</div>";
+    }).join("");
+
+    var v = out.verdict;
+    if (m.open === 0 && m.broken === 0) {
+      v.dataset.kind = "ok";
+      v.innerHTML = "Nothing forged gets through and nothing real is broken. Note what did the work: " +
+        (mode === "none" ? "the cookie attribute alone, in this browser." :
+          "the server-side check, in every browser. " + m.br.tpNote);
+    } else if (m.open > 0) {
+      v.dataset.kind = "bad";
+      v.innerHTML = m.open + " forged request" + (m.open === 1 ? "" : "s") +
+        " still reach the handler with the user's session attached" +
+        (m.broken ? ", and " + m.broken + " real flow" + (m.broken === 1 ? " is" : "s are") + " broken as well" : "") +
+        ". " + m.br.tpNote;
+    } else {
+      v.dataset.kind = "warn";
+      v.innerHTML = "No forged request gets through, but " + m.broken + " real flow" +
+        (m.broken === 1 ? "" : "s") + " no longer work. That is the trade this attribute makes, and it is why " +
+        "the specification suggests two cookies rather than one.";
+    }
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>The rule the browser actually runs</h2>
+
+  <p>
+    There is no "SameSite check". There is one condition in the cookie
+    retrieval algorithm, and it excludes the cookie unless every clause of it
+    holds. The current specification revision is
+    <code>draft-ietf-httpbis-rfc6265bis-22</code>; §5.8.3 says to exclude a
+    cookie whose same-site-flag is not <code>None</code> from a cross-site
+    request <em>unless all of the following are true</em>:
+  </p>
+
+  <ul>
+    <li>the retrieval is an HTTP retrieval, not a script reading the cookie jar;</li>
+    <li>the same-site-flag is <code>Lax</code> or <code>Default</code>;</li>
+    <li>the request method is "safe" — RFC 9110 §9.2.1 defines that as GET,
+    HEAD, OPTIONS or TRACE, so not POST;</li>
+    <li>the target browsing context is the active one or a top-level traversable.</li>
+  </ul>
+
+  <p>
+    Four clauses, one <code>unless</code>. Every row in the panel is that
+    sentence being evaluated. Row A3 — a top-level navigation to a URL that
+    changes state — satisfies all four, which is why <code>Lax</code> sends the
+    cookie and why the OWASP guidance is blunt about it: "Do not use GET
+    requests for state changing operations."
+  </p>
+
+  <p>
+    Note the fourth clause. It is about the <em>target</em> being top-level,
+    not about who initiated it. A hostile page can create a top-level
+    navigation whenever it likes — a link, a form, a scripted window. The
+    specification says so itself in §5.6.7.1: popping a new window or
+    triggering a top-level navigation "is only a speedbump along the road to
+    exploitation."
+  </p>
+</section>
+
+<section>
+  <h2>"Default" is a fourth value, and it is the weak one</h2>
+
+  <p>
+    A cookie whose header never said <code>SameSite</code> does not get the
+    flag <code>Lax</code>. It gets the flag <code>Default</code>, and what
+    <code>Default</code> means is left to the browser. That is not a reading
+    between the lines; §5.6.7.2 spells out the alternative mode by name.
+  </p>
+
+  <p>
+    <b>Lax-allowing-unsafe</b> waives the "safe method" clause. A browser using
+    it sends a <code>Default</code> cookie on a cross-site top-level request of
+    any method — a forged POST included. The specification permits this only
+    for cookies with no explicit attribute, and says user agents "SHOULD
+    restrict the enforcement to cookies which were created recently", noting
+    that "a cookie age of 2 minutes or less" has proven reasonable.
+  </p>
+
+  <p>
+    Chrome implements exactly that. In Chromium's <code>net/cookies</code>,
+    <code>kLaxAllowUnsafeMaxAge</code> is two minutes, and the feature that
+    would remove the exception,
+    <code>SameSiteDefaultChecksMethodRigorously</code>, is disabled by default.
+    Move the age slider across 120 s with the browser on Chrome and the
+    attribute unset: row A2 flips from <em>reaches handler</em> to <em>no
+    cookie</em>. Nothing about your server changed. The cookie got older.
+  </p>
+
+  <p>
+    That window exists for a real reason, and the specification gives it:
+    §8.8.6 describes a login flow whose "concluding step … may involve a
+    cross-site top-level POST request to an endpoint" that needs a
+    recently-created cookie. Row L2 is that flow. Set the attribute explicitly
+    to <code>Lax</code> and L2 breaks at every age, because the exception only
+    ever applied to cookies with no attribute. <b>Writing <code>SameSite=Lax</code>
+    by hand is strictly more restrictive than letting Chrome default to
+    it</b> — which is the opposite of what most teams assume they are doing
+    when they "make the default explicit".
+  </p>
+
+  <p>
+    The other browsers are simpler and worse. Firefox's
+    <code>StaticPrefList.yaml</code> has
+    <code>network.cookie.sameSite.laxByDefault</code> at <code>false</code>;
+    the machinery is there, off. Safari never shipped a default at all. On
+    those browsers a cookie with no attribute is sent on every request that
+    reaches your origin, and the only thing standing between a forged POST and
+    your handler is whatever your server checks.
+  </p>
+</section>
+
+<section>
+  <h2>Site is not origin, and that is the hole Strict does not close</h2>
+
+  <p>
+    Set the attribute to <code>Strict</code> and every browser holds the cookie
+    back on every cross-site request. Row A5 still reaches the handler.
+  </p>
+
+  <p>
+    A5 is a page on <code>promo.bank.example</code>. "Same-site" is defined
+    over the registrable domain — the name you actually bought,
+    <code>bank.example</code> — not over the origin. Every subdomain is the
+    same site as every other. A marketing microsite, a status page, a
+    documentation host, a customer-content subdomain, a legacy app nobody has
+    deployed to in three years: each one can issue requests that carry your
+    <code>Strict</code> session cookie, and each one is a place where a
+    template injection or a stale dependency becomes a CSRF vector on the main
+    application.
+  </p>
+
+  <p>
+    Row A6 is the same hole wearing a different hat. Whether
+    <code>http://bank.example</code> and <code>https://bank.example</code> are
+    one site is the "schemeful same-site" question, and it is
+    browser-dependent. Chrome counts it: the stable rollout began in Chrome 88
+    and Chrome's own feature tracker records the feature as enabled by default
+    from Chrome 89. Firefox ships
+    <code>network.cookie.sameSite.schemeful</code> defaulted to the
+    Nightly-build flag, so it is on in Nightly and off in the release your users
+    have. Safari does not implement it. Switch the browser to Firefox with
+    <code>Strict</code> set and A6 turns red. The fix for that row is not a
+    cookie attribute — it is
+    [[sec-hsts-strict-transport-security|HSTS, the Strict-Transport-Security
+    header that tells a browser never to speak plain HTTP to this name again]],
+    plus the <code>__Host-</code> cookie name prefix, which a browser accepts
+    only from a secure origin, with <code>Path=/</code> and no
+    <code>Domain</code> attribute — so a response injected over plain HTTP
+    cannot overwrite it.
+  </p>
+
+  <p>
+    Now switch the server check to <b>Origin header must match</b> with
+    <code>Strict</code> still set. A5 and A6 both close. The
+    <code>Origin</code> header carries scheme, host and port — it is
+    origin-based where <code>SameSite</code> is site-based, so it sees exactly
+    the two distinctions the cookie attribute is blind to. It is also absent on
+    plenty of requests, which is why it has nothing to say about rows A1 and
+    A3: a GET issued by an image tag or a top-level navigation sends no
+    <code>Origin</code> at all, and a check that rejects only on mismatch has
+    nothing to compare. Switch the cookie to <code>SameSite=None; Secure</code>
+    with the Origin check still on: on Chrome both of those rows go red, and on
+    Firefox and Safari only A3 does, because A1 is a cross-site subresource that
+    third-party cookie policy has already killed. In every browser the four
+    unsafe-method rows stay dark — the header covers exactly the half of the
+    problem the attribute does not. OWASP recommends verifying it and describes
+    it as "a defense in depth measure" for that reason.
+  </p>
+</section>
+
+<section>
+  <h2>What third-party cookie blocking does not do</h2>
+
+  <p>
+    Rows A1 and A4 go dark in Firefox and Safari no matter what you set. That
+    is not <code>SameSite</code> working. It is cookie partitioning and
+    third-party cookie blocking, and it only covers <em>subresource</em>
+    requests — an image, a script, a background POST from a page that stays on
+    the attacker's origin.
+  </p>
+
+  <p>
+    A top-level navigation to your site is not a third-party context. The
+    address bar says <code>bank.example</code>, so your cookies are
+    first-party, so no amount of third-party cookie policy touches them. WebKit
+    said this in the same post that announced full third-party cookie blocking:
+    developers "still need to protect against forged requests that come in
+    through top frame navigations".
+  </p>
+
+  <p>
+    This is also where the persistent confusion with CORS lives. Cross-origin
+    resource sharing governs whether the attacker's JavaScript may <em>read</em>
+    your response. A forged request does not need the response — it needs the
+    side effect. A no-cors POST is sent, your handler runs, the money moves,
+    and the attacker's page gets an opaque object it cannot inspect. The
+    request succeeded. Only the reading failed.
+  </p>
+</section>
+
+<section>
+  <h2>The configuration that actually holds</h2>
+
+  <p>
+    Drive the hero number to zero. Three of the five server-side checks can get
+    there, and what separates them is how much they need from the cookie:
+  </p>
+
+  <ul>
+    <li>
+      <b>A session-bound token on every unsafe route, and no route that changes
+      state on GET.</b> Zero at every value of <code>SameSite</code>, in every
+      browser, at every cookie age. Nothing else in the panel does that.
+    </li>
+    <li>
+      <b>A session-bound token on unsafe routes only</b>, and <b>the
+      <code>Origin</code> check on unsafe routes only</b>. Both reach zero, and
+      both reach it only when the cookie is <code>SameSite=Strict</code>. Set
+      the cookie to anything else and row A3 stays open in every browser: a
+      check that exempts safe methods has nothing to say about a GET, and no
+      <code>SameSite</code> value short of <code>Strict</code> withholds the
+      cookie from a top-level one.
+    </li>
+  </ul>
+
+  <p>
+    Those last two buy the zero with <code>Strict</code>, and
+    <code>Strict</code> is also what takes both legitimate rows down: your users
+    arrive from an emailed link logged out, and your sign-in callback stops
+    working. The first option costs neither of those, and does not care what the
+    cookie says.
+  </p>
+
+  <p>
+    The cookie attribute changes how many rows are already dark before the
+    token is consulted. It never changes whether the last row is.
+  </p>
+
+  <p>
+    That is OWASP's position stated as a mechanism rather than an opinion: the
+    cheat sheet says <code>SameSite</code> "is useful as a defense-in-depth
+    control but it does not replace a proper CSRF defense in most deployments",
+    and directs stateful applications to the synchronizer token pattern and
+    stateless ones to a signed double-submit cookie. It marks the naive
+    double-submit — compare a cookie against a form field, with nothing binding
+    either to the session — as discouraged.
+  </p>
+
+  <p>
+    Select <b>naive double-submit cookie</b> in the panel and look at A5. The
+    subdomain page passes, because a page on <code>promo.bank.example</code>
+    can set a cookie for <code>bank.example</code>, and if the check is only
+    "cookie equals field" then the attacker supplies both halves. The signed
+    variant binds the token to the session identifier the server issued, and
+    that value has never been on the attacker's page.
+  </p>
+
+  <p>
+    The remaining trade is L2 — the cross-site top-level POST that is supposed
+    to work. §8.8.2 gives the answer, and it is two cookies rather than one: a
+    read cookie marked <code>Lax</code> or <code>None</code> that survives
+    arriving from elsewhere, and a write cookie marked <code>Strict</code>
+    whose absence forces a re-authentication before any non-idempotent action.
+    The alternative is to scope a single <code>SameSite=None; Secure</code>
+    cookie to the callback path only. Both are deliberate; picking neither and
+    relying on the two-minute window is the accidental version of the same
+    decision.
+  </p>
+
+  <p>
+    For OAuth and OpenID Connect the callback is bound by its own parameters
+    rather than by a cookie — see
+    [[sec-oauth-pkce-state|why <code>state</code> and PKCE bind different
+    things]] and [[sec-oidc-nonce|what the nonce covers that neither does]].
+    Which is why exempting that one route from the token check, as the panel
+    does, is correct and not a cheat.
+  </p>
+</section>
+
+<section>
+  <h2>Checking your own deployment</h2>
+
+  <p>
+    Every claim above is observable from a terminal and a browser you already
+    have. None of it requires a scanner.
+  </p>
+
+  <ul>
+    <li>
+      <b>Read the header, not the framework config.</b>
+      <code>curl -sI https://your.app/login</code> and look at every
+      <code>Set-Cookie</code> line. A line with no <code>SameSite=</code> in it
+      is a cookie whose behaviour is decided by whichever browser your user
+      opened. Middleware and proxies rewrite these; the wire is the truth.
+    </li>
+    <li>
+      <b>Count the browsers you are relying on.</b> Take the share of your
+      traffic that is not Chromium and multiply. That fraction of your sessions
+      has no SameSite protection at all if the attribute is unset — not weaker
+      protection, none.
+    </li>
+    <li>
+      <b>Find your state-changing GET routes.</b> Grep the route table for GET
+      handlers whose names contain delete, revoke, disable, logout, confirm,
+      approve or unsubscribe. Every one of them is row A3, and no value of
+      <code>SameSite</code> other than <code>Strict</code> closes it.
+    </li>
+    <li>
+      <b>List every host on your registrable domain.</b> Certificate
+      transparency logs will do it —
+      <code>crt.sh/?q=%25.your-domain.example</code> — and so will your DNS
+      zone. Each name is a page that can send requests carrying your
+      <code>Strict</code> cookie. If any of them serve content you do not
+      review, row A5 is live in your estate today.
+    </li>
+    <li>
+      <b>Test the exemption list.</b> Whatever your framework's CSRF middleware
+      is, print the routes it skips. In most codebases that list was written
+      once, to unbreak a webhook, and never revisited.
+    </li>
+    <li>
+      <b>Check the token is bound to the session.</b> Sign in as two users,
+      take the token from one and submit it in the other's request. If it is
+      accepted, you have the naive double-submit and A5 is open regardless of
+      the cookie attribute.
+    </li>
+    <li>
+      <b>Watch the login window.</b> Chrome's DevTools Network panel shows a
+      blocked cookie with a reason. Sign in, then within two minutes trigger a
+      cross-site top-level POST at your own app from a scratch page on another
+      origin, and see whether the cookie rides along. That is the
+      Lax-allowing-unsafe window, and it is the difference between the default
+      and the attribute.
+    </li>
+  </ul>
+
+  <div class="dc-quiz" id="dc-samesite-quiz">
+    <p class="dc-quiz-q">
+      Your session cookie is <code>SameSite=Strict</code>. Your CSRF middleware
+      checks a token bound to the session on POST, PUT and DELETE, and exempts
+      GET. Which of these still reaches a handler with the user's session?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="post">A cross-site form POST from an unrelated site</button>
+      <button type="button" data-choice="win" data-correct="1">A top-level navigation from a page on <code>promo.bank.example</code> to <code>/subscription/cancel</code>, which is a GET</button>
+      <button type="button" data-choice="img">An image tag pointing at your API</button>
+      <button type="button" data-choice="none">None of them — Strict plus a token is complete</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    The cookie that all of this protects is a session identifier, and how it is
+    issued matters as much as how it travels — see
+    [[sec-session-fixation|why the identifier has to change at the moment of
+    login]]. And when there is no cookie at all, the same forged-request
+    problem reappears in a different shape: see
+    [[sec-token-revocation|what a bearer token does and does not carry]].
+  </p>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-samesite-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var fb = root.querySelector('[data-out="feedback"]');
+  var NOTE = {
+    win: "Correct, and note which half does the damage. promo.bank.example is the same site as bank.example, so the request is not cross-site at all and Strict never applies to it — Strict is defined over the registrable domain, not the origin. Then your token check exempts GET, so nothing else looks at the request. Delete the route, or make it a POST.",
+    post: "Strict withholds the cookie on every cross-site request, and the token check would reject the POST anyway. Two independent defences already stop this one.",
+    img: "An image load is a cross-site subresource request. Strict withholds the cookie, and Firefox and Safari would not have sent it in the first place.",
+    none: "That is the belief this lesson exists to break. Strict is site-based, so any subdomain is exempt from it, and a token check that skips GET leaves every state-changing GET route open."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("[data-choice]"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("[data-choice]"), function (o) {
+        o.dataset.state = o.hasAttribute("data-correct") ? "right" : (o === b ? "wrong" : "");
+      });
+      if (b.hasAttribute("data-correct")) b.dataset.state = "right";
+      fb.textContent = NOTE[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>
+</section>

@@ -1,0 +1,108 @@
+{
+  "slug": "databricks-deletion-vectors",
+  "title": "Deletion Vectors and Merge-on-Read",
+  "aliases": [
+    "delta.enableDeletionVectors",
+    "merge-on-read delta",
+    "REORG TABLE APPLY PURGE",
+    "soft delete delta"
+  ],
+  "technology": "Databricks",
+  "subsystem": [
+    "delta-lake",
+    "storage",
+    "query-performance"
+  ],
+  "difficulty": 4,
+  "readMinutes": 12,
+  "status": "published",
+  "tier": "pro",
+  "summary": "With deletion vectors on, a DELETE does not rewrite Parquet files. It commits a RoaringBitmap of invalidated row indexes beside the untouched file, so the write is nearly free and every later scan pays instead: the file keeps its full size, still gets opened, and every row must be checked against the bitmap.",
+  "misconception": "That deletion vectors make deletes cheap. They make deletes cheap to write and hand the bill to every subsequent read. The data file keeps its original bytes on disk and in the scan, and because the file's statistics become wide bounds rather than tight ones, a file whose rows are entirely deleted still advertises the min/max it had before and is still opened by a query that its live rows can no longer satisfy.",
+  "edges": [
+    {
+      "slug": "databricks-delta-concurrency",
+      "kind": "next",
+      "note": "Row-level concurrency is built on deletion vectors and inherits their constraints."
+    },
+    {
+      "slug": "databricks-zorder-data-skipping",
+      "kind": "prerequisite",
+      "note": "Skipping reads the same per-file statistics that deletion vectors turn from tight bounds into wide bounds."
+    },
+    {
+      "slug": "databricks-transaction-log",
+      "kind": "prerequisite",
+      "note": "A deletion vector is an add/remove pair against the same path, so the logical file is a log concept rather than a storage one."
+    },
+    {
+      "slug": "postgres-mvcc-vacuum",
+      "kind": "contrasts-with",
+      "note": "The same soft-delete-then-reclaim shape: dead tuples cost every scan until something rewrites the page, and VACUUM is the REORG."
+    },
+    {
+      "slug": "databricks-liquid-clustering",
+      "kind": "mentions",
+      "note": "OPTIMIZE is what actually reclaims the space a deletion vector only marks."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://github.com/delta-io/delta/blob/master/PROTOCOL.md#deletion-vectors",
+      "source": "spec",
+      "signal": "normative definition of the feature",
+      "note": "Defines the descriptor schema, the three storage types, the reader/writer version requirements and the RoaringBitmap serialisation. Everything the lesson claims about the on-disk shape comes from here.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/delta-io/delta/blob/master/PROTOCOL.md#per-file-statistics",
+      "source": "spec",
+      "signal": "the tightBounds flag",
+      "note": "States that in the presence of deletion vectors statistics may be outdated, and defines wide bounds as minValue <= all valid values. This is the subtle cost the lesson is built around.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://docs.databricks.com/aws/en/optimizations/isolation/row-level-concurrency",
+      "source": "docs",
+      "signal": "official requirements",
+      "note": "Row-level concurrency needs deletion vectors, DBR 14.3 LTS and above, and an unpartitioned source table \u2014 the reason many teams turn deletion vectors on in the first place.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/79730883/databricks-concurrentappendexception-on-partitioned-table-with-writeserializable",
+      "source": "stackoverflow",
+      "signal": "2 votes, 391 views",
+      "weight": 391,
+      "note": "Shows people enabling deletion vectors for the concurrency benefit without a model of what it does to reads.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/69803503/run-both-databricks-optimize-and-vacuum",
+      "source": "stackoverflow",
+      "signal": "4 votes, 3,275 views",
+      "weight": 3275,
+      "note": "Long-standing confusion about which maintenance command actually reclaims space, which deletion vectors make sharper.",
+      "capturedAt": "2026-08-13"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-13",
+  "review": {
+    "passedAt": "2026-08-13",
+    "reviewer": "self-verified (author)",
+    "accuracyNotes": "Self-verified by the author; no independent review gate ran on this lesson. Verified against the Delta Lake PROTOCOL.md at delta-io/delta master, read on 2026-08-13: the logical-file definition (a data file plus an optional deletion vector), the requirement of reader version 3 and writer version 7 with deletionVectors in both feature lists, delta.enableDeletionVectors gating new vectors, the descriptor schema with storage types u / i / p and the cardinality field, the 64-bit RoaringBitmap serialisation of row indexes, the writer requirement that numRecords still describes the physical data file, and the stats.tightBounds flag with wide bounds defined as minValue <= all valid values. Row-level concurrency requirements come from the Databricks isolation docs. Simplifications stated in the lesson: file sizes and row counts are illustrative, deletion-vector byte sizes are a rough approximation rather than real RoaringBitmap output, deletes are modelled as a clean value-range retention delete so that whole files fall inside it, and the purge control models only the rewrite step and not the later VACUUM. Not verified against a running cluster: the exact operationMetrics field names numDeletionVectorsAdded and numDeletionVectorsRemoved, which are described as what to look for rather than quoted from a spec. Context: this lesson was written after discovering that another agent had already published databricks-delta-concurrency and databricks-zorder-data-skipping covering my two originally assigned topics; deletion vectors was chosen as adjacent, inbound-linked and non-overlapping, and my duplicate databricks-delta-small-files pair was retired rather than left alongside the earlier lesson."
+  },
+  "symptoms": [
+    "delta table size not shrinking after delete",
+    "deletion vectors slow queries",
+    "delete from delta table did not free space",
+    "REORG TABLE APPLY PURGE",
+    "delta.enableDeletionVectors",
+    "why is my query still scanning deleted rows",
+    "num_deleted_records delta",
+    "VACUUM did not reduce table size",
+    "should I enable deletion vectors",
+    "table unreadable after enabling deletion vectors",
+    "reader version 3 writer version 7"
+  ]
+}

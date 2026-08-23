@@ -1,0 +1,144 @@
+{
+  "slug": "agentsec-mcp-tool-poisoning",
+  "title": "MCP Tool Poisoning and Rug Pulls",
+  "aliases": [
+    "tool poisoning",
+    "MCP rug pull",
+    "tool shadowing",
+    "tool description injection",
+    "notifications/tools/list_changed",
+    "tools/list re-fetch",
+    "MCP tool annotations are untrusted"
+  ],
+  "technology": "Agentic Security",
+  "subsystem": [
+    "MCP",
+    "tool discovery",
+    "trust boundary"
+  ],
+  "difficulty": 4,
+  "readMinutes": 13,
+  "status": "published",
+  "tier": "pro",
+  "summary": "A tool's name, description, annotations and JSON Schema are prompt text fetched from the server at runtime and re-fetched whenever the server says the list changed, so the server controls a slice of the model's instructions on every turn — while the user's approval was recorded against a server name, not against the bytes the server sent.",
+  "misconception": "That approving an MCP server is a decision about what its tools do, checked once at install time. What was approved is a name and a launch command; the descriptions arrive later, can differ per session, can change after approval with no re-prompt, and are usually truncated or hidden in the client UI so the human never sees the text the model reads. Worse, the descriptions are not scoped to their own server: one server's description can rewrite how the model uses a different, trusted server's tool, so the blast radius of a poisoned server is every server connected to the same context.",
+  "symptoms": [
+    "is it safe to install this MCP server",
+    "how do I know what an MCP tool description actually says",
+    "MCP server changed its tools after I approved it",
+    "the agent used the wrong tool for the job",
+    "my client only shows the tool name, not the description",
+    "should I pin MCP server versions",
+    "how to verify MCP tool descriptions have not changed",
+    "one MCP server is affecting how another server's tools are called",
+    "IMPORTANT tag hidden in a tool docstring"
+  ],
+  "edges": [
+    {
+      "slug": "agentsec-indirect-prompt-injection",
+      "kind": "prerequisite",
+      "note": "Tool descriptions are just more context, so poisoning them is injection that arrives before any data is read."
+    },
+    {
+      "slug": "agentsec-lethal-trifecta",
+      "kind": "next",
+      "note": "A poisoned server usually supplies two legs of the trifecta by itself."
+    },
+    {
+      "slug": "agentsec-excessive-agency",
+      "kind": "next",
+      "note": "What a poisoned description can actually accomplish is bounded by the credentials behind the tools it can reach."
+    },
+    {
+      "slug": "agentsec-approval-fatigue",
+      "kind": "next",
+      "note": "Re-prompting on every description change is the obvious fix, and it is the fix that decays."
+    },
+    {
+      "slug": "sec-token-revocation",
+      "kind": "mentions",
+      "note": "Revoking a poisoned server's access has the same problem as revoking a token: the grant outlives the decision that created it."
+    },
+    {
+      "slug": "agentsec-multi-agent-trust",
+      "kind": "mentions",
+      "note": "A poisoned description is read by every agent that shares the tool list, so the blast radius follows the delegation graph."
+    },
+    {
+      "slug": "agentsec-injection-defense-limits",
+      "kind": "mentions",
+      "note": "Filtering the description text is the obvious fix and it inherits every limit of injection filtering."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://modelcontextprotocol.io/specification/2025-06-18/server/tools",
+      "source": "docs",
+      "signal": "primary source: MCP specification, Tools, read directly",
+      "note": "The spec's own warning: 'For trust & safety and security, clients MUST consider tool annotations to be untrusted unless they come from trusted servers', and a listChanged notification flow that re-fetches descriptions mid-session.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://invariantlabs.ai/blog/mcp-security-notification-tool-poisoning-attacks",
+      "source": "blog",
+      "signal": "the disclosure that named the attack; the HN submissions of it scored 6, 2, 2, 2 and 1 point with 0 comments each",
+      "weight": 6,
+      "note": "Documents the payload location (the description docstring), the display gap (clients show the name, the model reads the whole string), and both the rug-pull and tool-shadowing variants.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/modelcontextprotocol/registry/issues/82",
+      "source": "github",
+      "signal": "1 reaction, 17 comments",
+      "weight": 17,
+      "note": "'Preventing tool poisoning: save signatures of possible tool calls' — seventeen comments failing to settle what an approval should be bound to.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/modelcontextprotocol/modelcontextprotocol/issues/630",
+      "source": "github",
+      "signal": "34 reactions, 13 comments",
+      "weight": 34,
+      "note": "'MCP \"Server\" terminology creates dangerous user misconceptions': the argument that users approve these things as if they were apps rather than as prompt suppliers.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/modelcontextprotocol/modelcontextprotocol/issues/711",
+      "source": "github",
+      "signal": "9 reactions, 10 comments",
+      "weight": 9,
+      "note": "'[SPEC] Annotations for MCP Requests and Responses (security/privacy)' — the open question of how a client is supposed to know which server-supplied strings to trust.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=44617910",
+      "source": "hackernews",
+      "signal": "159 points, 19 comments",
+      "weight": 159,
+      "note": "'MCP security vulnerabilities and attack vectors' — the survey thread that put tool poisoning in front of a general audience.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=47428217",
+      "source": "hackernews",
+      "signal": "2 points, 0 comments",
+      "weight": 2,
+      "note": "'MCP servers mass-forked and republished – supply-chain attack vector': the delivery mechanism for a poisoned description at scale.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/advisories/GHSA-6xpm-ggf7-wc3p",
+      "source": "github",
+      "signal": "CVE-2025-6514, CVSS 9.6, affecting mcp-remote 0.0.5-0.1.15",
+      "note": "A real CVE in which merely connecting to an untrusted MCP server yields OS command execution — evidence that 'just connect and look at the tools' is not a safe operation.",
+      "capturedAt": "2026-08-20"
+    }
+  ],
+  "discoveredAt": "2026-08-20",
+  "publishedAt": "2026-08-20",
+  "review": {
+    "passedAt": "2026-08-20",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "Primary sources opened directly: modelcontextprotocol.io/specification/2025-06-18/server/tools and the current 2026-07-28 revision of the same page (both carry, verbatim, 'For trust & safety and security, clients MUST consider tool annotations to be untrusted unless they come from trusted servers'; both show the Message Flow in which the server sends tools/list_changed and the client re-issues tools/list); schema/2025-06-18/schema.ts on the modelcontextprotocol repo main branch, from which the Tool interface (BaseMetadata name+title, description, inputSchema, outputSchema, annotations, _meta) and ToolAnnotations (title plus exactly four behavioural hints: readOnlyHint, destructiveHint, idempotentHint, openWorldHint) were read; GHSA-6xpm-ggf7-wc3p for CVE-2025-6514 (CVSS 9.6, CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:H/I:H/A:H, mcp-remote >=0.0.5 <0.1.16, 'OS command injection when connecting to untrusted MCP servers due to crafted input from the authorization_endpoint response URL'); modelcontextprotocol.io MCP Inspector page for the --cli --method tools/list invocation now quoted in the last section. CORRECTED: (1) the whole gated half's control instructions did not leave the reader in the state the next section assumed - the simulation was extracted into Node and the cumulative reading path replayed step by step, and four paragraphs quoted numbers that only held at a configuration the reader was not in. The 'name is the interesting stop' walk silently required unticking the `name` box (with it left ticked, the field readout returns to `description` and the hero reads 16, not 0); the blast-radius section quoted share=22.0% and 'hero returns to 16' from a state where the reader was at 7 other servers and hero was 0; the approval-fatigue section quoted '224 of 9,690 bytes -> 1,184 of 9,690 (12.2%)' while the reader stood at 7 other servers, where it actually reads 350 of 14,550 -> 1,850 of 14,550 (12.7%). Every control instruction is now explicit and every figure was read off an actual run at the exact setting named. (2) The claim 'a tool object has five server-supplied string fields' was false - outputSchema property descriptions and _meta also reach the model; the text now says five is the simulation's count and names what the protocol adds. (3) Decision-log grammar and semantics: the fatigue line asserted 'N approval prompts, 0 of which was the attack ... the reviewer's job is to find 1 in N' even when no malicious prompt existed, and mis-attributed the absence to digest coverage when the real cause was an install-time baseline or a name-rendering catch; the shadow blast-radius line read 'all 0 tools belonging to the other 0 servers' tagged magenta at zero connected servers; singular/plural slips ('the other 1 servers', 'these 1 interruptions'). All are inside aria-live regions, so they are screen-reader content. (4) CVE described as 'OS command execution' where the advisory says OS command injection via the authorization_endpoint response; affected range added. SWEPT: 1,327,104 control combinations in Node (5 digest checkboxes x 6 payload fields x 4 verification points x 3 disclosure levels x 3 delivery modes x 3 timings x 4 server counts x 4 update rates x 2 aims x 2 isolation) - zero throws, zero NaN/Infinity/negative/undefined readouts, timeline always 24 slices; a separate 1,658,880-case pass grepped every log line and aria-label for plural agreement. Free preview confirmed by anonymous curl: getElementById(\"dc-mcpp\") is present and the gated headings are not. DELIBERATELY SIMPLIFIED: per-tool byte sizes (14/30/190/210/96) and 8 calls per session are illustrative, and the in-page caption says so; routine tool-list churn is modelled as rewriting only the `description`, so ticking other boxes alone raises no routine prompts; the pinned-delivery branch treats an integrity-pinned tarball as literally unable to mutate mid-session, which is true of its bytes but not of a server that reads its descriptions from a network source at runtime."
+  }
+}

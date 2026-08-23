@@ -1,0 +1,798 @@
+<section>
+  <p class="dc-lede">
+    Entity resolution in Microsoft GraphRAG is one line of pandas:
+    <code>groupby(["title", "type"])</code>. Two mentions become the same node
+    when their upper-cased title strings and their type strings are identical,
+    and never otherwise. "Sherlock Holmes", "Holmes", "Mr. Holmes" and
+    "Sherlock" are four nodes, and nothing downstream will tell you.
+  </p>
+
+  <p>
+    That is not a strawman — it is the reported behaviour. Issue #401 on the
+    repository runs GraphRAG over the Sherlock Holmes canon and finds exactly
+    those four nodes, then notes the part that actually hurts: "Baker Street has
+    an edge with 'Mr. Holmes' but no other variants." Each fragment carries a
+    slice of the real entity's edges. Any question whose answer needs two of
+    those slices has no path to walk.
+  </p>
+
+  <p>
+    The simulation below is that corpus, in miniature: eleven extracted
+    relationships over twenty-two entity mentions. Pick a resolution strategy,
+    move the threshold, and watch the graph reassemble — then watch it collapse.
+    Everything downstream reads whatever comes out of this step:
+    [[graphrag-community-detection|the clustering]], the community reports, and
+    every answer built on them.
+  </p>
+
+  <div class="dc-sim" id="dc-erclust">
+    <div class="dc-controls">
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">Resolution strategy</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-erstrat" value="exact" checked> <span>groupby(title, type) — what GraphRAG does</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-erstrat" value="norm"> <span>normalise title, ignore type</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-erstrat" value="embed"> <span>embedding similarity, single-linkage</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-erstrat" value="alias"> <span>curated alias table</span></label>
+      </fieldset>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">cosine threshold<b data-out="theta">0.85</b></span>
+          <input type="range" min="50" max="98" value="85" step="1" data-in="theta">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">question<b data-out="qlabel">1</b></span>
+          <select data-in="query">
+            <option value="0">Who does the lodger at Baker Street consult?</option>
+            <option value="1">Where does Sherlock Holmes's brother live?</option>
+            <option value="2">Who is employed by the British Government?</option>
+          </select>
+        </label>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="mycroft" checked> <span>corpus includes the Mycroft passage</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="lcc" checked> <span>cluster_graph use_lcc (default: on)</span></label>
+        </div>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      The cosine numbers are hand-set to reproduce the <em>ordering</em> a
+      sentence-embedding model produces on these names — they are illustrative,
+      not measured. Everything else is mechanism: the grouping key, single-linkage
+      transitivity, and the largest-connected-component filter are what the
+      pipeline actually does.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="verdict">—</b><span>answer to the question</span></div>
+      <div class="dc-readout"><b data-out="nodes">—</b><span>nodes in graph</span></div>
+      <div class="dc-readout"><b data-out="frags">—</b><span>fragmented entities</span></div>
+      <div class="dc-readout"><b data-out="merges">—</b><span>false merges</span></div>
+      <div class="dc-readout"><b data-out="dropped">—</b><span>outside the LCC</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Nodes after resolution — surface forms folded into each</figcaption>
+      <div class="dc-nodes" data-out="nodes-view" aria-live="polite"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> one real entity, all of its mentions ·
+        <span class="dc-swatch dc-swatch--warm"></span> fragment — part of an entity that also lives in another node ·
+        <span class="dc-swatch dc-swatch--hot"></span> false merge — two real entities in one node
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Traversal — the hops the question needs</figcaption>
+      <div class="dc-hops" data-out="hops" aria-live="polite"></div>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+  <p>
+    Start on <b>groupby(title, type)</b> with question 1. Baker Street has a
+    lodger — "Mr. Holmes" — and that node has no other edge in the entire
+    corpus, so the second hop has nowhere to go. The answer exists in the
+    documents. It does not exist in the graph. Switch to
+    <b>embedding similarity</b> and drag the threshold down from 0.98: at 0.94
+    the honorific variants fuse and question 1 completes; at 0.88 the full name
+    joins them and question 2 completes too. Keep dragging.
+  </p>
+<style>
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-sim select {
+    width: 100%;
+    font: 400 0.8rem/1.3 var(--mono);
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    padding: 0.4rem 0.45rem;
+    border-radius: 2px;
+  }
+  .dc-readout[data-state="good"] b { color: var(--calm); }
+  .dc-nodes { display: flex; flex-wrap: wrap; gap: 6px; }
+  .dc-node {
+    border: 1px solid var(--rule);
+    border-left-width: 3px;
+    border-left-color: var(--calm);
+    padding: 0.4rem 0.55rem;
+    min-width: 9.5rem;
+    background: var(--surface);
+  }
+  .dc-node[data-kind="frag"] { border-left-color: var(--warm); }
+  .dc-node[data-kind="merge"] { border-left-color: var(--hot); }
+  .dc-node[data-kind="out"] { opacity: 0.42; border-style: dashed; }
+  .dc-node-title { font: 600 0.74rem/1.3 var(--mono); color: var(--ink); }
+  .dc-node-sub { font: 400 0.66rem/1.4 var(--mono); color: var(--muted); }
+  .dc-hops { display: flex; flex-direction: column; gap: 3px; }
+  .dc-hop {
+    display: grid;
+    grid-template-columns: 7.5rem 1fr;
+    gap: 0.8rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+    font: 400 0.78rem/1.5 var(--mono);
+  }
+  .dc-hop-rel { color: var(--muted); font-size: 0.66rem; text-transform: uppercase; letter-spacing: 0.05em; padding-top: 0.2rem; }
+  .dc-hop[data-kind="dead"] { color: var(--hot); }
+  .dc-hop[data-kind="loop"] { color: var(--warm); }
+  .dc-log {
+    margin-top: 1.25rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 6rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="bad"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="note"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-erclust");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  var TRUTH = {
+    sherlock: "Sherlock Holmes", mycroft: "Mycroft Holmes", watson: "John Watson",
+    baker: "Baker Street", lestrade: "Inspector Lestrade", yard: "Scotland Yard",
+    moriarty: "Professor Moriarty", hudson: "Mrs Hudson", pall: "Pall Mall",
+    gov: "the British Government"
+  };
+
+  // One row per extraction occurrence. Same surface in two text units can
+  // denote two different real entities — that is the whole point of m21.
+  var MENTIONS = [
+    { id: 1,  s: "MR. HOLMES",         t: "person",       truth: "sherlock" },
+    { id: 2,  s: "BAKER STREET",       t: "geo",          truth: "baker" },
+    { id: 3,  s: "SHERLOCK HOLMES",    t: "person",       truth: "sherlock" },
+    { id: 4,  s: "DR. WATSON",         t: "person",       truth: "watson" },
+    { id: 5,  s: "HOLMES",             t: "person",       truth: "sherlock" },
+    { id: 6,  s: "INSPECTOR LESTRADE", t: "person",       truth: "lestrade" },
+    { id: 7,  s: "INSPECTOR LESTRADE", t: "person",       truth: "lestrade" },
+    { id: 8,  s: "SCOTLAND YARD",      t: "organization", truth: "yard" },
+    { id: 9,  s: "SHERLOCK HOLMES",    t: "person",       truth: "sherlock" },
+    { id: 10, s: "PROFESSOR MORIARTY", t: "person",       truth: "moriarty" },
+    { id: 11, s: "MRS. HUDSON",        t: "person",       truth: "hudson" },
+    { id: 12, s: "BAKER STREET",       t: "organization", truth: "baker" },
+    { id: 13, s: "WATSON",             t: "person",       truth: "watson" },
+    { id: 14, s: "221B BAKER STREET",  t: "geo",          truth: "baker" },
+    { id: 15, s: "SHERLOCK",           t: "person",       truth: "sherlock" },
+    { id: 16, s: "MYCROFT HOLMES",     t: "person",       truth: "mycroft" },
+    { id: 17, s: "MYCROFT",            t: "person",       truth: "mycroft" },
+    { id: 18, s: "PALL MALL",          t: "geo",          truth: "pall" },
+    { id: 19, s: "MORIARTY",           t: "person",       truth: "moriarty" },
+    { id: 20, s: "SCOTLAND YARD",      t: "organization", truth: "yard" },
+    { id: 21, s: "HOLMES",             t: "person",       truth: "mycroft",  mycroftOnly: true },
+    { id: 22, s: "BRITISH GOVERNMENT", t: "organization", truth: "gov",      mycroftOnly: true }
+  ];
+
+  var EDGES = [
+    { a: 1,  b: 2,  rel: "lodges at",   unit: 1 },
+    { a: 3,  b: 4,  rel: "assisted by", unit: 2 },
+    { a: 5,  b: 6,  rel: "consults",    unit: 3 },
+    { a: 7,  b: 8,  rel: "works for",   unit: 4 },
+    { a: 9,  b: 10, rel: "pursues",     unit: 5 },
+    { a: 11, b: 12, rel: "landlady of", unit: 6 },
+    { a: 13, b: 14, rel: "narrates from", unit: 7 },
+    { a: 15, b: 16, rel: "brother of",  unit: 8 },
+    { a: 17, b: 18, rel: "lives at",    unit: 9 },
+    { a: 19, b: 20, rel: "wanted by",   unit: 10 },
+    { a: 21, b: 22, rel: "employed by", unit: 11, mycroftOnly: true }
+  ];
+
+  // Hand-set cosines, keyed on the pair of titles. Illustrative ordering only.
+  var SIM = {
+    "SHERLOCK HOLMES|HOLMES": 0.86,
+    "SHERLOCK HOLMES|MR. HOLMES": 0.84,
+    "SHERLOCK HOLMES|SHERLOCK": 0.88,
+    "HOLMES|MR. HOLMES": 0.94,
+    "HOLMES|SHERLOCK": 0.81,
+    "MR. HOLMES|SHERLOCK": 0.79,
+    "MYCROFT HOLMES|MYCROFT": 0.90,
+    "MYCROFT HOLMES|HOLMES": 0.78,
+    "MYCROFT HOLMES|MR. HOLMES": 0.76,
+    "MYCROFT HOLMES|SHERLOCK HOLMES": 0.74,
+    "MYCROFT|HOLMES": 0.66,
+    "DR. WATSON|WATSON": 0.93,
+    "BAKER STREET|221B BAKER STREET": 0.91,
+    "PROFESSOR MORIARTY|MORIARTY": 0.92,
+    "SHERLOCK HOLMES|PROFESSOR MORIARTY": 0.61,
+    "INSPECTOR LESTRADE|SCOTLAND YARD": 0.57,
+    "MRS. HUDSON|BAKER STREET": 0.54,
+    "BAKER STREET|PALL MALL": 0.66,
+    "SCOTLAND YARD|BRITISH GOVERNMENT": 0.63,
+    "HOLMES|WATSON": 0.59
+  };
+
+  var ALIAS = {
+    "MR. HOLMES": "SHERLOCK HOLMES", "HOLMES": "SHERLOCK HOLMES", "SHERLOCK": "SHERLOCK HOLMES",
+    "MYCROFT": "MYCROFT HOLMES", "DR. WATSON": "JOHN WATSON", "WATSON": "JOHN WATSON",
+    "221B BAKER STREET": "BAKER STREET", "PROFESSOR MORIARTY": "MORIARTY",
+    "INSPECTOR LESTRADE": "LESTRADE"
+  };
+
+  var QUERIES = [
+    { anchor: "BAKER STREET", hops: ["lodges at", "consults"], expect: "lestrade",
+      text: "Who does the lodger at Baker Street consult?" },
+    { anchor: "SHERLOCK HOLMES", hops: ["brother of", "lives at"], expect: "pall",
+      text: "Where does Sherlock Holmes's brother live?" },
+    { anchor: "BRITISH GOVERNMENT", hops: ["employed by"], expect: "mycroft",
+      text: "Who is employed by the British Government?" }
+  ];
+
+  function normalise(title) {
+    return title
+      .replace(/^(MR\.|MRS\.|DR\.|PROFESSOR|INSPECTOR)\s+/, "")
+      .replace(/^\d+[A-Z]?\s+/, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+  function simOf(a, b) {
+    if (a === b) return 1;
+    return SIM[a + "|" + b] !== undefined ? SIM[a + "|" + b]
+         : SIM[b + "|" + a] !== undefined ? SIM[b + "|" + a] : 0;
+  }
+
+  function resolve(mentions, strategy, theta, log) {
+    var key = {};
+    if (strategy === "exact") {
+      mentions.forEach(function (m) { key[m.id] = m.s + " · " + m.t; });
+      log.push({ kind: "note", tag: "key",
+        text: "grouping key is <b>(title, type)</b> after upper-casing. Two mentions merge only if both strings match exactly. No similarity is computed anywhere in the pipeline." });
+      var typeSplit = {};
+      mentions.forEach(function (m) { (typeSplit[m.s] = typeSplit[m.s] || {})[m.t] = 1; });
+      Object.keys(typeSplit).forEach(function (s) {
+        var types = Object.keys(typeSplit[s]);
+        if (types.length > 1) {
+          log.push({ kind: "bad", tag: "type split",
+            text: "<b>" + s + "</b> was typed <code>" + types.join("</code> in one text unit and <code>") +
+              "</code> in another. The key includes type, so this is <b>two nodes with the same displayed title</b>." });
+        }
+      });
+    } else if (strategy === "norm") {
+      mentions.forEach(function (m) { key[m.id] = normalise(m.s); });
+      log.push({ kind: "note", tag: "key",
+        text: "titles are normalised (honorifics and house numbers stripped) and type is ignored. <b>MR. HOLMES</b> and <b>HOLMES</b> now agree; <b>SHERLOCK HOLMES</b> still does not agree with either." });
+    } else if (strategy === "alias") {
+      mentions.forEach(function (m) { key[m.id] = ALIAS[m.s] || m.s; });
+      log.push({ kind: "ok", tag: "key",
+        text: "a hand-written alias table maps every known variant to a canonical title. This is the only strategy here that gets the merges exactly right — and it is a data asset somebody has to maintain and version." });
+    } else {
+      // Exact groups first (that is what the pipeline produces), then
+      // single-linkage union over distinct titles above the threshold.
+      var titles = [];
+      mentions.forEach(function (m) { if (titles.indexOf(m.s) < 0) titles.push(m.s); });
+      var parent = {};
+      titles.forEach(function (t) { parent[t] = t; });
+      function find(x) { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; }
+      var unions = [];
+      for (var i = 0; i < titles.length; i++) {
+        for (var j = i + 1; j < titles.length; j++) {
+          var s = simOf(titles[i], titles[j]);
+          if (s >= theta) {
+            var ri = find(titles[i]), rj = find(titles[j]);
+            if (ri !== rj) { parent[rj] = ri; unions.push({ a: titles[i], b: titles[j], s: s }); }
+          }
+        }
+      }
+      mentions.forEach(function (m) { key[m.id] = find(m.s); });
+      if (!unions.length) {
+        log.push({ kind: "warn", tag: "linkage",
+          text: "no pair reaches a cosine of <b>" + theta.toFixed(2) + "</b>. The result is identical to exact grouping, and every name variant is its own node." });
+      } else {
+        unions.slice(0, 6).forEach(function (u) {
+          var risky = simOf(u.a, u.b) < 0.8;
+          log.push({ kind: risky ? "warn" : "ok", tag: "union",
+            text: "<b>" + u.a + "</b> ~ <b>" + u.b + "</b> = " + u.s.toFixed(2) + " ≥ " + theta.toFixed(2) +
+              " → merged." + (risky ? " Single linkage is transitive: everything already joined to either side comes along." : "") });
+        });
+        if (unions.length > 6) {
+          log.push({ kind: "note", tag: "union", text: (unions.length - 6) + " further pairs merged above the threshold." });
+        }
+      }
+    }
+    return key;
+  }
+
+  function compute() {
+    var strategy = (root.querySelector('input[name="dc-erstrat"]:checked') || {}).value || "exact";
+    var theta = +input("theta").value / 100;
+    var withMycroft = input("mycroft").checked;
+    var useLcc = input("lcc").checked;
+    var qi = +input("query").value;
+    var query = QUERIES[qi];
+
+    var log = [];
+    var mentions = MENTIONS.filter(function (m) { return withMycroft || !m.mycroftOnly; });
+    var edges = EDGES.filter(function (e) { return withMycroft || !e.mycroftOnly; });
+
+    var key = resolve(mentions, strategy, theta, log);
+
+    // Build nodes from the grouping key.
+    var nodes = {}, byMention = {};
+    mentions.forEach(function (m) {
+      var k = key[m.id];
+      var nd = nodes[k] || (nodes[k] = { key: k, title: k, surfaces: {}, types: {}, truths: {}, deg: 0 });
+      nd.surfaces[m.s] = (nd.surfaces[m.s] || 0) + 1;
+      nd.types[m.t] = 1;
+      nd.truths[m.truth] = (nd.truths[m.truth] || 0) + 1;
+      byMention[m.id] = nd;
+    });
+    var list = Object.keys(nodes).map(function (k) { return nodes[k]; });
+
+    // Display title: the surface form the corpus used most often, plus the type
+    // when the type is part of the grouping key.
+    list.forEach(function (nd) {
+      var best = null;
+      Object.keys(nd.surfaces).forEach(function (s) {
+        if (!best || nd.surfaces[s] > nd.surfaces[best] ||
+            (nd.surfaces[s] === nd.surfaces[best] && s.length > best.length)) best = s;
+      });
+      nd.title = best + (strategy === "exact" ? " · " + Object.keys(nd.types)[0] : "");
+    });
+
+    // How many mentions of each real entity exist in the corpus, so a node can
+    // be told apart from a fragment of one.
+    var truthTotal = {};
+    mentions.forEach(function (m) { truthTotal[m.truth] = (truthTotal[m.truth] || 0) + 1; });
+
+    list.forEach(function (nd) {
+      var ts = Object.keys(nd.truths);
+      if (ts.length > 1) nd.kind = "merge";
+      else if (nd.truths[ts[0]] < truthTotal[ts[0]]) nd.kind = "frag";
+      else nd.kind = "ok";
+    });
+
+    // Edges between nodes; self-loops are kept and flagged.
+    var nedges = [];
+    edges.forEach(function (e) {
+      var A = byMention[e.a], B = byMention[e.b];
+      if (!A || !B) return;
+      A.deg++; B.deg++;
+      nedges.push({ a: A, b: B, rel: e.rel, self: A === B });
+    });
+
+    // Connected components on the edge list, exactly as cluster_graph sees it.
+    var comp = {}, comps = [];
+    list.forEach(function (nd) { comp[nd.key] = -1; });
+    var adj = {};
+    nedges.forEach(function (e) {
+      (adj[e.a.key] = adj[e.a.key] || []).push(e.b.key);
+      (adj[e.b.key] = adj[e.b.key] || []).push(e.a.key);
+    });
+    list.forEach(function (nd) {
+      if (comp[nd.key] >= 0) return;
+      var id = comps.length, stack = [nd.key], members = [];
+      comp[nd.key] = id;
+      while (stack.length) {
+        var cur = stack.pop();
+        members.push(cur);
+        (adj[cur] || []).forEach(function (nb) {
+          if (comp[nb] < 0) { comp[nb] = id; stack.push(nb); }
+        });
+      }
+      comps.push(members);
+    });
+    var biggest = 0;
+    comps.forEach(function (c, i) { if (c.length > comps[biggest].length) biggest = i; });
+    var inLcc = {};
+    if (comps.length) comps[biggest].forEach(function (k) { inLcc[k] = 1; });
+    list.forEach(function (nd) { nd.out = useLcc && !inLcc[nd.key]; });
+    var droppedNodes = list.filter(function (nd) { return nd.out; }).length;
+
+    log.push({
+      kind: droppedNodes ? "bad" : "ok", tag: "clustering",
+      text: "the relationship graph has <b>" + comps.length + " connected component" + (comps.length === 1 ? "" : "s") +
+        "</b>; the largest holds <b>" + (comps.length ? comps[biggest].length : 0) + " of " + list.length + "</b> nodes. " +
+        (useLcc
+          ? (droppedNodes
+              ? "<code>use_lcc=True</code> discards the other <b>" + droppedNodes +
+                "</b> before Leiden runs. They belong to no community, so they appear in no community report."
+              : "Nothing is discarded — the graph is fully connected.")
+          : "<code>use_lcc</code> is off, so every component is clustered; small ones become their own communities.")
+    });
+
+    // --- traversal --------------------------------------------------------
+    var trace = [], frontier = list.filter(function (nd) { return nd.surfaces[query.anchor]; });
+    var dead = false, sawLoop = false;
+    trace.push({
+      rel: "anchor", kind: frontier.length ? (frontier.length > 1 ? "loop" : "ok") : "dead",
+      text: frontier.length
+        ? (frontier.length > 1
+            ? frontier.length + " nodes carry the title " + query.anchor + " — " +
+              frontier.map(function (n2) { return n2.title; }).join(" / ") + ". Both are explored."
+            : "start at " + frontier[0].title)
+        : "no node carries the title " + query.anchor + "."
+    });
+    if (!frontier.length) dead = true;
+
+    for (var h = 0; h < query.hops.length && !dead; h++) {
+      var rel = query.hops[h];
+      var next = [], loop = false;
+      nedges.forEach(function (e) {
+        if (e.rel !== rel) return;
+        if (frontier.indexOf(e.a) >= 0 && next.indexOf(e.b) < 0) next.push(e.b);
+        if (frontier.indexOf(e.b) >= 0 && next.indexOf(e.a) < 0) next.push(e.a);
+      });
+      if (!next.length) {
+        trace.push({ rel: rel, kind: "dead",
+          text: "no edge labelled “" + rel + "” leaves " +
+            frontier.map(function (n2) { return n2.title; }).join(" / ") +
+            ". The relationship exists in the corpus, but on a different node." });
+        dead = true;
+        break;
+      }
+      loop = next.length === frontier.length && next.every(function (n2) { return frontier.indexOf(n2) >= 0; });
+      if (loop) sawLoop = true;
+      trace.push({
+        rel: rel, kind: loop ? "loop" : "ok",
+        text: (loop ? "self-loop — " : "") + next.map(function (n2) { return n2.title; }).join(" / ") +
+          (loop ? ". The two ends of this relationship were merged into one node, so the graph asserts the entity relates to itself." : "")
+      });
+      frontier = next;
+    }
+
+    var verdict, answerText, covered = {};
+    if (dead) {
+      verdict = "no path";
+      answerText = "the graph has no walk for this question";
+    } else {
+      frontier.forEach(function (nd) { Object.keys(nd.truths).forEach(function (t) { covered[t] = 1; }); });
+      var cov = Object.keys(covered);
+      answerText = frontier.map(function (nd) { return nd.title; }).join(" / ");
+      if (!covered[query.expect]) verdict = "wrong";
+      else if (cov.length > 1 || frontier.length > 1) verdict = "ambiguous";
+      else if (sawLoop) verdict = "wrong";
+      else verdict = "correct";
+    }
+
+    log.push({
+      kind: verdict === "correct" ? "ok" : verdict === "ambiguous" ? "warn" : "bad",
+      tag: "answer",
+      text: "“" + query.text + "” → <b>" + answerText + "</b>. Ground truth is <b>" +
+        TRUTH[query.expect] + "</b>. " +
+        (verdict === "correct"
+          ? "The walk lands on exactly the right entity."
+          : verdict === "no path"
+            ? "Every fact needed is in the documents; the fragments hold different halves of the walk."
+            : verdict === "ambiguous"
+              ? "The answering node covers " + Object.keys(covered).map(function (t) { return TRUTH[t]; }).join(" and ") +
+                ". A reader cannot tell which one the answer means."
+              : "The answer is confidently wrong, which is the expensive kind.")
+    });
+
+    return {
+      list: list, verdict: verdict, answerText: answerText, trace: trace,
+      droppedNodes: droppedNodes,
+      frags: list.filter(function (nd) { return nd.kind === "frag"; }).length,
+      merges: list.filter(function (nd) { return nd.kind === "merge"; }).length,
+      log: log
+    };
+  }
+
+  function render() {
+    out.theta.textContent = (+input("theta").value / 100).toFixed(2);
+    out.qlabel.textContent = String(+input("query").value + 1);
+
+    var m = compute();
+
+    out.verdict.textContent = m.verdict;
+    out.verdict.parentNode.dataset.state =
+      m.verdict === "correct" ? "good" : m.verdict === "ambiguous" ? "warn" : "";
+    out.verdict.parentNode.setAttribute(
+      "title", m.verdict === "no path" ? "the walk dead-ends" : m.answerText
+    );
+    out.nodes.textContent = m.list.length;
+    out.frags.textContent = m.frags;
+    out.frags.parentNode.dataset.state = m.frags ? "warn" : "";
+    out.merges.textContent = m.merges;
+    out.merges.parentNode.dataset.state = m.merges ? "warn" : "";
+    out.dropped.textContent = m.droppedNodes;
+    out.dropped.parentNode.dataset.state = m.droppedNodes ? "warn" : "";
+
+    out["nodes-view"].innerHTML = m.list.map(function (nd) {
+      var surfaces = Object.keys(nd.surfaces);
+      var truths = Object.keys(nd.truths).map(function (t) { return TRUTH[t]; });
+      return '<div class="dc-node" data-kind="' + (nd.out ? "out" : nd.kind) + '">' +
+        '<div class="dc-node-title">' + nd.title + "</div>" +
+        '<div class="dc-node-sub">' + surfaces.join(", ") + "</div>" +
+        '<div class="dc-node-sub">' + (nd.kind === "merge" ? "⚠ " + truths.join(" + ") : truths[0]) +
+        (nd.out ? " · outside LCC" : "") + "</div></div>";
+    }).join("");
+
+    out.hops.innerHTML = m.trace.map(function (t) {
+      return '<div class="dc-hop" data-kind="' + t.kind + '">' +
+        '<span class="dc-hop-rel">' + t.rel + "</span><span>" + t.text + "</span></div>";
+    }).join("");
+
+    out.log.innerHTML = m.log.map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (el) {
+    el.addEventListener("input", render);
+    el.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Why the grouping key is a string comparison and not a decision</h2>
+
+  <p>
+    Extraction runs once per text unit. The model returns tuples, the parser
+    upper-cases and cleans the title, and every text unit's output is
+    concatenated into one frame. The merge is then
+    <code>groupby(["title", "type"]).agg(description=list, text_unit_ids=list,
+    frequency=count)</code>. The list of descriptions per group is what the next
+    step summarises into a single description — and that summarisation step is
+    the reason people believe resolution happened. It did not. It summarised
+    descriptions <em>within</em> a group whose membership was already decided by
+    string equality.
+  </p>
+
+  <p>
+    The <code>type</code> half of the key produces a failure people find far
+    later. The extractor labels each mention's type independently per chunk from
+    a fixed list — <code>organization</code>, <code>person</code>,
+    <code>geo</code>, <code>event</code> — and it is not consistent. Baker
+    Street comes back as <code>geo</code> in one passage and
+    <code>organization</code> in another, so it becomes two nodes with the same
+    displayed title. Look at the node panel on the exact strategy: two entries
+    read <code>BAKER STREET</code>, and there is no way to tell them apart in
+    any UI that shows titles. Issue #1718 on the repository is this, filed as a
+    fatal bug.
+  </p>
+
+  <p>
+    There is a related quiet loss just after the merge.
+    <code>filter_orphan_relationships</code> drops any relationship whose source
+    or target title has no entity row, logging <code>Dropped N
+    relationship(s) referencing non-existent entities</code>. The model does
+    hallucinate names in relationship tuples that it never emitted as entities,
+    so this filter is necessary — but it also silently removes real edges when
+    the two halves of the extraction disagree about a spelling. That warning
+    line is worth grepping for on every index build.
+  </p>
+</section>
+
+<section>
+  <h2>Fragmentation is not a display problem — it deletes the graph</h2>
+
+  <p>
+    Turn <code>use_lcc</code> on and off on the exact strategy and read the
+    <b>outside the LCC</b> number. Clustering does not run on the entity table.
+    It runs on the <em>edge list</em>, and
+    <code>cluster_graph(..., use_lcc=True)</code> — the default — first reduces
+    that edge list to its largest connected component. Every entity outside that
+    component is clustered into nothing, belongs to no community, and therefore
+    appears in no community report.
+  </p>
+
+  <p>
+    On the exact strategy this tiny corpus shatters into seven components, the
+    largest holding a handful of nodes. Most of the cast is discarded before
+    Leiden ever runs. Scale that to a real corpus and the effect is not that
+    answers get slightly worse — it is that
+    [[graphrag-global-search-fanout|global search reads a covering set of
+    community reports]] that does not cover a large part of your data, while
+    reporting no error at all. You paid to extract those entities and you are
+    paying to summarise the communities they are not in.
+  </p>
+
+  <p>
+    Be precise about the blast radius: <code>use_lcc</code> affects clustering
+    only. The entity and relationship tables still contain the orphaned
+    fragments, so local search can still surface them by embedding similarity.
+    The asymmetry is the trap — a fragment that local search finds happily is
+    invisible to global search, and the two modes disagree without either one
+    admitting it.
+  </p>
+</section>
+
+<section>
+  <h2>Single-linkage merging fails in one step</h2>
+
+  <p>
+    Put the strategy on <b>embedding similarity</b> and park the threshold at
+    0.85. Every entity resolves correctly; questions 1 and 2 both answer. Now
+    drop to 0.77 and read the log: <code>MYCROFT HOLMES ~ HOLMES = 0.78</code>
+    clears the bar, and because <code>HOLMES</code> was already unioned with
+    <code>SHERLOCK HOLMES</code>, Mycroft is pulled transitively into the
+    Sherlock node. One pair over the line, two people fused. The brother-of edge
+    becomes a self-loop and the graph now asserts that Sherlock Holmes is his
+    own brother.
+  </p>
+
+  <p>
+    Keep going to 0.66 and Pall Mall merges with Baker Street — two London
+    streets, embedded close, no relation to each other. The answer to question 2
+    is now a node covering both addresses. This is what single linkage does: it
+    only needs one bad pair anywhere in a chain to weld two clusters together,
+    and the chance of at least one bad pair grows with the number of entities.
+    A threshold tuned on a thousand-entity index will over-merge at fifty
+    thousand, with no signal that anything changed.
+  </p>
+
+  <p>
+    The usable window here — every entity resolved, nothing fused — is 0.79 to
+    0.88. Ten points of a scale that runs to a hundred, and its position is a
+    property of your corpus, your embedding model and your entity types. It is
+    not transferable. Any writeup that hands you a threshold
+    without your data is handing you a coin flip. If you are going to do this,
+    do it with blocking and pairwise scoring rather than a global cosine cut,
+    and hold out a labelled sample to measure both directions of error.
+  </p>
+</section>
+
+<section>
+  <h2>The failure no resolver fixes</h2>
+
+  <p>
+    Select question 3 with the Mycroft passage on, and try every strategy in
+    turn. All four get it wrong, and the better the strategy, the more
+    confidently wrong it is. In that passage "Holmes" refers to Mycroft — the
+    same surface string that means Sherlock everywhere else. Merging by title
+    puts it in the Sherlock node; merging by embedding puts it there too; the
+    curated alias table puts it there most decisively of all, and now the graph
+    states plainly that Sherlock Holmes is employed by the British Government.
+  </p>
+
+  <p>
+    Every strategy on offer is a <em>merge</em> operation. Deciding that one
+    surface string denotes two different entities is a <em>split</em>, and it
+    requires the context the mention appeared in, not the string. That is
+    coreference and disambiguation, which GraphRAG does not attempt — issue
+    #1244 asks for it and it is not in the default pipeline. So improving
+    resolution monotonically improves recall of true paths <em>and</em>
+    monotonically increases the confidence of false ones. There is no threshold
+    that fixes this, which is why it is the failure that survives into
+    production.
+  </p>
+
+  <p>
+    Downstream, a false merge is worse than a fragment. A fragment breaks a path
+    and you get "I don't know" — annoying, honest. A false merge manufactures a
+    path that never existed, and every hop after it inherits the error. This is
+    the mechanism behind most of what gets reported as
+    [[graphrag-multi-hop-traversal|multi-hop noise]]: the extra hops are not
+    finding weaker evidence, they are walking through a node that fused two
+    things.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it yourself</h2>
+
+  <p>
+    Three checks, in order of how much they will tell you per minute spent.
+  </p>
+
+  <p>
+    <b>Count components.</b> Load <code>relationships.parquet</code>, build an
+    undirected graph, and print the connected-component size distribution
+    against the row count of <code>entities.parquet</code>. If the largest
+    component holds well under 90% of your entities, resolution has fragmented
+    your graph and everything built on communities is reading a subset. This is
+    the single most diagnostic number in the whole index and it takes five lines.
+  </p>
+
+  <p>
+    <b>Sort entities by title similarity.</b> Sort
+    <code>entities.parquet</code> by <code>title</code> and read the neighbours;
+    adjacent near-duplicates fall out immediately. Then check
+    <code>frequency</code> — the count of text units a title came from. A real
+    entity with a fat description and <code>frequency: 1</code> is usually a
+    variant spelling of something that appeared fifty times.
+  </p>
+
+  <p>
+    <b>Look for one title with two types.</b>
+    <code>entities.groupby("title").size()</code> and keep anything above one.
+    Every hit is a node pair that a title-based UI renders identically. Fixing
+    these is cheap and it is where the surprise-per-fix ratio is highest.
+  </p>
+
+  <p>
+    If you are going to add resolution, add it between extraction and
+    clustering, and version the alias table as data — because re-running it
+    changes community membership, which changes every community report, which
+    changes [[graphrag-indexing-cost|what the re-index costs you]]. And test the
+    effect on answers, not on node counts: fewer nodes is not the goal, and the
+    strategy that minimises node count is the one that fused Sherlock with
+    Mycroft.
+  </p>
+
+  <div class="dc-quiz" id="dc-erclust-quiz">
+    <p class="dc-quiz-q">
+      Your index has 40,000 entities and 55,000 relationships. The largest
+      connected component of the relationship graph contains 12,000 entities.
+      Global search returns confident but oddly narrow answers. What is the most
+      likely cause?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="ctx">The context window is too small for the reports</button>
+      <button type="button" data-choice="lcc" data-correct="1">28,000 entities are outside the LCC and are in no community report</button>
+      <button type="button" data-choice="level">The community level is set too low</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: [[graphrag-community-detection|what hierarchical Leiden does with the
+    graph you hand it]], and the query-side consequence,
+    [[graphrag-global-search-fanout|global search over every community summary]].
+    If your retrieval problem turns out to be a ranking problem rather than a
+    graph problem, [[rag-reranking|start there instead]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-erclust-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    ctx: "A small context window makes global search take more batches, not fewer entities. It would not narrow the answers to a fixed subset of the corpus.",
+    lcc: "Right. cluster_graph runs on the edge list with use_lcc=True by default, so only the largest connected component is clustered. 70% of the entities are in no community, appear in no report, and global search cannot see them — while local search still finds them, which is why the two modes disagree.",
+    level: "Community level changes how many reports you read, not which entities have communities at all. An entity outside the LCC has no community at any level."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

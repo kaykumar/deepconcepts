@@ -1,0 +1,788 @@
+<section>
+  <p class="dc-lede">
+    Indexing is not one model call per chunk. It is four stages of model calls,
+    and the largest of them is not the one you are thinking of. At default
+    settings a 200-document corpus costs about 3,400 calls and sends roughly ten
+    times the corpus's own token count to the model — most of it prompt template
+    and re-sent conversation, not your text.
+  </p>
+
+  <p>
+    The stages, in the order the pipeline runs them. <b>extract_graph</b> sends
+    each chunk to the model and asks for entities and relationships.
+    <b>Gleanings</b> then ask the same model, in the same conversation, whether
+    it missed anything — <code>max_gleanings</code> defaults to 1, so this stage
+    exists on every install and doubles the call count of the first.
+    <b>summarize_descriptions</b> makes one call for every entity and every
+    relationship that got described more than once, because each chunk produced
+    its own description and they have to be merged. <b>create_community_reports</b>
+    writes one report per community per level of the
+    [[graphrag-community-detection|Leiden hierarchy]] — not per community at the
+    level you plan to query.
+  </p>
+
+  <p>
+    The panel below runs that pipeline. It chunks a corpus with real overlap
+    arithmetic, draws entity mentions so that repeats accumulate the way they do
+    in real text, builds the extraction conversation message by message the way
+    <code>graph_extractor.py</code> does, and counts what each stage costs. Move
+    <b>max_gleanings</b> first: it is the one people never touch.
+  </p>
+
+  <div class="dc-sim" id="dc-idxcost">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">documents<b data-out="docs">200</b></span>
+          <input type="range" min="20" max="1500" value="200" step="20" data-in="docs">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">chunks.size (tokens)<b data-out="chunk">1,200</b></span>
+          <input type="range" min="200" max="2400" value="1200" step="50" data-in="chunk">
+        </label>
+      </div>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">max_gleanings<b data-out="glean">1</b></span>
+          <input type="range" min="0" max="3" value="1" step="1" data-in="glean">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">max_cluster_size<b data-out="mcs">10</b></span>
+          <input type="range" min="5" max="40" value="10" step="1" data-in="mcs">
+        </label>
+      </div>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">what you are running</span>
+          <select data-in="mode">
+            <option value="first">first index of this corpus</option>
+            <option value="same">index again, nothing changed</option>
+            <option value="cfg">index again after editing settings.yaml</option>
+            <option value="update">update with 10% new documents</option>
+          </select>
+        </label>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="claims"> <span>extract_claims.enabled (default: off)</span></label>
+        </div>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      Real, taken from the repository: [[rag-chunking-boundaries|chunk size]]
+      1,200 with overlap 100; the
+      gleaning loop's message structure, where every call re-sends the whole
+      conversation so far; <code>max_gleanings</code> 1 for both extraction and
+      claims; a summarisation call only when an entity or relationship has more
+      than one description, batched against
+      <code>summarize_descriptions.max_input_tokens</code> of 4,000; one report
+      per community per level with <code>max_input_length</code> 8,000 and
+      <code>max_length</code> 2,000; <code>concurrent_requests</code> 25; and the
+      prompt template sizes, measured from the prompt files and converted at
+      roughly four characters per token — 1,620 tokens for graph extraction,
+      2,214 for a community report, 1,153 for claims, 183 for summarisation.
+      <b>Modelled, not measured:</b> a 3,800-token average document, how many
+      entities a chunk yields, how often the gleaning loop answers "yes", output
+      lengths, and seconds per call. The wall clock is a concurrency model, not
+      a benchmark. No dollar figure appears anywhere here on purpose: the call
+      and token counts are the part that transfers between models.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="ratio">—</b><span>&times; the corpus, sent as prompt</span></div>
+      <div class="dc-readout"><b data-out="calls">—</b><span>model calls</span></div>
+      <div class="dc-readout"><b data-out="tin">—</b><span>prompt tokens</span></div>
+      <div class="dc-readout"><b data-out="tout">—</b><span>completion tokens</span></div>
+      <div class="dc-readout"><b data-out="perdoc">—</b><span>calls per document</span></div>
+      <div class="dc-readout"><b data-out="tplshare">—</b><span>extraction input that is template</span></div>
+      <div class="dc-readout"><b data-out="clock">—</b><span>modelled wall clock</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Where the calls go — one row per pipeline stage</figcaption>
+      <div class="dc-stages" data-out="stages"></div>
+      <p class="dc-caption">
+        Bar length is prompt tokens.
+        <span class="dc-swatch dc-swatch--hot"></span> the stage that dominates the bill ·
+        <span class="dc-swatch dc-swatch--warm"></span> the gleaning loop, which re-sends work already paid for ·
+        <span class="dc-swatch dc-swatch--calm"></span> everything else. At default settings gleanings are both, so
+        they show magenta.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>What the money bought</figcaption>
+      <div class="dc-facts" data-out="facts"></div>
+      <p class="dc-caption">
+        Entity mentions are drawn so that a mention is either a new entity or a
+        repeat of one already seen, in proportion to how often it has been seen.
+        Distinct entities therefore grow more slowly than the corpus does, which
+        is the property that makes the summarisation stage grow more slowly than
+        extraction.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+  <p>
+    Take <code>max_gleanings</code> from 1 to 0. The call count falls by about a
+    quarter and the prompt tokens by nearly 40%, because the gleaning call is
+    the expensive one: it re-sends the 1,620-token template, your whole chunk,
+    and everything the model has already said. Now take it from 1 to 3 and watch
+    the hero number roughly double. The GraphRAG paper reports that gleanings
+    improve entity recall — they do — but the price of that recall is the most
+    superlinear thing in the pipeline, and the default of 1 means you are
+    already paying for one round of it whether or not you decided to.
+  </p>
+<style>
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-sim select {
+    width: 100%;
+    font: 500 0.76rem/1.3 var(--mono);
+    padding: 0.35rem 0.4rem;
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+  }
+  .dc-stages { display: flex; flex-direction: column; gap: 5px; }
+  .dc-stage {
+    display: grid;
+    grid-template-columns: 13rem 1fr 6rem 6rem;
+    align-items: center;
+    gap: 0.7rem;
+    font: 400 0.72rem/1.4 var(--mono);
+    color: var(--muted);
+  }
+  .dc-stage-track { height: 15px; background: var(--rule); }
+  .dc-stage-fill { height: 100%; background: var(--calm); }
+  .dc-stage[data-kind="hot"] .dc-stage-fill { background: var(--hot); }
+  .dc-stage[data-kind="hot"] .dc-stage-name { color: var(--ink); }
+  .dc-stage[data-kind="warm"] .dc-stage-fill { background: var(--warm); }
+  .dc-stage-num { text-align: right; font-variant-numeric: tabular-nums; }
+  .dc-facts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 1px;
+    background: var(--rule);
+    border: 1px solid var(--rule);
+  }
+  .dc-fact {
+    background: var(--surface);
+    padding: 0.7rem 0.85rem;
+    font: 400 0.74rem/1.45 var(--mono);
+    color: var(--muted);
+  }
+  .dc-fact b { display: block; font-size: 1rem; color: var(--ink); font-variant-numeric: tabular-nums; }
+  .dc-log {
+    margin-top: 1.25rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 7.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="cost"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="note"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-idxcost");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  // --- measured from the repository ----------------------------------------
+  var TPL_EXTRACT = 1620;    // GRAPH_EXTRACTION_PROMPT, 6,483 chars
+  var TPL_SUMM = 183;        // SUMMARIZE_PROMPT, 733 chars
+  var TPL_REPORT = 2214;     // COMMUNITY_REPORT_PROMPT, 8,856 chars
+  var TPL_CLAIMS = 1153;     // EXTRACT_CLAIMS_PROMPT, 4,612 chars
+  var CONTINUE_TOK = 55, LOOP_TOK = 50;
+  var OVERLAP = 100;                       // chunks.overlap
+  var SUMM_MAX_INPUT = 4000;               // summarize_descriptions.max_input_tokens
+  var REPORT_MAX_INPUT = 8000;             // community_reports.max_input_length
+  var REPORT_MAX_OUT = 2000;               // community_reports.max_length
+  var CONCURRENCY = 25;                    // concurrent_requests
+
+  // --- modelling assumptions, stated in the caption -------------------------
+  var DOC_TOKENS = 3800;
+  var DESC_TOK = 62;
+  var L0_AVG = 380;          // mean entities in a level-0 Leiden community
+  var HEAPS_C = 10.7, HEAPS_B = 0.6;
+  var SEC_PER_CALL = 2.4;
+
+  function seeded(s) {
+    var x = (s | 0) || 1;
+    return function () {
+      x = (x * 1103515245 + 12345) % 2147483648;
+      if (x < 0) x += 2147483648;
+      return x / 2147483648;
+    };
+  }
+  function n(v) { return Math.round(v).toLocaleString("en-US"); }
+  function tok(v) {
+    if (v >= 1e9) return (v / 1e9).toFixed(2) + "B";
+    if (v >= 1e6) return (v / 1e6).toFixed(1) + "M";
+    if (v >= 1e3) return (v / 1e3).toFixed(0) + "k";
+    return String(Math.round(v));
+  }
+  function clock(s) {
+    if (s < 90) return Math.round(s) + " s";
+    if (s < 5400) return (s / 60).toFixed(0) + " min";
+    if (s < 172800) return (s / 3600).toFixed(1) + " h";
+    return (s / 86400).toFixed(1) + " d";
+  }
+
+  /** Run the pipeline over `docs` documents and return every stage's cost. */
+  function pipeline(docs, chunk, gleanings, maxCluster, claims) {
+    var unitsPerDoc = Math.max(1, Math.ceil((DOC_TOKENS - OVERLAP) / (chunk - OVERLAP)));
+    var units = docs * unitsPerDoc;
+    var perChunk = Math.max(3, Math.min(24, Math.round(chunk / 110)));
+    var rnd = seeded(7);
+
+    // Each mention is either a brand new entity or a repeat of one already
+    // seen, chosen in proportion to how often it has been seen. That is what
+    // makes distinct entities grow like mentions^0.6 rather than linearly, and
+    // it is why the same entity arrives with a dozen different descriptions.
+    var ecount = [], mentions = [];
+    function drawEntity(u) {
+      var pNew = Math.min(1, HEAPS_C * HEAPS_B * Math.pow(mentions.length + 1, HEAPS_B - 1));
+      if (u < pNew) { ecount.push(0); return ecount.length - 1; }
+      return mentions[Math.floor(u * mentions.length) % mentions.length];
+    }
+    var pairs = {};
+    var firstCalls = 0, firstIn = 0, firstOutTot = 0;
+    var gleanCalls = 0, gleanIn = 0, gleanOut = 0, loopExits = 0, tplTokens = 0;
+
+    for (var u = 0; u < units; u++) {
+      var drawn = [], seen = {}, k;
+      for (k = 0; k < perChunk; k++) {
+        var id = drawEntity(rnd());
+        mentions.push(id);
+        if (!seen[id]) { seen[id] = 1; drawn.push(id); }
+      }
+      for (k = 0; k < drawn.length; k++) ecount[drawn[k]]++;
+      for (k = 1; k < drawn.length; k++) {
+        var a = Math.min(drawn[k - 1], drawn[k]), b = Math.max(drawn[k - 1], drawn[k]);
+        var key = a + ":" + b;
+        pairs[key] = (pairs[key] || 0) + 1;
+      }
+
+      // The conversation graph_extractor builds: the first call carries the
+      // template plus the chunk; every later call carries all of that again
+      // plus everything already said.
+      var base = TPL_EXTRACT + chunk;
+      var firstOut = drawn.length * 45 + Math.max(0, drawn.length - 1) * 38;
+      var convo = base;
+      firstCalls++; firstIn += convo; firstOutTot += firstOut;
+      tplTokens += TPL_EXTRACT;
+      convo += firstOut;
+      for (var i = 0; i < gleanings; i++) {
+        convo += CONTINUE_TOK;
+        var gout = Math.round(firstOut * (i === 0 ? 0.34 : 0.14));
+        gleanCalls++; gleanIn += convo; gleanOut += gout;
+        tplTokens += TPL_EXTRACT;
+        convo += gout;
+        if (i >= gleanings - 1) break;
+        convo += LOOP_TOK;
+        gleanCalls++; gleanIn += convo; gleanOut += 1;
+        tplTokens += TPL_EXTRACT;
+        convo += 1;
+        if (rnd() > (i === 0 ? 0.55 : 0.3)) { loopExits++; break; }
+      }
+    }
+
+    // summarize_descriptions: one call per entity or relationship with more
+    // than one description, batched to max_input_tokens.
+    var entities = 0, summCalls = 0, summIn = 0, summOut = 0, reDescribed = 0, worst = 0;
+    var perBatch = Math.max(2, Math.floor((SUMM_MAX_INPUT - TPL_SUMM) / DESC_TOK));
+    for (var e = 0; e < ecount.length; e++) {
+      var c = ecount[e];
+      if (!c) continue;
+      entities++;
+      if (c > 1) {
+        reDescribed++;
+        if (c > worst) worst = c;
+        var calls = Math.max(1, Math.ceil(c / perBatch));
+        summCalls += calls; summIn += TPL_SUMM * calls + c * DESC_TOK; summOut += calls * 300;
+      }
+    }
+    var rels = 0, relSumm = 0, pk;
+    for (pk in pairs) {
+      rels++;
+      var pc = pairs[pk];
+      if (pc > 1) {
+        var rcalls = Math.max(1, Math.ceil(pc / perBatch));
+        relSumm += rcalls; summCalls += rcalls;
+        summIn += TPL_SUMM * rcalls + pc * DESC_TOK; summOut += rcalls * 300;
+      }
+    }
+
+    var claimCalls = 0, claimIn = 0, claimOut = 0;
+    if (claims) {
+      claimCalls = units * 2;   // extract_claims.max_gleanings defaults to 1
+      claimIn = units * ((TPL_CLAIMS + chunk) + (TPL_CLAIMS + chunk + 400));
+      claimOut = units * 550;
+    }
+
+    // The community hierarchy: a level-0 partition, then re-partition anything
+    // over max_cluster_size, exactly as hierarchical Leiden does.
+    var hrnd = seeded(entities * 31 + maxCluster);
+    var roots = Math.max(1, Math.round(entities / L0_AVG));
+    var all = [], raw = [], tot = 0, q = [], j;
+    for (j = 0; j < roots; j++) { var w = 0.3 + Math.pow(hrnd(), 2) * 2.4; raw.push(w); tot += w; }
+    for (j = 0; j < roots; j++) {
+      var cm = { level: 0, size: Math.max(1, Math.round(raw[j] / tot * entities)) };
+      all.push(cm); q.push(cm);
+    }
+    var head = 0, guard = 0;
+    while (head < q.length && all.length < 60000 && guard++ < 200000) {
+      var p = q[head++];
+      if (p.size <= maxCluster || p.level >= 8) continue;
+      var target = Math.max(2, Math.round(maxCluster * 0.7));
+      var kk = Math.max(2, Math.min(5, Math.ceil(p.size / target)));
+      var rem = p.size;
+      for (j = 0; j < kk; j++) {
+        var left = kk - j;
+        var sz = j === kk - 1
+          ? rem
+          : Math.max(1, Math.min(rem - (left - 1), Math.round((rem / left) * (0.6 + hrnd() * 0.8))));
+        rem -= sz;
+        var kid = { level: p.level + 1, size: sz };
+        all.push(kid); q.push(kid);
+      }
+    }
+    var reportIn = 0, reportOut = 0, byLevel = {};
+    all.forEach(function (cm2) {
+      reportIn += Math.min(REPORT_MAX_INPUT, TPL_REPORT + 90 * cm2.size);
+      reportOut += Math.min(REPORT_MAX_OUT, 140 + 58 * cm2.size);
+      byLevel[cm2.level] = (byLevel[cm2.level] || 0) + 1;
+    });
+
+    return {
+      docs: docs, units: units, unitsPerDoc: unitsPerDoc, mentions: mentions.length,
+      entities: entities, rels: rels, reDescribed: reDescribed, relSumm: relSumm, worst: worst,
+      loopExits: loopExits, tplTokens: tplTokens,
+      stages: [
+        { name: "extract_graph", calls: firstCalls, tin: firstIn, tout: firstOutTot, kind: "" },
+        { name: "gleanings", calls: gleanCalls, tin: gleanIn, tout: gleanOut, kind: "warm" },
+        { name: "summarize_descriptions", calls: summCalls, tin: summIn, tout: summOut, kind: "" },
+        { name: "extract_claims", calls: claimCalls, tin: claimIn, tout: claimOut, kind: "" },
+        { name: "community reports", calls: all.length, tin: reportIn, tout: reportOut, kind: "" }
+      ],
+      communities: all.length, byLevel: byLevel
+    };
+  }
+
+  function compute() {
+    var docs = +input("docs").value;
+    var chunk = +input("chunk").value;
+    var gleanings = +input("glean").value;
+    var maxCluster = +input("mcs").value;
+    var claims = input("claims").checked;
+    var mode = input("mode").value;
+
+    var log = [];
+    var billedDocs = mode === "update" ? Math.max(1, Math.round(docs * 0.1)) : docs;
+    var r = pipeline(billedDocs, chunk, gleanings, maxCluster, claims);
+    var full = mode === "update" ? pipeline(docs, chunk, gleanings, maxCluster, claims) : r;
+
+    var free = mode === "same";
+    var stages = r.stages.map(function (s) {
+      return { name: s.name, calls: free ? 0 : s.calls, tin: free ? 0 : s.tin, tout: free ? 0 : s.tout, kind: s.kind };
+    });
+    var totalCalls = 0, totalIn = 0, totalOut = 0;
+    stages.forEach(function (s) { totalCalls += s.calls; totalIn += s.tin; totalOut += s.tout; });
+
+    var biggest = 0;
+    stages.forEach(function (s, i) { if (s.tin > stages[biggest].tin) biggest = i; });
+    if (totalIn) stages[biggest].kind = "hot";
+
+    var corpusTokens = docs * DOC_TOKENS;
+    var ratio = totalIn / corpusTokens;
+    var extractionIn = stages[0].tin + stages[1].tin;
+    var tplShare = extractionIn ? (free ? 0 : r.tplTokens) / extractionIn : 0;
+    var seconds = Math.ceil(totalCalls / CONCURRENCY) * SEC_PER_CALL;
+
+    // --- log ---------------------------------------------------------------
+    if (mode === "same") {
+      log.push({
+        kind: "ok", tag: "cache",
+        text: "every completion is cached under a hash of its exact input arguments, so a re-run with an identical configuration costs <b>0</b> calls. " +
+          "It also means the cache is all-or-nothing: it is keyed on the prompt text, not on the document."
+      });
+    } else if (mode === "cfg") {
+      log.push({
+        kind: "cost", tag: "cache",
+        text: "you changed a setting. Chunk size, a prompt file, the entity type list, the model name — any of them changes the text of every prompt, so every cache key changes and you pay <b>" +
+          n(totalCalls) + "</b> calls again. There is no partial invalidation."
+      });
+    } else if (mode === "update") {
+      log.push({
+        kind: "note", tag: "update",
+        text: "<code>graphrag update</code> indexes the <b>" + n(billedDocs) +
+          "</b> new documents as a separate delta index and then merges. The merge is a concatenation: " +
+          "delta community ids are offset past the old maximum and the two tables are stacked. " +
+          "So this run costs <b>" + n(totalCalls) + "</b> calls instead of <b>" + n(
+            full.stages.reduce(function (s, x) { return s + x.calls; }, 0)
+          ) + "</b> — and the new entities are never clustered with the old ones. You have two hierarchies side by side, not one."
+      });
+    }
+
+    if (!free && mode !== "update") {
+      log.push({
+        kind: "cost", tag: "extraction",
+        text: n(r.units) + " text units at " + n(chunk) + " tokens with " + OVERLAP +
+          " overlap — <b>" + r.unitsPerDoc + "</b> per document. " +
+          (gleanings > 0
+            ? "Each one costs 1 extraction call plus the gleaning loop, which asks for more entities and, from the second round on, spends an extra call asking the model 'Y or N, are there more?'. That is <b>" +
+              (r.stages[0].calls + r.stages[1].calls) + "</b> calls for " + n(r.units) + " chunks, and the loop exited early on <b>" +
+              n(r.loopExits) + "</b> of them."
+            : "max_gleanings is 0, so this is one call per chunk — the only setting at which extraction costs what people assume it costs.")
+      });
+      log.push({
+        kind: tplShare > 0.45 ? "cost" : "note", tag: "template",
+        text: "<b>" + Math.round(tplShare * 100) + "%</b> of the extraction stage's prompt tokens are the 1,620-token extraction template, re-sent in full on every call. " +
+          "At a chunk size of " + n(chunk) + " the template is " + (TPL_EXTRACT / chunk).toFixed(1) +
+          "&times; the size of the text it wraps" +
+          (chunk < TPL_EXTRACT ? " — you are paying more to ask the question than to supply the document." : ".")
+      });
+      log.push({
+        kind: "note", tag: "summarise",
+        text: n(r.entities) + " distinct entities from " + n(r.mentions) + " mentions, of which <b>" +
+          n(r.reDescribed) + "</b> were described more than once and so need a merge call; likewise <b>" +
+          n(r.relSumm) + "</b> relationship merges. The busiest entity collected <b>" + n(r.worst) +
+          "</b> separate descriptions. This stage exists entirely because extraction runs per chunk with no memory of other chunks."
+      });
+      log.push({
+        kind: "cost", tag: "reports",
+        text: "<b>" + n(r.communities) + "</b> communities across <b>" + Object.keys(r.byLevel).length +
+          "</b> levels, each getting one report. Reports are written for every level, not for the level you query. " +
+          (maxCluster < 40
+            ? "Raising max_cluster_size from " + maxCluster +
+              " to 40 is the cheapest lever in this panel: it removes deep levels without touching the top of the tree."
+            : "At max_cluster_size 40 the deep levels are already gone; what is left is close to the level-0 partition itself, which no parameter here can shrink.")
+      });
+    }
+
+    if (claims && !free) {
+      log.push({
+        kind: "warn", tag: "claims",
+        text: "extract_claims adds a second full pass over every chunk with its own 1,153-token template and its own gleaning, for <b>" +
+          n(r.stages[3].calls) + "</b> more calls. It is off by default. Turn it on only if you will actually query covariates."
+      });
+    }
+
+    log.push({
+      kind: "note", tag: "ratio",
+      text: "your corpus is <b>" + tok(corpusTokens) + "</b> tokens. This run sends <b>" + tok(totalIn) +
+        "</b> prompt tokens and receives <b>" + tok(totalOut) + "</b> completion tokens" +
+        (totalIn ? ", so the model sees your text <b>" + ratio.toFixed(1) + "&times;</b> over" : "") +
+        ". Completion tokens are the smaller number and usually the larger charge — on most APIs output is priced three to four times input, so weigh the two counts separately."
+    });
+
+    return {
+      stages: stages, totalCalls: totalCalls, totalIn: totalIn, totalOut: totalOut,
+      ratio: ratio, perDoc: totalCalls / docs, tplShare: tplShare, seconds: seconds,
+      log: log, r: r, docs: docs, free: free
+    };
+  }
+
+  function render() {
+    var m = compute();
+
+    out.docs.textContent = n(+input("docs").value);
+    out.chunk.textContent = n(+input("chunk").value);
+    out.glean.textContent = input("glean").value;
+    out.mcs.textContent = input("mcs").value;
+
+    out.ratio.textContent = m.totalIn ? m.ratio.toFixed(1) + "×" : "0×";
+    out.calls.textContent = n(m.totalCalls);
+    out.tin.textContent = tok(m.totalIn);
+    out.tout.textContent = tok(m.totalOut);
+    out.perdoc.textContent = m.perDoc.toFixed(1);
+    out.tplshare.textContent = Math.round(m.tplShare * 100) + "%";
+    out.clock.textContent = clock(m.seconds);
+    out.clock.parentNode.dataset.state = m.seconds > 3600 ? "warn" : "";
+    out.tplshare.parentNode.dataset.state = m.tplShare > 0.45 ? "warn" : "";
+
+    var maxIn = 1;
+    m.stages.forEach(function (s) { if (s.tin > maxIn) maxIn = s.tin; });
+    out.stages.innerHTML = m.stages.map(function (s) {
+      return '<div class="dc-stage" data-kind="' + s.kind + '">' +
+        '<span class="dc-stage-name">' + s.name + "</span>" +
+        '<span class="dc-stage-track"><span class="dc-stage-fill" style="width:' +
+        Math.max(0, (s.tin / maxIn) * 100) + '%"></span></span>' +
+        '<span class="dc-stage-num">' + n(s.calls) + " calls</span>" +
+        '<span class="dc-stage-num">' + tok(s.tin) + " in</span></div>";
+    }).join("");
+    out.stages.setAttribute(
+      "aria-label",
+      "prompt tokens by stage: " + m.stages.map(function (s) {
+        return s.name + " " + n(s.calls) + " calls, " + tok(s.tin) + " tokens";
+      }).join("; ")
+    );
+
+    var levels = Object.keys(m.r.byLevel).length;
+    var facts = [
+      ["text units", n(m.r.units), m.r.unitsPerDoc + " per document"],
+      ["entity mentions", n(m.r.mentions), "one description each"],
+      ["distinct entities", n(m.r.entities), (m.r.mentions ? (m.r.mentions / Math.max(1, m.r.entities)).toFixed(1) : "0") + " mentions per entity"],
+      ["merge calls needed", n(m.r.reDescribed + m.r.relSumm), "entities and relationships described twice or more"],
+      ["distinct relationships", n(m.r.rels), "the edge list Leiden clusters"],
+      ["communities", n(m.r.communities), "across " + levels + (levels === 1 ? " level" : " levels")]
+    ];
+    out.facts.innerHTML = facts.map(function (f) {
+      return '<div class="dc-fact"><b>' + f[1] + "</b>" + f[0] + "<br>" + f[2] + "</div>";
+    }).join("");
+
+    out.log.innerHTML = m.log.map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (el) {
+    el.addEventListener("input", render);
+    el.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>The gleaning loop is a conversation, not a retry</h2>
+
+  <p>
+    The thing that makes gleanings expensive is not that they add a call. It is
+    that they add a call <em>to the same conversation</em>. Read what
+    <code>graph_extractor.py</code> does: it builds a message list, appends the
+    model's answer to it, appends a fixed follow-up asking for more entities,
+    and sends the whole list again. Nothing is dropped between rounds.
+  </p>
+
+  <p>
+    So with <code>max_gleanings: 1</code> — the default — a 1,200-token chunk
+    costs two calls whose prompts are 2,820 and roughly 3,750 tokens. Your 1,200
+    tokens of document were sent twice; the 1,620-token template was sent twice;
+    the model's first answer was sent back to it. Set gleanings to 3 and the
+    conversation grows on every round, so the fourth call carries the template,
+    the chunk, and three previous answers. Prompt tokens for the stage rise
+    faster than the call count does, which is exactly what the hero number shows
+    when you move that slider.
+  </p>
+
+  <p>
+    There is a second call hiding in there. From the second gleaning onward the
+    extractor sends a separate <code>LOOP_PROMPT</code> asking the model to
+    answer "Y" or "N" to whether anything is still missing, and stops if the
+    answer is not exactly <code>Y</code>. That check is a full model call over
+    the entire accumulated conversation, and it returns one token. At
+    <code>max_gleanings: 3</code>, up to two of your six calls per chunk exist
+    only to ask whether to keep going.
+  </p>
+
+  <p>
+    The arithmetic of the loop is worth memorising, because it is not what the
+    name suggests. <code>max_gleanings: 0</code> is one call per chunk.
+    <code>1</code> is two. <code>2</code> is up to four. <code>3</code> is up to
+    six. It is not <code>1 + gleanings</code>; it is <code>2 &times;
+    gleanings</code>, capped by the model answering "N" early.
+  </p>
+
+  <p>
+    If you are running a model with prompt caching, this is the one stage where
+    it changes the shape of the bill, because every gleaning call shares a long
+    identical prefix with the one before it — the same mechanics described in
+    [[llm-kv-cache|how a served model reuses a prefix]]. GraphRAG does not
+    arrange the calls to make this happen, but many providers detect it
+    automatically, and it is worth checking whether yours does before you
+    conclude that gleanings are unaffordable.
+  </p>
+</section>
+
+<section>
+  <h2>The stage nobody budgets for</h2>
+
+  <p>
+    Extraction runs once per chunk and has no memory of any other chunk. So an
+    entity appearing in forty chunks arrives with forty descriptions, and
+    <code>summarize_descriptions</code> then has to merge them into one. The
+    code makes a model call for every entity with more than one description, and
+    the same for every relationship. On the default corpus in the panel that is
+    over a thousand calls before a single community has been detected.
+  </p>
+
+  <p>
+    It gets worse for your most important entities. The merge batches
+    descriptions until <code>max_input_tokens</code> (4,000) is reached, calls
+    the model, then feeds the result back in as the first item of the next
+    batch and continues. An entity with 300 descriptions is not one call; it is
+    a chain of calls, each summarising the previous summary. The entity your
+    corpus is most about is the one whose description has been through the most
+    rounds of lossy compression, and by the last round the model is summarising
+    summaries rather than reading anything you wrote.
+  </p>
+
+  <p>
+    This is also where <code>graphrag update</code> quietly changes meaning.
+    Read <code>index/update/communities.py</code>: the incremental path indexes
+    the new documents as a separate delta index, offsets the delta's community
+    ids past the old maximum, and concatenates the two tables. There is no
+    re-clustering of the combined graph. That is why an update is cheap, and it
+    is also why a document you add in month six will never share a community
+    with a document from month one, no matter how obviously related they are.
+    If your corpus grows continuously, the honest options are a periodic full
+    rebuild or accepting a hierarchy that is really several hierarchies stacked.
+  </p>
+</section>
+
+<section>
+  <h2>Community reports: the bill for a tree you do not query</h2>
+
+  <p>
+    Reports are generated per community per level. Move
+    <code>max_cluster_size</code> in the panel from 10 to 40 and the report
+    count drops by roughly three quarters while the level-0 partition stays
+    exactly as it was, because that parameter never touches the top of the tree
+    — the mechanism is in
+    [[graphrag-community-detection|the community detection lesson]]. You are not
+    losing top-level structure; you are declining to summarise the deep levels
+    that a query at level 0 or 1 will never read.
+  </p>
+
+  <p>
+    Each report call carries a 2,214-token template plus a community context
+    capped at 8,000 tokens, and returns up to 2,000 tokens. So a report is a
+    large call in both directions, and there are thousands of them. This is the
+    stage behind issue 746 — "I'm trying to index around 100 docs… the
+    create_community_report cost me around 10 hours" — and it is invisible in
+    any estimate that starts from "one call per chunk".
+  </p>
+
+  <p>
+    Before you run a full index, you can bound this stage exactly. Index a small
+    sample, read <code>len(communities)</code> from the output, and note the
+    ratio of communities to entities. That ratio barely changes with corpus
+    size, because it is set by <code>max_cluster_size</code>, so multiply it by
+    your projected entity count and you have your report call count to within a
+    reasonable margin.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it yourself</h2>
+
+  <p>
+    Four things to do, in the order that saves the most money.
+  </p>
+
+  <p>
+    <b>Read the cache directory.</b> Every completion is stored under a hash of
+    its exact input arguments, in <code>cache/</code>, in subdirectories named
+    after the stage: <code>extract_graph</code>,
+    <code>summarize_descriptions</code>, <code>community_reporting</code>,
+    <code>extract_claims</code>. Count the files in each. That is your true call
+    count per stage, already broken down, with no instrumentation needed, and it
+    answers the question in issue 671 that nobody answered.
+  </p>
+
+  <p>
+    <b>Decide about gleanings deliberately.</b> Run two small indexes, one with
+    <code>extract_graph.max_gleanings: 0</code> and one with the default 1, over
+    the same 20 documents, and compare <code>len(entities)</code> and
+    <code>len(relationships)</code>. If the second finds 8% more entities for
+    twice the extraction cost, that is a decision you can now make. Most people
+    have never seen both numbers.
+  </p>
+
+  <p>
+    <b>Watch the chunk size.</b> Halving <code>chunks.size</code> at least
+    doubles the number of text units, and more than doubles it once the chunk
+    gets close to the 100-token overlap — a 3,800-token document is 4 units at
+    1,200 tokens, 8 at 600, and 19 at 300. Every text unit is a full extraction
+    conversation.
+    Small chunks are often chosen for retrieval quality reasons that apply to
+    [[rag-vector-retrieval|ordinary vector retrieval]] and do not transfer to
+    graph extraction, where the model needs enough context to see a
+    relationship at all.
+  </p>
+
+  <p>
+    <b>Do not change settings casually mid-project.</b> The cache key is a hash
+    of the whole model-call input, so editing a prompt file, changing the entity
+    type list, or switching model names invalidates every entry. Set the run
+    mode selector to "index again after editing settings.yaml" to see what that
+    costs. If you must experiment, experiment on a 20-document subset.
+  </p>
+
+  <div class="dc-quiz" id="dc-idxcost-quiz">
+    <p class="dc-quiz-q">
+      You index 500 documents at defaults, then decide the chunks are too big
+      and change <code>chunks.size</code> from 1,200 to 600. You re-run
+      <code>graphrag index</code> on the same folder. What do you pay?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="none">Nothing — the documents have not changed, so the cache covers it</button>
+      <button type="button" data-choice="part">Only the extraction stage, since chunking feeds it</button>
+      <button type="button" data-choice="all" data-correct="1">The whole index again, and about twice as much as the first run</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: what all this buys you at query time, and why the query bill is a
+    separate one that also scales with corpus size, in
+    [[graphrag-global-search-fanout|global search fan-out]]. If the entity count
+    in your index looks far too high, the extraction stage is producing
+    duplicates and the fix is upstream, in
+    [[graphrag-entity-resolution|entity resolution]]. And if you are considering
+    building a custom retriever over the graph instead of using the community
+    reports, read
+    [[graphrag-multi-hop-traversal|why extra hops add noise rather than answers]]
+    first.
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-idxcost-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    none: "The cache is keyed on a hash of the model-call input, not on the document. Different chunk boundaries mean different prompt text, so every key misses.",
+    part: "Nothing downstream is safe either. Different chunks produce different entity descriptions, which produce different summarisation prompts, which produce a different graph, different communities and different report prompts. The invalidation cascades through every stage.",
+    all: "Right. Every stage re-runs at full price, and halving the chunk size roughly doubles the text unit count on top of that, so the second index costs more than the first. This is why chunk size is the parameter to settle before you index anything large."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

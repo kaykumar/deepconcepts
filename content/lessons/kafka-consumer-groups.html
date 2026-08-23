@@ -1,0 +1,873 @@
+<section>
+  <p class="dc-lede">
+    A consumer group is not a pool of workers sharing a queue. Every partition
+    belongs to exactly one member, the split is recomputed from scratch every
+    time membership changes, and the algorithm that does the splitting runs
+    inside one of your own consumer processes rather than on a broker. Three
+    consumers reading three topics of five partitions each — fifteen partitions,
+    plenty to go round — will end up holding six, six and three.
+  </p>
+
+  <p>
+    Nothing about that is a misconfiguration. It is what
+    <code>RangeAssignor</code>, the assignor Kafka still selects by default,
+    is documented to do: it divides <em>each topic separately</em>, and when the
+    partitions of a topic do not divide evenly among the members, the first few
+    members in sort order get the extra one. Do that across three topics and the
+    same member is first three times.
+  </p>
+
+  <p>
+    The simulation below runs the real algorithms. Start by reading the default
+    assignment — one member with double the work of another — then raise
+    <b>consumers in the group</b> to 6 and watch a member end up with
+    <em>nothing at all</em>, while fifteen partitions are in play and every other
+    member holds three. Then switch to <code>RoundRobinAssignor</code> and see
+    both problems disappear at once.
+  </p>
+
+  <div class="dc-sim" id="dc-cg">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">group.id</span>
+          <input type="text" value="orders-processor" data-in="gid" spellcheck="false" aria-label="group.id">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">topics subscribed<b data-out="topics">3</b></span>
+          <input type="range" min="1" max="4" value="3" step="1" data-in="topics">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">partitions per topic<b data-out="parts">5</b></span>
+          <input type="range" min="1" max="12" value="5" step="1" data-in="parts">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">consumers in the group<b data-out="cons">3</b></span>
+          <input type="range" min="1" max="16" value="3" step="1" data-in="cons">
+        </label>
+      </div>
+
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">partition.assignment.strategy</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-cg-assignor" value="range" checked> <span>RangeAssignor — the default, per topic</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-cg-assignor" value="rr"> <span>RoundRobinAssignor — across all topics</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-cg-assignor" value="sticky"> <span>StickyAssignor — balanced, keeps what it can</span></label>
+      </fieldset>
+
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">then something happens to the group</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-cg-event" value="none" checked> <span>nothing — one generation only</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-cg-event" value="crash"> <span>worker-2 crashes</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-cg-event" value="add"> <span>one consumer is added</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-cg-event" value="restart"> <span>every consumer is restarted</span></label>
+      </fieldset>
+
+      <div class="dc-toggles">
+        <label class="dc-toggle"><input type="checkbox" data-in="staticm"> <span>group.instance.id set on every consumer</span></label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      Every consumer subscribes to every topic. Members are sorted by
+      <code>member.id</code>, which is what the assignors actually sort on; a
+      dynamic member's id ends in a fresh UUID each time it joins, so the order
+      is arbitrary and changes on restart. Setting
+      <code>group.instance.id</code> makes the coordinator hand back the same
+      <code>member.id</code>, which is what makes the order stable. The
+      StickyAssignor here is a simplified version — balanced first, then
+      preserving as much of the previous assignment as the balance allows — and
+      it carries the previous assignment in the member's in-memory
+      <code>userData</code>, so a restarted process contributes none.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="busiest">—</b><span>partitions on the busiest member</span></div>
+      <div class="dc-readout"><b data-out="idle">—</b><span>members holding nothing</span></div>
+      <div class="dc-readout"><b data-out="skew">—</b><span>busiest vs quietest working member</span></div>
+      <div class="dc-readout"><b data-out="total">—</b><span>partitions in the subscription</span></div>
+      <div class="dc-readout"><b data-out="moved">—</b><span>partitions that changed owner</span></div>
+      <div class="dc-readout"><b data-out="coord">—</b><span>__consumer_offsets partition</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption data-out="cap1">Generation 1 — the assignment the group leader computed</figcaption>
+      <div class="dc-members" data-out="gen1" role="img" aria-label="generation 1 assignment"></div>
+    </figure>
+
+    <figure class="dc-panel" data-out="panel2">
+      <figcaption data-out="cap2">Generation 2 — after the event</figcaption>
+      <div class="dc-members" data-out="gen2" role="img" aria-label="generation 2 assignment"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> partition this member already had ·
+        <span class="dc-swatch dc-swatch--warm"></span> partition that moved here from another member ·
+        <span class="dc-swatch dc-swatch--hot"></span> a member with no partitions at all
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+  <p>
+    At six consumers the log says it plainly: each topic has five partitions and
+    six members, so five members get one partition and the sixth gets a range of
+    length zero — on every topic. There is no error, no warning and no metric for
+    it. The member joins, heartbeats, is counted in
+    <code>kafka-consumer-groups --describe</code>, and consumes nothing for as
+    long as it runs.
+  </p>
+
+<style>
+  .dc-sim .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-sim .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-sim .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-sim input[type="text"] {
+    width: 100%;
+    font: 400 0.82rem/1.4 var(--mono);
+    padding: 0.35rem 0.5rem;
+    border: 1px solid var(--rule);
+    background: var(--surface);
+    color: var(--ink);
+  }
+
+  .dc-members { display: flex; flex-direction: column; gap: 0.5rem; }
+  .dc-member {
+    display: grid;
+    grid-template-columns: minmax(10rem, 14rem) minmax(0, 1fr);
+    gap: 0.4rem 0.9rem;
+    align-items: start;
+    padding-bottom: 0.5rem;
+    border-bottom: 1px solid var(--rule);
+    font: 400 0.72rem/1.45 var(--mono);
+  }
+  .dc-member:last-child { border-bottom: 0; }
+  .dc-member-id { color: var(--muted); word-break: break-all; }
+  .dc-member-id b { font-weight: 600; color: var(--ink); }
+  .dc-member[data-kind="idle"] .dc-member-id b { color: var(--hot); }
+  .dc-chips { display: flex; flex-wrap: wrap; gap: 3px; }
+  .dc-chip {
+    padding: 1px 5px;
+    background: var(--calm);
+    color: var(--surface);
+    font-size: 0.68rem;
+    white-space: nowrap;
+  }
+  .dc-chip[data-kind="moved"] { background: var(--warm); }
+  .dc-chip[data-kind="none"] { background: var(--hot); }
+  .dc-count { color: var(--muted); }
+  .dc-count b { font-weight: 600; color: var(--ink); }
+
+  .dc-log {
+    margin-top: 1.4rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="bad"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="info"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+
+  @media (max-width: 640px) {
+    .dc-member { grid-template-columns: 1fr; }
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.2rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-cg");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  var radio = function (name, dflt) {
+    var r = root.querySelector('input[name="' + name + '"]:checked');
+    return r ? r.value : dflt;
+  };
+
+  var TOPICS = ["orders", "payments", "shipments", "telemetry"];
+  var OFFSETS_PARTITIONS = 50;   // offsets.topic.num.partitions default
+
+  // java.lang.String.hashCode
+  function javaHash(s) {
+    var h = 0;
+    for (var i = 0; i < s.length; i++) h = (Math.imul(31, h) + s.charCodeAt(i)) | 0;
+    return h;
+  }
+  // org.apache.kafka.common.utils.Utils.abs
+  function kafkaAbs(n) { return n === -2147483648 ? 0 : Math.abs(n); }
+
+  function rng(seed) {                                  // mulberry32
+    var a = seed >>> 0;
+    return function () {
+      a = (a + 0x6d2b79f5) >>> 0;
+      var t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function uuidish(seed) {
+    var r = rng(seed), s = "";
+    for (var i = 0; i < 8; i++) s += "0123456789abcdef".charAt(Math.floor(r() * 16));
+    return s.slice(0, 4) + "-" + s.slice(4);
+  }
+
+  function params() {
+    return {
+      gid: (input("gid").value || "").trim() || "orders-processor",
+      topics: +input("topics").value,
+      parts: +input("parts").value,
+      cons: +input("cons").value,
+      assignor: radio("dc-cg-assignor", "range"),
+      event: radio("dc-cg-event", "none"),
+      staticm: input("staticm").checked
+    };
+  }
+
+  // --- members ---------------------------------------------------------------
+
+  function makeMember(p, index, generation) {
+    var instance = "worker-" + (index + 1);
+    // The default client.id is consumer-<group.id>-<n>, identical across pods,
+    // so member.id differs only in the UUID the coordinator appends. A static
+    // member keeps its member.id across a restart; a dynamic one does not.
+    var seed = kafkaAbs(javaHash(p.gid + "/" + instance)) ^
+      (p.staticm ? 0 : Math.imul(generation, 0x9e3779b1));
+    return {
+      instance: instance,
+      memberId: "consumer-" + p.gid + "-1-" + uuidish(seed),
+      staticId: p.staticm ? instance : null
+    };
+  }
+
+  function allPartitions(p) {
+    var list = [];
+    for (var t = 0; t < p.topics; t++) {
+      for (var i = 0; i < p.parts; i++) list.push({ topic: TOPICS[t], partition: i });
+    }
+    return list; // already sorted by topic then partition
+  }
+  function tp(x) { return x.topic + "-" + x.partition; }
+
+  // --- the assignors ---------------------------------------------------------
+
+  // RangeAssignor: per topic, partitions in numeric order and members in
+  // lexicographic member.id order; numPartitions/numMembers each, and the
+  // first (numPartitions % numMembers) members get one extra.
+  function assignRange(p, members) {
+    var sorted = members.slice().sort(function (a, b) {
+      return a.memberId < b.memberId ? -1 : a.memberId > b.memberId ? 1 : 0;
+    });
+    var out = {}, notes = [];
+    sorted.forEach(function (mm) { out[mm.instance] = []; });
+    for (var t = 0; t < p.topics; t++) {
+      var per = Math.floor(p.parts / sorted.length);
+      var extra = p.parts % sorted.length;
+      for (var i = 0; i < sorted.length; i++) {
+        var start = per * i + Math.min(i, extra);
+        var len = per + (i + 1 > extra ? 0 : 1);
+        for (var k = start; k < start + len && k < p.parts; k++) {
+          out[sorted[i].instance].push({ topic: TOPICS[t], partition: k });
+        }
+      }
+      if (t === 0) {
+        notes.push("topic <b>" + TOPICS[t] + "</b>: " + p.parts + " partition" +
+          (p.parts === 1 ? "" : "s") + " ÷ " + sorted.length + " member" +
+          (sorted.length === 1 ? "" : "s") + " = " + per + " each, remainder " + extra +
+          ", so the first " + extra + " member" +
+          (extra === 1 ? " in member.id order gets" : "s in member.id order get") +
+          " one extra" +
+          (per === 0
+            ? " — and members after the first " + extra + " get a range of length zero."
+            : "."));
+      }
+    }
+    return { assignment: out, order: sorted, notes: notes };
+  }
+
+  // RoundRobinAssignor: lay out every partition (topic order, then partition
+  // number) and deal them one at a time around the members.
+  function assignRoundRobin(p, members) {
+    var sorted = members.slice().sort(function (a, b) {
+      return a.memberId < b.memberId ? -1 : a.memberId > b.memberId ? 1 : 0;
+    });
+    var out = {};
+    sorted.forEach(function (mm) { out[mm.instance] = []; });
+    var parts = allPartitions(p);
+    parts.forEach(function (x, i) {
+      out[sorted[i % sorted.length].instance].push(x);
+    });
+    return {
+      assignment: out, order: sorted,
+      notes: ["all <b>" + parts.length + " partitions</b> are laid out in one list — " +
+        "topic order, then partition number — and dealt around <b>" + sorted.length +
+        " members</b>, so every member ends up within one partition of every other."]
+    };
+  }
+
+  // A simplified StickyAssignor: compute the balanced target counts first, keep
+  // as much of the previous assignment as those targets allow, then hand the
+  // rest to whoever is under target.
+  function assignSticky(p, members, previous) {
+    var sorted = members.slice().sort(function (a, b) {
+      return a.memberId < b.memberId ? -1 : a.memberId > b.memberId ? 1 : 0;
+    });
+    var parts = allPartitions(p);
+    var base = Math.floor(parts.length / sorted.length);
+    var extra = parts.length % sorted.length;
+    var target = {}, out = {}, taken = {};
+    sorted.forEach(function (mm, i) {
+      target[mm.instance] = base + (i < extra ? 1 : 0);
+      out[mm.instance] = [];
+    });
+    var kept = 0;
+    sorted.forEach(function (mm) {
+      var had = (previous && previous[mm.instance]) || [];
+      had.forEach(function (x) {
+        if (out[mm.instance].length >= target[mm.instance]) return;
+        if (taken[tp(x)]) return;
+        taken[tp(x)] = 1;
+        out[mm.instance].push(x);
+        kept++;
+      });
+    });
+    parts.forEach(function (x) {
+      if (taken[tp(x)]) return;
+      var pick = null;
+      sorted.forEach(function (mm) {
+        if (out[mm.instance].length < target[mm.instance] && !pick) pick = mm;
+      });
+      if (!pick) pick = sorted[0];
+      taken[tp(x)] = 1;
+      out[pick.instance].push(x);
+    });
+    return {
+      assignment: out, order: sorted,
+      notes: ["target is <b>" + base + " or " + (base + 1) +
+        " partitions</b> per member; <b>" + kept +
+        "</b> of the previous assignment's partitions stayed with their owner and the rest were redealt."]
+    };
+  }
+
+  function assign(p, members, previous) {
+    if (p.assignor === "rr") return assignRoundRobin(p, members);
+    if (p.assignor === "sticky") return assignSticky(p, members, previous);
+    return assignRange(p, members);
+  }
+
+  function simulate(p) {
+    var gen1Members = [];
+    for (var i = 0; i < p.cons; i++) gen1Members.push(makeMember(p, i, 1));
+    var g1 = assign(p, gen1Members, null);
+
+    var gen2Members = null, g2 = null;
+    if (p.event === "crash" && p.cons > 1) {
+      gen2Members = gen1Members.filter(function (mm) { return mm.instance !== "worker-2"; });
+    } else if (p.event === "add") {
+      gen2Members = gen1Members.concat([makeMember(p, p.cons, 2)]);
+    } else if (p.event === "restart") {
+      gen2Members = [];
+      for (var j = 0; j < p.cons; j++) gen2Members.push(makeMember(p, j, 2));
+    }
+    if (gen2Members) {
+      // A restarted process has lost the userData that carried its previous
+      // assignment, so the sticky assignor has nothing to be sticky about.
+      var prev = p.event === "restart" ? null : g1.assignment;
+      g2 = assign(p, gen2Members, prev);
+    }
+
+    var final = g2 || g1;
+    var finalMembers = gen2Members || gen1Members;
+
+    var moved = 0, ownerBefore = {};
+    Object.keys(g1.assignment).forEach(function (inst) {
+      g1.assignment[inst].forEach(function (x) { ownerBefore[tp(x)] = inst; });
+    });
+    if (g2) {
+      Object.keys(g2.assignment).forEach(function (inst) {
+        g2.assignment[inst].forEach(function (x) {
+          if (ownerBefore[tp(x)] !== inst) moved++;
+        });
+      });
+    }
+
+    var counts = final.order.map(function (mm) { return final.assignment[mm.instance].length; });
+    var working = counts.filter(function (c) { return c > 0; });
+    var busiest = counts.length ? Math.max.apply(null, counts) : 0;
+    var quietest = working.length ? Math.min.apply(null, working) : 0;
+
+    return {
+      p: p, g1: g1, g2: g2, gen1Members: gen1Members, gen2Members: gen2Members,
+      final: final, finalMembers: finalMembers, ownerBefore: ownerBefore,
+      moved: moved, busiest: busiest, quietest: quietest,
+      idle: counts.filter(function (c) { return c === 0; }).length,
+      totalParts: p.topics * p.parts,
+      coord: kafkaAbs(javaHash(p.gid)) % OFFSETS_PARTITIONS
+    };
+  }
+
+  // --- rendering -------------------------------------------------------------
+
+  function membersView(res, ownerBefore, isGen2) {
+    return res.order.map(function (mm) {
+      var list = res.assignment[mm.instance];
+      var chips = list.length === 0
+        ? '<span class="dc-chip" data-kind="none">no partitions assigned</span>'
+        : list.map(function (x) {
+            var movedHere = isGen2 && ownerBefore[tp(x)] !== mm.instance;
+            return '<span class="dc-chip"' + (movedHere ? ' data-kind="moved"' : "") +
+              ">" + tp(x) + "</span>";
+          }).join("");
+      return '<div class="dc-member"' + (list.length === 0 ? ' data-kind="idle"' : "") + ">" +
+        '<span class="dc-member-id"><b>' + mm.instance + "</b><br>" + mm.memberId +
+          (mm.staticId ? "<br>group.instance.id=" + mm.staticId : "") +
+          '<br><span class="dc-count"><b>' + list.length + "</b> partition" +
+          (list.length === 1 ? "" : "s") + "</span></span>" +
+        '<span class="dc-chips">' + chips + "</span></div>";
+    }).join("");
+  }
+
+  function log(sim) {
+    var p = sim.p, rows = [];
+    var name = p.assignor === "rr" ? "RoundRobinAssignor"
+      : p.assignor === "sticky" ? "StickyAssignor" : "RangeAssignor";
+
+    rows.push({
+      kind: "info", tag: "coordinator",
+      text: "group.id <b>" + p.gid + "</b> hashes to <code>Utils.abs(\"" + p.gid +
+        "\".hashCode()) % " + OFFSETS_PARTITIONS + "</code> = <b>" + sim.coord +
+        "</b>. Whichever broker leads <code>__consumer_offsets-" + sim.coord +
+        "</code> is this group's coordinator: it tracks membership, stores the committed offsets, and starts every rebalance."
+    });
+
+    rows.push({
+      kind: "info", tag: "join",
+      text: "<b>" + sim.gen1Members.length + " members</b> sent JoinGroup. The coordinator named <b>" +
+        sim.gen1Members[0].instance + "</b> group leader — the first member to join — and sent it every member's subscription. " +
+        "The leader ran <b>" + name + "</b> locally and returned the result in SyncGroup; the coordinator only relayed it. " +
+        "The broker did not compute this assignment and cannot explain it."
+    });
+
+    sim.g1.notes.forEach(function (n) {
+      rows.push({ kind: "info", tag: "assign", text: n });
+    });
+
+    if (sim.idle > 0) {
+      rows.push({
+        kind: "bad", tag: "idle",
+        text: "<b>" + sim.idle + " member" + (sim.idle === 1 ? "" : "s") +
+          "</b> ended up with zero partitions" +
+          (p.assignor === "range" && p.topics > 1 && p.cons > p.parts
+            ? " — note this starts at more than <b>" + p.parts +
+              " consumers</b>, the partition count of <em>one topic</em>, not at more than " +
+              sim.totalParts + ", the partition count of the whole subscription. RangeAssignor never pools topics."
+            : ", because there are more members than partitions to give them.") +
+          " They stay in the group, heartbeat normally, count towards the rebalance timeout, and consume nothing."
+      });
+    }
+
+    if (sim.busiest > 0 && sim.quietest > 0 && sim.busiest !== sim.quietest) {
+      rows.push({
+        kind: "warn", tag: "skew",
+        text: "The busiest member holds <b>" + sim.busiest +
+          "</b> partitions and the quietest working member holds <b>" + sim.quietest +
+          "</b>. Both are healthy; the lag will simply build on the busy one, and no amount of restarting will move it."
+      });
+    } else if (sim.busiest > 0) {
+      rows.push({
+        kind: "ok", tag: "balance",
+        text: "Every working member holds <b>" + sim.busiest + "</b> partition" +
+          (sim.busiest === 1 ? "" : "s") + ". The assignment is even."
+      });
+    }
+
+    if (sim.g2) {
+      var evt = p.event === "crash" ? "worker-2 stopped heartbeating, so the coordinator removed it and started a rebalance"
+        : p.event === "add" ? "a new consumer sent JoinGroup, so the coordinator started a rebalance"
+        : "every consumer was restarted" +
+          (p.staticm
+            ? "; each one rejoined with its group.instance.id and the coordinator handed back its <em>existing</em> member.id"
+            : "; each one got a brand new member.id, and the sort order the assignor depends on is now different");
+      rows.push({ kind: "info", tag: "event", text: evt + "." });
+      rows.push({
+        kind: sim.moved === 0 ? "ok" : sim.moved > sim.totalParts / 2 ? "bad" : "warn",
+        tag: "moved",
+        text: "<b>" + sim.moved + " of " + sim.totalParts +
+          " partitions</b> changed owner. Every one of those is a consumer that must stop, have its offset committed or lost, and be re-fetched from the last committed position somewhere else." +
+          (p.event === "restart" && p.assignor === "sticky"
+            ? " The StickyAssignor could not help here: stickiness lives in the member's in-memory userData, and every process just lost it."
+            : "") +
+          (p.event === "restart" && p.staticm && p.assignor === "range"
+            ? " With group.instance.id set, the member.id order survived the restart, so RangeAssignor produced byte-identical output."
+            : "")
+      });
+    }
+
+    return rows.map(function (r) {
+      return '<div class="dc-log-row" data-kind="' + r.kind + '"><span class="dc-log-tag">' +
+        r.tag + '</span><span>' + r.text + "</span></div>";
+    }).join("");
+  }
+
+  function render() {
+    var p = params();
+    var sim = simulate(p);
+
+    out.topics.textContent = p.topics + " (" + TOPICS.slice(0, p.topics).join(", ") + ")";
+    out.parts.textContent = p.parts;
+    out.cons.textContent = p.cons;
+
+    out.busiest.textContent = sim.busiest;
+    out.idle.textContent = sim.idle;
+    out.skew.textContent = sim.quietest
+      ? (Math.round((sim.busiest / sim.quietest) * 10) / 10) + "×"
+      : "—";
+    out.total.textContent = sim.totalParts;
+    out.moved.textContent = sim.g2 ? sim.moved + " of " + sim.totalParts : "—";
+    out.coord.textContent = sim.coord;
+
+    out.idle.parentNode.dataset.state = sim.idle > 0 ? "warn" : "";
+    out.skew.parentNode.dataset.state = sim.quietest && sim.busiest > sim.quietest ? "warn" : "";
+
+    out.gen1.innerHTML = membersView(sim.g1, {}, false);
+    out.gen1.setAttribute(
+      "aria-label",
+      "Generation 1: " + sim.gen1Members.length + " members share " + sim.totalParts +
+      " partition" + (sim.totalParts === 1 ? "" : "s") + ". Busiest holds " +
+      sim.busiest + ", " + sim.idle + " hold nothing."
+    );
+    out.cap1.textContent = "Generation 1 — " + sim.gen1Members.length + " members, " +
+      sim.totalParts + " partitions, computed by " +
+      (p.assignor === "rr" ? "RoundRobinAssignor" : p.assignor === "sticky" ? "StickyAssignor" : "RangeAssignor");
+
+    if (sim.g2) {
+      out.panel2.style.display = "";
+      out.gen2.innerHTML = membersView(sim.g2, sim.ownerBefore, true);
+      out.gen2.setAttribute(
+        "aria-label",
+        "Generation 2 after the event: " + sim.gen2Members.length + " members, " +
+        sim.moved + " of " + sim.totalParts + " partitions changed owner."
+      );
+      out.cap2.textContent = "Generation 2 — " + sim.gen2Members.length +
+        " members after the event, " + sim.moved + " of " + sim.totalParts + " partitions moved";
+    } else {
+      out.panel2.style.display = "none";
+    }
+
+    out.log.innerHTML = log(sim);
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>The partition count is the ceiling, and it is set elsewhere</h2>
+
+  <p>
+    One partition, one member. That is the whole rule, and everything awkward
+    about consumer groups follows from it. A partition is an ordered log, and
+    Kafka's only ordering guarantee is per-partition, so two consumers reading
+    the same partition concurrently would have no way to preserve it and no way
+    to agree on a committed offset. So the broker never lets them.
+  </p>
+
+  <p>
+    Which makes [[kafka-partitions|the partition count]] your parallelism, and
+    it is fixed by whoever created the topic. Raising it with
+    <code>kafka-topics --alter --partitions</code> is possible and one-way: you
+    can never go back down, and for a keyed topic you have just broken key
+    affinity, because the producer's partitioner takes the key's hash modulo the
+    partition count and every existing key now maps somewhere new. Records for
+    the same key are suddenly in two partitions being read by two consumers in
+    an unspecified order.
+  </p>
+
+  <p>
+    So the answer to "how many partitions?" is a capacity decision made before
+    the topic exists, and the answer to "how many consumers?" is: never more than
+    the partition count, and — with the default assignor — never more than the
+    partition count of your <em>smallest subscribed topic</em>, or the surplus
+    members do nothing.
+  </p>
+
+  <p>
+    There is one thing an idle member is good for. It is a warm standby. When
+    another member dies its partitions are reassigned within
+    <code>session.timeout.ms</code>, which the idle consumer is already inside
+    the group to receive, so failover costs a
+    [[kafka-consumer-rebalancing|rebalance]] rather than a pod start. That is a
+    deliberate choice with a known cost, and it is not what most people who have
+    scaled a Deployment to twelve replicas think they are buying.
+  </p>
+</section>
+
+<section>
+  <h2>Who computes the assignment</h2>
+
+  <p>
+    Under the classic protocol the broker does not decide anything about which
+    member gets which partition. The sequence is:
+  </p>
+
+  <ol>
+    <li><b>FindCoordinator.</b> The client hashes its <code>group.id</code> —
+      <code>Utils.abs(groupId.hashCode()) % offsets.topic.num.partitions</code>,
+      with that broker config defaulting to 50 — and the broker leading that
+      <code>__consumer_offsets</code> partition is the group's coordinator. Type
+      a different <code>group.id</code> into the simulation and the number
+      changes; that is the whole of the coordinator election, and it is why two
+      unrelated groups can land on the same overloaded broker.</li>
+    <li><b>JoinGroup.</b> Every member sends its subscription and its list of
+      supported assignors. The coordinator picks one that every member supports;
+      if the lists do not intersect at all, the join fails with
+      <code>InconsistentGroupProtocolException</code>. This is why setting
+      <code>partition.assignment.strategy</code> on one consumer and restarting
+      it changes nothing — the rest of the group still votes for the old one.</li>
+    <li><b>The leader assigns.</b> The coordinator picks one member — the first
+      to join — as group leader and sends it the full membership and
+      subscription list. That client, your code's JVM, runs the assignor and
+      returns a map. The coordinator relays it.</li>
+    <li><b>SyncGroup.</b> Each member receives only its own slice, and starts
+      fetching.</li>
+  </ol>
+
+  <p>
+    Two consequences worth keeping. The broker cannot tell you why an assignment
+    looks the way it does, because it did not make it — there is no server-side
+    log line to grep. And a bug in a custom assignor is a bug in a client that
+    silently affects every other member of the group.
+  </p>
+
+  <p>
+    <b>Kafka 4.x changes this</b>, and it is worth knowing which world you are
+    in. KIP-848 introduces a new consumer group protocol selected by
+    <code>group.protocol=consumer</code>, in which the coordinator computes the
+    assignment itself, incrementally, per member, with no group-wide barrier. In
+    Kafka 4.1 the default for <code>group.protocol</code> is still
+    <code>classic</code>, so everything above is what you are running unless you
+    opted in. Under the new protocol
+    <code>partition.assignment.strategy</code> is not read at all; the server-side
+    assignor comes from the broker's <code>group.consumer.assignors</code>,
+    which defaults to <code>uniform,range</code>, and a client can request one by
+    name with <code>group.remote.assignor</code>.
+    [[kafka-kip-848-rebalance-protocol|The new protocol]] is a much larger change
+    than a swapped algorithm.
+  </p>
+</section>
+
+<section>
+  <h2>Choosing between the assignors</h2>
+
+  <p>
+    Set the group to 3 topics of 5 partitions and 3 consumers, and step through
+    the three strategies.
+  </p>
+
+  <ul>
+    <li><b><code>RangeAssignor</code></b> gives 6, 6, 3. It divides each topic on
+      its own, so the imbalance is <em>multiplied by the number of topics</em>.
+      Its one virtue is co-partitioning: for two topics with the same partition
+      count and the same subscribers, partition 3 of both lands on the same
+      member, which is exactly what a join between two streams needs. That is
+      why Kafka Streams cares about it and why it is still the default.</li>
+    <li><b><code>RoundRobinAssignor</code></b> gives 5, 5, 5. It pools every
+      partition of every subscribed topic into one list and deals them out, so
+      counts are within one of each other. It gives up co-partitioning to do it.
+      Its documented weak spot is <em>heterogeneous</em> subscriptions: the
+      javadoc's own example has three consumers subscribed to different topic
+      sets and produces 1, 1 and 4.</li>
+    <li><b><code>StickyAssignor</code></b> is balanced like round-robin, and on
+      top of that tries to leave each partition where it was. Set the event to
+      <b>worker-2 crashes</b> and read "partitions that changed owner" under each
+      strategy. Under <code>RangeAssignor</code> the departing member was holding
+      3 partitions and <b>6</b> change hands: the recomputation reshuffles three
+      partitions that had no reason to move, and each of those is a consumer
+      stopped and restarted from a committed offset for nothing. Under
+      <code>StickyAssignor</code> the departing member was holding 5 and exactly
+      <b>5</b> move — every survivor keeps everything it already had.</li>
+  </ul>
+
+  <p>
+    The default is a <em>list</em>, not a single value:
+    <code>[RangeAssignor, CooperativeStickyAssignor]</code>. A group with that
+    default runs RangeAssignor, because the coordinator picks the first strategy
+    every member supports. The list exists so that you can migrate in two rolling
+    restarts: the first deploys the pair to every member, the second removes
+    <code>RangeAssignor</code> from the list, and at that point the only common
+    strategy left is the cooperative one. Doing it in a single step means a
+    period where half the group offers only the old strategy and half only the
+    new, which is the <code>InconsistentGroupProtocolException</code> case.
+  </p>
+</section>
+
+<section>
+  <h2>Why restarts shuffle everything, and the fix</h2>
+
+  <p>
+    Set the event to <b>every consumer is restarted</b>, keep
+    <code>RangeAssignor</code>, and leave <code>group.instance.id</code> unset.
+    Most of the fifteen partitions change owner even though the membership is
+    identical — same count, same processes, same subscription.
+  </p>
+
+  <p>
+    The assignors sort members by <code>member.id</code>, and a
+    <code>member.id</code> is the client id with a UUID appended by the
+    coordinator at join time. Consumers in the same group usually share a client
+    id, so the sort is effectively a sort on random UUIDs. Restart them all and
+    you get a fresh random order, and "the first few members get the extra
+    partition" now means a different few. The <code>RangeAssignor</code> javadoc
+    documents this exact scenario and calls the result "completely shuffled".
+  </p>
+
+  <p>
+    Now tick <b>group.instance.id set on every consumer</b> and repeat.
+    Partitions moved: zero. A static member tells the coordinator who it is, the
+    coordinator returns the <em>same</em> <code>member.id</code> it had before,
+    the sort order is unchanged and the assignor is a pure function of its
+    inputs, so its output is byte-identical.
+    [[kafka-static-membership|Static membership]] is worth reaching for on any
+    consumer running under an orchestrator that restarts pods, though it has its
+    own sharp edge: a genuinely dead static member is not removed until
+    <code>session.timeout.ms</code> expires, so raising that timeout to survive
+    restarts also lengthens your outage when a pod really does die.
+  </p>
+
+  <p>
+    Note what static membership does <em>not</em> fix. Try it with
+    <code>StickyAssignor</code>: partitions still move. Stickiness is
+    implemented by each member sending its previous assignment as
+    <code>userData</code> in JoinGroup, and that data lives in the consumer's
+    memory. A restarted process has none to send, so the assignor sees a group
+    with no history and produces a fresh balanced assignment. Sticky protects you
+    from <em>other</em> members' churn, not from your own restart; static
+    membership protects you from your own restart. They solve different halves.
+  </p>
+</section>
+
+<section>
+  <h2>Reading it on a real group</h2>
+
+  <p>
+    One command answers almost everything:
+  </p>
+
+  <pre><code>kafka-consumer-groups --bootstrap-server localhost:9092 \
+  --describe --group orders-processor</code></pre>
+
+  <p>
+    The output has one row per partition, with columns
+    <code>TOPIC PARTITION CURRENT-OFFSET LOG-END-OFFSET LAG CONSUMER-ID HOST
+    CLIENT-ID</code>. Read it three ways:
+  </p>
+
+  <ul>
+    <li><b>Count the distinct <code>CONSUMER-ID</code> values.</b> If it is fewer
+      than the number of processes you are running, the difference is your idle
+      members — and they will not appear in this output at all, because it lists
+      partitions, not members. Use <code>--describe --members</code> for that;
+      an idle member shows up there with <code>#PARTITIONS</code> of 0. That
+      asymmetry is why idle consumers go unnoticed for months.</li>
+    <li><b>Group the rows by <code>CONSUMER-ID</code> and count.</b> Six, six and
+      three is the RangeAssignor signature. If it is uneven and the counts are a
+      multiple of your topic count, you are looking at per-topic division.</li>
+    <li><b>Look at where the <code>LAG</code> is.</b> Concentrated on the
+      partitions of one <code>CONSUMER-ID</code> means assignment, not capacity;
+      spread evenly across all of them means you are genuinely short of
+      throughput. That distinction decides whether the fix is a config change or
+      more partitions, and [[kafka-consumer-lag|the lag metric alone]] cannot
+      tell you which.</li>
+  </ul>
+
+  <p>
+    A row with a dash in <code>CONSUMER-ID</code> means the partition has no
+    owner — the group is empty or mid-rebalance. To find the coordinator broker
+    directly, <code>--describe --state</code> prints
+    <code>COORDINATOR (ID)</code> alongside <code>ASSIGNMENT-STRATEGY</code> and
+    the current <code>STATE</code>, which is the fastest way to confirm which
+    assignor the group actually agreed on rather than which one you configured.
+  </p>
+
+  <p>
+    On the client side, the metric that catches imbalance without any CLI is
+    <code>kafka.consumer:type=consumer-coordinator-metrics,client-id=*</code>'s
+    <code>assigned-partitions</code>. Graph it per client id: a flat line at 0 on
+    one pod is an idle member; a line at double the others is your busy one. It
+    is a gauge that most dashboards never plot, and it answers in one glance what
+    the CLI answers in three steps.
+  </p>
+
+  <div class="dc-quiz" id="dc-cg-quiz">
+    <p class="dc-quiz-q">
+      A service subscribes to four topics. Three have 12 partitions; the fourth,
+      a low-volume config topic, has 1. The team runs 12 consumer pods on the
+      default settings and finds that one pod is consistently ahead of the
+      others and eleven pods never see a single config record. Why?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="broken">A partition of the config topic is offline — check the topic's replicas</button>
+      <button type="button" data-choice="range" data-correct="1">RangeAssignor divides each topic separately, so the single config partition can only ever go to one member</button>
+      <button type="button" data-choice="rebalance">The group is stuck mid-rebalance and has not finished assigning</button>
+      <button type="button" data-choice="lag">The config topic has almost no traffic, so the other pods simply have nothing to show</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: what the group does when membership changes —
+    [[kafka-consumer-rebalancing|the rebalance protocol and why it stops
+    everyone]] — and the other thing partition ownership buys you,
+    [[kafka-offset-commits|the right to commit an offset]].
+  </p>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-cg-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    broken: "An offline partition would show up as an error on the consumer and in the topic's under-replicated count, and it would not put one pod consistently ahead. Nothing here is broken.",
+    range: "Right. RangeAssignor runs per topic. The three 12-partition topics divide perfectly, one partition each per pod. The config topic has one partition and twelve members, so the first member in member.id order takes it and the other eleven get a range of length zero on that topic. That one pod is doing 1/12th more work and is the only pod that will ever see a config record — and after any restart it will be a different pod, because the member.id order is random.",
+    rebalance: "A group stuck in rebalance consumes nothing at all, and the symptom here is that eleven pods are consuming three topics quite happily. Assignment completed; it just did not do what was expected.",
+    lag: "Low traffic would mean all twelve pods see few config records. Eleven of them see exactly zero, forever, which is a different thing: they were never assigned that partition. One partition can have exactly one owner."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>
+
+</section>

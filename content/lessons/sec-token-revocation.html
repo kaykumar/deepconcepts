@@ -1,0 +1,702 @@
+<section>
+  <p class="dc-lede">
+    A self-contained access token — a JSON Web Token (JWT), signed by the
+    identity provider and read directly by your API — is checked without asking
+    anyone. The API verifies a signature and reads an expiry claim. There is no
+    call to the authorization server on that path, which is exactly why the
+    design is popular, and it means nothing you do at the authorization server
+    can reach a token already in someone's hands. Revocation acts on the next
+    token, never the current one.
+  </p>
+
+  <p>
+    So the question is never "is this revocable". It is: <b>how many seconds
+    pass between the revocation event and the last request that still
+    succeeds?</b> Call that the residual window. It is a number, you choose it,
+    and most teams choose it by accident.
+  </p>
+
+  <p>
+    The panel below runs one hour of a live session at twenty requests a minute.
+    At <b>30 minutes and 17 seconds</b> something happens — a logout, an
+    administrator disabling the account, a password change, a second party
+    redeeming a copy of the refresh token. Set the access token lifetime, the
+    refresh strategy, and what your API does on each request. The log prints
+    what the authorization server did, what the API knew, and when access
+    actually stopped.
+  </p>
+
+  <p>
+    Start with the defaults and press <b>logout</b>. Then drag the lifetime
+    slider from one end to the other without changing anything else.
+  </p>
+
+  <div class="dc-sim" id="dc-revoke">
+    <div class="dc-controls">
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">The deployment</legend>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">access token lifetime <b data-out="atlv">15 min</b></span>
+          <input type="range" data-in="atl" min="0" max="4" step="1" value="2" aria-label="Access token lifetime">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">refresh strategy</span>
+          <select data-in="strategy">
+            <option value="rotate">rotation with reuse detection — a new refresh token each time</option>
+            <option value="static">one long-lived refresh token, reused</option>
+            <option value="none">no refresh token — the user signs in again each time</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">what the API does per request</span>
+          <select data-in="rs">
+            <option value="local">verify the signature and <code>exp</code>, nothing else</option>
+            <option value="denylist">that, plus check a shared revocation list (5 s to propagate)</option>
+            <option value="introspect">call the introspection endpoint every request</option>
+            <option value="cached">introspection, cached 60 s per token</option>
+          </select>
+        </label>
+      </fieldset>
+
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">What happens at 30:17</legend>
+        <div class="dc-presets">
+          <button type="button" data-event="logout">logout</button>
+          <button type="button" data-event="disable">account disabled</button>
+          <button type="button" data-event="password">password changed</button>
+          <button type="button" data-event="stolen">refresh token copied</button>
+        </div>
+        <p class="dc-help" data-out="eventnote"></p>
+      </fieldset>
+    </div>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="residual">—</b><span>residual access after the event</span></div>
+      <div class="dc-readout"><b data-out="served">—</b><span>requests served after it</span></div>
+      <div class="dc-readout"><b data-out="stopped">—</b><span>what finally stopped it</span></div>
+      <div class="dc-readout"><b data-out="cost">—</b><span>back-channel calls per hour</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>One hour of the session</figcaption>
+      <div class="dc-lanes">
+        <span class="dc-lane-name">access tokens</span>
+        <span class="dc-lane" data-out="lane1" role="img" aria-label="access token validity periods across the hour"></span>
+        <span class="dc-lane-name">still working</span>
+        <span class="dc-lane" data-out="lane2" role="img" aria-label="the residual window after the revocation event"></span>
+        <span class="dc-lane-name"></span>
+        <span class="dc-ticks" data-out="ticks"></span>
+      </div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> access token in force ·
+        <span class="dc-swatch dc-swatch--hot"></span> requests still succeeding after the revocation event ·
+        the vertical rule is 30:17
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>What actually happened</figcaption>
+      <div class="dc-vlog" data-out="log" aria-live="polite"></div>
+    </figure>
+
+    <p class="dc-consequence" data-out="effect" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Two things fall out of that slider that no diagram tells you. First, the
+    residual window under local validation is not "about a minute" or "quite
+    short" — it is a number between zero and the full access token lifetime,
+    averaging half of it, and at 60 minutes it is 30 minutes of a disabled
+    account working normally. Second, switch to <b>refresh token copied</b> with
+    rotation on: the detection does not happen when the copy is used. It happens
+    when the <em>legitimate</em> client next refreshes, which is up to one
+    access token lifetime later. Rotation's detection latency and your residual
+    window are the same parameter wearing two hats.
+  </p>
+
+<style>
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.75rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-sim select {
+    width: 100%;
+    font: inherit;
+    font-size: 0.85rem;
+    padding: 0.35rem 0.4rem;
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+  }
+  .dc-presets { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+  .dc-presets button {
+    font: 500 0.72rem/1 var(--mono);
+    padding: 0.42rem 0.6rem;
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+    cursor: pointer;
+  }
+  .dc-presets button:hover { border-color: var(--ink); }
+  .dc-presets button[data-state="on"] { border-color: var(--ink); background: var(--ghost); }
+  .dc-lanes { display: grid; grid-template-columns: 6.5rem 1fr; gap: 5px 0.7rem; align-items: center; margin-top: 0.4rem; }
+  .dc-lane-name { font: 500 0.62rem/1 var(--mono); color: var(--muted); text-align: right; letter-spacing: 0.03em; }
+  .dc-ticks { display: flex; justify-content: space-between; font: 500 0.6rem/1 var(--mono); color: var(--muted); }
+  .dc-mark { position: absolute; top: -3px; bottom: -3px; width: 1px; background: var(--ink); }
+  .dc-vlog { border-top: 1px solid var(--rule); font: 400 0.78rem/1.55 var(--mono); }
+  .dc-vrow {
+    display: grid;
+    grid-template-columns: 4.6rem 1fr;
+    gap: 0.9rem;
+    padding: 0.45rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-vtag { font-weight: 600; letter-spacing: 0.04em; font-size: 0.66rem; padding-top: 0.2rem; color: var(--muted); }
+  .dc-vrow[data-kind="ok"] .dc-vtag { color: var(--calm); }
+  .dc-vrow[data-kind="gap"] .dc-vtag { color: var(--hot); }
+  .dc-vrow[data-kind="gap"] { background: var(--hot-wash); }
+  .dc-vrow[data-kind="warn"] .dc-vtag { color: var(--warm); }
+  .dc-vrow[data-kind="warn"] { background: var(--warm-wash); }
+  .dc-vlog b { font-weight: 600; }
+  .dc-consequence { margin: 1.25rem 0 0; font-size: 0.9rem; line-height: 1.6; min-height: 1.2em; }
+  .dc-consequence[data-kind="bad"] { color: var(--hot); }
+  .dc-consequence[data-kind="warn"] { color: var(--warm); }
+  .dc-consequence[data-kind="ok"] { color: var(--muted); }
+  .dc-readout--hero[data-state="ok"] b { color: var(--calm); }
+  .dc-readout--hero[data-state="bad"] b { color: var(--hot); }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-revoke");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  // An illustrative model of one session. The request rate, the propagation
+  // delay and the cache lifetime are this deployment's numbers, not values
+  // from any specification.
+  var E = 1817;          // the revocation event, 30 min 17 s in
+  var HOUR = 3600;
+  var REQ = 3;           // one request every 3 s = 20/min = 1200/hour
+  var DENY = 5;          // seconds for a revocation to reach every resource server
+  var CACHE = 60;        // introspection cache lifetime
+  var LIFE = [60, 300, 900, 1800, 3600];
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (n) { return root.querySelector('[data-in="' + n + '"]'); };
+  var event = "logout";
+
+  function fmt(s) {
+    if (s === Infinity) return "unbounded";
+    if (s < 60) return s + " s";
+    var m = Math.floor(s / 60), r = s % 60;
+    if (m >= 60) return Math.floor(m / 60) + " h " + (m % 60 ? (m % 60) + " min" : "");
+    return m + " min" + (r ? " " + r + " s" : "");
+  }
+
+  var EVENTS = {
+    logout: "The user taps Log out. The client sends the refresh token to the revocation endpoint (RFC 7009) and gets 200 back.",
+    disable: "An administrator disables the account in the identity provider's console. The grant is marked revoked there.",
+    password: "The user changes their password after a phishing scare. RFC 9700 §4.14.2 says the server MAY revoke refresh tokens on a password change; this one does not.",
+    stolen: "A second party has a copy of the refresh token and redeems it at this moment, receiving tokens of their own."
+  };
+
+  // How long the API keeps honouring a token after the authorization server
+  // has recorded the revocation, capped by the token's own expiry.
+  function lag(rs, cap) {
+    if (rs === "local") return cap;
+    if (rs === "denylist") return Math.min(DENY, cap);
+    if (rs === "introspect") return Math.min(REQ, cap);
+    return Math.min(CACHE, cap);
+  }
+
+  function lagWord(rs) {
+    return {
+      local: "the token's own <code>exp</code>",
+      denylist: "the revocation list propagating",
+      introspect: "the next introspection call",
+      cached: "the introspection cache"
+    }[rs];
+  }
+
+  function model(L, strat, rs, ev) {
+    var j = Math.floor(E / L) + 1;
+    var expiry = j * L;             // when the access token in hand runs out
+    var toExpiry = expiry - E;
+    var log = [];
+    var add = function (t, kind, text) { log.push({ t: t, kind: kind, text: text }); };
+    var res, stopped;
+
+    add(E, "warn", "<b>" + EVENTS[ev] + "</b>");
+
+    // What the authorization server now knows.
+    var asKnows = ev !== "password";
+    if (ev === "stolen") {
+      asKnows = false;
+      if (strat === "rotate") {
+        add(E, "warn", "The copy is redeemed. The authorization server issues a new refresh token and invalidates the old one — it has no way to tell this redemption from the legitimate client's. Nothing is detected <em>yet</em>.");
+      } else if (strat === "static") {
+        add(E, "gap", "The refresh token is not rotated, so the redemption is indistinguishable from every other one. There is no event here to detect, now or later.");
+      } else {
+        add(E, "ok", "This deployment issues no refresh token, so there is no long-lived credential to copy. The user signs in again every " + fmt(L) + " instead, and that sign-in is a fresh authentication decision.");
+      }
+    } else if (ev === "password") {
+      add(E, "gap", "Nothing is revoked. The grant, the refresh token and every access token minted from it are untouched, because the password is a different credential from the tokens.");
+    } else {
+      add(E, "ok", "The authorization server invalidates the refresh token immediately (RFC 7009 §2.1). No further refresh will succeed.");
+    }
+
+    // What the resource server knows.
+    if (rs === "local") {
+      add(E, "gap", "The billing API is told nothing, because there is nothing to tell it. It reads a signature and an <code>exp</code> claim. It holds no connection to the authorization server on this path and never has.");
+    } else if (rs === "denylist") {
+      add(E, asKnows ? "ok" : "gap", asKnows
+        ? "The revocation is written to a shared list that every resource server reads. RFC 7009 §3 calls this a back-end interaction and notes it is not standardised — you are building it."
+        : "The shared revocation list has nothing new written to it, because the authorization server was never told anything.");
+    } else {
+      add(E, asKnows ? "ok" : "gap", asKnows
+        ? "The API asks the authorization server on every request whether the token is active (RFC 7662 §2.2), so it will learn on the next one."
+        : "The API asks the authorization server on every request whether the token is active. It answers <b>active: true</b>, correctly — nothing was revoked, so there is nothing for introspection to report.");
+    }
+
+    // Residual.
+    if (ev === "stolen" && strat === "rotate") {
+      // The legitimate client refreshes at expiry with a token that is now
+      // invalid, which is what surfaces the duplicate.
+      var detect = toExpiry;
+      add(expiry, "ok", "<b>Detection.</b> The legitimate client's access token expires and it refreshes with the refresh token it still holds — which was invalidated " + fmt(detect) + " ago. Two parties have presented tokens from the same chain, so the authorization server revokes the whole family (RFC 9700 §4.14.2). It cannot tell which party was the user, so both are signed out.");
+      // Under local validation the copied session's own access token, minted
+      // fresh at the event, outlives the detection. Otherwise the API finds out.
+      res = rs === "local" ? L : Math.min(L, toExpiry + lag(rs, L - toExpiry));
+      stopped = rs === "local"
+        ? "the copy's own token expiring"
+        : "detection, then " + (rs === "denylist" ? "propagation" : rs === "introspect" ? "introspection" : "the cache");
+      add(E + res, "gap", "The tokens minted from the copy at 30:17 keep working for " + fmt(res) + " after the event" + (rs === "local" ? ", because they are ordinary unexpired access tokens and the API has no reason to doubt them." : ", ending when the API finds out."));
+    } else if (ev === "stolen" && strat === "static") {
+      res = Infinity;
+      stopped = "nothing";
+      add(HOUR, "gap", "The hour ends with both parties refreshing normally. There is no mechanism in this deployment that will ever notice, and no request that will ever fail.");
+    } else if (ev === "stolen" && strat === "none") {
+      res = toExpiry;
+      stopped = "expiry, with no refresh behind it";
+      add(expiry, "ok", "The access token expires. There is no refresh token, so continuing means signing in again — which is a new authentication, against the current state of the account.");
+    } else if (ev === "password") {
+      if (strat === "none") {
+        res = toExpiry;
+        stopped = "expiry, with no refresh behind it";
+        add(expiry, "ok", "The access token expires and the user is sent back through sign-in. That is the only reason the password change had any effect at all.");
+      } else {
+        res = Infinity;
+        stopped = "nothing";
+        add(HOUR, "gap", "The client refreshes on schedule and keeps refreshing. A password change that does not revoke the grant changes the credential nobody is using.");
+      }
+    } else {
+      res = lag(rs, toExpiry);
+      stopped = lagWord(rs);
+      if (res >= toExpiry) {
+        add(expiry, "gap", "The access token expires " + fmt(toExpiry) + " after the event. Every request in between was served normally: correct signature, unexpired token, no reason to refuse.");
+        add(expiry, "ok", "Now the client refreshes, the refresh fails with <b>invalid_grant</b>, and the session ends. Revocation took effect at the first moment the client had to come back and ask.");
+      } else {
+        add(E + res, "ok", "Requests start failing " + fmt(res) + " after the event, at " + (rs === "denylist" ? "the moment the revocation reaches this resource server" : rs === "introspect" ? "the next request, when introspection returns <b>active: false</b>" : "the moment the cached <b>active: true</b> answer expires") + ".");
+        add(E + res, "gap", fmt(res) + " is still " + Math.floor(res / REQ) + " requests served after the user was supposed to have lost access.");
+      }
+    }
+
+    var refreshes = Math.round(HOUR / L);
+    var perReq = rs === "introspect" ? Math.round(HOUR / REQ) : rs === "cached" ? Math.round(HOUR / CACHE) : 0;
+    return {
+      L: L, expiry: expiry, res: res, stopped: stopped, log: log,
+      calls: refreshes + perReq,
+      refreshes: refreshes, perReq: perReq,
+      strat: strat, rs: rs, ev: ev
+    };
+  }
+
+  function lanes(m) {
+    var pct = function (x) { return (100 * x / HOUR) + "%"; };
+    var a = "";
+    for (var t = 0; t < HOUR; t += m.L) {
+      a += '<span class="dc-slice" style="left:' + pct(t) + ";width:" + pct(Math.min(m.L, HOUR - t)) + '"></span>';
+    }
+    a += '<span class="dc-mark" style="left:' + pct(E) + '"></span>';
+    var span = m.res === Infinity ? HOUR - E : Math.min(m.res, HOUR - E);
+    var b = '<span class="dc-slice" data-kind="max" style="left:' + pct(E) + ";width:" + pct(span) + '"></span>' +
+      '<span class="dc-mark" style="left:' + pct(E) + '"></span>';
+    return [a, b];
+  }
+
+  function render() {
+    var L = LIFE[Number(input("atl").value)];
+    var strat = input("strategy").value;
+    var rs = input("rs").value;
+    var m = model(L, strat, rs, event);
+
+    out.atlv.textContent = fmt(L);
+    out.eventnote.innerHTML = EVENTS[event];
+    out.residual.textContent = fmt(m.res);
+    out.served.textContent = m.res === Infinity ? "every one of them" : Math.floor(m.res / REQ);
+    out.stopped.innerHTML = m.stopped;
+    out.cost.textContent = m.calls;
+
+    var hero = out.residual.parentNode;
+    hero.dataset.state = m.res === Infinity ? "bad" : m.res <= 60 ? "ok" : "bad";
+
+    var L2 = lanes(m);
+    out.lane1.innerHTML = L2[0];
+    out.lane2.innerHTML = L2[1];
+    out.ticks.innerHTML = "<span>0</span><span>15 min</span><span>30 min</span><span>45 min</span><span>60 min</span>";
+
+    out.log.innerHTML = m.log.map(function (r) {
+      var mm = Math.floor(r.t / 60), ss = r.t % 60;
+      var stamp = r.t >= HOUR ? "60:00+" : mm + ":" + (ss < 10 ? "0" : "") + ss;
+      return '<div class="dc-vrow" data-kind="' + r.kind + '"><span class="dc-vtag">' +
+        stamp + "</span><span>" + r.text + "</span></div>";
+    }).join("");
+
+    if (m.res === Infinity) {
+      out.effect.dataset.kind = "bad";
+      out.effect.innerHTML = event === "stolen"
+        ? "Nothing in this configuration will ever notice. Without rotation there is no second presentation to collide with, so there is no event to detect — not late, not at all. Introspection does not help either: the tokens are genuinely active, because nobody told the authorization server otherwise."
+        : "Nothing in this configuration ever ends the session. The residual window is not long — it is open. Switching the API to introspection does not change that, because introspection reports what the authorization server knows, and the authorization server was not told.";
+    } else if (m.res > 60) {
+      out.effect.dataset.kind = "bad";
+      out.effect.innerHTML = event === "stolen" && m.strat === "none"
+        ? "There was no refresh token to copy, so the only credential in circulation dies with the access token — " + fmt(m.res) + " later. That is the strongest revocation story on this panel, and you paid for it by sending the user through sign-in every " + fmt(m.L) + "."
+        : event === "stolen"
+        ? "Detection is real, and late. " + Math.floor(m.res / REQ) + " requests were served from the copy before access stopped. The access token lifetime sets your revocation latency and your reuse-detection latency at the same time, because both wait for the same event: the legitimate client coming back to refresh."
+        : "The revocation was recorded, and " + Math.floor(m.res / REQ) + " requests were served after it. The access token lifetime is not a performance setting. It <em>is</em> the revocation latency of this system, and every second you add to it you add here.";
+    } else {
+      out.effect.dataset.kind = "ok";
+      out.effect.innerHTML = "Access stops within " + fmt(m.res) + ". Read the cost readout: this configuration makes " + m.calls + " back-channel calls an hour for one user, of which " + m.perReq + " are per-request checks. That is the price, and it is the exact price a server-side session was already paying.";
+    }
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("[data-event]"), function (b) {
+    b.addEventListener("click", function () {
+      event = b.getAttribute("data-event");
+      Array.prototype.forEach.call(root.querySelectorAll("[data-event]"), function (o) {
+        o.dataset.state = o === b ? "on" : "";
+      });
+      render();
+    });
+  });
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  root.querySelector('[data-event="logout"]').dataset.state = "on";
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Why the token cannot be recalled</h2>
+
+  <p>
+    Not "is hard to recall". Cannot. The property that makes a self-contained
+    token fast is the same property that makes it irrevocable, and they are one
+    property, not two.
+  </p>
+
+  <p>
+    A bearer token is either a <b>reference</b> or a <b>value</b>. A reference
+    token is a random string that means nothing on its own; the resource server
+    has to ask the authorization server what it stands for, which is a network
+    call on every request and a place to say "not any more". A self-contained
+    token carries its claims and a signature, and the resource server decides
+    locally. RFC 7009 §3 sets out exactly this fork, and is candid about the
+    consequence: for self-contained tokens, immediate revocation requires "some
+    (currently non-standardized) backend interaction between the authorization
+    server and the resource server", and the alternative it offers is short
+    lifetimes. That is the whole menu. There is no third option where local
+    validation and instant revocation coexist.
+  </p>
+
+  <p>
+    This is why a revocation endpoint returning <code>200</code> is not
+    reassuring. RFC 7009 §2.2 says the server responds 200 both when the token
+    was revoked and when the client submitted an invalid token, because an
+    invalid token is already unusable and the client could not act on the
+    difference anyway. The status code tells you the request was handled. It
+    does not tell you anything reached your APIs.
+  </p>
+
+  <p>
+    Notice what is <em>not</em> the problem: the token's contents being
+    inspectable, or the signature being weak. All of that can be perfect. See
+    [[sec-jwt-validation|what signature verification does and does not
+    establish]] — this lesson is about the checks that are not on the token at
+    all, because they are checks on the world.
+  </p>
+</section>
+
+<section>
+  <h2>What short lifetimes actually buy</h2>
+
+  <p>
+    They buy a bounded residual window, and nothing else. That is worth
+    understanding precisely, because the two obvious readings are both wrong.
+  </p>
+
+  <p>
+    <b>The window is not the average, it is the worst case.</b> With a
+    15-minute access token, a revocation lands uniformly somewhere in the
+    token's life, so the expected residual is about 7 minutes 30 and the maximum
+    is 15 minutes. When someone asks "how long after we disable an account does
+    access stop", the answer they need is 15 minutes, not 7.
+  </p>
+
+  <p>
+    <b>Shortening the lifetime does not shorten the session.</b> The refresh
+    token does. A 5-minute access token with a 90-day refresh token is a 90-day
+    session checked every 5 minutes, and each of those checks is where
+    revocation, account status and policy get a chance to apply. This is the
+    part most teams have backwards: the access token lifetime is the
+    <em>polling interval</em> of your authorization decisions, and the refresh
+    token lifetime is the session length.
+  </p>
+
+  <p>
+    <b>The cost is not free, and the panel counts it.</b> Halving the access
+    token lifetime doubles the refresh traffic. At 60 seconds that is 60 token
+    endpoint calls per hour per active user. That is a real load on the identity
+    provider and a real dependency: when it is slow, every session in the
+    estate stalls together. RFC 9700 §2.3 pushes in a compatible direction —
+    keep the access token's privileges and audience narrow, so that the residual
+    window is a window onto less.
+  </p>
+</section>
+
+<section>
+  <h2>Rotation detects; it does not prevent</h2>
+
+  <p>
+    Refresh token rotation means the authorization server issues a new refresh
+    token with every refresh and invalidates the old one, keeping a record of
+    the relationship. RFC 9700 §4.14.2 specifies it as one of two ways to
+    protect refresh tokens for public clients, the other being
+    sender-constrained tokens that are cryptographically bound to a client
+    instance.
+  </p>
+
+  <p>
+    The wording of the specification is worth reading closely, because it is
+    more modest than the marketing: "If a refresh token is compromised and
+    subsequently used by both the attacker and the legitimate client, one of
+    them will present an invalidated refresh token, which will inform the
+    authorization server of the breach. The authorization server cannot
+    determine which party submitted the invalid refresh token, but it will
+    revoke the active refresh token."
+  </p>
+
+  <p>
+    Three consequences follow, and the panel makes each of them visible under
+    <b>refresh token copied</b>.
+  </p>
+
+  <ul>
+    <li>
+      <b>Detection requires both parties to use the token.</b> If the second
+      party uses the copy and the legitimate client never comes back — the user
+      closed the laptop for the weekend — nothing is detected, because there is
+      no second presentation to collide with.
+    </li>
+    <li>
+      <b>Detection latency is the access token lifetime.</b> The collision
+      happens when the legitimate client next refreshes, which is when its
+      current access token expires. Move the slider under this scenario and the
+      detection time moves with it exactly.
+    </li>
+    <li>
+      <b>Detection signs out the legitimate user too.</b> The server cannot tell
+      the parties apart, so it revokes the family. This is correct behaviour and
+      it is also the source of the support ticket "we keep getting logged out",
+      which in practice is usually two tabs racing a refresh rather than
+      anything hostile. Providers handle that with a short grace period during
+      which the previous refresh token is still accepted — which is a
+      deliberate hole in the detection, sized in seconds, and worth knowing the
+      size of in your own provider.
+    </li>
+  </ul>
+
+  <p>
+    Rotation is worth doing. It is the difference between a leaked refresh token
+    being usable forever and being usable until the next collision. It is not
+    revocation, it does not shorten the residual window, and it is not a reason
+    to lengthen access token lifetimes. The refresh token itself deserves the
+    care its power implies: it renews access long after the
+    [[sec-oauth-authorization-code-flow|authorization code that produced it]]
+    is forgotten.
+  </p>
+</section>
+
+<section>
+  <h2>The introspection trade, stated honestly</h2>
+
+  <p>
+    Token introspection (RFC 7662) is the honest answer to revocation, and it
+    costs you the thing you were buying.
+  </p>
+
+  <p>
+    The resource server posts the token to the authorization server's
+    introspection endpoint and gets back a JSON object whose only required
+    member is <code>active</code>. RFC 7662 §2.2 defines a <code>true</code>
+    value as meaning the token was issued by this server, has not been revoked
+    by the resource owner, and is inside its validity window — and §4 requires
+    the authorization server to perform every applicable check before answering,
+    including expiry, not-before, revocation and signature. So a
+    <code>true</code> is a real, current statement, which is exactly what the
+    local check cannot give you.
+  </p>
+
+  <p>
+    What it costs:
+  </p>
+
+  <ul>
+    <li>
+      <b>A network round trip in the request path.</b> One per API request, to a
+      service you do not own, with its own latency and its own outages. Set the
+      panel to introspection and read the cost figure: 1,200 calls an hour for
+      one user at twenty requests a minute.
+    </li>
+    <li>
+      <b>Authentication on that call.</b> RFC 7662 §4 requires the introspection
+      endpoint to authenticate the resource servers calling it, precisely
+      because an open one lets anyone test token values. So every resource
+      server now holds a credential of its own, and that credential has a
+      lifecycle.
+    </li>
+    <li>
+      <b>The cache that undoes it.</b> The obvious fix for the round trip is to
+      cache the answer, and the cache lifetime <em>is</em> the residual window
+      again. Set the panel to introspection cached for 60 seconds and watch the
+      hero number move from 3 seconds to 60. This is not a bad trade — a 60
+      second window is far better than a 15 minute one — but it is the same
+      trade, made in a different place, and it should be a deliberate number
+      rather than a default.
+    </li>
+  </ul>
+
+  <p>
+    Which points at the honest summary: introspection on every request is a
+    server-side session with extra steps. That is not an argument against it.
+    It is an argument for choosing between them on their merits rather than
+    believing that self-contained tokens gave you something for nothing.
+    Denylists sit in between: cheap to read, but you are building the
+    non-standardised propagation path RFC 7009 §3 warned you about, and its
+    delay is your window.
+  </p>
+</section>
+
+<section>
+  <h2>Measuring your own residual window</h2>
+
+  <p>
+    You can put a number on this today, and it is a better number than any
+    policy document.
+  </p>
+
+  <ul>
+    <li>
+      <b>Decode a real access token from your own staging environment</b> and
+      subtract <code>iat</code> from <code>exp</code>. That difference, in
+      seconds, is your worst-case revocation latency for everything that
+      validates locally. Do not take it from configuration; providers cap and
+      round these values, and the token is the truth.
+    </li>
+    <li>
+      <b>Then time it.</b> Disable a test account, and keep calling a protected
+      endpoint every second with a token minted just before. Record the first
+      401. That interval is the number to put in your incident runbook, because
+      it is what "we have locked the account" actually means.
+    </li>
+    <li>
+      <b>Check whether your logout calls anything.</b> Open the network tab and
+      log out. If the only request is to your own backend and nothing goes to
+      the provider's <code>revocation_endpoint</code>, then logout clears a
+      cookie and the refresh token in that browser's storage is still valid at
+      the provider. Look for <code>revocation_endpoint</code> in
+      <code>/.well-known/openid-configuration</code>; if the provider publishes
+      it and you never call it, that is a five-line fix.
+    </li>
+    <li>
+      <b>Check what a password change does.</b> Most providers make this a
+      configuration switch, and RFC 9700 §4.14.2 leaves it a MAY. Test it:
+      change a test user's password and try the old refresh token. If it works,
+      your users' most instinctive security action does nothing until every
+      access token has expired, and nothing at all if it never has to.
+    </li>
+    <li>
+      <b>Find your rotation grace period.</b> If you use rotation, submit a
+      just-superseded refresh token and see whether it is accepted. Whatever
+      that window is, it is how long a copy remains usable without tripping
+      detection.
+    </li>
+    <li>
+      <b>Log the token identifier, never the token.</b> The <code>jti</code>
+      claim gives you a per-token identifier you can correlate across services,
+      which is what makes an incident answerable at all. The token itself in a
+      log is a credential in a log, readable by everyone with log access, for
+      the retention period.
+    </li>
+  </ul>
+
+  <p>
+    One escape hatch to know about and be careful with: rotating the
+    <em>signing key</em> invalidates every token signed with it, everywhere, at
+    once. It is the only instant global revocation a stateless design has, it
+    signs out every user in the estate, and it has a timing problem of its own —
+    see [[sec-jwks-key-rotation|how key sets rotate and why validation breaks
+    during it]]. Keep it as a break-glass procedure, and rehearse it, because
+    the first time you use it should not be the first time you have run it.
+  </p>
+
+  <div class="dc-quiz" id="dc-revoke-quiz">
+    <p class="dc-quiz-q">
+      Your access tokens live 15 minutes. You add refresh token rotation with
+      reuse detection. An employee is offboarded and disabled in the identity
+      provider at 09:00. When does their access to your APIs stop?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="now">Immediately — the provider revoked the grant</button>
+      <button type="button" data-choice="win" data-correct="1">Some time before 09:15, depending on when their current token was issued</button>
+      <button type="button" data-choice="rot">At their next refresh, which rotation makes instant</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    The other side of this trade is the design that pays the lookup on every
+    request by default — [[sec-session-fixation|server-side sessions and what
+    they cost]] — and the flow that hands out these tokens in the first place,
+    [[sec-oauth-pkce-state|where the code is bound before any token exists]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-revoke-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    now: "The provider revoked the grant immediately, which stops the next refresh. It does not reach the access token already in the employee's client, because your API validates that token locally and asks nobody. Requests keep succeeding until it expires.",
+    win: "Right. The token in hand keeps working until its exp, which is some point before 09:15 — 15 minutes at worst, about 7 and a half on average. Rotation changes nothing here: it protects the refresh token, and the refresh is the moment revocation was already going to take effect.",
+    rot: "Rotation does make the next refresh fail, but that was already true without rotation, because the grant was revoked. Rotation's job is detecting a duplicated refresh token, and it detects it late — when the legitimate client next refreshes."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

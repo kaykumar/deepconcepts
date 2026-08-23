@@ -1,0 +1,884 @@
+<section>
+  <p class="dc-lede">
+    A fixed-size splitter cuts your documents at a character offset produced by
+    arithmetic on their length. Nothing about that offset knows where an answer
+    starts or stops. So whether a given question is answerable from your index
+    is decided by where the division landed — and re-splitting the same document
+    at 420 characters instead of 400 makes a different set of questions
+    unanswerable.
+  </p>
+
+  <p>
+    There is no optimum to find. There is a lottery, and <code>chunk_size</code>
+    buys a ticket.
+  </p>
+
+  <p>
+    The reason is not that half an answer is worse than a whole one, though it
+    is. It is that the half holding the fact usually loses the words that made
+    it findable. Technical prose refers back constantly — "it must be rotated",
+    "its retry budget", "the city" — and the noun those words refer to sits in
+    the previous sentence. Cut between them and you get one chunk that names the
+    thing and does not answer the question, and one chunk that answers the
+    question about a thing it never names. Neither matches the query. The
+    document still contains the answer; your index no longer does.
+  </p>
+
+  <p>
+    The Late Chunking paper measured exactly this on Wikipedia. Against the
+    query <em>Berlin</em>, the sentence "Its more than 3.85 million inhabitants
+    make it the European Union's most populous city" scores a cosine similarity
+    of <b>0.7084</b> when it is embedded as its own chunk, and <b>0.8249</b>
+    when the same words are embedded with the rest of the article in scope. The
+    text did not change. The word "Berlin" was in a different chunk.
+  </p>
+
+  <p>
+    Below is a runbook, a real splitter, and a real retriever. Leave everything
+    alone at first and read the <b>chunk-size lottery</b> strip: each cell is one
+    value of <code>chunk_size</code> from 80 to 800, and its colour says whether
+    the current question is answerable at that size.
+  </p>
+
+  <div class="dc-sim" id="dc-chunk">
+    <div class="dc-controls">
+      <div class="dc-ck-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">chunk_size, in characters<b data-out="size">400</b></span>
+          <input type="range" min="80" max="800" value="400" step="10" data-in="size" aria-describedby="dc-chunk-help">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">chunk_overlap, in characters<b data-out="ov">0</b></span>
+          <input type="range" min="0" max="200" value="0" step="10" data-in="ov">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">top_k sent to the model<b data-out="topk">3</b></span>
+          <input type="range" min="1" max="6" value="3" step="1" data-in="topk">
+        </label>
+      </div>
+
+      <div class="dc-ck-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">the question</span>
+          <select data-in="q" class="dc-ck-select">
+            <option value="0" selected>"how long is the signing certificate valid before it must be rotated?"</option>
+            <option value="1">"what is the retry budget for the checkout service?"</option>
+            <option value="2">"which component issues the signing certificate?"</option>
+          </select>
+        </label>
+        <fieldset class="dc-ck-fieldset">
+          <legend class="dc-ctl-label">splitter</legend>
+          <label class="dc-toggle"><input type="radio" name="dc-chunk-sp" value="fixed" checked> <span>fixed window — cut every chunk_size characters</span></label>
+          <label class="dc-toggle"><input type="radio" name="dc-chunk-sp" value="rec"> <span>recursive — try "\n\n", then "\n", then " "</span></label>
+        </fieldset>
+      </div>
+    </div>
+
+    <p class="dc-help" id="dc-chunk-help">
+      The recursive splitter is LangChain's <code>RecursiveCharacterTextSplitter</code>
+      with its shipped default separator list, <code>["\n\n", "\n", " ", ""]</code>,
+      and its actual merge loop. Note what is not in that list: there is no
+      sentence separator. Once a paragraph is too long, the next thing it tries
+      is the space between two words.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="verdict">—</b><span>can this question be answered?</span></div>
+      <div class="dc-readout"><b data-out="rank">—</b><span>rank of the chunk holding the answer</span></div>
+      <div class="dc-readout"><b data-out="chunks">—</b><span>chunks in the index</span></div>
+      <div class="dc-readout"><b data-out="stored">—</b><span>characters stored vs document</span></div>
+      <div class="dc-readout"><b data-out="dupes">—</b><span>top_k slots holding repeated text</span></div>
+      <div class="dc-readout"><b data-out="won">—</b><span>sizes that work, of 37</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>The chunk-size lottery — every size from 80 to 800, at the current overlap and splitter</figcaption>
+      <div class="dc-ck-lottery" data-out="lottery" role="img" aria-label="Outcome at each chunk size"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> the answer is intact
+        inside one chunk and that chunk is in the top_k ·
+        <span class="dc-swatch dc-swatch--warm"></span> the answer is intact but
+        that chunk did not rank high enough ·
+        <span class="dc-swatch dc-swatch--hot"></span> the answer is cut across a
+        boundary, so no chunk contains it. The marker shows where
+        <code>chunk_size</code> currently sits. If this looked like a curve you
+        could optimise, it would be a tuning parameter.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>The document, with the cuts drawn in</figcaption>
+      <div class="dc-ck-doc" data-out="doc"></div>
+      <p class="dc-caption">
+        Vertical rules are chunk boundaries. Underlined text is the span that
+        answers the current question; it turns
+        <span class="dc-swatch dc-swatch--hot"></span> when a boundary passes
+        through it. Shaded text is where a chunk repeats the tail of the one
+        before it, which is what <code>chunk_overlap</code> buys and stores
+        twice.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Ranked results for this question</figcaption>
+      <div class="dc-ck-rank" data-out="ranked" role="img" aria-label="Ranked retrieval results"></div>
+    </figure>
+
+    <div class="dc-ck-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      <b>The document is synthetic and illustrative; the machinery is not.</b>
+      The runbook below is written for this page. The fixed splitter cuts a real
+      character window with a stride of <code>chunk_size − chunk_overlap</code>.
+      The recursive splitter implements LangChain's own
+      <code>_merge_splits</code>: accumulate pieces until the next one would
+      exceed <code>chunk_size</code>, emit, then pop from the front "while total
+      &gt; chunk_overlap". Each chunk is embedded by looking up a hand-assigned
+      vector for every word over fourteen named axes — that lookup table is the
+      synthetic part, a cartoon of what an encoder learns — and then mean-pooled
+      and L2-normalised, with cosine against the query vector built the same way.
+      Words with no entry contribute a zero vector and still count toward the
+      mean, which is how unrelated text dilutes a chunk in a real encoder too.
+    </p>
+  </div>
+
+  <p>
+    The strip is not a curve you could have optimised. With the fixed splitter,
+    no overlap, and the first question, 11 of the 37 sizes fail outright, and
+    they are not the 11 you would guess: 180 and 200 work, 220 through 320 all
+    fail, and everything from 340 up works. Nothing in the document says that
+    200 is safe and 240 is not. What decides it is whether some multiple of
+    <code>chunk_size</code> happens to land between offsets 212 and 322, which
+    is where this answer lives — arithmetic on the document's length, meeting a
+    span whose position nobody chose.
+  </p>
+
+  <p>
+    Switch the question to the second one and the pattern is starker, because
+    its answer is a short self-contained sentence. It fails at 120, 140, 220,
+    260 — and then at <b>520</b>, where 500 and 540 both work — and again at 780
+    between two working neighbours. A single unlucky size, surrounded on both
+    sides by lucky ones. That is what a lottery looks like when you plot it.
+  </p>
+
+  <p>
+    Now set <code>chunk_size</code> to <b>280</b> and read the ranked list. The
+    top result, at 0.651, is a chunk that begins:
+    <em>"It must be rotated within 30 days of issue, or the node begins
+    rejecting inbound requests."</em> It ranks first. It is about the right
+    subject. It never says what <b>It</b> is. The sentence naming the signing
+    certificate is in the chunk before it, and the model is now being asked to
+    answer a question about certificates from a passage that does not contain
+    the word. This is the failure that looks like a hallucination in the logs
+    and is a splitter bug in the index.
+  </p>
+
+  <p>
+    Now switch the splitter to <b>recursive</b>. The first question goes from 26
+    working sizes to 33, and the failures collapse to the small end where a
+    paragraph no longer fits in a chunk at all. That is the whole reason
+    <code>RecursiveCharacterTextSplitter</code> is the default in every
+    tutorial: it prefers to cut where the author already cut, and a paragraph
+    break is a human's own statement about where one idea ends. It is not a
+    smarter algorithm. It is the same algorithm reading a signal the fixed one
+    throws away — and when <code>chunk_size</code> drops below the paragraph
+    length, it has no signal left and cuts between two words like everything
+    else.
+  </p>
+
+<style>
+  .dc-ck-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-ck-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-ck-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-sim .dc-ck-select {
+    width: 100%;
+    font: 500 0.72rem/1.3 var(--mono);
+    color: var(--ink);
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.35rem 0.4rem;
+  }
+
+  .dc-ck-formula {
+    font: 500 0.86rem/1.7 var(--mono);
+    background: var(--surface);
+    border-left: 2px solid var(--calm);
+    padding: 0.7rem 0.9rem;
+    margin: 1.2rem 0;
+  }
+  .dc-ck-formula b { color: var(--hot); font-weight: 600; }
+
+  .dc-ck-lottery { display: flex; flex-wrap: wrap; gap: 3px; padding: 0.4rem 0 0.2rem; }
+  .dc-ck-cell {
+    width: 22px; height: 26px;
+    background: var(--calm);
+    position: relative;
+    font: 500 0.52rem/26px var(--mono);
+    color: var(--paper);
+    text-align: center;
+  }
+  .dc-ck-cell[data-kind="unranked"] { background: var(--warm); }
+  .dc-ck-cell[data-kind="split"] { background: var(--hot); }
+  .dc-ck-cell[data-here="1"] { outline: 2px solid var(--ink); outline-offset: 1px; }
+
+  .dc-ck-doc {
+    font: 400 0.82rem/1.85 var(--mono);
+    white-space: pre-wrap;
+    border: 1px solid var(--rule);
+    padding: 0.8rem 0.9rem;
+    max-height: 21rem;
+    overflow-y: auto;
+  }
+  .dc-ck-cut {
+    display: inline-block;
+    border-left: 2px solid var(--hot);
+    height: 1.1em;
+    vertical-align: -0.2em;
+    margin: 0 1px;
+  }
+  .dc-ck-doc .dc-ck-ans { border-bottom: 2px solid var(--calm); }
+  .dc-ck-doc .dc-ck-ans[data-kind="split"] { border-bottom-color: var(--hot); color: var(--hot); }
+  .dc-ck-doc .dc-ck-dup { background: var(--surface); }
+
+  .dc-ck-rank { display: flex; flex-direction: column; gap: 0.3rem; }
+  .dc-ck-row {
+    display: grid;
+    grid-template-columns: 1.4rem 1fr 4.2rem 5.4rem;
+    gap: 0.7rem;
+    align-items: center;
+    font: 500 0.72rem/1.4 var(--mono);
+  }
+  .dc-ck-txt { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dc-ck-row[data-kind="ans"] .dc-ck-txt { color: var(--ink); }
+  .dc-ck-score { text-align: right; font-variant-numeric: tabular-nums; }
+  .dc-ck-tag { text-align: right; font-size: 0.64rem; color: var(--muted); }
+  .dc-ck-row[data-kind="ans"] .dc-ck-tag { color: var(--calm); }
+  .dc-ck-row[data-kind="dup"] .dc-ck-tag { color: var(--warm); }
+  .dc-ck-cutline { border-top: 1px dashed var(--muted); height: 0; margin: 0.25rem 0; }
+
+  .dc-ck-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-ck-log-row {
+    display: grid;
+    grid-template-columns: 7.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-ck-log-tag {
+    font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase;
+    font-size: 0.64rem; padding-top: 0.25rem;
+  }
+  .dc-ck-log-row[data-kind="ok"] .dc-ck-log-tag { color: var(--calm); }
+  .dc-ck-log-row[data-kind="warn"] .dc-ck-log-tag { color: var(--warm); }
+  .dc-ck-log-row[data-kind="blocked"] .dc-ck-log-tag { color: var(--hot); }
+  .dc-ck-log-row[data-kind="info"] .dc-ck-log-tag { color: var(--muted); }
+  .dc-ck-log b { font-weight: 600; }
+
+  @media (max-width: 640px) {
+    .dc-ck-cell { width: 16px; height: 20px; line-height: 20px; font-size: 0; }
+    .dc-ck-row { grid-template-columns: 1.2rem 1fr 3.4rem 3.6rem; gap: 0.4rem; font-size: 0.62rem; }
+    .dc-ck-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+    .dc-ck-doc { font-size: 0.7rem; }
+  }
+</style><script>
+(function () {
+  var root = document.getElementById("dc-chunk");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var DOC = [
+    "Gateway operations runbook",
+    "This document covers the edge gateway fleet. It is the on-call reference for certificate rotation, token expiry, log shipping and retry policy.",
+    "Every gateway node terminates TLS with a signing certificate issued by the internal certificate authority. It must be rotated within 30 days of issue, or the node begins rejecting inbound requests.",
+    "Rotation is driven by a scheduled job on each node. The job writes the new certificate to disk and signals the gateway process to reload without dropping connections.",
+    "Certificate expiry is visible in the fleet dashboard as a countdown in days. A node under seven days is highlighted, and a node past expiry leaves the load balancer automatically.",
+    "API tokens are a separate credential and follow a different schedule. They expire after 90 days and can be renewed from the console without an operator ticket.",
+    "Token renewal does not require a restart. The gateway re-reads the token file on every request, so a renewed token takes effect immediately.",
+    "Token scopes are fixed at issue and cannot be edited. To change a scope, issue a new token and revoke the old one from the console.",
+    "Request logs are written to local disk and shipped every five minutes. The shipper keeps a seven day buffer so a network partition does not lose data.",
+    "If the buffer fills, the shipper drops the oldest lines first and increments a counter. Alert on that counter rather than on disk usage.",
+    "The checkout service is the only caller with a non-default retry policy. The checkout retry budget is 3 attempts per request, and raising it has caused cascading load.",
+    "Every other caller uses the fleet default of one attempt. Changing that default requires a review from the platform team.",
+    "Escalation goes to the platform on-call rota. Include the node identifier and the last ten lines of the gateway log in the page.",
+    "Do not restart a gateway node during an incident before capturing its log buffer. The buffer is local to the node and a restart discards it."
+  ].join("\n\n");
+
+  var QUERIES = [
+    // The labelled span is what a human would have to point at to answer the
+    // question. The second sentence alone says "It", so the span has to reach
+    // back to the noun.
+    { q: "how long is the signing certificate valid before it must be rotated",
+      span: "a signing certificate issued by the internal certificate authority. It must be rotated within 30 days of issue" },
+    { q: "what is the retry budget for the checkout service",
+      span: "The checkout retry budget is 3 attempts per request" },
+    { q: "which component issues the signing certificate",
+      span: "issued by the internal certificate authority" }
+  ];
+
+  // Fourteen named axes. The word-to-vector table is the synthetic part of the
+  // model; pooling, normalisation and cosine below are done for real.
+  var AX = ["cert", "rotate", "duration", "gateway", "token", "console",
+            "retry", "checkout", "log", "ca", "reject", "escalate", "interrog", "misc"];
+  var D = AX.length;
+  var VOCAB = {
+    signing: { cert: 0.85 }, certificate: { cert: 0.90 }, certificates: { cert: 0.90 },
+    tls: { cert: 0.35, gateway: 0.45 },
+    rotated: { rotate: 0.85 }, rotate: { rotate: 0.85 }, rotation: { rotate: 0.85 },
+    renewed: { rotate: 0.55, token: 0.25 }, issue: { ca: 0.40, cert: 0.25 },
+    issued: { ca: 0.45, cert: 0.25 }, issues: { ca: 0.45, cert: 0.25 },
+    "30": { duration: 0.80 }, "90": { duration: 0.80 }, days: { duration: 0.80 },
+    day: { duration: 0.70 }, valid: { duration: 0.70 }, long: { duration: 0.55, interrog: 0.25 },
+    expire: { duration: 0.70, token: 0.20 }, minutes: { duration: 0.45, log: 0.25 },
+    seven: { duration: 0.45 }, five: { duration: 0.45 }, ten: { duration: 0.35, escalate: 0.25 },
+    gateway: { gateway: 0.85 }, node: { gateway: 0.70 }, nodes: { gateway: 0.70 },
+    terminates: { gateway: 0.45 }, inbound: { gateway: 0.40 },
+    requests: { gateway: 0.35 }, request: { gateway: 0.30, retry: 0.25 },
+    api: { token: 0.50 }, tokens: { token: 0.85 }, token: { token: 0.85 },
+    credential: { token: 0.60 }, console: { console: 0.80 },
+    operator: { console: 0.40 }, ticket: { console: 0.45 },
+    rejecting: { reject: 0.75 }, begins: { reject: 0.20 },
+    internal: { ca: 0.55 }, authority: { ca: 0.80 },
+    logs: { log: 0.85 }, log: { log: 0.85 }, disk: { log: 0.50 },
+    shipped: { log: 0.50 }, shipper: { log: 0.55 }, buffer: { log: 0.45 },
+    network: { log: 0.30 }, partition: { log: 0.35 }, data: { log: 0.25 },
+    checkout: { checkout: 0.85 }, service: { checkout: 0.35 }, caller: { checkout: 0.35 },
+    retry: { retry: 0.85 }, budget: { retry: 0.75 }, attempts: { retry: 0.60 },
+    policy: { retry: 0.45 }, cascading: { retry: 0.30 }, load: { retry: 0.30 },
+    "3": { retry: 0.30, duration: 0.20 },
+    escalation: { escalate: 0.80 }, platform: { escalate: 0.50 }, rota: { escalate: 0.70 },
+    identifier: { escalate: 0.40 }, lines: { escalate: 0.35 }, page: { escalate: 0.45 },
+    how: { interrog: 0.45 }, what: { interrog: 0.45 }, which: { interrog: 0.45 },
+    component: { misc: 0.35 }, runbook: { misc: 0.40 }, operations: { misc: 0.35 }
+  };
+
+  function vec(o) {
+    var a = new Array(D), i;
+    for (i = 0; i < D; i++) a[i] = 0;
+    for (var k in o) a[AX.indexOf(k)] = o[k];
+    return a;
+  }
+  function words(text) {
+    return text.toLowerCase().replace(/[^a-z0-9]+/g, " ").split(" ").filter(function (w) { return w.length > 0; });
+  }
+  function embed(text) {
+    var ws = words(text), sum = new Array(D), i, j;
+    for (i = 0; i < D; i++) sum[i] = 0;
+    if (!ws.length) return sum;
+    for (j = 0; j < ws.length; j++) {
+      var e = VOCAB[ws[j]];
+      if (!e) continue;                       // unknown words add nothing
+      var v = vec(e);
+      for (i = 0; i < D; i++) sum[i] += v[i];
+    }
+    for (i = 0; i < D; i++) sum[i] /= ws.length;   // mean pooling over all words
+    return sum;
+  }
+  function dot(a, b) { var s = 0; for (var i = 0; i < D; i++) s += a[i] * b[i]; return s; }
+  function cos(a, b) { var n = Math.sqrt(dot(a, a)) * Math.sqrt(dot(b, b)); return n === 0 ? 0 : dot(a, b) / n; }
+
+  // --- splitters -----------------------------------------------------------
+  // A plain character window: stride is chunk_size minus chunk_overlap.
+  function splitFixed(text, size, overlap) {
+    var step = Math.max(1, size - overlap), out = [], i = 0;
+    while (i < text.length) {
+      out.push({ start: i, end: Math.min(text.length, i + size) });
+      if (i + size >= text.length) break;
+      i += step;
+    }
+    return out;
+  }
+
+  // LangChain's RecursiveCharacterTextSplitter: default separators, and its own
+  // _merge_splits loop, which is where chunk_overlap is applied - or not.
+  function splitRecursive(text, size, overlap) {
+    var SEPS = ["\n\n", "\n", " ", ""];
+    function mergeSplits(pieces, sep) {
+      var docs = [], current = [], total = 0, sepLen = sep.length, i;
+      for (i = 0; i < pieces.length; i++) {
+        var len = pieces[i].length;
+        if (total + len + (current.length > 0 ? sepLen : 0) > size) {
+          if (current.length > 0) {
+            docs.push(current.join(sep));
+            while (total > overlap ||
+                   (total + len + (current.length > 0 ? sepLen : 0) > size && total > 0)) {
+              total -= current[0].length + (current.length > 1 ? sepLen : 0);
+              current.shift();
+              if (!current.length) break;
+            }
+          }
+        }
+        current.push(pieces[i]);
+        total += len + (current.length > 1 ? sepLen : 0);
+      }
+      if (current.length) docs.push(current.join(sep));
+      return docs;
+    }
+    function rec(t, seps) {
+      var sep = seps[seps.length - 1], rest = [], i;
+      for (i = 0; i < seps.length; i++) {
+        if (seps[i] === "") { sep = ""; break; }
+        if (t.indexOf(seps[i]) !== -1) { sep = seps[i]; rest = seps.slice(i + 1); break; }
+      }
+      var pieces = sep === "" ? t.split("") : t.split(sep);
+      var good = [], final = [];
+      for (i = 0; i < pieces.length; i++) {
+        if (pieces[i].length < size) { good.push(pieces[i]); continue; }
+        if (good.length) { final = final.concat(mergeSplits(good, sep)); good = []; }
+        final = rest.length ? final.concat(rec(pieces[i], rest)) : final.concat([pieces[i]]);
+      }
+      if (good.length) final = final.concat(mergeSplits(good, sep));
+      return final;
+    }
+    // Map the produced texts back onto document offsets so boundaries can be drawn.
+    var texts = rec(text, SEPS), out = [], from = 0;
+    for (var i = 0; i < texts.length; i++) {
+      var t = texts[i];
+      if (!t.length) continue;
+      var at = text.indexOf(t, Math.max(0, from - t.length));
+      if (at === -1) at = text.indexOf(t);
+      if (at === -1) continue;
+      out.push({ start: at, end: at + t.length });
+      from = at + t.length;
+    }
+    return out;
+  }
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  function splitter() {
+    var r = root.querySelector('input[name="dc-chunk-sp"]:checked');
+    return r ? r.value : "fixed";
+  }
+  function f(x, n) { return x.toFixed(n === undefined ? 3 : n); }
+  function esc(s) {
+    return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  function pipeline(size, overlap, qi, mode, topk) {
+    var spans = mode === "fixed" ? splitFixed(DOC, size, overlap) : splitRecursive(DOC, size, overlap);
+    var qdef = QUERIES[qi];
+    var aStart = DOC.indexOf(qdef.span), aEnd = aStart + qdef.span.length;
+    var qv = embed(qdef.q);
+
+    var chunks = spans.map(function (s, i) {
+      var text = DOC.slice(s.start, s.end);
+      return {
+        i: i, start: s.start, end: s.end, text: text,
+        holds: s.start <= aStart && s.end >= aEnd,
+        score: cos(qv, embed(text))
+      };
+    });
+    var ranked = chunks.slice().sort(function (a, b) { return b.score - a.score; });
+    ranked.forEach(function (c, i) { c.rank = i + 1; });
+
+    var holders = ranked.filter(function (c) { return c.holds; });
+    var best = holders.length ? holders[0] : null;
+    var top = ranked.slice(0, topk);
+
+    // Two chunks count as duplicates in the shortlist when their character
+    // ranges overlap by more than half of the shorter one.
+    var dupes = 0, i, j;
+    for (i = 0; i < top.length; i++) {
+      for (j = 0; j < i; j++) {
+        var o = Math.min(top[i].end, top[j].end) - Math.max(top[i].start, top[j].start);
+        var shorter = Math.min(top[i].end - top[i].start, top[j].end - top[j].start);
+        if (o > shorter * 0.5) { dupes++; break; }
+      }
+    }
+
+    var stored = 0;
+    for (i = 0; i < chunks.length; i++) stored += chunks[i].text.length;
+
+    return {
+      chunks: chunks, ranked: ranked, top: top, best: best, dupes: dupes,
+      stored: stored, aStart: aStart, aEnd: aEnd, span: qdef.span, q: qdef.q,
+      verdict: !best ? "split" : (best.rank <= topk ? "answered" : "unranked")
+    };
+  }
+
+  var SIZES = [];
+  for (var s0 = 80; s0 <= 800; s0 += 20) SIZES.push(s0);
+
+  function compute() {
+    var size = +input("size").value;
+    var overlap = Math.min(+input("ov").value, size - 10);
+    var topk = +input("topk").value;
+    var qi = +input("q").value;
+    var mode = splitter();
+
+    var r = pipeline(size, overlap, qi, mode, topk);
+    var lottery = SIZES.map(function (sz) {
+      return { size: sz, verdict: pipeline(sz, Math.min(overlap, sz - 10), qi, mode, topk).verdict };
+    });
+    var won = lottery.filter(function (c) { return c.verdict === "answered"; }).length;
+    var splitCells = lottery.filter(function (c) { return c.verdict === "split"; }).length;
+
+    var log = [];
+    log.push({ kind: "info", tag: "split", text:
+      "the " + (mode === "fixed" ? "fixed window" : "recursive splitter") + " produced <b>" + r.chunks.length +
+      "</b> chunks from " + DOC.length + " characters at chunk_size = " + size + ", chunk_overlap = " + overlap +
+      ", storing " + r.stored + " characters in total (" + f(r.stored / DOC.length, 2) + "&times; the document)." });
+
+    if (!r.best) {
+      var cut = r.chunks.filter(function (c) { return c.start > r.aStart && c.start < r.aEnd; })[0];
+      log.push({ kind: "blocked", tag: "boundary", text:
+        "the answer span is " + (r.aEnd - r.aStart) + " characters, from offset " + r.aStart + " to " + r.aEnd +
+        ", and a chunk boundary falls at offset <b>" + (cut ? cut.start : "?") +
+        "</b> — inside it. <b>No chunk contains the answer.</b> The best either half can do is match on the " +
+        "words it kept, and the words the query needs are divided between them." });
+    } else {
+      log.push({ kind: r.best.rank <= topk ? "ok" : "warn", tag: "containment", text:
+        "chunk " + r.best.i + " (offsets " + r.best.start + "&ndash;" + r.best.end + ", " +
+        (r.best.end - r.best.start) + " characters) contains the whole answer span and scores <b>" +
+        f(r.best.score) + "</b>, which is rank <b>" + r.best.rank + "</b> of " + r.chunks.length + "." });
+    }
+
+    var winner = r.ranked[0];
+    if (!winner.holds) {
+      log.push({ kind: "warn", tag: "rank 1", text:
+        "the top result is chunk " + winner.i + " at " + f(winner.score) + ", which does not contain the answer: " +
+        '"' + esc(winner.text.slice(0, 90).replace(/\s+/g, " ")) + '&hellip;"' });
+    }
+
+    if (r.dupes > 0) {
+      log.push({ kind: "warn", tag: "duplicates", text:
+        "<b>" + r.dupes + "</b> of the " + r.top.length + " chunks in the shortlist repeat more than half of " +
+        "another chunk already in it. Overlap bought recall by spending shortlist slots on text the model " +
+        "has already been given." });
+    }
+
+    log.push({ kind: splitCells > 0 ? "warn" : "info", tag: "lottery", text:
+      "across the 37 chunk sizes from 80 to 800, this question is answered at <b>" + won +
+      "</b> of them, retrievable-but-outranked at " + (37 - won - splitCells) + ", and cut across a boundary at <b>" +
+      splitCells + "</b>. Neighbouring sizes disagree, which is the signal that this is not a tuning surface." });
+
+    return { r: r, lottery: lottery, size: size, overlap: overlap, topk: topk, won: won, log: log };
+  }
+
+  function lotteryHtml(s) {
+    return s.lottery.map(function (c) {
+      var kind = c.verdict === "answered" ? "ok" : c.verdict === "unranked" ? "unranked" : "split";
+      return '<span class="dc-ck-cell" data-kind="' + kind + '" data-here="' +
+        (c.size === s.size ? "1" : "0") + '" title="chunk_size ' + c.size + '">' +
+        (c.size % 100 === 0 ? c.size / 100 : "") + "</span>";
+    }).join("");
+  }
+
+  function docHtml(s) {
+    var r = s.r, cuts = {}, dup = {};
+    r.chunks.forEach(function (c, i) {
+      if (i > 0) cuts[c.start] = 1;
+      if (i > 0 && c.start < r.chunks[i - 1].end) {
+        for (var p = c.start; p < r.chunks[i - 1].end; p++) dup[p] = 1;
+      }
+    });
+    var html = "", i;
+    var split = !r.best;
+    for (i = 0; i < DOC.length; i++) {
+      if (cuts[i]) html += '<span class="dc-ck-cut"></span>';
+      if (i === r.aStart) html += '<span class="dc-ck-ans" data-kind="' + (split ? "split" : "ok") + '">';
+      var ch = esc(DOC[i]);
+      html += dup[i] ? '<span class="dc-ck-dup">' + ch + "</span>" : ch;
+      if (i === r.aEnd - 1) html += "</span>";
+    }
+    return html;
+  }
+
+  function rankHtml(s) {
+    var r = s.r;
+    return r.ranked.map(function (c, i) {
+      var pre = i === s.topk ? '<div class="dc-ck-cutline"></div>' : "";
+      var isDup = false, j;
+      for (j = 0; j < i && j < s.topk; j++) {
+        var o = Math.min(c.end, r.ranked[j].end) - Math.max(c.start, r.ranked[j].start);
+        var shorter = Math.min(c.end - c.start, r.ranked[j].end - r.ranked[j].start);
+        if (o > shorter * 0.5) { isDup = true; break; }
+      }
+      var kind = c.holds ? "ans" : (isDup && i < s.topk ? "dup" : "");
+      return pre + '<div class="dc-ck-row" data-kind="' + kind + '">' +
+        "<span>" + (i + 1) + "</span>" +
+        '<span class="dc-ck-txt">' + esc(c.text.replace(/\s+/g, " ").slice(0, 110)) + "</span>" +
+        '<span class="dc-ck-score">' + f(c.score) + "</span>" +
+        '<span class="dc-ck-tag">' + (c.holds ? "has answer" : isDup && i < s.topk ? "repeat" : "") + "</span></div>";
+    }).join("");
+  }
+
+  function render() {
+    var s = compute(), r = s.r;
+
+    out.size.textContent = s.size;
+    out.ov.textContent = s.overlap;
+    out.topk.textContent = s.topk;
+
+    out.verdict.textContent = r.verdict === "answered" ? "yes" : r.verdict === "unranked" ? "not ranked" : "cut in half";
+    out.verdict.parentNode.dataset.state = r.verdict === "answered" ? "" : "warn";
+    out.rank.textContent = r.best ? r.best.rank + " of " + r.chunks.length : "no such chunk";
+    out.rank.parentNode.dataset.state = r.best && r.best.rank <= s.topk ? "" : "warn";
+    out.chunks.textContent = r.chunks.length;
+    out.stored.textContent = f(r.stored / DOC.length, 2) + "x";
+    out.stored.parentNode.dataset.state = r.stored / DOC.length > 1.4 ? "warn" : "";
+    out.dupes.textContent = r.dupes + " of " + r.top.length;
+    out.dupes.parentNode.dataset.state = r.dupes > 0 ? "warn" : "";
+    out.won.textContent = s.won;
+
+    out.lottery.innerHTML = lotteryHtml(s);
+    out.lottery.setAttribute("aria-label",
+      "Of the 37 chunk sizes tested, " + s.won + " return the answer inside the top " + s.topk + ".");
+
+    out.doc.innerHTML = docHtml(s);
+    out.ranked.innerHTML = rankHtml(s);
+    out.ranked.setAttribute("aria-label",
+      r.best ? "The chunk containing the answer is rank " + r.best.rank + " of " + r.chunks.length + "."
+             : "No chunk contains the whole answer span.");
+
+    out.log.innerHTML = s.log.map(function (l) {
+      return '<div class="dc-ck-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-ck-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Overlap is not the safety margin you think you bought</h2>
+
+  <p>
+    Go back to the fixed splitter, take the first question, and drag
+    <b>chunk_overlap</b> from 0 to 200. Two things happen, and only one of them
+    is the one you wanted.
+  </p>
+
+  <p>
+    The good one: red cells in the lottery turn green. An answer span of
+    <em>L</em> characters is rescued by an overlap of <em>o</em> only when
+    <em>o &ge; L</em> — the trailing copy of the previous chunk has to be long
+    enough to hold the whole span. This answer is <b>110</b> characters long, and
+    the strip says exactly that: at overlap 0 it works at 26 sizes, at 60 it
+    works at 29, and at <b>110</b> it works at 35 of 37. The two that still fail
+    are 80 and 100, where the overlap cannot be 110 because it cannot exceed the
+    chunk. Overlap is a bound on the length of answer you are prepared to
+    protect, and you are choosing that bound without knowing the distribution of
+    your answer lengths.
+  </p>
+
+  <p>
+    The bad one: read <em>characters stored</em>. At
+    <code>chunk_size = 400</code> with an overlap of 200 the index holds
+    <b>3,809</b> characters of a 2,009-character document — 1.90&times; the
+    corpus, in vectors as well as in text. And push the overlap to 200 and the
+    lottery gets <em>worse</em>, from 35 working sizes to 33. Set the size to
+    260 with overlap 200 to see why: the index is now 31 chunks and 3.99&times;
+    the document, the chunk holding the answer scores 0.647 at rank <b>4</b>,
+    and one of the three shortlist slots is filled by a chunk that repeats more
+    than half of another chunk already in the list. You asked for three pieces
+    of evidence and received two. Overlap does not add information; past a point
+    it just spends your context window on text the model has already read.
+  </p>
+
+  <p>
+    <b>And often overlap does nothing at all.</b> Switch to the recursive
+    splitter, leave <code>chunk_size</code> at 400, and drag the overlap from 0
+    to 100 while watching the chunk count and the stored-characters readout.
+    They do not move: 6 chunks, 1.00&times;, at every value. Only at 150 does
+    anything happen, and then abruptly — 8 chunks and 1.27&times;. This is not a
+    quirk of this simulation —
+    it is LangChain's documented behaviour, reported as
+    <code>langchain#34804</code>, "TextSplitter <code>chunk_overlap</code> is
+    silently ignored unless <code>chunk_size</code> overflow occurs", and again
+    as <code>langchain#30200</code>. Overlap lives inside the merge loop:
+  </p>
+
+  <p class="dc-ck-formula">
+    if total + len(next) + sep &gt; chunk_size:<br>
+    &nbsp;&nbsp;&nbsp;&nbsp;emit the current chunk<br>
+    &nbsp;&nbsp;&nbsp;&nbsp;<b>while total &gt; chunk_overlap:</b> pop from the front
+  </p>
+
+  <p>
+    If every paragraph already fits inside <code>chunk_size</code>, the splitter
+    never enters that branch, so it never pops, so it never carries anything
+    forward. The parameter is read and ignored. Your ingestion job logs no
+    warning and your index is built exactly as if you had passed zero.
+  </p>
+</section>
+
+<section>
+  <h2>The trade has two ends and both of them are real</h2>
+
+  <p>
+    Put <b>chunk_overlap</b> back to <b>0</b> and the splitter back to fixed —
+    the previous section left both somewhere else, and every number here is at
+    zero overlap. Then set the question to the third one, "which
+    component issues the signing certificate?", and walk <code>chunk_size</code>
+    down from 800 while watching the score of the chunk that holds the answer.
+  </p>
+
+  <p>
+    It climbs the whole way: <b>0.524</b> at 800, 0.568 at 400, 0.662 at 300,
+    <b>0.722</b> at 200. Same document, same answer, same query, same encoder.
+    The only thing that changed is how much other material is averaged into the
+    vector that represents the answer. At 800 the runbook is three chunks, and
+    the one holding the answer is also holding paragraphs about token expiry and
+    log shipping; its direction is the mean of all of them, so it points a
+    little at each and squarely at none. This is
+    [[rag-cosine-similarity-relevance|the pooling geometry]] doing exactly what
+    it always does, and the splitter is what decides how much of it you suffer.
+  </p>
+
+  <p>
+    Keep going down and the other end arrives. At 120 the strip turns red for
+    this question: the 44-character answer no longer survives a stride of 120
+    with a cut landing where it does, and no chunk contains it. You have built
+    an index of fragments that rank beautifully — the top score at 100 is
+    0.940 — and cannot be quoted.
+  </p>
+
+  <p>
+    This is the trade, and it is not resolvable by choosing better:
+  </p>
+
+  <ul>
+    <li><b>Bigger chunks raise the chance the answer is in there and lower the
+      chance it ranks.</b> Containment goes up, and every extra sentence pulls
+      the pooled vector further from the sentence you needed —
+      [[rag-cosine-similarity-relevance|the mean pooling geometry]] is the
+      mechanism, and it does not care that one of the sentences is the
+      important one.</li>
+    <li><b>Smaller chunks raise the chance it ranks and lower the chance it is
+      complete.</b> And they multiply the number of vectors:
+      [[rag-ann-recall-hnsw|the approximate index]] is now walking a larger
+      graph at the same <code>ef_search</code>, so its own recall drops at the
+      same time.</li>
+  </ul>
+
+  <p>
+    The way out is not a number. It is to stop making the indexed unit and the
+    returned unit the same object. Index a small, precise chunk so that it
+    ranks; store a pointer to the surrounding parent block; return the parent to
+    the model so the answer is complete. That is what "small-to-big" and
+    LlamaIndex's parent-document retrieval do, and it works because it declines
+    the trade rather than optimising it. The cost is that everything downstream
+    now handles two units: your citation offsets, your
+    [[rag-reranking|reranker]], which scores the text it is given and cannot
+    re-join what the splitter separated, and your context budget, since the
+    parent block is what gets prefilled into
+    [[llm-kv-cache|the KV cache]].
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on your own corpus</h2>
+
+  <p>
+    The measurement that matters is not "what is the best chunk size". It is
+    "which of my questions are currently unanswerable", and it takes an
+    afternoon.
+  </p>
+
+  <ol>
+    <li>
+      Take 30 real questions. For each, open the source document and copy the
+      exact span of text that answers it — the sentence or two a human would
+      point at. Store the document id and the character offsets. This is the
+      only labour in the whole exercise, and it is the asset: it survives every
+      change to your pipeline.
+    </li>
+    <li>
+      Run your ingestion job. For each question, ask one boolean:
+      <b>does any single chunk contain the whole span?</b> Not "is it similar",
+      not "does it retrieve" — does the text fit inside one chunk. Call the
+      fraction that do your <b>containment rate</b>. If it is 0.7, then 30% of
+      your questions cannot be answered correctly by any retriever, any
+      reranker, or any model, and no amount of prompt work will move them.
+    </li>
+    <li>
+      Only for the questions that pass containment, measure whether the
+      containing chunk is retrieved at your <code>top_k</code>. That is
+      [[rag-evaluation-recall-at-k|recall@k]], and it is a fair number only when
+      it is conditioned on containment. Reported unconditionally it silently
+      mixes a splitter bug with a ranking bug.
+    </li>
+    <li>
+      Re-run steps 2 and 3 for four or five chunk sizes. You are not looking for
+      the maximum — the strip above shows what that surface looks like. You are
+      looking for whether the sizes disagree about <em>which</em> questions fail.
+      If they do, and they will, that tells you the failures are boundary
+      accidents rather than a size problem, and the fix is structural.
+    </li>
+  </ol>
+
+  <p>
+    Two concrete things to check in your existing pipeline today. First, print
+    the actual chunks — <code>print(repr(chunks[i]))</code>, not the count. If
+    they start mid-word, your separator list never reached a boundary that
+    existed in the document. Second, verify that your overlap is real:
+    <code>chunks[i][-overlap:] == chunks[i+1][:overlap]</code> should hold for
+    some i, and on a document of short paragraphs with the recursive splitter it
+    will hold for none of them.
+  </p>
+
+  <p>
+    And before tuning anything, check the boring failure. The encoder has a hard
+    input limit that is usually shorter than the chunk you are feeding it:
+    <code>all-MiniLM-L6-v2</code> ships <code>max_seq_length: 256</code> word
+    pieces. A 1,000-character chunk is roughly 250 tokens, which just fits; a
+    2,000-character chunk does not, and the second half of every one of those
+    chunks was silently truncated before it was ever embedded. That is not a
+    chunking trade-off. That is text you believe is in your index and is not.
+  </p>
+
+  <div class="dc-quiz" id="dc-chunk-quiz">
+    <p class="dc-quiz-q">
+      You raise <code>chunk_overlap</code> from 0 to 100 and your evaluation
+      set's recall@5 improves from 0.61 to 0.64. What is the most likely reason
+      the gain is so small?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="model">The embedding model is too weak to exploit the extra context</button>
+      <button type="button" data-choice="dupes" data-correct="1">Overlap rescued the short answers and spent top-5 slots on duplicates of chunks already there</button>
+      <button type="button" data-choice="k">top_k of 5 is too small for the extra chunks the overlap created</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+</section>
+
+
+
+
+
+<script>
+(function () {
+  var root = document.getElementById("dc-chunk-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    model: "The encoder never saw the boundary decision. Overlap changes which text is in which chunk, not how well the model represents text — and the questions that overlap fixes are the ones where the answer was previously cut in half, which is a splitter fact, not a model fact.",
+    dupes: "Right. Overlap rescues answers shorter than the overlap, which is a real but bounded gain, and it pays by putting near-identical chunks into the shortlist. Watch the duplicates readout in the simulation: at chunk_size 400 and overlap 200 the top 3 stops being three independent pieces of evidence. The measurement worth making is containment rate — what fraction of your labelled answer spans fit inside a single chunk — because that is the ceiling overlap is moving.",
+    k: "Raising top_k would help if the containing chunks existed and were being outranked. But the extra chunks overlap creates are mostly copies of chunks already in the list, so a larger k spends more context on the same text."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

@@ -1,0 +1,167 @@
+{
+  "slug": "llm-speculative-decoding",
+  "title": "Speculative Decoding Spends Arithmetic You May Not Have",
+  "aliases": [
+    "speculative decoding",
+    "speculative sampling",
+    "draft model",
+    "draft-and-verify",
+    "num_speculative_tokens",
+    "draft acceptance rate",
+    "mean acceptance length",
+    "bonus token",
+    "prompt lookup decoding",
+    "n-gram speculative decoding",
+    "assisted generation",
+    "EAGLE",
+    "Medusa",
+    "multi-token prediction head",
+    "self-speculative decoding"
+  ],
+  "technology": "LLM internals",
+  "subsystem": [
+    "inference",
+    "decoding",
+    "latency"
+  ],
+  "difficulty": 4,
+  "readMinutes": 16,
+  "status": "published",
+  "tier": "pro",
+  "summary": "A small draft model proposes several tokens, the target model checks all of them in one forward pass, and a rejection-sampling step keeps the output distribution provably identical to the target model's — so the technique converts one memory-bound pass that produced one token into one memory-bound pass that produces several, buying tokens with tensor-core arithmetic that a decode pass was leaving idle rather than with any reduction in work.",
+  "misconception": "That speculative decoding is a free 2-3x that you tune by raising the acceptance rate, so a better draft model always means a bigger speedup. It is neither free nor mainly about acceptance. It performs strictly more arithmetic than plain decoding — Leviathan et al. put the increase at (1-alpha)(gamma*c_hat + gamma + 1)/(1 - alpha^(gamma+1)) — and pays for it out of the tensor cores that a bandwidth-bound decode pass leaves idle. The paper's walltime analysis says so in as many words: it assumes 'we have enough compute resources to support the increased concurrency', and its measurements were taken at batch size 1. On a server that has already spent that idle arithmetic on a large continuous batch, the identical setting becomes a throughput regression, which is why the same feature is reported as a 2.8x win and as 'slower than baseline at concurrency > 8'. And a better draft model can lower the speedup rather than raise it: in the paper's own table a T5-large draft with alpha=0.82 yields 1.7x where a T5-small draft with alpha=0.75 yields 3.4x, because the cost coefficient grew faster than acceptance did. The one thing that genuinely does not change is the output distribution.",
+  "symptoms": [
+    "speculative decoding is slower than without it",
+    "vllm spec decode no speedup",
+    "num_speculative_tokens does not improve throughput",
+    "speculative decoding slower at high concurrency",
+    "draft acceptance rate is high but throughput is the same",
+    "TTFT regression after enabling speculative decoding",
+    "how many speculative tokens should I use",
+    "does speculative decoding change model output quality",
+    "spec decode helps latency but hurts throughput",
+    "mean acceptance length low vllm",
+    "EAGLE slower than baseline",
+    "why does a bigger draft model give a smaller speedup",
+    "speculative decoding out of memory",
+    "2.8x speedup from the blog post is unreproducible"
+  ],
+  "edges": [
+    {
+      "slug": "llm-arithmetic-intensity",
+      "kind": "prerequisite",
+      "note": "The entire gain is arithmetic the decode pass was already paying for and not using; without the roofline this looks like getting something for nothing."
+    },
+    {
+      "slug": "llm-kv-cache",
+      "kind": "prerequisite",
+      "note": "The draft model keeps its own cache over the same tokens, and on Qwen3 that cache is 78% the size of the target's — which is where most of the cost actually is."
+    },
+    {
+      "slug": "llm-continuous-batching",
+      "kind": "contrasts-with",
+      "note": "Both techniques are bids for the same idle tensor cores. Whichever one gets there first leaves nothing for the other, which is why published speedups measured at batch size 1 do not survive a loaded server."
+    },
+    {
+      "slug": "llm-grouped-query-attention",
+      "kind": "mentions",
+      "note": "Why the draft model's cache is nearly as large as the target's: layer count and KV-head count barely shrink between the two."
+    },
+    {
+      "slug": "llm-paged-attention",
+      "kind": "mentions",
+      "note": "The draft model's blocks come out of the same pool, so enabling speculation lowers the batch size the scheduler can reach."
+    },
+    {
+      "slug": "llm-quantization",
+      "kind": "contrasts-with",
+      "note": "The other way to buy decode speed from the memory system, and the one that gets cheaper rather than more expensive as the batch grows."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://arxiv.org/abs/2211.17192",
+      "source": "other",
+      "signal": "primary source: Leviathan, Kalman & Matias, ICML 2023",
+      "note": "Gives Algorithm 1, proves the output distribution is unchanged, derives E(tokens) = (1-a^(g+1))/(1-a) and the walltime and total-operations theorems, and states the compute-availability assumption the deployment failures all violate.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://arxiv.org/abs/2302.01318",
+      "source": "other",
+      "signal": "primary source: Chen et al., DeepMind, speculative sampling on Chinchilla 70B",
+      "note": "The independent derivation, reporting 2x-2.5x on Chinchilla 70B and confirming the distribution-preserving property.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/4630",
+      "source": "github",
+      "signal": "18 reactions, 28 comments",
+      "note": "The long-running vLLM issue for making draft-model speculative decoding actually pay off, which is the strongest signal that the naive version does not.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/10318",
+      "source": "github",
+      "signal": "1 reaction, 3 comments",
+      "note": "\"Results from the vLLM Blog article 'How Speculative Decoding Boosts vLLM Performance by up to 2.8x' are unreproducible\" — someone measuring the headline number and not finding it.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/42505",
+      "source": "github",
+      "signal": "1 reaction, 9 comments",
+      "note": "\"slower than baseline at concurrency > 8\" — the boundary in the title, reported as a bug rather than as the predicted consequence of a saturated batch.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/49369",
+      "source": "github",
+      "signal": "0 reactions, 0 comments, unanswered",
+      "note": "\"much slower than no-spec on single B300 — config check, or not effective on a saturated batch yet?\" — an operator who has guessed the right answer and cannot confirm it.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/5239",
+      "source": "github",
+      "signal": "1 reaction, 7 comments",
+      "note": "\"Speculative Performance almost same or lower\" — the plainest statement of the symptom.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/39790",
+      "source": "github",
+      "signal": "1 reaction, 9 comments",
+      "note": "A time-to-first-token regression from enabling speculation, which is the cost nobody expects because the technique is sold as a latency win.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/14941",
+      "source": "github",
+      "signal": "1 reaction, 2 comments",
+      "note": "\"Speculative Decoding vs. Standard Inference\" — asked as though the comparison had one answer.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/blob/main/vllm/v1/spec_decode/metrics.py",
+      "source": "github",
+      "signal": "primary source: SpecDecodingLogging and SpecDecodingProm",
+      "note": "Defines the log line and the counters, including the per-position acceptance vector that shows acceptance falling with draft position and therefore why gamma has a ceiling.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/blob/main/vllm/config/speculative.py",
+      "source": "github",
+      "signal": "primary source: SpeculativeConfig",
+      "note": "The configuration surface: num_speculative_tokens, method (ngram, medusa, eagle, eagle3, draft_model, and the MTP family), and the draft model's own quantization.",
+      "capturedAt": "2026-08-20"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-20",
+  "review": {
+    "passedAt": "2026-08-20",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "Primary sources read directly, not summarised from anywhere. Leviathan, Kalman & Matias (arXiv 2211.17192v2) pulled as PDF and read: Theorem 3.11 is verbatim '(1-alpha)(gamma*c_hat+gamma+1)/(1-alpha^(gamma+1))' as the lesson prints it; Corollary 3.6 is 'alpha = 1 - E(D_LK(p,q)) = E(min(p,q))'; Section 3.3 contains both quoted phrases, 'assume that we have enough compute resources to support the increased concurrency' and 'we can run gamma + 1 concurrent evaluations of Mp in parallel without increasing the walltime'; Section 4.1 says measurements were taken 'with a batch size of 1 on a single TPU-v4'. Table 2 confirms the lesson's T5 list exactly: ENDE T5-small alpha 0.75 gamma 7 -> 3.4X, T5-base 0.80 -> 2.8X, T5-large 0.82 -> 1.7X, so acceptance rising while speedup halves is the paper's own measurement and not an artefact of this page. Section 3.6 confirms the bigram claim word for word: 'a trivial bigram model, we get alpha ~ 0.2 which leads to an inference speed improvement factor of 1.25X with gamma = 3'. Chen et al. (arXiv 2302.01318) abstract confirms '2-2.5x decoding speedup' on Chinchilla 70B with distribution preservation. vLLM main branch read at vllm/v1/spec_decode/metrics.py: the log block in the lesson matches SpecDecodingLogging.log()'s format string field for field and in order; the source computes mean_acceptance_length = 1 + (num_accepted_tokens / num_drafts) and acceptance_rates = sum(pos_matrix) / num_drafts, which confirms the lesson's load-bearing claim that the per-position vector is counted over EVERY draft rather than over the drafts that reached that position, and the simulation implements the same convention. The three PromQL queries are copied correctly from the SpecDecodingProm docstring. vllm/config/speculative.py confirms the method list (ngram, medusa, mlp_speculator, draft_model, suffix, custom_class, plus EagleModelTypes which contains eagle/eagle3 and the MTP family) and confirms that supplying `model` without `method` infers 'draft_model', as the code comment in the lesson's example says. Hardware and model shapes re-derived: NVIDIA's H100 spec table gives 3.35 TB/s for the SXM 80GB and 1,979 TFLOPS BF16 tensor core with the sparsity asterisk, so the simulation's 989e12 is the correct dense BF16 figure and the caption's 'dense BF16' wording is right. All three Qwen3 config.json files fetched from Hugging Face match the simulation's build() arguments exactly (8B: 36 layers, 4096 hidden, head_dim 128, 32 Q heads, 8 KV heads, 12288 FFN, 151936 vocab, untied; 0.6B and 1.7B: 28 layers, 8 KV heads, tied). The parameter formula reproduces 8.190B, 0.596B and 1.720B against the published 8.2B, 0.6B and 1.7B, and the KV figures fall out as 144 KiB and 112 KiB per token, i.e. the 78% the lesson quotes. EVERY NUMBER IN THE PROSE RE-DERIVED from the simulation's own plain()/spec() in a headless Node harness. Confirmed exactly: 1.94x / 311 vs 160 tokens per second / 2.63 acceptance length / 26% draft share / 2.06x arithmetic at batch 1; 0.88x with 2.61 and 2.07x at batch 64; 0.65x at 1024; idle 98 / 62 / 45 / 5 percent at 1, 32, 64, 1024; 15.26 GiB of weights; verify pass 15.6 GiB, 0.09 TFLOP, 6.23 ms against 0.12 ms; 1.39x for the 1.7B draft and 1.86x at alpha 0.95; 72% draft share and 0.71x at 8,192 context with 64 sequences; both gamma ladders (1.61/1.94/1.94/1.74/1.42 at batch 1 and 1.26/1.27/1.05/0.94/0.58 at 32); 2.29x and 3.10 under flat acceptance and the 18% gap; the per-position vector 0.751, 0.477, 0.261, 0.123, which is both the simulation's converged value and the analytic one (0.750, 0.478, 0.259, 0.119); the n-gram drafter holding above 2.3x at every batch size at 2,048 context and only falling to 0.97x at 1,024 sequences with 512 tokens each. CORRECTED, two blocking arithmetic errors where the prose asserted numbers the simulation does not produce. (1) The Theorem 3.11 paragraph claimed that alpha=0.75, gamma=4 and negligible c_hat give 'about 2.0x - which is what the simulation's arithmetic readout reports'. The formula actually gives 1.639; I checked my evaluation of it against the paper's own Table 1, which lists 1.63X for alpha=0.8, gamma=5 at c=c_hat=0, and my method reproduces 1.626 for that row. The claimed agreement with the readout was manufactured: 2.06 is the default configuration, which has a real 0.6B draft (c_hat not negligible) and decaying acceptance (not i.i.d.). Rewritten to state 1.64x from the formula, then to have the reader reproduce it by setting the drafter to n-gram and acceptance to flat, where the readout genuinely says 1.62x, and to explain that turning both assumptions off is what produces 2.06x. I verified the arithmetic ratio is stable across batch size (1.62-1.65 flat/n-gram, 2.04-2.10 at defaults) before adding the sentence that says so. (2) 'the difference between 3.05 and 3.98 expected tokens - a 30% improvement' was wrong: (1-0.75^11)/0.25 is 3.83, a 26% improvement. 3.98 corresponds to gamma=17, which I added as the honest version along with the 0.75^17 survival probability of that seventeenth guess. ALSO CORRECTED: the lede asserted a flat 'between two and three times as much arithmetic'; the simulation spans 1.02x to 9.59x across its controls, so it now names the two figures it can defend (2.06x at the opening settings, 4.53x at ten drafted tokens). The vLLM log block was presented in a way that read as a captured server log; the field names and order are genuinely from SpecDecodingLogging, but the values are this page's simulation at 64 concurrent sequences, and a caption now says so. Expanded 'KV' and 'i.i.d.' at first use. Added the reciprocal contrasts-with edges the record was missing: llm-continuous-batching had none pointing back, and llm-quantization only had a mentions edge. No prerequisite cycle - neither llm-arithmetic-intensity nor llm-kv-cache declares this lesson as a prerequisite. ROBUSTNESS: swept 64,680 configurations (three drafters x both acceptance models x all 11 batch sizes x gamma 1-10 x alpha 0.30-0.95 x all seven context lengths). Nothing throws; every readout is finite and in range; acceptance length never exceeds gamma+1; the simulation never reports less arithmetic than plain decoding and never under-produces the requested tokens. Both extremes are instructive: 0.11x for a 1.7B draft at 1,024 sequences with a bad drafter, 9.47x for a free drafter at batch 1 with long context. The boundary where the fix fails is reachable by the primary control and is the point of the lesson. FREE PREVIEW: curled anonymously; the served page carries document.getElementById(\"dc-sd\") and the whole simulation, and the gated sections and quiz are absent. DELIBERATELY SIMPLIFIED, and the caption says so: absolute token rates are a sketch, not a benchmark - each pass is costed as max(bytes/bandwidth, FLOP/rate) at 80% and 75% of peak with kernel launch and sampling ignored, so the ratios are the lesson and the token counts are not. Acceptance is a seeded Bernoulli chain whose 0.85-per-position decay is illustrative, which the caption flags and which points the reader at vLLM's real per-position metric instead. The n-gram drafter is modelled as exactly zero cost, which flatters it slightly - a real prompt-lookup drafter does table work - and the lesson separately warns that its real alpha on open-ended text is 0.2 to 0.4 rather than the slider's 0.75. The KV cache is assumed to have room for every sequence, which is stated in the help text and handed off to the continuous-batching lesson."
+  }
+}

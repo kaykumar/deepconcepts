@@ -1,0 +1,170 @@
+{
+  "slug": "postgres-hot-updates",
+  "title": "Heap-Only Tuple Updates and fillfactor",
+  "aliases": [
+    "Heap-Only Tuple",
+    "heap-only tuples",
+    "HOT update",
+    "HOT chain",
+    "HEAP_ONLY_TUPLE",
+    "HEAP_HOT_UPDATED",
+    "n_tup_hot_upd",
+    "n_tup_newpage_upd",
+    "fillfactor",
+    "redirect line pointer",
+    "index write amplification"
+  ],
+  "technology": "Postgres",
+  "subsystem": [
+    "storage",
+    "heap",
+    "updates"
+  ],
+  "difficulty": 4,
+  "readMinutes": 16,
+  "status": "published",
+  "tier": "pro",
+  "summary": "An UPDATE can skip writing index entries entirely — a Heap-Only Tuple update — but only when no column referenced by any non-summarizing index changes and the new row version fits on the same 8 kB page as the old one, which is why fillfactor is a tuning knob and why touching one indexed column forfeits the optimisation for every index on the table.",
+  "misconception": "That an UPDATE only writes to the indexes whose columns it changed, and that Postgres decides this per index. It is one all-or-nothing test per statement: change a single column that any non-summarizing index references and every index on the table gets a new entry, including the six that index columns you did not touch. And even an update that touches no indexed column falls back to that same cold path whenever the old row's page has no free space — which at the default fillfactor of 100 is most pages, most of the time.",
+  "edges": [
+    {
+      "slug": "postgres-mvcc-vacuum",
+      "kind": "prerequisite",
+      "note": "HOT is an optimisation on top of MVCC's write-a-new-version rule; pruning obeys the same removable cutoff vacuum does."
+    },
+    {
+      "slug": "postgres-index-bloat",
+      "kind": "next",
+      "note": "The index entries a non-HOT update writes are what a B-tree cannot compact away afterwards."
+    },
+    {
+      "slug": "postgres-free-space-map",
+      "kind": "contrasts-with",
+      "note": "On-access pruning frees space and deliberately does not record it in the free space map, so the hole stays reserved for the next HOT update to that same page instead of being offered to any inserter."
+    },
+    {
+      "slug": "postgres-index-only-scans",
+      "kind": "mentions",
+      "note": "A covering INCLUDE column is still an indexed column for the HOT test."
+    },
+    {
+      "slug": "postgres-autovacuum-tuning",
+      "kind": "mentions",
+      "note": "HOT pruning is what keeps a page reusable between autovacuum rounds."
+    },
+    {
+      "slug": "postgres-vacuum-full-alternatives",
+      "kind": "mentions",
+      "note": "A fillfactor change only reaches existing pages when the table is rewritten."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://dba.stackexchange.com/questions/345602/are-hot-updates-possible-when-non-key-index-columns-are-updated",
+      "source": "stackoverflow",
+      "signal": "1 vote, 132 views, 1 answer",
+      "weight": 132,
+      "note": "Asks the exact question this lesson answers — whether an INCLUDE column counts as indexed for the HOT test — and shows the per-index intuition being applied.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/39146956/benefits-of-a-lower-table-fillfactor-besides-hot-updates",
+      "source": "stackoverflow",
+      "signal": "4 votes, 1,324 views, 1 answer",
+      "weight": 1324,
+      "note": "Treats fillfactor as a general space knob rather than as the thing that buys HOT room, which is the framing the simulation attacks.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/42451095/postgresql-hot-updates-table-not-working",
+      "source": "stackoverflow",
+      "signal": "1 vote, 1,365 views, 1 answer",
+      "weight": 1365,
+      "note": "Someone watching n_tup_hot_upd stay at zero and not knowing which of the two preconditions failed.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/331671/postgres-heavy-updates-cause-fast-table-growth",
+      "source": "stackoverflow",
+      "signal": "2 votes, 565 views, 1 answer",
+      "weight": 565,
+      "note": "The symptom side: an update-heavy table growing far faster than its data, with no delete in sight.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/43877098/how-to-avoid-data-fragmentation-in-an-insert-once-update-once-table",
+      "source": "stackoverflow",
+      "signal": "3 votes, 2,313 views, 2 answers",
+      "weight": 2313,
+      "note": "An insert-once update-once table is the case where fillfactor pays for itself exactly once per row, and the asker cannot tell whether it is worth it.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/153755/extracting-hot-columns-into-a-separate-table",
+      "source": "stackoverflow",
+      "signal": "2 votes, 965 views, 1 answer",
+      "weight": 965,
+      "note": "Reaching for a schema split to avoid update cost, which is the workaround people find before they find HOT.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/341953/how-to-sum-and-update-a-value-by-key-in-postgresql-without-causing-table-bloat",
+      "source": "stackoverflow",
+      "signal": "-1 votes, 187 views, 1 answer",
+      "weight": 187,
+      "note": "A counter-update workload — the canonical HOT-eligible pattern — asked about purely in terms of bloat.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=16526623",
+      "source": "hackernews",
+      "signal": "215 points, 30 comments",
+      "weight": 30,
+      "note": "A storage engine proposed specifically to escape update write amplification; the thread is engineers disagreeing about how much HOT already solves.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=28486623",
+      "source": "hackernews",
+      "signal": "179 points, 89 comments",
+      "weight": 89,
+      "note": "PostgreSQL 14's bottom-up index deletion made the front page because index write amplification from non-HOT updates is a widely felt cost.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/current/storage-hot.html",
+      "source": "docs",
+      "signal": "official reference, PostgreSQL 18",
+      "note": "States both preconditions in four lines and then stops; it never says that failing the first one writes to every index rather than one.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/access/heap/README.HOT",
+      "source": "docs",
+      "signal": "primary source, REL_18_STABLE",
+      "note": "The design document: redirect line pointers, the bitwise-equality column test, the pruning heuristic and the single-page restriction.",
+      "capturedAt": "2026-08-13"
+    }
+  ],
+  "symptoms": [
+    "table grows much faster than the data in it",
+    "n_tup_hot_upd is always 0",
+    "pg_stat_user_tables n_tup_hot_upd zero",
+    "postgres update got slow after I added an index",
+    "index keeps growing even though that column never changes",
+    "ALTER TABLE SET (fillfactor) did nothing",
+    "postgres write amplification on UPDATE",
+    "n_tup_newpage_upd is high",
+    "heap-only tuple updates not happening",
+    "does lowering fillfactor actually help updates",
+    "updating one column rewrites all indexes postgres",
+    "UPDATE causing table and index bloat with no deletes"
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-13",
+  "review": {
+    "passedAt": "2026-08-13",
+    "reviewer": "self-verified (author)",
+    "accuracyNotes": "Checked against PostgreSQL 18 documentation and the postgres source at REL_18_STABLE. No claim rests on a blog post. VERIFIED: both HOT preconditions quoted from storage-hot.html ('The update does not modify any columns referenced by the table's indexes, not including summarizing indexes. The only summarizing index method in the core PostgreSQL distribution is BRIN' and 'There is sufficient free space on the page containing the old row for the updated row'). The all-or-nothing consequence is from README.HOT: 'If any columns that are included by non-summarizing indexes are updated, the HOT optimization is not applied, and the new tuple is inserted into all indexes of the table.' The test itself is heapam.c heap_update: the HOT decision is only reached when newbuf == buffer, and is `if (!bms_overlap(modified_attrs, hot_attrs))`. Crucially the same-page fit test in heap_update is `newtupsize > PageGetHeapFreeSpace(page)` with NO fillfactor reserve, while placement on another page goes through RelationGetBufferForTuple which does apply RelationGetTargetPageFreeSpace; the simulation implements exactly that asymmetry and the lesson states it. What counts as an indexed column: relcache.c RelationGetIndexAttrBitmap loops `for (i = 0; i < indexDesc->rd_index->indnatts; i++)` — indnatts, not indnkeyatts — with an explicit comment that non-key INCLUDE columns must go into hotblockingattrs, and it separately adds pull_varattnos of the index expressions and the partial-index predicate. README.HOT confirms the predicate case in words ('including for example columns that are tested in a partial-index predicate but are not stored in the index') and confirms the bitwise-equality rule ('We insist on bitwise equality rather than using datatype-specific equality routines'). Summarizing indexes are routed to a separate bitmap that does not block HOT but is still updated (summarized_update in heap_update). The pruning heuristic is pruneheap.c heap_page_prune_opt verbatim: minfree = Max(RelationGetTargetPageFreeSpace(relation, HEAP_DEFAULT_FILLFACTOR), BLCKSZ/10), pruning when PageIsFull or free space is below it. Redirect / LP_DEAD / reusable line-pointer behaviour is from README.HOT's worked example. fillfactor defaults: table 100, range 10-100, applied by INSERT (sql-createtable.html); B-tree index default 90 (sql-createindex.html) — the lesson only claims the table default. n_tup_hot_upd and n_tup_newpage_upd wording is from monitoring-stats.html; n_tup_newpage_upd was confirmed absent from the PostgreSQL 15 docs and present in 16, which is what the lesson says. Bottom-up index deletion as a PostgreSQL 14 addition targeting version churn in indexes not logically modified is from btree.sgml and the nbtree README. DELIBERATELY SIMPLIFIED, all disclosed in the panel caption: pruning always wins its conditional cleanup lock (real pruning skips the page if it cannot, which makes a real system slightly worse than the model); the oldest-snapshot lag is a flat window of N statements rather than a real snapshot set; a modelled vacuum round every 50,000 statements reclaims LP_DEAD line pointers and index entries but never truncates; index size uses a flat 367 entries per 8 kB leaf page and models neither page splits nor bottom-up deletion, so index figures are the pre-14 worst case; and the death-code approximation charges one LP_DEAD when a heap-only version's chain leaves the page rather than tracking each chain root individually. Every figure quoted in the prose (64.5% at the defaults, 99.2% at lag 0, 100.0% at fillfactor 90, 0.0% for the indexed column at every fillfactor, 28.9% at fillfactor 90 with lag 20,000, 12.0 MB to 130.2 MB at fillfactor 10, 65 and 59 rows per page, 108 and 852 spare bytes) was read out of the model running under node, not estimated."
+  }
+}

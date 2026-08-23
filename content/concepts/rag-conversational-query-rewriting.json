@@ -1,0 +1,133 @@
+{
+  "slug": "rag-conversational-query-rewriting",
+  "title": "The Rewrite Replaces Your Question",
+  "aliases": [
+    "create_history_aware_retriever",
+    "CONDENSE_QUESTION_PROMPT",
+    "condense question",
+    "ConversationalRetrievalChain",
+    "standalone question",
+    "conversational query rewriting",
+    "query decontextualisation",
+    "rephrase_question",
+    "chat_history",
+    "history-aware retriever",
+    "multi-turn RAG",
+    "follow-up question",
+    "coreference resolution",
+    "QReCC",
+    "TREC CAsT"
+  ],
+  "technology": "RAG",
+  "subsystem": [
+    "query understanding",
+    "conversation"
+  ],
+  "difficulty": 4,
+  "readMinutes": 15,
+  "status": "published",
+  "tier": "pro",
+  "summary": "A history-aware retriever is a branch, not an enrichment: when chat_history is empty the user's string goes to the retriever, and when it is not, LangChain wires prompt | llm | StrOutputParser() | retriever, so the retriever's entire input is a sentence a language model wrote and the user's own words are discarded before any search happens.",
+  "misconception": "That adding conversation history helps the retriever understand a follow-up question. The retriever is never given the history and is never given the question — it is given one string produced by a separate model call that has never seen your index, and there is no fallback to the user's words when that string is wrong. Two consequences engineers do not expect. First, the rewriter resolves pronouns into the conversation's vocabulary, not the corpus's, so 'does using it extend that?' becomes a fluent sentence containing none of the terms the documents are written in. Second, more history is not better: past the turn where the user changes subject, a longer window drags the previous topic into the new query and retrieval gets worse, so the best window size is a property of where the topic shifts and not a value you can tune once.",
+  "symptoms": [
+    "my chatbot answers the first question fine and then goes off the rails",
+    "follow-up questions retrieve the wrong documents",
+    "why does ConversationalRetrievalChain rephrase every question I ask",
+    "how do I stop the extra LLM call for question rephrasing",
+    "the standalone question is not what I asked",
+    "RAG chatbot loses the thread after a few turns",
+    "changing the subject mid-conversation breaks retrieval",
+    "it answered a question I never asked"
+  ],
+  "edges": [
+    {
+      "slug": "rag-vector-retrieval",
+      "kind": "prerequisite",
+      "note": "what the retriever does with whatever string it is handed"
+    },
+    {
+      "slug": "rag-query-rewriting-hyde",
+      "kind": "contrasts-with",
+      "note": "HyDE changes what the query looks like to the encoder; this changes what the query says, and neither one fixes the other's failure"
+    },
+    {
+      "slug": "rag-hybrid-retrieval-fusion",
+      "kind": "mentions",
+      "note": "BM25 is where a rewrite's literal word choice becomes a score of zero"
+    },
+    {
+      "slug": "rag-evaluation-recall-at-k",
+      "kind": "next",
+      "note": "single-turn retrieval metrics cannot see a rewrite failure at all"
+    },
+    {
+      "slug": "rag-reranking",
+      "kind": "mentions",
+      "note": "a reranker reorders the candidates the rewritten query returned, so it inherits the rewrite"
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://github.com/langchain-ai/langchain/issues/4076",
+      "source": "github",
+      "signal": "22 comments, 16 reactions",
+      "weight": 22,
+      "note": "'Why does ConversationalRetrievalChain rephrase every human question?' — the reporter pastes a transcript in which the word 'Sure' is rewritten into 'Which of those activities is your personal favorite?', a question nobody asked, which is then both retrieved on and answered.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/langchain-ai/langchain/issues/2303",
+      "source": "github",
+      "signal": "90 comments, 46 reactions",
+      "weight": 90,
+      "note": "The longest ConversationalRetrievalChain thread in the repository, and it is entirely about what the chain does with history — which is the one part of it that is not documented in the place people look.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/langchain-ai/langchain/issues/9649",
+      "source": "github",
+      "signal": "17 comments",
+      "weight": 17,
+      "note": "'How to stop extra LLM call in ConversationalRetrievalChain for question rephrasing' — people discover the rewriter through their token bill rather than through their retrieval quality.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/76178954/giving-systemmessage-context-to-conversationalretrievalchain-and-conversationbuf",
+      "source": "stackoverflow",
+      "signal": "6 votes, 12,925 views, answered",
+      "weight": 12925,
+      "note": "The most-viewed Stack Overflow question on this chain is about controlling what the history-handling step does, which is the step nobody expected to exist.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://arxiv.org/abs/2010.04898",
+      "source": "other",
+      "signal": "QReCC: 14K conversations, 80K question-answer pairs over 54M passages",
+      "weight": 80000,
+      "note": "Measures the cost of the rewrite directly. Passage retrieval MRR is 0.0343 on the raw conversational question, 0.1586 on a state-of-the-art model rewrite and 0.1994 on a human rewrite; end-to-end F1 is 9.07, 19.10 and 21.82.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://arxiv.org/abs/2003.13624",
+      "source": "other",
+      "signal": "TREC CAsT 2019: 80 dialogues averaging 9-10 questions each",
+      "weight": 80,
+      "note": "The track overview reports 'a gap between automatic systems and those using the manually resolved utterances, with a 35% relative improvement of manual rewrites over the best automatic system'.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/langchain-ai/langchain/blob/master/libs/langchain/langchain_classic/chains/history_aware_retriever.py",
+      "source": "docs",
+      "signal": "the function's whole body is one RunnableBranch, 12 lines",
+      "note": "Primary source for the mechanism: the non-empty-history branch is 'prompt | llm | StrOutputParser() | retriever', and x['input'] appears only in the other branch.",
+      "capturedAt": "2026-08-20"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-20",
+  "review": {
+    "passedAt": "2026-08-20",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "Every library claim checked against the shipped source, not against docs or blog posts. langchain/langchain_classic/chains/history_aware_retriever.py: the RunnableBranch block quoted in the lesson is VERBATIM from the file, including both inline comments, and it does end '.with_config(run_name=\"chat_retriever_chain\")', which is the run name step 1 of the checklist tells the reader to attach a callback to. x[\"input\"] genuinely appears only in the empty-history branch, so the lesson's spine — that there is no fallback to the user's words — is what the code does. chains/conversational_retrieval/prompts.py: CONDENSE_QUESTION_PROMPT's template is 'Given the following conversation and a follow up question, rephrase the follow up question to be a standalone question, in its original language.' plus the Chat History / Follow Up Input / Standalone question scaffolding. chains/conversational_retrieval/base.py: 'rephrase_question: bool = True' with the docstring 'If `True`, will pass the new generated question along', 'return_generated_question: bool = False', and _get_chat_history() which formats each turn as 'Human: ...' and 'Assistant: ...', confirming the simulation's toggle label that the assistant's turns are part of the history. from_llm's signature defaults condense_question_prompt to CONDENSE_QUESTION_PROMPT. GitHub issue 4076 fetched: the title is exactly 'Why does ConversationalRetrievalChain rephrase every human question?' and the transcript really does show Human 'Sure' rewritten to 'Which of those activities is your personal favorite?'. Lucene's BM25Similarity.java confirms the simulation's constants: the no-arg constructor is this(1.2f, 0.75f, true, -1f) and idf is commented and implemented as log(1 + (docCount - docFreq + 0.5)/(docFreq + 0.5)), matching the caption character for character. QReCC (arXiv 2010.04898) pulled as PDF: Table 5 gives Original MRR 0.0343 / R@100 11.71, Transformer++ 0.1586 / 41.51, Human 0.1994 / 49.36, and Table 6 gives End-to-End F1 of 9.07, 19.10 and 21.82 — all nine figures in the lesson are exact. The abstract confirms 14K conversations, 80K question-answer pairs, 54M passages. The derived ratios check out: 0.1586/0.0343 = 4.62 for the quoted 4.6x, 0.1994/0.1586 = 1.257 for the quoted 26%, and 49.36 - 41.51 = 7.85 for 'almost 8 points'. EVERY SIMULATION NUMBER RE-DERIVED in a headless Node harness driving the lesson's own runConvo() and bm25(). Confirmed exactly: 3 of 5 at window 0 and 2 of 5 at window 1 on the shifting conversation; turn 3 at rank 11 of 11 with a score of 0.00 raw, rising to rank 2 at 5.17 at window 2; turn 5 going from rank 8 to rank 5; turn 4's rewrite to 'why does the session lifetime keep going after the client gives up?' scoring the session-lifetime document at 6.50 against 3.04 for the document that answers it; the window-2 decision log resolving the entity slot to 'the session lifetime' introduced by the ASSISTANT at turn 3, which is the compounding the prose describes and which I traced through the slot pool to confirm; the 'service accounts' override on turn 3 changing turn 4's substitution to 'the service account token' and moving its document from rank 2 to rank 3; the three gated probes ('the non-interactive ones' -> 11th, 'service accounts' -> 1st at 6.08, 'auth_token_ttl_service' -> 1st); the full window matrix (shifting: 3,2,2,2,2,2 of five; single-subject: 3,4,4,4,4,4) and turn 3 never better than rank 2 at any window. Nothing was off. CORRECTED, three findings. (1) MISATTRIBUTION: the lesson quoted CONDENSE_QUESTION_PROMPT's instruction as though it were the prompt create_history_aware_retriever uses. It is not — that function takes an arbitrary caller-supplied prompt, and its own docstring example pulls 'langchain-ai/chat-langchain-rephrase' off the hub. CONDENSE_QUESTION_PROMPT is the default of the older ConversationalRetrievalChain.from_llm. Rewritten into a separate paragraph that says which is which and keeps the quote attached to the right object. (2) FABRICATED QUOTATION: the TREC CAsT sentence in quotation marks ('a gap between automatic systems and those using the manually resolved utterances, with a 35% relative improvement...') does not appear in arXiv 2003.13624. I pulled the PDF and replaced it with the two sentences the overview actually contains: 'the results using the manually resolved queries demonstrates a gap of approximately 35% over the best automatic system' and 'the gap between the best manual and automatic runs is large, a 26% relative difference in median and 35% relative difference in the best runs'. The dialogue count was also loose: the paper says 30 training and 50 evaluation topics 'each with about ten turns', so 80 total is right but 'nine to ten questions each' was not the paper's wording, and it now says about ten turns. (3) FOLKLORE RISK: the lesson described QReCC's model column as 'state-of-the-art' and its human-model gap as 'permanently lost'. Transformer++ is the paper's own 2020 encoder-decoder rewriter, not a modern language model, so a permanence claim is not supported by the measurement. Reworded to name the model and its vintage, to call the model column a floor, and to separate what the two benchmarks do establish (a residual exists, measured twice by different groups on different corpora) from what they do not (its size today). Also corrected 'three lines long' for a prompt template that is six lines. Added the reciprocal contrasts-with edge on rag-query-rewriting-hyde, which the record was missing in that direction. ROBUSTNESS: swept 1,944 configurations — both conversations, all six window sizes, the assistant-turns toggle both ways, and a free-text override on each of the five turns drawn from a list of hostile strings (empty, whitespace only, punctuation only, a single character, accented text, a 3,200-character repetition, an HTML script tag, terms absent from the corpus). Nothing throws, no score is NaN or negative, every rank stays within 1 to 11, no unfilled {entity} or {predicate} template slot ever leaks into a query, and no decision-log line ever renders 'undefined'. Both extremes of the primary control are instructive: window 0 is the no-rewrite branch and window 5 is full history, and on the two conversations they give opposite verdicts, which is the lesson. The assistant-turns toggle is not decorative either — turning it off changes turn 5 from rank 5 to rank 4 on the shifting conversation. FREE PREVIEW: curled anonymously; the served page carries document.getElementById(\"dc-qrewrite\") and the whole first simulation, and the gated sweep, quiz and prose are absent. QReCC appears once on the free page inside the evidence sidebar, which is rendered for everyone by design and is not a paywall leak. DELIBERATELY SIMPLIFIED, and the caption already said so before I got here: the rewriter is a substitution rule, not a language model — it replaces each unresolved reference with the most recent phrase of the right kind in the visible window. The retriever is not simplified; it is BM25 computed live over the eleven documents. One nuance the caption does not spell out and that I checked: the scoring function uses the classic Okapi numerator f*(k1+1) where Lucene drops the (k1+1) factor, which scales every score by 2.2 and cannot change any ranking, so every rank in the lesson is what Lucene would produce and only the absolute score values differ. The corpus and both conversations are written for the page. No timing is claimed anywhere."
+  }
+}

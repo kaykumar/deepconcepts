@@ -1,0 +1,143 @@
+{
+  "slug": "tcp-bufferbloat",
+  "title": "A speed test cannot see bufferbloat, and a smaller buffer is not the fix",
+  "aliases": [
+    "bufferbloat",
+    "buffer bloat",
+    "fq_codel",
+    "sch_cake",
+    "CoDel",
+    "AQM",
+    "active queue management",
+    "latency under load",
+    "smart queue management",
+    "SQM",
+    "ping spikes while uploading"
+  ],
+  "technology": "Networking",
+  "subsystem": [
+    "transport",
+    "queueing",
+    "active queue management"
+  ],
+  "difficulty": 4,
+  "readMinutes": 16,
+  "status": "published",
+  "tier": "pro",
+  "summary": "A loss-based sender keeps growing its window until something is dropped, so a large unmanaged buffer at the bottleneck becomes the sender's operating point and every packet behind it inherits the whole queue as delay; the fix is a queue that drops by how long a packet has waited and schedules by flow, installed on a device you can actually configure.",
+  "misconception": "That bufferbloat is a hardware defect in somebody else's router, that a speed test will show it, and that the cure is a smaller buffer or a faster link. The queue is built by your own bulk flows, so a speed test — which measures exactly the quantity bufferbloat does not damage — reports the link as healthy while a video call on the same link is unusable. Shrinking the buffer trades latency for throughput and there is no single size that is right at two different link rates. And selecting fq_codel changes nothing at all unless you also shape a few percent below line rate, because until you do, the queue forms in the modem downstream of every qdisc you configured.",
+  "edges": [
+    {
+      "slug": "tcp-bandwidth-delay-product",
+      "kind": "prerequisite",
+      "note": "Bufferbloat is precisely the region above one BDP: everything there is queue rather than throughput."
+    },
+    {
+      "slug": "tcp-congestion-control",
+      "kind": "prerequisite",
+      "note": "A loss-based controller has to overfill the buffer to find its edge, which is why the buffer size becomes the operating point."
+    },
+    {
+      "slug": "tcp-ecn",
+      "kind": "next",
+      "note": "The same control signal without the retransmission: CoDel marks instead of dropping when both ends negotiated it."
+    },
+    {
+      "slug": "tcp-bbr",
+      "kind": "next",
+      "note": "A sender that estimates the bandwidth-delay product directly does not need the buffer to tell it when to stop."
+    },
+    {
+      "slug": "tcp-nagle-delayed-ack",
+      "kind": "contrasts-with",
+      "note": "The other way a link with spare capacity delivers terrible latency, on the small-write side rather than the queue side."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://news.ycombinator.com/item?id=17448022",
+      "source": "hackernews",
+      "signal": "207 points, 109 comments (HN Algolia, retrieved 2026-08-20)",
+      "weight": 207,
+      "note": "A hundred comments on 'What can I do about bufferbloat?', most of them people discovering that their fast connection carries a quarter of a second of self-inflicted queue.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=17453854",
+      "source": "hackernews",
+      "signal": "163 points, 48 comments (HN Algolia, retrieved 2026-08-20)",
+      "weight": 163,
+      "note": "An entire write-up needed to explain how to put a managed queue on one home router, which is what a one-line fix looks like when the hard part is knowing where the queue is.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=3947180",
+      "source": "hackernews",
+      "signal": "115 points, 20 comments (HN Algolia, retrieved 2026-08-20)",
+      "weight": 115,
+      "note": "'TCP doesn't suck, and all the proposed bufferbloat fixes are identical' — the argument about whether this is a sender problem or a queue problem, still running.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/lynxthecat/cake-autorate/issues/350",
+      "source": "github",
+      "signal": "90 comments, closed (GitHub API, retrieved 2026-08-20)",
+      "note": "Ninety comments to get bufferbloat under control on one ADSL line — because the shaper has to be set below a line rate that is itself moving.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/systemd/systemd/issues/9725",
+      "source": "github",
+      "signal": "55 comments, open (GitHub API, retrieved 2026-08-20)",
+      "note": "Years of argument about which queue discipline should be a Linux host's default, which is the same question as who is responsible for the queue.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://www.rfc-editor.org/rfc/rfc8289.txt",
+      "source": "docs",
+      "signal": "primary source for CoDel's control law and its two constants",
+      "note": "Specifies the 5 ms target sojourn time, the 100 ms interval, the drop schedule at interval divided by the square root of the drop count, and the rule that a queue holding one MTU or less is never dropped from.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://www.rfc-editor.org/rfc/rfc7567.txt",
+      "source": "docs",
+      "signal": "IETF best current practice on queue management (BCP 197)",
+      "note": "Recommendation 1 is that network devices SHOULD implement some AQM mechanism, and recommendation 3 that AQM algorithms SHOULD NOT require tuning in common use cases; section 2.1 states that AQM is needed even on devices that already use per-flow queueing, because scheduling algorithms by themselves do not control the overall queue size.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/sched/sch_cake.c",
+      "source": "docs",
+      "signal": "primary source for what CAKE actually defaults to",
+      "note": "cake_config_init sets rate_bps = 0, 'unlimited by default', so an unshaped cake instance never becomes the bottleneck and never sees the queue it was installed to manage; cobalt_should_drop prefers INET_ECN_set_ce and only discards when the packet is not ECN-capable.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/systemd/systemd/blob/main/sysctl.d/50-default.conf",
+      "source": "docs",
+      "signal": "primary source for why most Linux hosts show fq_codel",
+      "note": "Ships net.core.default_qdisc = fq_codel under the comment 'Fair Queue CoDel packet scheduler to fight bufferbloat' — the kernel's own default is still pfifo_fast (net/sched/sch_generic.c: default_qdisc_ops = &pfifo_fast_ops, and CONFIG_DEFAULT_NET_SCH falls back to \"pfifo_fast\").",
+      "capturedAt": "2026-08-20"
+    }
+  ],
+  "symptoms": [
+    "video call stutters when someone uploads",
+    "ping fine but download slow",
+    "high ping under load",
+    "latency spikes while uploading",
+    "speed test is fine but games lag",
+    "ssh is unusable during a backup",
+    "gaming ping goes from 20ms to 400ms when downloading",
+    "fq_codel did not help",
+    "how do I set the cake bandwidth parameter",
+    "why is my latency 300ms on a gigabit connection"
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-21",
+  "review": {
+    "passedAt": "2026-08-21",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "Reviewed against primary sources opened directly, not summaries. RFC 8289: TARGET 5 ms (4.3), INTERVAL 100 ms (4.2), control_law returning 't + INTERVAL / sqrt(count)' — CORRECTED, the code comment cited section 5.2 (Per-Queue State); control_law is in 5.6 (Helper Routines). Non-starvation rule re-worded to the RFC's own form from 4.1 ('CoDel makes another check before dropping to see if at least an MTU worth of bytes remains in the buffer. If not, the packet SHOULD NOT be dropped'). RFC 7567 2.1 — CORRECTED, the lesson quoted 'scheduling algorithms by themselves do not control the overall queue size.' and silently dropped the sentence's tail; it now reads '...the overall queue size or the sizes of individual queues.' verbatim. Linux master checked line by line: net/sched/sch_generic.c:37 'const struct Qdisc_ops *default_qdisc_ops = &pfifo_fast_ops', net/sched/Kconfig DEFAULT_NET_SCH 'default \"pfifo_fast\" if DEFAULT_PFIFO_FAST', systemd sysctl.d/50-default.conf net.core.default_qdisc = fq_codel — the lesson states this divergence explicitly rather than repeating the common claim that fq_codel is the kernel default. sch_cake.c:2820 'q->rate_bps = 0; /* unlimited by default */' in cake_config_init, and cobalt_should_drop at 555-556 'if (!(vars->ecn_marked = INET_ECN_set_ce(skb))) reason = QDISC_DROP_CONGESTED;' — both quoted verbatim and correctly located. sch_fq_codel.c fq_codel_init: sch->limit = 10*1024, flows_cnt = 1024, quantum = psched_mtu (= dev->mtu + hard_header_len = 1514), and the new_flows -> old_flows requeue at line 312, all of which the model implements. CUBIC beta 0.7, C 0.4, alpha = 3(1-beta)/(1+beta) per RFC 9438. DOCUMENT-ORDER REPLAY (scripts/replay.mjs, one step per instruction, cumulative control state): 67 assertions, all passing after five carry-over defects were CORRECTED — (1) 'Select pfifo_fast, set the shaper to 95%' quoted 575/648 ms but the reader arrives with the rate slider left at 1 Gbps by the previous paragraph, where it reads 20/23 ms; (2) the wobble paragraph's 17/47 ms, 12 ms modem queue and the 37/18/12 ms shaper walk are all one-upload figures, but the previous paragraph set eight concurrent uploads and never restored them (at eight it reads 43/122 ms, then 89/21/12); (3) 'Move the rate slider to 1 Gbps... 13 ms and 936.0 Mbps' left the 'line rate wanders' CHECKBOX ticked from two paragraphs earlier and the uploads at eight, where it reads 14 ms and 959.4 Mbps; (4) '219 ms the same call sees with no shaper' is the one-upload number — at eight uploads the panel reads 221 ms; (5) 'Leave the buffer at 512 KB' addressed a reader standing at 16 KB. Each is now an explicit restore naming the control. ETHERNET FRAMING — CORRECTED and now flagged as a simplification. The lesson claimed 'a 1500-byte packet occupies 1524 bytes of line time'; that omits the 14-byte MAC header, so a 1500-byte IP packet actually occupies 1538 and a real 20 Mbps Ethernet link carries 19.51 Mbps of payload, not 19.69. The model charges only the 24 bytes outside the frame (preamble/SFD 8, FCS 4, IFG 12); the prose now says so, gives the real 19.51, and notes the model's headroom is therefore slightly generous. Every quoted figure in the lesson is the model's and was replayed against it. PLURAL AGREEMENT — CORRECTED. The decision log built 'signalled ' + n + ' times' and reached exactly one CoDel signal at 18 settings in a 10,368-configuration sweep (e.g. codel, 50 Mbps, 16 KB, 105% shaper), reading '1 times' to a screen reader. A plural() helper now covers it; re-swept clean. SWEEP — 27,648 configurations (3 qdiscs x 8 rates x 8 buffer sizes x 9 shaper settings x 8 upload counts x wobble) produced no zero, negative, NaN or infinite throughput and no wedged sender; a 10,368-configuration re-sweep after the edits is also clean. INSTRUMENT vs THESIS — the section headed 'A smaller buffer is not the fix' is reachable at 32 KB / 20 Mbps / pfifo_fast / no shaper, where the panel reads 19 ms median at 98% of the line and the verdict row went green with no AQM and no shaper in play. The prose owns this (it quotes those very numbers and argues rate-dependence), but the log did not. ADDED a verdict branch: when the modem is still the bottleneck and CoDel signalled zero times, the green verdict now says the queue is short only because that buffer happens to be N ms at this rate, gives the same buffer's delay at 2 Mbps, and calls it a coincidence rather than a fix. 4,841 states reach the 'no standing queue left to remove' wording; the 1,009 that reach it without a managed queue all carry the caveat. Quiz: the marked-correct answer holds under its own premise (0 drops, 0 ecn_mark and new_flows_len 0 after 4.2 GB is a qdisc that is not the bottleneck). CORRECTED the 'target' distractor, which argued from maxpacket as if it measured sojourn time — maxpacket is only the largest packet dequeued (the floor for CoDel's one-MTU non-starvation check), so the feedback now rests on the drop and mark counters. Palette: --hot is the modem's unmanageable FIFO and the loaded-latency trace, --calm the router's own qdisc and the idle line, log tags bad/warn/ok map to hot/warm/calm. The 'warn' readout state was set in JS but had no CSS rule; added var(--warm), which is what amber is for. Charts carry role=\"img\" with aria-labels stating the current median, 95th percentile and per-buffer queue split; readouts and log are aria-live. Free preview fetched anonymously from :3000 — it contains the complete dc-bloat simulation and none of the gated prose. DELIBERATELY SIMPLIFIED, and said so in the model caption or prose: one direction of one link; two queues in series; no return-path ACK traffic, Wi-Fi aggregation or RTO timeouts; propagation lumped into one 12 ms constant; CoDel decided once per millisecond of arrivals rather than per packet (same drop schedule, since its next drop is scheduled in time); the 24-byte framing charge described above. Absolute milliseconds are illustrative, shapes are real. OUTSTANDING, not blocking: the contrasts-with edge to tcp-nagle-delayed-ack has no reciprocal because that record is still queued with no edges — the writer of that lesson should add it. Added [[tcp-cubic|CUBIC]] on first mention, which stubs and queues tcp-cubic. Verified against Linux master and RFC text as of 2026-08-21; the kernel-source claims should be re-checked if quoted after 2027-08-21. Lesson file sha256 718c61114524f29d2ee9e96bf960050097e7e66d1e72902edc0914d03751d8fc at the time these notes were written."
+  }
+}

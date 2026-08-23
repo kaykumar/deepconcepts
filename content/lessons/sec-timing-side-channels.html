@@ -1,0 +1,648 @@
+<section>
+  <p class="dc-lede">
+    Almost every team that has thought about timing attacks has done the same
+    one thing: replaced <code>==</code> on a secret with a constant-time
+    comparison. That change closes a channel worth about
+    <b>2.4 nanoseconds</b> per byte. In the same login handler, returning early
+    because the username does not exist skips the password hash and closes a
+    channel worth about <b>240 milliseconds</b> — a hundred million times
+    larger, and readable from the other side of the planet in two requests.
+  </p>
+
+  <p>
+    Whether a timing difference leaks is not a property of the code. It is a
+    ratio: the size of the difference, against the noise that is left after an
+    attacker filters many samples. Both halves are measurable, and the second
+    one has been measured — Crosby, Wallach and Riedi put the resolution of a
+    remote attacker at 15 to 100 microseconds across the internet and as good
+    as 100 nanoseconds over a local network.
+  </p>
+
+  <p>
+    The panel below is that measurement, run as an experiment rather than
+    quoted. It draws real samples from a skewed response-time distribution,
+    applies the attacker's filter, and reports two things: how much of the true
+    difference survives the filter, and how much noise is left. The smallest
+    readable difference falls out of those two numbers. Six real leaks from one
+    login endpoint are then checked against it.
+  </p>
+
+  <p>
+    Four moves. At the defaults — 64 samples, across the internet, averaged —
+    the floor is 1.3 ms, and the 240 ms early return is already an open book.
+    Take <b>samples per measurement</b> to 1,024 and the floor drops to 196 µs.
+    Now change nothing but the filter, from <b>the mean</b> to <b>the 5th
+    percentile</b>: 33 µs, from the same 2,048 requests. Then try <b>the
+    minimum</b>, which by every intuition should be the best filter of all.
+  </p>
+
+  <div class="dc-sim" id="dc-timing">
+    <div class="dc-controls">
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">samples per measurement <b data-out="nv">64</b></span>
+        <input type="range" data-in="n" min="0" max="11" step="1" value="6"
+               aria-label="Samples the attacker takes per measurement, as a power of two">
+        <span class="dc-mini">each one is a request; the attacker takes this many of each variant</span>
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">where the attacker is</span>
+        <select data-in="net" aria-label="Where the attacker measures from">
+          <option value="200">in the same process — a library call, no network</option>
+          <option value="2000">on the same host — over the loopback interface</option>
+          <option value="12000">in the same datacentre</option>
+          <option value="2000000" selected>across the internet</option>
+        </select>
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">how they combine the samples</span>
+        <select data-in="filter" aria-label="Statistical filter applied to the samples">
+          <option value="mean" selected>the mean</option>
+          <option value="median">the median</option>
+          <option value="p5">the 5th percentile</option>
+          <option value="min">the minimum</option>
+        </select>
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">what you did about it</span>
+        <select data-in="def" aria-label="Server-side mitigation">
+          <option value="none" selected>nothing</option>
+          <option value="jitter">add a random delay of up to 10 ms to every response</option>
+          <option value="pad">hold every response until a fixed 300 ms deadline</option>
+          <option value="rate">rate-limit to 10 requests per second per source</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="res">—</b><span>smallest readable difference</span></div>
+      <div class="dc-readout"><b data-out="slope">—</b><span>of the signal survives the filter</span></div>
+      <div class="dc-readout"><b data-out="noise">—</b><span>noise left after filtering</span></div>
+      <div class="dc-readout"><b data-out="cost">—</b><span>one measurement costs</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Six timing differences in one login endpoint</figcaption>
+      <div class="dc-bars" data-out="bars" role="img"
+           aria-label="the size of each leak on a logarithmic scale, against the attacker's current resolution"></div>
+      <div class="dc-blabels" data-out="blabels"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--hot"></span> readable at this resolution ·
+        <span class="dc-swatch dc-swatch--calm"></span> below the noise floor.
+        The scale is logarithmic and spans ten orders of magnitude. The six
+        durations are one deployment's measurements, not universal constants;
+        the noise model is calibrated so that 1,000 samples filtered at the 5th
+        percentile resolve about 200 ns in a datacentre and about 30 µs across
+        the internet, which are the figures Crosby, Wallach and Riedi measured.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>What each one tells the attacker</figcaption>
+      <div class="dc-vlog" data-out="log" aria-live="polite"></div>
+    </figure>
+  </div>
+
+  <p>
+    Two results worth stopping on. The <b>mean</b> is a bad filter here, and
+    not by a little: response times are not symmetric around a true value, they
+    are a floor with a long queue-shaped tail above it, so a low percentile
+    reads the floor while the mean reads the tail. And the <b>minimum</b>,
+    which looks like the perfect way to find a floor, collapses — read the
+    "of the signal survives the filter" number when you select it. That is not
+    noise beating it. That is the filter locking on to a fast path that never
+    did the work at all, and therefore never carried the signal.
+  </p>
+
+<style>
+  .dc-sim select {
+    width: 100%;
+    font: inherit;
+    font-size: 0.85rem;
+    padding: 0.35rem 0.4rem;
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+  }
+  .dc-mini {
+    display: block;
+    margin-top: 0.35rem;
+    font: 400 0.72rem/1.4 var(--mono);
+    color: var(--muted);
+  }
+  .dc-blabels {
+    display: flex;
+    gap: 2px;
+    margin-top: 0.5rem;
+  }
+  .dc-blabel {
+    flex: 1 1 0;
+    font: 500 0.62rem/1.35 var(--mono);
+    color: var(--muted);
+    text-align: center;
+    min-width: 0;
+  }
+  .dc-blabel b { display: block; color: var(--ink); font-size: 0.7rem; }
+  .dc-blabel[data-kind="max"] b { color: var(--hot); }
+  .dc-vlog { border-top: 1px solid var(--rule); font-size: 0.86rem; line-height: 1.55; }
+  .dc-vrow {
+    display: grid;
+    grid-template-columns: 4.6rem 1fr;
+    gap: 0.9rem;
+    padding: 0.55rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-vtag {
+    font: 600 0.62rem/1.7 var(--mono);
+    letter-spacing: 0.05em;
+    color: var(--muted);
+  }
+  .dc-vrow[data-kind="bad"] .dc-vtag { color: var(--hot); }
+  .dc-vrow[data-kind="bad"] { background: var(--hot-wash); }
+  .dc-vrow[data-kind="warn"] .dc-vtag { color: var(--warm); }
+  .dc-vrow[data-kind="warn"] { background: var(--warm-wash); }
+  .dc-vrow[data-kind="ok"] .dc-vtag { color: var(--calm); }
+  .dc-readout--hero[data-state="ok"] b { color: var(--calm); }
+  .dc-readout[data-state="warn"] b { color: var(--warm); }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-timing");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  // Everything is in nanoseconds.
+  //
+  // The response-time model: a floor, plus a one-sided queueing delay, which is
+  // why the distribution is skewed and why a low percentile beats the mean. On
+  // top of that, a small share of requests take a fast path that never performs
+  // the work being timed and so carries none of the signal — which is what
+  // ruins the minimum. The scale constants are chosen so that 1,000 samples at
+  // the 5th percentile resolve about 200 ns in a datacentre and about 30 µs
+  // across the internet, matching published measurements.
+  var FAST_P = 0.03;    // share of responses that skip the measured work
+  var FAST_W = 0.05;    // how far above zero those responses land, times sigma
+  var REPS = 32;        // independent campaigns used to measure the filter
+  var Z = 3;            // separations smaller than 3 standard errors are not a reading
+
+  var LEAKS = [
+    { ns: 240000000, name: "unknown user", what: "The handler looks up the account, finds nothing, and returns before running the password hash. The hash is the whole cost of a login.", fix: "Hash a fixed dummy password anyway, then compare the result you will discard." },
+    { ns: 900000, name: "session cache miss", what: "The session identifier is not in the local cache, so the request makes a round trip to the session store.", fix: "This one is structural. Bound what an attacker learns from it instead: a session id is high-entropy, so knowing one is absent is not worth much." },
+    { ns: 180000, name: "no such row", what: "The index probe for the account returns nothing, so the row fetch and the deserialisation never happen.", fix: "Fetch a decoy row on the miss path, or move the account lookup behind the same work either way." },
+    { ns: 9000, name: "rule short-circuit", what: "The authorisation check stops at the first rule that denies, so a subject denied by rule 1 is faster than one denied by rule 9.", fix: "Evaluate every rule and combine the results, the same way a constant-time comparison does." },
+    { ns: 2.4, name: "token compare", what: "A byte loop over a 32-byte token returns at the first mismatch, so each additional matching byte costs one more comparison.", fix: "Use the constant-time comparison in your standard library. It is free and it removes the reasoning." },
+    { ns: 0, name: "constant-time compare", what: "The same 32-byte token compared with an accumulate-and-test routine that always touches every byte.", fix: "Nothing to fix. There is no difference to measure at any sample count." }
+  ];
+
+  var DEFENCE = {
+    none:   { extra: 0,       pad: false, rate: 500 },
+    jitter: { extra: 10000000, pad: false, rate: 500 },
+    pad:    { extra: 0,       pad: true,  rate: 500 },
+    rate:   { extra: 0,       pad: false, rate: 10 }
+  };
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (n) { return root.querySelector('[data-in="' + n + '"]'); };
+
+  function seeded(s) {
+    var x = (s | 0) || 1;
+    return function () { x = (x * 1103515245 + 12345) % 2147483648; return x / 2147483648; };
+  }
+
+  function fmt(v) {
+    if (!isFinite(v)) return "nothing";
+    if (v >= 1e9) return (v / 1e9).toFixed(1) + " s";
+    if (v >= 1e6) return (v / 1e6).toFixed(v >= 1e7 ? 0 : 1) + " ms";
+    if (v >= 1e3) return (v / 1e3).toFixed(v >= 1e4 ? 0 : 1) + " µs";
+    if (v >= 1) return v.toFixed(v >= 10 ? 0 : 1) + " ns";
+    return v.toFixed(2) + " ns";
+  }
+  function fmtCount(v) { return Math.round(v).toLocaleString("en-US"); }
+
+  // One measurement campaign: n requests, filtered to a single number.
+  function campaign(rnd, sigma, extra, delta, n, filter) {
+    var v = new Array(n), i, u;
+    for (i = 0; i < n; i++) {
+      if (rnd() < FAST_P) {
+        v[i] = rnd() * sigma * FAST_W;          // the work never happened
+      } else {
+        u = rnd();
+        v[i] = delta + -Math.log(u < 1e-12 ? 1e-12 : u) * sigma;
+      }
+      if (extra) v[i] += rnd() * extra;
+    }
+    if (filter === "mean") {
+      var s = 0;
+      for (i = 0; i < n; i++) s += v[i];
+      return s / n;
+    }
+    v.sort(function (a, b) { return a - b; });
+    if (filter === "min") return v[0];
+    if (filter === "p5") return v[Math.floor(0.05 * (n - 1))];
+    return v[Math.floor(0.5 * (n - 1))];
+  }
+
+  // Measure the filter: how much of a known difference it passes through, and
+  // how much it wobbles when there is no difference at all.
+  var PCACHE = {};
+  function probe(sigma, extra, n, filter) {
+    var ck = sigma + "|" + extra + "|" + n + "|" + filter;
+    if (PCACHE[ck]) return PCACHE[ck];
+    var rnd = seeded(n * 31 + sigma / 100 + filter.length * 7 + extra / 1000 + 11);
+    var ref = sigma;              // a reference difference the size of the noise scale
+    var s0 = 0, s0sq = 0, s1 = 0, r, a, b;
+    for (r = 0; r < REPS; r++) {
+      a = campaign(rnd, sigma, extra, 0, n, filter);
+      b = campaign(rnd, sigma, extra, ref, n, filter);
+      s0 += a; s0sq += a * a; s1 += b;
+    }
+    var m0 = s0 / REPS;
+    var sd = Math.sqrt(Math.max(0, s0sq / REPS - m0 * m0));
+    var slope = (s1 / REPS - m0) / ref;
+    var res = slope <= 0.02 ? Infinity : Z * Math.SQRT2 * sd / slope;
+    PCACHE[ck] = { sd: sd, slope: slope, res: res };
+    return PCACHE[ck];
+  }
+
+  function render() {
+    var n = Math.pow(2, Number(input("n").value));
+    var sigma = Number(input("net").value);
+    var filter = input("filter").value;
+    var defKey = input("def").value;
+    var d = DEFENCE[defKey];
+
+    var p = probe(sigma, d.extra, n, filter);
+    var res = d.pad ? Infinity : p.res;
+
+    out.nv.textContent = fmtCount(n);
+    out.res.textContent = d.pad ? "nothing" : fmt(res);
+    out.slope.textContent = d.pad ? "0%" : Math.round(Math.min(1, Math.max(0, p.slope)) * 100) + "%";
+    out.noise.textContent = d.pad ? "—" : fmt(p.sd);
+    out.cost.textContent = fmtCount(2 * n) + " req · " + fmt((2 * n / d.rate) * 1e9);
+
+    out.res.parentNode.dataset.state = !isFinite(res) ? "ok" : "bad";
+    out.slope.parentNode.dataset.state = p.slope < 0.5 && !d.pad ? "warn" : "";
+
+    // Bars on a log scale from 1 ns to 10 s.
+    var LO = 1, HI = 1e10;
+    var h = function (ns) {
+      if (ns <= 0) return 0;
+      return Math.max(1.5, 100 * Math.log(ns / LO) / Math.log(HI / LO));
+    };
+    out.bars.innerHTML = LEAKS.map(function (k) {
+      var readable = k.ns > 0 && k.ns >= res;
+      return '<span class="dc-bar"' + (readable ? ' data-kind="max"' : "") +
+        ' style="height:' + h(k.ns) + '%"></span>';
+    }).join("");
+    out.blabels.innerHTML = LEAKS.map(function (k) {
+      var readable = k.ns > 0 && k.ns >= res;
+      return '<span class="dc-blabel"' + (readable ? ' data-kind="max"' : "") +
+        "><b>" + (k.ns === 0 ? "0" : fmt(k.ns)) + "</b>" + k.name + "</span>";
+    }).join("");
+
+    var readableCount = 0;
+    out.bars.setAttribute("aria-label",
+      "Six timing differences on a logarithmic scale from 1 nanosecond to 10 seconds. " +
+      "The smallest readable difference is currently " + (d.pad ? "nothing — every response leaves at a fixed deadline" : fmt(res)) +
+      ", so " + LEAKS.filter(function (k) { return k.ns > 0 && k.ns >= res; }).length +
+      " of the six " +
+      (LEAKS.filter(function (k) { return k.ns > 0 && k.ns >= res; }).length === 1 ? "is" : "are") +
+      " readable: " +
+      (LEAKS.filter(function (k) { return k.ns > 0 && k.ns >= res; })
+            .map(function (k) { return k.name + " at " + fmt(k.ns); }).join(", ") || "none") + ".");
+    var rows = LEAKS.map(function (k) {
+      var readable = k.ns > 0 && k.ns >= res;
+      if (readable) readableCount++;
+      var howMany = k.ns > 0 && isFinite(res) ? (k.ns / res) : 0;
+      return {
+        kind: readable ? "bad" : "ok",
+        tag: fmt(k.ns === 0 ? 0 : k.ns),
+        text: "<b>" + k.name + ".</b> " + k.what + " " + (readable
+          ? "At this resolution the difference is " +
+            (howMany >= 100 ? Math.round(howMany).toLocaleString("en-US") + "×" : howMany.toFixed(1) + "×") +
+            " the smallest readable one, so it is not a subtle signal — it is an answer. <em>" + k.fix + "</em>"
+          : k.ns === 0
+            ? "There is no difference at all, at any sample count, from any distance."
+            : "Below the floor here. It would take a closer vantage point or more samples; note that this is a statement about <em>this</em> attacker, not about the code.")
+      };
+    });
+    rows.unshift({
+      kind: !isFinite(res) ? "ok" : readableCount > 0 ? "bad" : "warn",
+      tag: "summary",
+      text: d.pad
+        ? "Every response leaves at a fixed 300 ms deadline, so none of the six differences reaches the wire. The filter has nothing to filter. Note the cost: every login now takes 300 ms whether or not it needed to, and the mitigation fails the moment real work exceeds the budget."
+        : readableCount + " of the six differences are readable with " + fmtCount(2 * n) +
+          " requests" + (defKey === "rate"
+            ? ", which the rate limit stretches to " + fmt((2 * n / d.rate) * 1e9) + " from one source address. Rate limiting changes the clock, not the answer."
+            : ".") +
+          (defKey === "jitter"
+            ? " The added random delay pushed the floor from " + fmt(probe(sigma, 0, n, filter).res) + " to " + fmt(res) +
+              " — a real multiplication of the attacker's cost, and not a wall."
+            : "")
+    });
+
+    out.log.innerHTML = rows.map(function (r) {
+      return '<div class="dc-vrow" data-kind="' + r.kind + '"><span class="dc-vtag">' +
+        r.tag + "</span><span>" + r.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Resolution is a measured quantity</h2>
+
+  <p>
+    The argument "network jitter drowns the signal" treats jitter as a wall. It
+    is not a wall; it is a divisor that shrinks with sample count, and the rate
+    at which it shrinks depends on the filter.
+  </p>
+
+  <p>
+    Crosby, Wallach and Riedi measured this directly in 2009 and the numbers
+    have aged well because they are about network behaviour rather than CPU
+    speed. Their filters let "an attacker measure events with 15–100 µs
+    accuracy across the Internet, and as good as 100 ns over a local network."
+    Their simulated attacker "was able to reliably distinguish a processing
+    time differences as low as 200ns and 30µs with 1,000 measurements on the
+    LAN and WAN respectively." LAN is their local network; WAN is a host
+    reached across the public internet.
+  </p>
+
+  <p>
+    Read that as a budget. A thousand requests — a number no rate limiter
+    notices and no log review flags — buys 30 microseconds of resolution from
+    anywhere on the internet. Anything in your handler that takes longer than
+    30 microseconds and happens conditionally on a secret is readable by
+    someone who cares enough to send a thousand requests.
+  </p>
+
+  <p>
+    They also demolish the assumption underneath the "jitter drowns it"
+    argument. "Does network latency follow a Gaussian distribution? No. The
+    distribution of response time is a highly skewed distribution." That single
+    fact is why the mean is the wrong tool: the mean is an efficient estimator
+    for symmetric noise, and there is no symmetric noise here. The floor is the
+    signal, and the tail is the noise, and averaging mixes them together.
+  </p>
+</section>
+
+<section>
+  <h2>Why the minimum fails, which is the interesting part</h2>
+
+  <p>
+    If the floor is the signal, take the minimum. The paper anticipates the
+    thought and answers it: "Contrary to expectations, the minimum response
+    time is not the least noisy signal. Low percentile filters exhibit
+    significantly less noise than the minimum response times." For the host in
+    their Figure 4 they measure the minimum at "about three times noisier than
+    the first percentile", and Figure 3 gives the reason in one line: "the
+    minimum response time seems to be poorly correlated to the processing
+    time." Poorly correlated, not merely noisy — which is a statement about
+    signal, not about noise.
+  </p>
+
+  <p>
+    Select <b>minimum</b> in the panel and read the second readout rather than
+    the first. The noise does not explode. The <em>signal</em> disappears — the
+    share of the true difference that survives the filter falls towards zero.
+    An estimator that ignores the quantity you are trying to measure is not
+    noisy, it is blind, and no number of samples repairs it.
+  </p>
+
+  <p>
+    The mechanism is that the minimum is an order statistic of one sample, so
+    it is decided entirely by the single most anomalous response. Any path that
+    returns without doing the work being measured — a coalesced interrupt, a
+    connection served from a warm buffer, a proxy answering from its own cache
+    — produces a response that carries no signal and is faster than every
+    response that does carry one. The minimum finds that path and locks on to
+    it. A low percentile steps just above the anomalies and lands on the real
+    floor. That is the entire argument for the fifth percentile over the zeroth
+    one, and it is why the paper's best discrimination test compares "the
+    results of two low-percentile filters."
+  </p>
+
+  <p>
+    There is a companion instrument in
+    [[sec-password-hashing-kdf|the lesson on password hashing work factors]]
+    that measures a comparison routine with no network at all and models the
+    jitter as symmetric noise around the true value. That is the right model
+    for a local measurement. It is the wrong model for a network, and the
+    difference between the two models is worth a factor of ten to an attacker.
+  </p>
+</section>
+
+<section>
+  <h2>The quick exit</h2>
+
+  <p>
+    OWASP's Authentication Cheat Sheet names the pattern. It says the business
+    logic itself "can bring a discrepancy factor related to the processing time
+    taken", because "depending on the implementation, the processing time can
+    be significantly different according to the case (success vs failure)
+    allowing an attacker to mount a time-based attack" — and it calls the shape
+    of the bug a "quick exit".
+  </p>
+
+  <p>
+    A quick exit is any <code>return</code> that skips work. In an
+    authentication handler the work being skipped is almost always the password
+    hash, and a password hash is deliberately expensive — that is its entire
+    job. The lesson on
+    [[sec-password-hashing-kdf|choosing a work factor]] sets the cost from your
+    login latency budget, which means the size of this leak is a number you
+    chose on purpose. A 240 ms hash is 240 ms of signal every time you skip it.
+  </p>
+
+  <p>
+    The fix is the one thing that feels wasteful and is not: on the miss path,
+    run the hash anyway, with the same parameters, and throw the result away.
+    Django ships this. Its
+    <code>check_password_with_timing_attack_mitigation</code> helper calls
+    <code>get_user_model()().set_password(password)</code> when the lookup
+    found nobody — hashing the submitted password against a throwaway user
+    object — and the docstring says why: "otherwise runs the default password
+    hasher to prevent user enumeration attacks". Every framework that
+    has thought about it does something equivalent, and every framework that
+    has not, leaks.
+  </p>
+
+  <p>
+    Two related exits usually survive the first fix, because they are on
+    different endpoints. Password reset and account signup both branch on
+    whether the address exists, and both are unauthenticated. An enumeration
+    oracle on <em>any</em> endpoint is an enumeration oracle. Once someone has
+    a verified list of your account names, the next step is
+    [[sec-credential-stuffing|replaying credentials from someone else's
+    breach]], and their success rate goes up by exactly the factor by which
+    your list shortened their candidate set.
+  </p>
+</section>
+
+<section>
+  <h2>What the defences actually buy</h2>
+
+  <p>
+    Set the mitigation control to <b>add a random delay</b>. The floor moves.
+    It does not become a wall, and the panel prints both numbers so you can see
+    the ratio.
+  </p>
+
+  <p>
+    Adding random delay adds a random variable to every sample. Its effect on
+    the attacker is to raise the noise term, which the attacker divides down by
+    taking more samples exactly as before. The cost multiplies; it does not
+    become infinite. It also has a second cost that is not on the panel: every
+    legitimate request now pays the delay too, and the delay has to be drawn
+    fresh each time — a delay derived from the input is not random at all, it
+    is a second oracle.
+  </p>
+
+  <p>
+    Set it to <b>hold every response until a fixed deadline</b> and the
+    resolution readout says <em>nothing</em>, because the signal is gone rather
+    than buried. This is the only mitigation on the list that is categorical,
+    and it has real costs: every login pays the budget, the budget has to
+    exceed the slowest legitimate path, and if any path ever overruns it the
+    overrun is itself a signal. It also needs to be a deadline measured from
+    request arrival, not a delay added at the end, or you have simply moved the
+    difference later.
+  </p>
+
+  <p>
+    Set it to <b>rate-limit</b> and nothing about the resolution changes at
+    all. The readout for what a measurement costs stretches, and that is the
+    entire effect. Rate limiting is worth having for other reasons, and against
+    a distributed attacker with a thousand source addresses the stretch factor
+    is one thousandth of what the panel shows. Do not count it as a fix for
+    this.
+  </p>
+
+  <p>
+    Which leaves the ordering that matters. Remove the branch if you can;
+    equalise the work if you cannot; pad to a deadline if the work genuinely
+    cannot be equalised; and treat noise and rate limits as things that raise
+    the price rather than close the door.
+  </p>
+</section>
+
+<section>
+  <h2>Measuring your own endpoint</h2>
+
+  <p>
+    You can put a number on your own login handler this afternoon, and the
+    number will be more persuasive in a review than any argument.
+  </p>
+
+  <ul>
+    <li>
+      <b>Take 1,000 samples of each variant, not ten.</b> Two lists: 1,000
+      logins with a username you know exists and a wrong password, 1,000 with a
+      username you know does not exist. Same client, same connection reuse
+      settings, interleaved rather than one batch after the other, so that
+      drift affects both equally.
+    </li>
+    <li>
+      <b>Compare the 5th percentiles, not the means.</b> Sort each list and
+      take the value at index 50. If those two numbers differ by more than a
+      few times the spread of the lower tail, you have an oracle. Using the
+      mean here will hide a difference the panel shows an attacker can read.
+    </li>
+    <li>
+      <b>Interleave and repeat on another day.</b> A difference that appears in
+      one batch and not the next is drift. A difference that survives
+      interleaving and repetition is your code.
+    </li>
+    <li>
+      <b>Do the same on password reset and signup.</b> These are the endpoints
+      the login fix does not touch, and they are the ones with a "we emailed
+      you if that address exists" message that is correct and a response time
+      that is not.
+    </li>
+    <li>
+      <b>Grep for the shape, not the symptom.</b> Any <code>return</code>,
+      <code>raise</code> or early <code>throw</code> between reading a secret
+      and finishing the work is a candidate. In practice: the user lookup, the
+      account-locked check, the multi-factor branch, the tenant lookup, and the
+      "is this API key in the cache" path.
+    </li>
+    <li>
+      <b>Write the timing test into the suite.</b> Assert that the two
+      percentiles are within a stated tolerance. It is the only way this
+      finding stops coming back, because the next refactor that adds an early
+      return will otherwise reintroduce it silently.
+    </li>
+    <li>
+      <b>Keep using the constant-time comparison.</b> Everything above is an
+      argument about priority, not about whether to do it. It costs nothing, it
+      removes a whole class of reasoning from review, and it is genuinely the
+      right call in the one place it matters most — an [[sec-jwt-validation|API
+      token or signature the attacker supplies directly]], where the attacker
+      does control the bytes being compared and can walk them one at a time.
+      Set the panel to <b>in the same process</b>, the 5th percentile, and
+      2,048 samples: the floor is 2.1 ns and the 2.4 ns byte comparison turns
+      red. That is the whole footprint of the leak everybody fixed — a
+      co-resident attacker, or a library you called yourself.
+    </li>
+  </ul>
+
+  <div class="dc-quiz" id="dc-timing-quiz">
+    <p class="dc-quiz-q">
+      Your login endpoint returns the same generic error for every failure, and
+      you have replaced the password comparison with a constant-time one. An
+      attacker on the public internet sends 2,000 requests. What can they most
+      likely learn?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="bytes">How many leading bytes of the stored hash they matched</button>
+      <button type="button" data-choice="win" data-correct="1">Which of the usernames they tried have accounts</button>
+      <button type="button" data-choice="none">Nothing — the error messages are identical</button>
+      <button type="button" data-choice="pw">The first character of the password</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    The same reasoning transfers to any check that runs before the expensive
+    part of a protocol. A server that rejects a client certificate early, and a
+    server that rejects it after doing the signature work, are distinguishable
+    in exactly this way — see
+    [[sec-mutual-tls|what the handshake proves and when it proves it]].
+  </p>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-timing-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var fb = root.querySelector('[data-out="feedback"]');
+  var NOTE = {
+    win: "Correct. If the handler skips the password hash for an unknown account, the difference is the whole cost of the hash — hundreds of milliseconds — and a single request per username is enough. The generic error message hides the answer from the body and leaves it in the clock.",
+    bytes: "The stored value is a hash the attacker cannot steer, and you replaced the comparison anyway. Even with the naive comparison, a per-byte difference is single-digit nanoseconds and not readable across the internet at any practical sample count.",
+    none: "The error message is one channel. The response time is another, and it is the one the generic message does not cover.",
+    pw: "Password characters are not compared one at a time — the password is hashed first and the hash is compared. There is no per-character branch to read."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("[data-choice]"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("[data-choice]"), function (o) {
+        o.dataset.state = o.hasAttribute("data-correct") ? "right" : (o === b ? "wrong" : "");
+      });
+      fb.textContent = NOTE[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>
+</section>

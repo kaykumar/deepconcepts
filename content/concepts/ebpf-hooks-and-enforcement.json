@@ -1,0 +1,167 @@
+{
+  "slug": "ebpf-hooks-and-enforcement",
+  "title": "Where an eBPF Program Attaches Decides Whether It Can Say No",
+  "aliases": [
+    "bpf attach point",
+    "bpf hook point",
+    "LSM BPF",
+    "bpf_lsm_ hook",
+    "bpf_send_signal",
+    "kretprobe",
+    "fentry",
+    "raw tracepoint",
+    "kprobe versus tracepoint",
+    "ALLOW_ERROR_INJECTION",
+    "CONFIG_BPF_KPROBE_OVERRIDE",
+    "error injection whitelist",
+    "security_bprm_check",
+    "cgroup_sock_addr",
+    "override_return",
+    "point of no return"
+  ],
+  "technology": "Linux kernel",
+  "subsystem": [
+    "bpf",
+    "attach points",
+    "enforcement"
+  ],
+  "difficulty": 4,
+  "readMinutes": 15,
+  "status": "queued",
+  "tier": "pro",
+  "summary": "An eBPF program's return value is only a decision if the kernel code that called it is written to consume one, so what a program can observe and whether it can change the outcome are both fixed by the attach point, and the useful question about any attach point is where it sits relative to the moment the action becomes irreversible.",
+  "misconception": "That eBPF is one capability you turn on, so any eBPF tool can see and block anything. A tracepoint's return value is discarded — it is a notification and nothing else. A kprobe on an internal function can only change the outcome through bpf_override_return, which needs CONFIG_BPF_KPROBE_OVERRIDE, must sit at function entry, and only works on functions a kernel developer explicitly added to the error-injection whitelist; none of the functions on the ordinary exec, open, connect or write paths are on it. A BPF LSM program is the one that returns a decision the kernel obeys — and even there, 54 of the 277 LSM hooks return void, so attaching to one of those buys observation too. The failure mode is believing a tracing tool is blocking when it is only watching, or reaching for a SIGKILL and not noticing that sched_process_exec fires after begin_new_exec, which the kernel's own comment calls the point of no return.",
+  "symptoms": [
+    "can eBPF block a syscall",
+    "how do I deny execve with ebpf",
+    "block a connect with ebpf at sys_enter_connect",
+    "bpf tracepoint return value ignored",
+    "does returning non-zero from a kprobe block anything",
+    "bpf_override_return returns EINVAL",
+    "bpf_override_return not working",
+    "attach bpf_override_return operation not permitted",
+    "bpf lsm program loads but is never called",
+    "CONFIG_BPF_LSM not enabled",
+    "lsm=bpf boot parameter",
+    "sigkill after execve did not stop the process",
+    "bpf_send_signal did not prevent the write",
+    "my kprobe stopped firing after a kernel upgrade",
+    "difference between kprobe and tracepoint ebpf",
+    "how to prevent a file open with ebpf",
+    "which lsm hooks can bpf attach to"
+  ],
+  "edges": [
+    {
+      "slug": "ebpf-verifier",
+      "kind": "prerequisite",
+      "note": "Before asking what an attach point lets a program decide, you need the load-time proof, because the attach point also decides which helpers exist and what the context pointer contains."
+    },
+    {
+      "slug": "agentsec-ebpf-agent-enforcement",
+      "kind": "next",
+      "note": "This lesson is what a hook can decide; that one is whether the arguments it decides on carry enough meaning to separate legitimate work from an attack."
+    },
+    {
+      "slug": "agentsec-sandbox-isolation-layers",
+      "kind": "mentions",
+      "note": "A kernel enforcement point is one of the layers that lesson enumerates, and this one is about whether the layer can actually refuse."
+    },
+    {
+      "slug": "k8s-cgroup-v2",
+      "kind": "mentions",
+      "note": "The cgroup attach types put a decision point on the cgroup a process belongs to, which is the same tree that lesson is about."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://tetragon.io/docs/concepts/enforcement/",
+      "source": "docs",
+      "signal": "primary source: Tetragon Enforcement, read directly 2026-08-22",
+      "note": "The project most people have read about states its own limit: \"a SIGKILL sent in a write() system call does not guarantee that the data will not be written to the file\", and \"To ensure the operation is not completed, though, the Signal action should be combined with the Override action.\"",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://tetragon.io/docs/concepts/tracing-policy/hooks/",
+      "source": "docs",
+      "signal": "primary source: Tetragon hook points, read directly 2026-08-22",
+      "note": "States the stability trade directly — \"Because kernel functions might change across versions, kprobes are highly tied to your kernel version\" against \"Tracepoints are statically defined in the kernel and have the advantage of being stable across kernel versions\" — and the time-of-check to time-of-use warning about pointer arguments, with the LSM hook as the fix.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://docs.kernel.org/bpf/prog_lsm.html",
+      "source": "docs",
+      "signal": "primary source: Documentation/bpf/prog_lsm.rst at Linux v7.2",
+      "note": "The kernel's own BPF LSM page, whose worked example returns -EPERM from an lsm/file_mprotect program — the only attach class in this lesson whose return value the kernel acts on.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://github.com/torvalds/linux/blob/v7.2/kernel/trace/bpf_trace.c",
+      "source": "github",
+      "signal": "primary source for the override gate, read at v7.2",
+      "note": "perf_event_attach_bpf_prog() refuses with -EINVAL unless the probe is on function entry and the function is error-injectable, with the comment \"Kprobe override only works if they are on the function entry, and only if they are on the opt-in list.\"",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://docs.kernel.org/fault-injection/fault-injection.html",
+      "source": "docs",
+      "signal": "primary source: Documentation/fault-injection/fault-injection.rst at Linux v7.2",
+      "note": "Explains why the opt-in list is short: a candidate must \"not execute any code which can change any state before the first error return\", which excludes almost every function worth blocking at.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://github.com/torvalds/linux/blob/v7.2/fs/exec.c",
+      "source": "github",
+      "signal": "primary source for the exec ordering, read at v7.2",
+      "note": "exec_binprm() emits trace_sched_process_exec() after search_binary_handler() has run load_binary(), and begin_new_exec() is prefaced by the comment \"Calling this is the point of no return\" — so the tracepoint every tool uses for exec events fires after the process has already become the new binary.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://github.com/torvalds/linux/blob/v7.2/include/linux/lsm_hook_defs.h",
+      "source": "github",
+      "signal": "primary source for the hook table, read at v7.2",
+      "note": "277 LSM hooks, of which 54 are declared LSM_HOOK(void, LSM_RET_VOID, ...) — attaching a BPF program to one of those gets observation, and kernel/bpf/bpf_lsm.c refuses to give it a return-value range at all.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/77228165/block-drop-socket-in-ebpf-hooking-at-syscall-tracepoint-sys-enter-connect-and",
+      "source": "stackoverflow",
+      "signal": "447 views, 1 answer",
+      "weight": 447,
+      "note": "\"block/drop Socket in ebpf hooking at syscall tracepoint 'sys_enter_connect' and 'sys_enter_bind'\" — the misconception stated as a question: someone trying to enforce at an attach point whose return value is thrown away.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/77901367/bpf-override-return-not-working-with-uretprobes",
+      "source": "stackoverflow",
+      "signal": "4 votes, 377 views, 0 answers",
+      "weight": 377,
+      "note": "\"bpf_override_return not working with uretprobes\" — four votes and no answer, because the helper's constraints are in a comment in bpf_trace.c and nowhere a user would look.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/77792934/is-it-possible-to-use-bpf-override-return-in-uprobes-uretprobes",
+      "source": "stackoverflow",
+      "signal": "713 views, 2 answers",
+      "weight": 713,
+      "note": "The same question asked a second time by someone else, which is what a badly-documented constraint looks like in the data.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/75370837/ebpf-vs-non-ebpf-tracepoint-kprobes",
+      "source": "stackoverflow",
+      "signal": "2 votes, 2,108 views, 2 answers",
+      "weight": 2108,
+      "note": "\"eBPF vs non-eBPF tracepoint/kprobes\" — 2,108 views on the question of what the attach point actually is, separately from what eBPF is.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/53641491/linux-kernel-hook-that-knows-the-destination-process-of-a-socket",
+      "source": "stackoverflow",
+      "signal": "12 votes, 1,051 views, 1 answer",
+      "weight": 1051,
+      "note": "Someone hunting for a hook that both knows what they need and sits early enough to act on it — the search this lesson is about, asked before BPF LSM existed.",
+      "capturedAt": "2026-08-22"
+    }
+  ],
+  "discoveredAt": "2026-08-22"
+}

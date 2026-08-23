@@ -1,0 +1,189 @@
+{
+  "slug": "databricks-dynamic-file-pruning",
+  "title": "Dynamic File Pruning",
+  "aliases": [
+    "DynamicFilePruning",
+    "DFP",
+    "spark.databricks.optimizer.dynamicFilePruning",
+    "deltaTableSizeThreshold",
+    "deltaTableFilesThreshold",
+    "DynamicPruningExpression",
+    "DynamicPruningSubquery",
+    "SubqueryBroadcastExec",
+    "dynamicpruning subquery",
+    "runtime filter pushdown delta"
+  ],
+  "technology": "Databricks",
+  "subsystem": [
+    "query optimization",
+    "joins",
+    "file pruning"
+  ],
+  "difficulty": 4,
+  "readMinutes": 16,
+  "status": "published",
+  "tier": "pro",
+  "summary": "Dynamic file pruning collects the actual join-key values from the broadcast build side at runtime and pushes them into the probe table's file filter, where each value is tested against the per-file min/max recorded in the transaction log — so the files you skip are decided by how narrow each file's key range is and how the pushed values are spread across the domain, never by how few rows the join matches, and when no min/max exists for the key the scan reads every file while the plan still shows the pruning expression.",
+  "misconception": "That a selective join produces a selective scan: if the dimension filter matches four thousand rows out of two hundred thousand, dynamic file pruning will read roughly four thousand rows' worth of files. What is pushed down is a set of key values, and a file survives if any one of them falls between that file's recorded minimum and maximum for the join key. Four thousand values scattered evenly across the key domain therefore keep every file alive on a perfectly Z-ordered table, while the same four thousand values in one contiguous block keep five. The two failures that follow are both silent: when the join key sits past delta.dataSkippingNumIndexedCols there is no min/max to test and nothing can be excluded, and when the build side outgrows spark.sql.autoBroadcastJoinThreshold Spark replaces the pruning subquery with a literal true. In both cases the physical plan still shows a dynamicpruning expression on the scan and the query profile still reports the feature as applied.",
+  "symptoms": [
+    "z-ordered the join key and the join still reads every file",
+    "dynamic file pruning not working on my delta table",
+    "query profile shows files pruned 0 on a clustered table",
+    "spark.databricks.optimizer.dynamicFilePruning is true but nothing gets pruned",
+    "why does my 9 GB delta table ignore dynamic file pruning",
+    "changed INNER JOIN to LEFT JOIN and the query got 30x slower",
+    "MERGE reads the whole target table even though the source has 200 rows",
+    "plan shows dynamicpruning#4123 but files read equals files total",
+    "DESCRIBE DETAIL says numFiles 6 and sizeInBytes 900000000 - is that why pruning is off",
+    "add.stats minValues has no entry for my join key",
+    "broadcast join became a sort merge join and file pruning disappeared",
+    "does dynamic file pruning work in open source delta lake"
+  ],
+  "edges": [
+    {
+      "slug": "databricks-zorder-data-skipping",
+      "kind": "prerequisite",
+      "note": "Dynamic file pruning is the same min/max comparison; the only new part is where the constant comes from. The narrowness of each file's range, which Z-ordering decides, is what sets the ceiling on how much can be pruned."
+    },
+    {
+      "slug": "spark-broadcast-join",
+      "kind": "prerequisite",
+      "note": "The documented condition is a broadcast hash join, because reusing the broadcast exchange is how the build-side keys become available before the probe scan starts. Lose the broadcast and the pruning subquery is planned away."
+    },
+    {
+      "slug": "databricks-transaction-log",
+      "kind": "prerequisite",
+      "note": "The min/max values the pushed filter is tested against are the stats field of the add actions, so a file with no recorded statistics is a file that can never be excluded."
+    },
+    {
+      "slug": "databricks-liquid-clustering",
+      "kind": "next",
+      "note": "Databricks' own recommendation for maximising dynamic file pruning: clustering narrows every file's key range, which is the only lever that raises the ceiling."
+    },
+    {
+      "slug": "spark-statistics",
+      "kind": "contrasts-with",
+      "note": "Plan statistics decide whether you get a broadcast hash join at all; per-file statistics decide how much that broadcast can prune. A single stale sizeInBytes turns both off at once."
+    },
+    {
+      "slug": "spark-aqe",
+      "kind": "contrasts-with",
+      "note": "Both replan on runtime facts, but AQE reacts after a shuffle completes and can only reshape what is left, while dynamic file pruning has to act before the probe scan opens a single file."
+    },
+    {
+      "slug": "databricks-deletion-vectors",
+      "kind": "mentions",
+      "note": "With deletion vectors present the protocol allows wide bounds, so min/max may describe rows that are no longer live and the pruning test becomes conservative."
+    },
+    {
+      "slug": "databricks-delta-small-files",
+      "kind": "mentions",
+      "note": "File size sets which of the two thresholds binds first: at 1 GB files the size and file-count gates coincide, at 128 MB files the size gate binds 65 files later."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://github.com/delta-io/delta/issues/1323",
+      "source": "github",
+      "signal": "1 reaction, 2 comments, closed, opened 2022-08-09",
+      "weight": 3,
+      "note": "\"Support for Dynamic File Pruning in opensource DeltaLake\" — direct evidence that DFP is a Databricks Runtime feature people assume is part of Delta Lake itself, and go looking for when their OSS job does not prune.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/delta-io/delta/issues/1129",
+      "source": "github",
+      "signal": "3 reactions, 5 comments, closed, opened 2022-05-12",
+      "weight": 5,
+      "note": "\"[BUG] - Inconsistent behavior between opensource delta and databricks runtime\", filed against dataSkippingNumIndexedCols. The same table, the same properties, different skipping behaviour — the exact confusion this lesson resolves by separating what is recorded from what is used.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/delta-io/delta/issues/581",
+      "source": "github",
+      "signal": "5 reactions, 19 comments, open since 2021-01-13",
+      "weight": 19,
+      "note": "\"Feature Request - Auto Analyze Table\", still open after five years. The long comment thread is people discovering that the statistics their query plan depends on are neither automatic nor visibly absent.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/delta-io/delta/pull/3577",
+      "source": "github",
+      "signal": "0 reactions, 0 comments, merged, opened 2024-08-19",
+      "weight": 1,
+      "note": "\"[Spark] Improve missing stats column message for unsupported data skipping types\" — the maintainers acknowledging in code that the absence of statistics for a column was previously indistinguishable from statistics that simply did not help.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/delta-io/delta/pull/5269",
+      "source": "github",
+      "signal": "0 reactions, 0 comments, closed, opened 2025-09-29",
+      "weight": 1,
+      "note": "\"[Kernel connector] Implements SupportsRuntimeV2Filtering in SparkScan for DPP\" — runtime filtering arriving in the Delta Kernel connector years after Databricks shipped DFP, which is why advice written for the Databricks Runtime does not transfer.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://community.databricks.com/t5/data-engineering/merge-operation-not-performing-data-skipping-with-liquid/td-p/138555",
+      "source": "docs",
+      "signal": "Databricks Community thread; no vote or view count is exposed by any public API, so none is claimed",
+      "weight": null,
+      "note": "\"MERGE operation not performing data skipping with liquid clustering on key columns\" — a clustered table, a small source, and a full target scan. The reported symptom of exactly the mechanism this lesson simulates.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://docs.databricks.com/aws/en/optimizations/dynamic-file-pruning",
+      "source": "docs",
+      "signal": "primary source: the three configuration defaults and the Photon requirement",
+      "weight": null,
+      "note": "spark.databricks.optimizer.dynamicFilePruning defaults to true; deltaTableSizeThreshold is \"the minimum size (in bytes) of the Delta table on the probe side of the join required to trigger dynamic file pruning\", 10,000,000,000 bytes; deltaTableFilesThreshold is 10. DFP in MERGE, UPDATE and DELETE requires Photon.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://www.databricks.com/blog/2020/04/30/faster-sql-queries-on-delta-lake-with-dynamic-file-pruning.html",
+      "source": "docs",
+      "signal": "primary source: the announcement, with the applicability conditions and the TPC-DS figures",
+      "weight": null,
+      "note": "\"a dynamic filter is created from the build side of the join and passed into the SCAN operation\"; the conditions are that the probe side is Delta, \"The join type is INNER or LEFT-SEMI\" and \"The join strategy is BROADCAST HASH JOIN\". On 1 TB TPC-DS, \"up to an 8x speedup\" with 36 queries at 2x or better; one query went from 8.6 billion to 66 million scanned rows. Note the file threshold is quoted as 1000 here and as 10 in the current docs.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/delta-io/delta/blob/master/PROTOCOL.md",
+      "source": "docs",
+      "signal": "primary source: the Per-file Statistics section of the Delta protocol",
+      "weight": null,
+      "note": "Statistics on add actions are optional — \"can optionally contain statistics\" — and minValues/maxValues \"carry no information\" when all valid rows are null. tightBounds distinguishes exact bounds from bounds that merely enclose the live rows.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/delta-io/delta/blob/master/spark/src/main/scala/org/apache/spark/sql/delta/stats/DataSkippingReader.scala",
+      "source": "github",
+      "signal": "primary source: DATA_SKIPPING_NUM_INDEXED_COLS_DEFAULT_VALUE = 32",
+      "weight": null,
+      "note": "The 32-column default that decides whether a join key has a min/max at all. StatisticsCollection.scala truncates string minima and maxima to spark.databricks.io.skipping.stringPrefixLength, which DeltaSQLConf.scala defaults to 32 characters.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/apache/spark/blob/master/sql/core/src/main/scala/org/apache/spark/sql/execution/dynamicpruning/PlanDynamicPruningFilters.scala",
+      "source": "github",
+      "signal": "primary source: where the pruning subquery becomes a literal true",
+      "weight": null,
+      "note": "Names the subquery dynamicpruning#${exprId.id}, rewrites it to DynamicPruningExpression(InSubqueryExec(...)) over the reused broadcast, and — the important branch — emits DynamicPruningExpression(Literal.TrueLiteral) when the broadcast cannot be reused and the pruning was only worthwhile in the broadcast case.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://docs.databricks.com/aws/en/delta/data-skipping",
+      "source": "docs",
+      "signal": "primary source: what is recorded per file and what is ignored",
+      "weight": null,
+      "note": "\"Databricks uses per-file statistics (minimum and maximum values, null counts, and total records)\"; \"Statistics aren't used for columns not included in the current list of statistics columns\"; \"Long strings are truncated during statistics collection.\"",
+      "capturedAt": "2026-08-13"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-14",
+  "review": {
+    "passedAt": "2026-08-21",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "RETROACTIVE AUDIT, 2026-08-21. Published on 2026-08-14 by an orchestrator after the authoring agent hit a session limit, with the record itself stating no accuracy gate had run. This is that gate: document-order replay (63 assertions, 0 mismatches after the fixes), a 20,412-state sweep, and every quoted default and quotation traced to Spark source, Delta source, the Delta protocol, or the Databricks page that actually contains it. Corrected, not unpublished - the pruning rule the panel implements is the real one and the model is sound. DEFECT 1, two wrong figures teaching the opposite of their own paragraph. 'Leave the date-range filter on and drag rows it matches to the top... Come back down: 59,010 rows reads 48 files, 17,411 reads 15.' Both read 160. At 59,010 matched rows the estimated build side is 57.6 MB and at 17,411 it is 17.0 MB, both over the 10 MB autoBroadcastJoinThreshold, so the broadcast is gone and pruning is not attempted at all - which the paragraph attributes to saturation instead, three sections before the broadcast threshold is introduced. The ladder is replaced with one that stays under the threshold and is exact: 1 row reads 1 file, 132 still read 1, 447 read 2, 2,790 read 3, 4,024 read 5, 9,457 read 9. The next notch, 10,685, going to all 160 is now named as the broadcast failure it is, and used to foreshadow the section that explains it. The instruction also said 'leave the date-range filter on' when the previous paragraph had moved the reader to c.tier. DEFECT 2, three control-state carry-overs, each found only by replaying in document order. (a) The 'no statistics' paragraph leaves the join-key dropdown at column 41 of 60, and the broadcast section then claims 9,457 rows reads nine files - it reads 160, because with no bounds nothing can ever be pruned, and the verdict readout says 'no bounds' rather than naming the broadcast. The paragraph now restores the dropdown first. (b) The thresholds section inherits LEFT SEMI, the broadcast hint and 10,685 matched rows from the two paragraphs before it, and claims 75 files reads two - it reads five. All three controls are now restored by name. (c) The clustering section inherits 11 files from the thresholds section, where pruning is not attempted at all, and claims 160 files read at 0% clustering. The file count is now restored by name. (d) The 'no statistics' paragraph itself now puts the match count back under the broadcast threshold, so the contrast it describes (5 files to 160, verdict 'no bounds') is what the reader actually sees. DEFECT 3, quiz premise impossible under its own statement. It described 20,000 files with 'a narrow, non-overlapping range' each, a dimension filtered to 900 accounts, and 'the query reads every file'. With non-overlapping ranges, 900 pushed values can touch at most 900 files - the stem contradicted both the lesson's own law (files read is about the smaller of the pushed-value count and the file count) and its own distractor feedback, which said 'roughly 900 files qualify'. The stem now reads 900 of 20,000 files and 1.8 TB, which is 40 TB over 20,000 files done correctly, and the marked-correct option is unchanged and still right under the corrected premise. DEFECT 4, plural agreement at exactly the setting the prose names. The filter log read 'carrying 1 key values spanning...' and the map's aria-label read '1 key values were pushed down' whenever the match slider is at the bottom - which is where two separate paragraphs send the reader ('1 matching row reads 1 file', 'a single row reads 1'). 2,916 of 20,412 swept states. Fixed. Post-fix sweep: 20,412 states, zero defects - no throw, no NaN, no missing aria-label, no plural mismatch. DEFECT 5, misattribution, and a real docs-vs-docs divergence worth stating. The lesson twice called INNER-or-LEFT-SEMI 'the documented list'. It is not on the current Databricks dynamic file pruning page, which lists only the query shape, the Photon requirement for MERGE/UPDATE/DELETE, and the two thresholds. It IS in the 2020 announcement, verbatim: 'The join type is INNER or LEFT-SEMI' and 'The join strategy is BROADCAST HASH JOIN'. Both mentions now cite the announcement and say the current page dropped it, and the underlying authority is added: Spark's canPruneLeft in joins.scala returns true only for Inner, LeftSemi and RightOuter, and the fact table is on the left in this lesson's query, which is why LEFT OUTER cannot prune. Also fixed: '4,024 is eight times past the point of no return' - 4,024 over 447 is nine. And the unlinked 'sort-merge join' the build was warning about is now [[spark-sort-merge-join]] on first use. CHECKED AND FOUND CORRECT, do not re-litigate. deltaTableFilesThreshold semantics: the current docs page says pruning is not triggered 'when the probe side table contains fewer files than the threshold value', which would make 10 files sufficient, but the 2020 announcement is strict - 'The number of files in the inner table is greater than the value for spark.databricks.optimizer.deltaTableFilesThreshold'. The panel implements the strict reading (10 files off, 11 on) and the prose matches it. That divergence is stated here rather than edited away, because the strict reading is both the conservative one and the one the panel's boundary claim rests on. PRIMARY SOURCES. Databricks docs, verbatim: deltaTableSizeThreshold 'Represents the minimum size (in bytes) of the Delta table on the probe side of the join required to trigger dynamic file pruning', default 10,000,000,000 bytes, which is the sentence the lesson quotes; deltaTableFilesThreshold default 10; 'Dynamic file pruning in MERGE, UPDATE, and DELETE statements requires Photon-enabled compute'; ANALYZE TABLE ... COMPUTE DELTA STATISTICS 'Applies to: Databricks SQL, Databricks Runtime 14.3 LTS and above'. The 2020 announcement, verbatim: 'a dynamic filter is created from the build side of the join and passed into the SCAN operation'. Delta source: DATA_SKIPPING_NUM_INDEXED_COLS_DEFAULT_VALUE = 32 in DataSkippingReader.scala, exactly as the lesson cites it by file and constant name; spark.databricks.io.skipping.stringPrefixLength createWithDefault(32); dataSkippingStatsColumns' doc comment contains the quoted sentence 'the column stats not mentioned by this config will be ignored even if they exist' word for word; optimize.maxFileSize default 1 GiB, which is what makes the 1 GB-per-file coincidence between the two gates real. Delta protocol PROTOCOL.md: tightBounds false means 'the minValue is <= all valid values in the file, and the maxValue >= all valid values', and 'These upper/lower bounds are sufficient information for data skipping' - both halves of the lesson's deletion-vector paragraph are correct. Spark SQLConf: autoBroadcastJoinThreshold 10 MB. Spark joins.scala: canPruneLeft is Inner, LeftSemi, RightOuter. VERIFIED AGAINST THE PANEL, unchanged. Free preview: 160 of 160 files, nothing pruned, 21.47 GB; the date-range filter drops it to 5 files and 6.0M rows; six industry blocks land at 10. The scattered saturation ladder is exact at every point the prose quotes - 1 to 1, 39 to 39, 72 to 68, 132 to 116, 243 to 155, 447 to all 160. Median file range 1,240 wide at 100% clustering, 197,894 at 0%, 140,383 at 50%, 49,467 at 80%, all four exact. Build side 9.24 MB at 9,457 rows and 10.43 MB at 10,685, both exact, straddling the 10 MB threshold. The hint restores 10 files. LEFT OUTER reads 160, LEFT SEMI reads the same as INNER. 74 files is 9.93 GB and reads everything; 75 files is 10.07 GB and reads two, 0.27 GB. Clustering 0/50/80/90/100 reads 160/113/44/22/5, so '0% to 50% removes 29% of the work' and '90% to 100% removes another 11% of the original but cuts the remaining work by more than three quarters' are both arithmetically right. RESERVE-THE-STRONG-WORD. The lesson's two absolutes are that nothing can be pruned without usable per-file bounds, and nothing can be pruned with a gate shut. Across 13,608 reachable states with absent or truncated statistics, no file is ever pruned; across 10,692 states with a LEFT OUTER join or 10 or fewer files, no file is ever pruned. Neither claim has a counterexample state. DELIBERATELY SIMPLIFIED, and the panel says so. Each file is represented by 150 sampled rows whose measured min and max become its statistics, so at low clustering a real 1.2-million-row file would span a wider range than drawn - the effect is understated, never overstated. Files are a fixed 128 MiB and rows per file a fixed 1.2 million, so byte and row totals are illustrative arithmetic. The build-side size estimate is a flat 1 KiB per projected dimension row. Everything after the layout is the real test: a file is skipped if and only if no pushed value v satisfies minValues <= v <= maxValues."
+  }
+}

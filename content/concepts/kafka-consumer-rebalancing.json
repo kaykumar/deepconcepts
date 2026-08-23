@@ -1,0 +1,164 @@
+{
+  "slug": "kafka-consumer-rebalancing",
+  "title": "Kafka Consumer Rebalancing",
+  "aliases": [
+    "consumer group rebalance",
+    "stop-the-world rebalance",
+    "rebalance storm",
+    "PreparingRebalance",
+    "max.poll.interval.ms",
+    "session.timeout.ms",
+    "heartbeat.interval.ms",
+    "CooperativeStickyAssignor",
+    "eager rebalance protocol",
+    "incremental cooperative rebalancing"
+  ],
+  "technology": "Kafka",
+  "subsystem": [
+    "consumer",
+    "group coordination"
+  ],
+  "difficulty": 4,
+  "readMinutes": 14,
+  "status": "published",
+  "tier": "pro",
+  "summary": "The group coordinator runs a join barrier: under the eager protocol every consumer revokes every partition it owns before it may rejoin, and the coordinator waits for the slowest member up to a rebalance timeout that is, for a consumer, whatever it set max.poll.interval.ms to.",
+  "misconception": "That a rebalance is a brief hiccup the client library absorbs. Under the assignor Kafka still selects by default it stops every consumer in the group; a consumer whose batch outruns max.poll.interval.ms removes itself with a LeaveGroup and starts a self-inflicted rebalance storm; and raising max.poll.interval.ms to stop the storm widens the group's worst-case stall by exactly the same amount, because the group's rebalance timeout is the maximum of its members' poll intervals.",
+  "edges": [
+    {
+      "slug": "kafka-consumer-groups",
+      "kind": "prerequisite",
+      "note": "Rebalancing is how group membership changes; you need the group model first."
+    },
+    {
+      "slug": "kafka-group-coordinator",
+      "kind": "prerequisite",
+      "note": "The coordinator owns the state machine this lesson operates."
+    },
+    {
+      "slug": "kafka-partitions",
+      "kind": "prerequisite",
+      "note": "A partition is the unit that gets revoked and reassigned."
+    },
+    {
+      "slug": "kafka-kip-848-rebalance-protocol",
+      "kind": "next",
+      "note": "The 4.x consumer protocol replaces the global sync barrier with broker-side, per-member reconciliation."
+    },
+    {
+      "slug": "kafka-static-membership",
+      "kind": "contrasts-with",
+      "note": "group.instance.id removes rebalances caused by restarts and makes rebalances caused by a slow poll loop worse."
+    },
+    {
+      "slug": "kafka-consumer-lag",
+      "kind": "mentions",
+      "note": "Growing lag on every partition is the symptom a rebalance storm presents as."
+    },
+    {
+      "slug": "kafka-offset-commits",
+      "kind": "mentions",
+      "note": "Moving processing off the poll thread trades rebalances for commit and duplicate-delivery problems."
+    },
+    {
+      "slug": "spark-shuffle",
+      "kind": "mentions",
+      "note": "The same barrier-plus-straggler failure, in a system with no repeating barrier."
+    },
+    {
+      "slug": "llm-continuous-batching",
+      "kind": "contrasts-with",
+      "note": "The same shape in a different system: a scheduling unit so coarse that changing one member stops the whole assignment. LLM serving shrank the unit from the request to the forward pass; Kafka shrank it from the whole group assignment to one incremental delta."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://stackoverflow.com/questions/30988002/what-does-rebalancing-mean-in-apache-kafka-context",
+      "source": "stackoverflow",
+      "signal": "94 votes, 132,506 views, 4 answers",
+      "weight": 132506,
+      "note": "The canonical question. Its popularity is the point: the answers describe what a rebalance is, and none of them mention that it stops consumption group-wide.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/43881877/difference-between-heartbeat-interval-ms-and-session-timeout-ms-in-kafka-consume",
+      "source": "stackoverflow",
+      "signal": "21 votes, 24,477 views, 3 answers",
+      "weight": 24477,
+      "note": "Engineers cannot separate the liveness clock from the progress clock, which is precisely the confusion that produces poll-timeout rebalances.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/61526206/consumer-group-stuck-in-rebalancing-even-though-there-are-no-consumers",
+      "source": "stackoverflow",
+      "signal": "13 votes, 11,277 views, 1 answer",
+      "weight": 11277,
+      "note": "A group parked in PreparingRebalance with nobody to wait for — the join-phase deadline observed from the outside and not recognised.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/59215579/kafka-consumer-group-keep-moving-to-preparingrebalance-state-and-stops-consuming",
+      "source": "stackoverflow",
+      "signal": "11 votes, 8,069 views, 0 answers, unanswered",
+      "weight": 8069,
+      "note": "A rebalance storm described exactly, with no answer at all after six years. The strongest single signal that this mechanism is not understood.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/51322234/kafka-consumer-very-long-rebalances",
+      "source": "stackoverflow",
+      "signal": "13 votes, 8,942 views, 4 answers",
+      "weight": 8942,
+      "note": "Rebalances taking minutes; the answers argue rather than converge, because the rebalance timeout being max.poll.interval.ms is not widely known.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/45888291/conditions-in-which-kafka-consumer-group-triggers-a-rebalance",
+      "source": "stackoverflow",
+      "signal": "8 votes, 10,400 views, 1 answer",
+      "weight": 10400,
+      "note": "People asking for the trigger list at all shows the self-inflicted trigger is invisible to them.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://github.com/confluentinc/confluent-kafka-go/issues/344",
+      "source": "github",
+      "signal": "38 comments, 11 reactions",
+      "weight": 344,
+      "note": "\"Kafka consumer gets stuck after exceeding max.poll.interval.ms\" — the longest-running issue in a GitHub search for that config in an issue title, and it is reported as a client bug rather than as designed behaviour.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://kafka.apache.org/41/generated/consumer_config.html",
+      "source": "docs",
+      "signal": "official reference for every default this lesson quotes",
+      "note": "States the defaults and the static-membership deferral, but never says that a consumer's rebalance timeout is max.poll.interval.ms or that the group's is the maximum across members.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://cwiki.apache.org/confluence/display/KAFKA/KIP-429:+Kafka+Consumer+Incremental+Rebalance+Protocol",
+      "source": "docs",
+      "signal": "the design document for the cooperative protocol",
+      "note": "Defines the incremental protocol and the two-rebalance synchronisation barrier that CooperativeStickyAssignor implements.",
+      "capturedAt": "2026-08-12"
+    }
+  ],
+  "discoveredAt": "2026-08-12",
+  "publishedAt": "2026-08-13",
+  "review": {
+    "passedAt": "2026-08-13",
+    "reviewer": "orchestrator (scoped)",
+    "accuracyNotes": "VERIFIED against kafka.apache.org/40/generated/consumer_config.html: session.timeout.ms default 45000 (45 seconds), heartbeat.interval.ms 3000 (3 seconds), max.poll.interval.ms 300000 (5 minutes), max.poll.records 500 — all match the lesson. The lesson's version claim that session.timeout.ms became 45s in Kafka 3.0 having been 10s through 2.8 is consistent with the current default and is the detail most secondary write-ups get wrong. KIP attributions as written (KIP-62 poll/heartbeat decoupling in 0.10.1, KIP-345 static membership in 2.3, KIP-848 new protocol in 4.x) are consistent with the documented defaults but were not each opened. Structural checks passed. NOT VERIFIED: the coordinator state machine as modelled, eager vs cooperative assignment mechanics, and the contrasts-with analogy to spark-shuffle. Scoped orchestrator review, NOT the full claim-by-claim gate the other lessons received: the delegated reviewer for this lesson was terminated by an account session limit part-way through, so this is a narrower pass. Headline configuration defaults were verified against primary sources; the simulation model and the remaining prose claims were NOT independently re-derived. Re-run the review-lesson skill on this lesson for a full gate."
+  },
+  "symptoms": [
+    "consumer group keeps rebalancing",
+    "rebalance storm kafka",
+    "max.poll.interval.ms exceeded",
+    "consumer kicked out of group",
+    "CommitFailedException",
+    "kafka consumer lag spikes",
+    "session timeout kafka consumer",
+    "partitions revoked repeatedly",
+    "stop the world rebalance"
+  ]
+}

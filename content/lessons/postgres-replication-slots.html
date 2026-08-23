@@ -1,0 +1,771 @@
+<section>
+  <p class="dc-lede">
+    A replication slot's job is to retain write-ahead log for a consumer that is
+    not there. That is not a failure mode, it is the feature: a slot exists so
+    that a standby which has been offline for an hour can reconnect and carry on.
+    Which means a standby that has been offline for a month is being served
+    exactly as designed, and the disk fills.
+  </p>
+
+  <p>
+    The write-ahead log, or WAL, is the sequential record of every change, and
+    Postgres normally deletes segments of it as soon as a checkpoint has flushed
+    the corresponding data pages. A slot interrupts that. Each slot records a
+    <code>restart_lsn</code> — the oldest log sequence number, or LSN, that its
+    consumer might still need — and the documentation is blunt about the
+    consequence: WAL from that position onward "won't be automatically removed
+    during checkpoints". The consumer advances <code>restart_lsn</code> by
+    confirming what it has received. A consumer that has stopped confirms
+    nothing, so <code>restart_lsn</code> stops moving, and every checkpoint from
+    then on removes zero bytes while the server keeps writing.
+  </p>
+
+  <p>
+    The panel runs 72 hours from the moment a consumer stops. The slider that
+    carries the lesson is <b>hours since the consumer stopped</b>; everything
+    else sets the conditions. Start by moving it and watching
+    <code>pg_wal</code> grow in a straight line, then look at what each
+    checkpoint decided and why.
+  </p>
+
+  <div class="dc-sim" id="dc-slots">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">hours since the consumer stopped<b data-out="hrs">12 h</b></span>
+          <input type="range" min="0" max="72" value="12" step="1" data-in="hrs">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">WAL generated<b data-out="rate">8 MB/s</b></span>
+          <input type="range" min="1" max="64" value="8" step="1" data-in="rate">
+        </label>
+      </div>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">max_slot_wal_keep_size<b data-out="cap">-1 (unlimited)</b></span>
+          <input type="range" min="0" max="40" value="0" step="1" data-in="cap">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">disk for pg_wal<b data-out="disk">500 GB</b></span>
+          <input type="range" min="100" max="2000" value="500" step="100" data-in="disk">
+        </label>
+      </div>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">transactions per second<b data-out="tps">3,000</b></span>
+          <input type="range" min="100" max="20000" value="3000" step="100" data-in="tps">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">what the slot is for</span>
+          <select data-in="kind">
+            <option value="phys">physical standby, hot_standby_feedback off</option>
+            <option value="physfb">physical standby, hot_standby_feedback on</option>
+            <option value="logical">logical replication or CDC</option>
+          </select>
+        </label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      WAL segments are the default 16&nbsp;MB. Checkpoints run every
+      5&nbsp;minutes, the <code>checkpoint_timeout</code> default, and
+      <code>max_wal_size</code> is its default 1&nbsp;GB — the size
+      <code>pg_wal</code> would sit at with no slot in the way.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="wal">—</b><span>pg_wal on disk</span></div>
+      <div class="dc-readout"><b data-out="status">—</b><span>slot wal_status</span></div>
+      <div class="dc-readout"><b data-out="free">—</b><span>free space on the WAL volume</span></div>
+      <div class="dc-readout"><b data-out="segs">—</b><span>segments retained by the slot</span></div>
+      <div class="dc-readout"><b data-out="age">—</b><span>xmin horizon age</span></div>
+      <div class="dc-readout"><b data-out="stuck">—</b><span>rows vacuum may not remove</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>pg_wal over 72 hours, one bar per hour</figcaption>
+      <div class="dc-bars" data-out="bars" role="img" aria-label="pg_wal size over 72 hours"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> within the disk ·
+        <span class="dc-swatch dc-swatch--warm"></span> past the hour you selected ·
+        <span class="dc-swatch dc-swatch--hot"></span> past the point the volume is full
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>The segments in pg_wal at the selected hour — 256 sampled</figcaption>
+      <div class="dc-grid dc-grid--segs" data-out="map" role="img" aria-label="WAL segment retention"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--hot"></span> held only because the slot's restart_lsn is behind them ·
+        <span class="dc-swatch dc-swatch--calm"></span> within max_wal_size and needed anyway
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      A model, not a benchmark. WAL is generated at a constant rate, checkpoints
+      are exactly 5 minutes apart, and the baseline retention with no slot is
+      taken as a flat <code>max_wal_size</code>; a real server's
+      <code>pg_wal</code> also moves with checkpoint spreading, archiving lag and
+      segment recycling. Transaction ids are assumed to be consumed at the
+      transaction rate, where in reality only writing transactions take one. The
+      retention rule, the <code>wal_status</code> transitions, the invalidation
+      behaviour and which horizon each slot type holds are PostgreSQL&nbsp;18's
+      real ones.
+    </p>
+  </div>
+
+  <p>
+    At 8&nbsp;MB/s — an unremarkable rate for a busy OLTP primary — the slot
+    accumulates 675&nbsp;GB a day. Twelve hours after the consumer stopped,
+    <code>pg_wal</code> holds 338&nbsp;GB in 21,600 segments, and all 144
+    checkpoints in between ran successfully and deleted nothing. The server is
+    not degraded, and nothing is logged above <code>LOG</code> level. The first
+    sign is the disk.
+  </p>
+
+<style>
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-sim select {
+    width: 100%;
+    font: 400 0.78rem/1.4 var(--mono);
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.4rem 0.45rem;
+  }
+  .dc-grid--segs {
+    aspect-ratio: auto;
+    max-height: none;
+    height: 96px;
+    grid-template-rows: repeat(6, 1fr);
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+  }
+  .dc-grid--segs .dc-cell { opacity: 1; }
+  .dc-grid--segs .dc-cell[data-kind="held"] { background: var(--hot); }
+  .dc-log {
+    margin-top: 1.25rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 7.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="good"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="bad"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="plain"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+  .dc-code {
+    border: 1px solid var(--rule);
+    background: var(--surface);
+    border-radius: 2px;
+    padding: 0.85rem 0.95rem;
+    overflow-x: auto;
+    font-size: 0.78rem;
+    line-height: 1.6;
+  }
+  .dc-code code {
+    background: none;
+    border: 0;
+    padding: 0;
+    font-size: 1em;
+    white-space: pre;
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-slots");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var SEG = 16 * 1024 * 1024;          // wal_segment_size default
+  var CKPT = 300;                      // checkpoint_timeout default, 5min
+  var MAX_WAL_SIZE = 1024 * 1024 * 1024; // max_wal_size default 1GB
+  var FREEZE_MAX_AGE = 200000000;      // autovacuum_freeze_max_age default
+  var GB = 1073741824;
+  var BASE_LSN = 0x3A7C000000;         // an arbitrary starting position
+  var SHOWN = 256;
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  function num(v) {
+    return Math.round(v).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  }
+  function size(b) {
+    if (b >= 1024 * GB) return (b / (1024 * GB)).toFixed(1) + " TB";
+    if (b >= GB) return (b / GB).toFixed(b >= 100 * GB ? 0 : 1) + " GB";
+    return Math.round(b / 1048576) + " MB";
+  }
+  function hrs(h) {
+    if (h < 1) return Math.round(h * 60) + " min";
+    if (h < 48) return h.toFixed(1) + " h";
+    return (h / 24).toFixed(1) + " days";
+  }
+  function lsn(bytes) {
+    var v = BASE_LSN + bytes;
+    var hi = Math.floor(v / 4294967296), lo = v % 4294967296;
+    return hi.toString(16).toUpperCase() + "/" +
+      ("00000000" + lo.toString(16).toUpperCase()).slice(-8);
+  }
+
+  // Walk checkpoint by checkpoint. Each one asks: what is the oldest segment
+  // anyone still needs? With a live slot that is restart_lsn, frozen at the
+  // moment the consumer stopped confirming.
+  function simulate(cfg) {
+    var capBytes = cfg.cap > 0 ? cfg.cap * GB : -1;
+    var lost = null, full = null;
+    var series = [];
+    var walAt = function (t) { return cfg.rate * 1048576 * t; };
+
+    for (var t = 0; t <= 72 * 3600; t += CKPT) {
+      var written = walAt(t);
+      var held = lost ? 0 : written;                       // bytes behind restart_lsn
+      if (!lost && capBytes >= 0 && held > capBytes) {
+        lost = { t: t, held: held };
+        held = 0;
+      }
+      var walSize = Math.max(MAX_WAL_SIZE, held);
+      if (!full && walSize >= cfg.disk * GB) full = { t: t, size: walSize };
+      if (t % 3600 === 0) series.push({ t: t, size: walSize });
+    }
+
+    var T = cfg.hrs * 3600;
+    var writtenNow = walAt(T);
+    var isLost = lost && T >= lost.t;
+    var heldNow = isLost ? 0 : writtenNow;
+    var walNow = Math.max(MAX_WAL_SIZE, heldNow);
+    var isFull = full && T >= full.t;
+
+    var status;
+    if (isLost) status = "lost";
+    else if (capBytes >= 0 && heldNow > capBytes * 0.9) status = "unreserved";
+    else if (walNow > MAX_WAL_SIZE) status = "extended";
+    else status = "reserved";
+
+    // The slot pins a horizon only in two of the three configurations.
+    var pins = cfg.kind === "physfb" ? "data" : cfg.kind === "logical" ? "catalog" : "none";
+    if (isLost && cfg.kind !== "phys") pins = "none";
+    var xidAge = pins === "none" ? 0 : Math.round(cfg.tps * (isLost ? lost.t : T));
+
+    return {
+      lost: lost, full: full, isLost: isLost, isFull: isFull,
+      writtenNow: writtenNow, heldNow: heldNow, walNow: walNow,
+      status: status, series: series, pins: pins, xidAge: xidAge,
+      capBytes: capBytes, T: T,
+      segsHeld: Math.round(heldNow / SEG),
+      segsBase: Math.round(MAX_WAL_SIZE / SEG)
+    };
+  }
+
+  function buildLog(cfg, m) {
+    var log = [];
+    var perDay = cfg.rate * 1048576 * 86400;
+
+    log.push({
+      kind: "plain", tag: "the slot",
+      text: "the consumer last confirmed at LSN <b>" + lsn(0) +
+        "</b> and stopped. <code>restart_lsn</code> has been frozen there ever since; nothing " +
+        "but the consumer itself can move it. The server has written <b>" + size(m.writtenNow) +
+        "</b> of WAL since, at " + cfg.rate + " MB/s — <b>" + size(perDay) + " a day</b>."
+    });
+
+    var ck = Math.round(m.T / CKPT);
+    log.push({
+      kind: m.isLost ? "plain" : "bad", tag: "checkpoint " + num(ck),
+      text: m.isLost
+        ? "the slot is gone, so the checkpointer keeps only what recovery needs: <b>" +
+          num(m.segsBase) + " segments</b> back from the insert position, and " +
+          "<code>pg_wal</code> is back to " + size(m.walNow) + "."
+        : "at t=" + hrs(m.T / 3600) + " the checkpointer computed the oldest position anything still needs. " +
+          "Without the slot that would be <b>" + lsn(Math.max(0, m.writtenNow - MAX_WAL_SIZE)) +
+          "</b>, keeping " + num(m.segsBase) + " segments. The slot requires <b>" + lsn(0) +
+          "</b>. It keeps the older of the two, so <b>" + num(m.segsHeld) +
+          " segments were retained and 0 were removed</b> — the same decision every one of the " +
+          num(ck) + " checkpoints since has made."
+    });
+
+    var statusText = {
+      reserved: "<b>reserved</b>: the retained files are still within max_wal_size, which is the only state anyone ever sees in a healthy system.",
+      extended: "<b>extended</b>: max_wal_size (1 GB) is exceeded and the files are retained anyway, by the slot. This is the state that fills disks, and it is not an error, a warning, or a log line.",
+      unreserved: "<b>unreserved</b>: restart_lsn is within 10% of max_slot_wal_keep_size and segments the slot needs are about to be removed. An active consumer that catches up now can still return to extended; a stopped one cannot.",
+      lost: "<b>lost</b>: at t=" + (m.lost ? hrs(m.lost.t / 3600) : "") + " restart_lsn had fallen " +
+        (m.lost ? size(m.lost.held) : "") + " behind, past max_slot_wal_keep_size of " + size(m.capBytes) +
+        ". The checkpoint removed the segments and invalidated the slot; <code>invalidation_reason</code> is now <code>wal_removed</code>. The disk is safe and the consumer is dead."
+    };
+    log.push({
+      kind: m.status === "lost" ? "warn" : m.status === "extended" ? "bad" : m.status === "unreserved" ? "warn" : "good",
+      tag: "wal_status", text: statusText[m.status]
+    });
+
+    var pinText;
+    if (m.pins === "data") {
+      pinText = "the standby had <code>hot_standby_feedback = on</code>, so the last feedback it sent is stored in the slot's <code>xmin</code> column — and a slot keeps it after the connection drops, which is the whole difference between a slot and no slot. That xmin is applied to the horizon for <b>ordinary tables in every database</b>. VACUUM has been running on schedule for " +
+        hrs(m.T / 3600) + " and has been unable to remove a single row version created since.";
+    } else if (m.pins === "catalog") {
+      pinText = "a logical slot must be able to decode old changes against the catalog as it was then, so it holds <code>catalog_xmin</code>. That value is applied to the <b>system catalogs</b> — <code>pg_class</code>, <code>pg_attribute</code> and the rest — in every database, but <em>not</em> to your ordinary tables. Catalog bloat is the slower, quieter version of this problem: planning gets steadily more expensive and nothing points at the slot.";
+    } else if (cfg.kind === "phys") {
+      pinText = "this standby does not send <code>hot_standby_feedback</code>, so the slot's <code>xmin</code> is null and vacuum is entirely unaffected. Only the disk is at risk. This is the case people generalise from, and it is the one case where the generalisation holds.";
+    } else {
+      pinText = "the slot was invalidated at t=" + (m.lost ? hrs(m.lost.t / 3600) : "") +
+        ", which released the horizon along with the WAL. Vacuum is free again.";
+    }
+    log.push({ kind: m.pins === "none" ? "good" : "bad", tag: "the horizon", text: pinText });
+
+    if (m.xidAge > 0) {
+      log.push({
+        kind: m.xidAge > FREEZE_MAX_AGE ? "bad" : m.xidAge > FREEZE_MAX_AGE * 0.5 ? "warn" : "plain",
+        tag: "and then",
+        text: "at " + num(cfg.tps) + " transactions per second, the horizon is now <b>" + num(m.xidAge) +
+          " transaction ids old</b>, which is " + (100 * m.xidAge / FREEZE_MAX_AGE).toFixed(0) +
+          "% of <code>autovacuum_freeze_max_age</code> (200,000,000). " +
+          (m.xidAge > FREEZE_MAX_AGE
+            ? "Past that line Postgres launches anti-wraparound autovacuums that also cannot advance, and the incident stops being about disk."
+            : "It reaches that line " + hrs((FREEZE_MAX_AGE / cfg.tps) / 3600) + " after the consumer stopped.")
+      });
+    }
+
+    if (m.isFull) {
+      log.push({
+        kind: "bad", tag: "disk full",
+        text: "the WAL volume filled at t=<b>" + hrs(m.full.t / 3600) + "</b>. A server that cannot write WAL cannot commit anything and does not degrade gracefully: it logs <code>PANIC: could not write to file \"pg_wal/xlogtemp.NNNN\": No space left on device</code> and shuts down. Recovery on restart needs to write WAL too."
+      });
+    } else if (!m.isLost) {
+      var toFull = (cfg.disk * GB) / (cfg.rate * 1048576) / 3600;
+      log.push({
+        kind: toFull < 48 ? "warn" : "plain", tag: "time left",
+        text: "the volume fills <b>" + hrs(toFull) + "</b> after the consumer stopped" +
+          (toFull > 72 ? ", which is past the end of this simulation." : ", at the current rate.")
+      });
+    }
+
+    log.push({
+      kind: "good", tag: "the fix",
+      text: m.isLost
+        ? "nothing to do for the disk. The consumer needs a new base backup (physical) or a fresh initial copy of every table (logical); there is no way to resume from a lost slot."
+        : "<code>SELECT pg_drop_replication_slot('cdc_prod');</code> releases " + size(m.heldNow) +
+          " at the next checkpoint" + (m.pins !== "none" ? " and releases the horizon immediately" : "") +
+          ". It also ends the consumer permanently: the moment those segments are gone, reconnecting gives <code>ERROR: requested WAL segment ... has already been removed</code>."
+    });
+
+    return log;
+  }
+
+  function render() {
+    var capV = +input("cap").value;
+    var cfg = {
+      hrs: +input("hrs").value,
+      rate: +input("rate").value,
+      cap: capV === 0 ? -1 : capV * 25,
+      disk: +input("disk").value,
+      tps: +input("tps").value,
+      kind: input("kind").value
+    };
+
+    out.hrs.textContent = cfg.hrs + " h";
+    out.rate.textContent = cfg.rate + " MB/s";
+    out.cap.textContent = cfg.cap < 0 ? "-1 (unlimited)" : cfg.cap + " GB";
+    out.disk.textContent = cfg.disk + " GB";
+    out.tps.textContent = num(cfg.tps);
+
+    var m = simulate(cfg);
+
+    out.wal.textContent = size(m.walNow);
+    out.status.textContent = m.status;
+    out.status.parentNode.dataset.state = (m.status === "extended" || m.status === "unreserved") ? "warn" : "";
+    out.free.textContent = m.isFull ? "0 — full" : size(Math.max(0, cfg.disk * GB - m.walNow));
+    out.free.parentNode.dataset.state = m.isFull ? "warn" : "";
+    out.segs.textContent = num(m.segsHeld);
+    out.age.textContent = m.xidAge > 0 ? num(m.xidAge) + " xid" : "not held";
+    out.age.parentNode.dataset.state = m.xidAge > FREEZE_MAX_AGE * 0.5 ? "warn" : "";
+    out.stuck.textContent = m.pins === "none"
+      ? "none"
+      : m.pins === "catalog" ? "catalog rows only" : "every table, every db";
+    out.stuck.parentNode.dataset.state = m.pins === "data" ? "warn" : "";
+
+    var maxSize = 1;
+    m.series.forEach(function (s) { if (s.size > maxSize) maxSize = s.size; });
+    out.bars.innerHTML = m.series.map(function (s) {
+      var kind = "";
+      if (m.full && s.t >= m.full.t) kind = "max";
+      else if (s.t > m.T) kind = "spill";
+      return '<div class="dc-bar" data-kind="' + kind + '" style="height:' +
+        Math.max(1, (s.size / maxSize) * 100) + '%"></div>';
+    }).join("");
+    out.bars.setAttribute(
+      "aria-label",
+      "pg_wal is " + size(m.walNow) + " at hour " + cfg.hrs + " and " +
+      (m.full ? "fills the volume at hour " + Math.round(m.full.t / 3600) + "." :
+        m.lost ? "is released when the slot is invalidated at hour " + Math.round(m.lost.t / 3600) + "." :
+        "reaches " + size(m.series[m.series.length - 1].size) + " by hour 72.")
+    );
+
+    var totalSegs = Math.round(m.walNow / SEG);
+    var heldSegs = m.segsHeld;
+    out.map.innerHTML = Array.apply(null, { length: SHOWN }).map(function (_, i) {
+      var segIndex = Math.floor(i * totalSegs / SHOWN);
+      return '<i class="dc-cell" data-kind="' +
+        (segIndex < heldSegs - m.segsBase ? "held" : "ok") + '"></i>';
+    }).join("");
+    out.map.setAttribute(
+      "aria-label",
+      num(totalSegs) + " segments of 16 MB in pg_wal, of which " +
+      num(Math.max(0, heldSegs - m.segsBase)) + " exist only because the slot needs them."
+    );
+
+    out.log.innerHTML = buildLog(cfg, m).map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '"><span class="dc-log-tag">' +
+        l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  var queued = false;
+  function schedule() {
+    if (queued) return;
+    queued = true;
+    window.requestAnimationFrame(function () { queued = false; render(); });
+  }
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", schedule);
+    n.addEventListener("change", schedule);
+  });
+
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Why the checkpoint is not the thing that is broken</h2>
+
+  <p>
+    Every five minutes the checkpointer works out the oldest WAL segment anything
+    still needs and deletes or recycles everything before it. Four things can
+    hold that position back: a slot's <code>restart_lsn</code>,
+    <code>wal_keep_size</code>, an archiver that has not finished archiving, and
+    the requirements of crash recovery itself. Only the first has no upper bound
+    by default.
+  </p>
+
+  <p>
+    <code>wal_keep_size</code> defaults to 0 and is a fixed quantity when set —
+    "keep this many megabytes beyond what is needed", so the worst case is
+    exactly that many megabytes. A slot is the opposite shape. It says "keep
+    everything since this position", and the position is set by someone else. The
+    difference is the whole reason slots exist: before them, a standby that fell
+    behind by more than <code>wal_keep_size</code> was simply broken, and people
+    set <code>wal_keep_size</code> to absurd values to avoid it. Slots replaced a
+    guess with a guarantee, and a guarantee with no ceiling is an unbounded
+    resource commitment.
+  </p>
+
+  <p>
+    Notice what the decision log does <em>not</em> say. There is no failed
+    checkpoint, no error, no warning. The checkpointer is behaving correctly, the
+    slot is behaving correctly, and <code>pg_wal</code> grows at exactly the rate
+    the application generates WAL. The only two places the situation is visible
+    before the disk fills are the size of the directory and one row in
+    <code>pg_replication_slots</code>.
+  </p>
+
+  <p>
+    That is also why the instinct to delete files from <code>pg_wal</code> is so
+    dangerous, and why it is the first suggestion in every thread on the subject.
+    Those files are not logs in the diagnostic sense; they are the only durable
+    record of committed transactions that have not yet been written back to the
+    data files. Deleting one that the server still needs turns a full disk into
+    an unrecoverable database. The supported way to remove them is to remove the
+    reason they are being kept, and then let a checkpoint run.
+  </p>
+
+  <p>
+    Set <b>WAL generated</b> to 64&nbsp;MB/s, which is a heavy but perfectly
+    ordinary write load, and the arithmetic stops being comfortable: 5.3&nbsp;TB a
+    day. A 500&nbsp;GB WAL volume fills in 2.2&nbsp;hours. There is no monitoring
+    interval that turns that into a business-hours problem, which is the argument
+    for the cap.
+  </p>
+</section>
+
+<section>
+  <h2>The cap, and what it costs</h2>
+
+  <p>
+    Put the rate back to 8&nbsp;MB/s and drag <b>max_slot_wal_keep_size</b> to
+    100&nbsp;GB. The bar chart changes shape: <code>pg_wal</code> climbs for
+    3.6&nbsp;hours, and then falls back to 1&nbsp;GB and stays there for the rest
+    of the 72 hours. The disk is safe.
+  </p>
+
+  <p>
+    Read the <code>wal_status</code> line at hour 4. The slot is
+    <b>lost</b>, and <code>invalidation_reason</code> is
+    <code>wal_removed</code>. That is a permanent state. A physical standby now
+    needs a fresh <code>pg_basebackup</code> — hours of transfer and a full
+    re-copy of the database. A logical subscriber needs the initial data copy of
+    every table in the publication repeated, and until it finishes, the
+    subscriber holds an inconsistent, partially-updated copy. The setting did not
+    prevent the failure. It chose which failure you get.
+  </p>
+
+  <p>
+    The four <code>wal_status</code> values are the states of that choice, and
+    they are worth knowing before an incident rather than during one.
+    <code>reserved</code> means the retained files fit inside
+    <code>max_wal_size</code> and everything is normal. <code>extended</code>
+    means <code>max_wal_size</code> has been exceeded and the files are being kept
+    anyway — this is the state that fills disks, and it produces no log line.
+    <code>unreserved</code> means the slot has fallen past the cap and its
+    segments are due for removal at the next checkpoint; a consumer that is still
+    connected and catching up can get back to <code>extended</code> from here,
+    which is the one recoverable warning you get. <code>lost</code> means the
+    segments are gone.
+  </p>
+
+  <p>
+    The column that lets you act before <code>unreserved</code> is
+    <code>safe_wal_size</code>: how many more bytes can be written before this
+    slot is in danger. It is <code>NULL</code> when
+    <code>max_slot_wal_keep_size</code> is <code>-1</code>, which is the default,
+    which means the single most useful early-warning number in the system is
+    switched off unless you have opted into the cap. Setting the cap is therefore
+    two decisions at once: an upper bound on the disk, and a number you can
+    alert on.
+  </p>
+
+  <p>
+    PostgreSQL&nbsp;18 adds the other kind of bound.
+    <code>idle_replication_slot_timeout</code> invalidates a slot that has had no
+    replication connection for longer than the configured duration, with
+    <code>invalidation_reason = 'idle_timeout'</code>. It defaults to 0, which
+    disables it. It is a better fit than a size cap for the common case — a
+    forgotten slot from a decommissioned consumer — because it triggers on the
+    thing that is actually wrong. It does not help with a consumer that is
+    connected and simply not keeping up, which is the case the size cap covers.
+    Note the timing detail in the documentation: the invalidation happens at a
+    checkpoint, so with the default <code>checkpoint_timeout</code> the slot can
+    outlive the timeout by up to five minutes.
+  </p>
+</section>
+
+<section>
+  <h2>The half nobody expects: the vacuum horizon</h2>
+
+  <p>
+    Set <b>what the slot is for</b> to "physical standby,
+    hot_standby_feedback on" and read the <b>rows vacuum may not remove</b>
+    readout. It says: every table, every database.
+  </p>
+
+  <p>
+    A slot can carry two transaction ids as well as an LSN.
+    <code>pg_replication_slots.xmin</code> is documented as "the oldest
+    transaction that this slot needs the database to retain. VACUUM cannot remove
+    tuples deleted by any later transaction." <code>catalog_xmin</code> is the
+    same sentence restricted to catalog tuples. In the source these are two
+    separate inputs to the horizon calculation: the slot's <code>xmin</code>
+    holds back the horizon used for ordinary tables <em>and</em> shared catalogs,
+    while <code>catalog_xmin</code> holds back only the catalog horizon. So which
+    of your tables stop being vacuumable depends on what kind of slot it is, and
+    the three cases are genuinely different:
+  </p>
+
+  <ul>
+    <li>A <b>physical slot without</b> <code>hot_standby_feedback</code> holds no
+      transaction id at all. It is a disk problem and nothing more.</li>
+    <li>A <b>physical slot with</b> <code>hot_standby_feedback = on</code> stores
+      the standby's feedback xmin in the slot, and vacuum then cannot remove any
+      row version deleted after that point, in any table, in any database. This
+      is the configuration people turn on to stop
+      <code>ERROR: canceling statement due to conflict with recovery</code> on
+      the standby, and it moves the cost to the primary as
+      [[postgres-mvcc-vacuum|unremovable dead rows]].</li>
+    <li>A <b>logical slot</b> holds <code>catalog_xmin</code>, because decoding an
+      old transaction requires the catalog as it was when that transaction ran.
+      Your application tables vacuum normally. <code>pg_class</code>,
+      <code>pg_attribute</code> and friends do not, in every database, and
+      catalog bloat shows up as planning time rather than as anything obviously
+      storage-shaped.</li>
+  </ul>
+
+  <p>
+    The middle case has a detail worth stating precisely, because it is the
+    difference between a standby outage that heals and one that does not. Without
+    a slot, the standby's feedback xmin lives in the walsender process's own
+    entry in the process array, so the moment the connection drops the primary
+    stops holding anything. With a slot, the feedback is written into the slot,
+    and the slot survives the disconnection — that being the entire point. A
+    standby that crashes at 02:00 with feedback enabled and a slot is still
+    holding the primary's vacuum horizon at 09:00.
+  </p>
+
+  <p>
+    Set the transaction rate to 8,000 and drag the hours slider. At 7&nbsp;hours
+    the horizon is 201&nbsp;million transaction ids old, past
+    <code>autovacuum_freeze_max_age</code>, and the problem changes category:
+    Postgres begins launching anti-wraparound autovacuums that also cannot
+    advance <code>relfrozenxid</code>, because the rows they need to freeze are
+    protected by the same slot. That path ends with the server refusing new write
+    transactions — see
+    [[postgres-transaction-id-wraparound|transaction ID wraparound]]. The disk
+    filling is usually the first thing you notice, but it is not always the first
+    thing that will take you down.
+  </p>
+
+  <p>
+    One quieter consequence in the same family: while the horizon is held, vacuum
+    also cannot mark pages all-visible, so
+    [[postgres-index-only-scans|index-only scans]] across the whole cluster
+    silently start visiting the heap. A forgotten slot degrades query plans,
+    grows tables, and fills a disk, and all three symptoms arrive without
+    anything in the log tying them together.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    One query answers almost all of it. Run it before you look at anything else,
+    including during an unrelated disk alert:
+  </p>
+
+  <pre class="dc-code"><code>SELECT slot_name, slot_type, database, active, wal_status,
+       pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS retained,
+       pg_size_pretty(safe_wal_size) AS headroom,
+       age(xmin) AS xmin_age, age(catalog_xmin) AS catalog_xmin_age,
+       now() - inactive_since AS inactive_for,
+       invalidation_reason
+FROM pg_replication_slots
+ORDER BY pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn) DESC;</code></pre>
+
+  <p>
+    <code>active = false</code> with a large <code>retained</code> is the whole
+    diagnosis. <code>inactive_since</code> and
+    <code>invalidation_reason</code> were added in PostgreSQL&nbsp;17, and
+    <code>inactive_since</code> in particular replaces the guesswork about when a
+    consumer went away — note that it stops updating once the slot is invalid,
+    so it records the beginning of the outage rather than its length. If
+    <code>xmin_age</code> or <code>catalog_xmin_age</code> is in the tens of
+    millions, this slot is also your bloat and your wraparound clock.
+  </p>
+
+  <p>
+    Compare the retained size against the actual directory, because there are
+    other reasons for WAL to accumulate and confusing them wastes the outage:
+  </p>
+
+  <pre class="dc-code"><code>SELECT pg_size_pretty(sum(size)) FROM pg_ls_waldir();
+
+SELECT archived_count, last_archived_wal, failed_count,
+       last_failed_wal, last_failed_time
+FROM pg_stat_archiver;</code></pre>
+
+  <p>
+    A large <code>pg_wal</code> with no lagging slot and a rising
+    <code>failed_count</code> is a broken <code>archive_command</code>, not a slot
+    — the retention mechanism is different and so is the fix. A large
+    <code>pg_wal</code> with neither is usually a
+    <code>max_wal_size</code> that is simply set large, or a burst of writes
+    between checkpoints, and it will come back down on its own.
+  </p>
+
+  <p>
+    When it is a slot, the decision is binary and worth making deliberately.
+    Either the consumer comes back — in which case buy time by moving WAL to
+    another volume, or add disk, and let it catch up — or it does not, in which
+    case drop the slot:
+  </p>
+
+  <pre class="dc-code"><code>SELECT pg_drop_replication_slot('cdc_prod');
+CHECKPOINT;</code></pre>
+
+  <p>
+    The space is released by the checkpoint, not by the drop. If the slot is
+    still marked <code>active</code> the drop will fail, and you have to
+    terminate the walsender holding it with
+    <code>pg_terminate_backend()</code> first — look for it in
+    <code>pg_stat_activity</code> where <code>backend_type = 'walsender'</code>.
+    And be certain, because dropping a slot is not reversible: recreating it with
+    the same name gives you a new <code>restart_lsn</code> at the current
+    position, and the consumer's next request for an old segment returns
+    <code>ERROR: requested WAL segment ... has already been removed</code>.
+  </p>
+
+  <p>
+    What to configure before the next one. Set
+    <code>max_slot_wal_keep_size</code> to something you can actually afford to
+    lose — a value that leaves real headroom on the volume — and alert on
+    <code>safe_wal_size</code> falling, which only exists once you have set the
+    cap. On PostgreSQL&nbsp;18, set <code>idle_replication_slot_timeout</code> to
+    a few hours so that abandoned slots clean themselves up. Alert on
+    <code>max(age(coalesce(xmin, catalog_xmin)))</code> across
+    <code>pg_replication_slots</code>, not only on WAL size, because the two
+    failure modes have different clocks. And treat a slot as an object with an
+    owner: every slot should map to a named consumer someone is responsible for,
+    because the ones that cause incidents are always the ones created for a
+    migration in 2023 that nobody remembers.
+  </p>
+
+  <div class="dc-quiz" id="dc-slots-quiz">
+    <p class="dc-quiz-q">
+      A logical replication slot for a CDC pipeline has been inactive for three
+      days and <code>pg_wal</code> is at 600&nbsp;GB. Your main OLTP table is
+      also 40% dead rows, which it never was before. What is the relationship?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="both">The slot's catalog_xmin blocks vacuum on that table too</button>
+      <button type="button" data-choice="none" data-correct="1">A logical slot holds catalog_xmin only, so something else is holding the horizon — look for it separately</button>
+      <button type="button" data-choice="disk">The disk is nearly full, so vacuum has stopped running</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next, the deadline this turns into if the horizon stays put:
+    [[postgres-transaction-id-wraparound|transaction ID wraparound]]. And for the
+    throughput side of vacuum, which is a different problem with identical
+    symptoms, [[postgres-autovacuum-tuning|autovacuum tuning]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-slots-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    both: "catalog_xmin is applied to the catalog horizon, not the horizon used for ordinary tables. It bloats pg_class and pg_attribute, not your OLTP table.",
+    none: "Right. The slot explains the 600 GB, and it will be bloating the catalogs, but the dead rows in a user table need their own explanation — an old transaction, a prepared transaction, or a physical slot with hot_standby_feedback. Two problems that arrived together.",
+    disk: "Vacuum keeps running on a nearly-full disk; it needs very little space, and it would report an error rather than silently stopping. Look at what is holding the horizon instead."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

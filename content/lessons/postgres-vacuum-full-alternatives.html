@@ -1,0 +1,1095 @@
+<section>
+  <p class="dc-lede">
+    <code>VACUUM FULL</code> does not cost you the length of the rewrite. It
+    costs you the length of the rewrite <em>plus</em> however long the query
+    that was already running takes to finish — and during that first part the
+    table is unavailable while <code>VACUUM FULL</code> does nothing at all.
+  </p>
+
+  <p>
+    The reason is one rule in the lock manager. <code>VACUUM FULL</code> needs
+    an <code>ACCESS EXCLUSIVE</code> lock, the mode that conflicts with every
+    other mode including the <code>ACCESS SHARE</code> that a plain
+    <code>SELECT</code> takes. If a <code>SELECT</code> is already running, the
+    request cannot be granted, so it joins the wait queue. And a request that
+    conflicts with a request <em>already waiting</em> must wait too. So the
+    reporting query that had four more minutes to run does not just delay your
+    maintenance: it stops the whole table, for everyone, from the instant you
+    typed the command.
+  </p>
+
+  <p>
+    That is the first thing people get wrong. The second is the fix:
+    <code>pg_repack</code> is widely described as the online, lock-free
+    alternative. It is neither. It takes <code>ACCESS EXCLUSIVE</code> twice,
+    it resolves the wait by cancelling and then terminating your backends, and
+    it needs about twice the size of the table in free disk — which, if you are
+    reading this, is the resource you have run out of.
+  </p>
+
+  <p>
+    The panel below runs one bloated table — bloated because
+    [[postgres-mvcc-vacuum|plain VACUUM frees dead rows for reuse without
+    returning the space]] — through four strategies. Pick a
+    strategy, then drag <b>query already running on the table</b>. That slider
+    carries the lesson: it changes nothing about the work to be done and
+    everything about what the work costs.
+  </p>
+
+  <div class="dc-sim" id="dc-rewrite">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <div class="dc-toggles" role="radiogroup" aria-label="strategy">
+          <label class="dc-toggle"><input type="radio" name="dc-rewrite-strategy" value="full" data-in="strategy" checked> <span>VACUUM FULL (or CLUSTER)</span></label>
+          <label class="dc-toggle"><input type="radio" name="dc-rewrite-strategy" value="repack" data-in="strategy"> <span>pg_repack</span></label>
+          <label class="dc-toggle"><input type="radio" name="dc-rewrite-strategy" value="squeeze" data-in="strategy"> <span>pg_squeeze</span></label>
+          <label class="dc-toggle"><input type="radio" name="dc-rewrite-strategy" value="reindex" data-in="strategy"> <span>REINDEX CONCURRENTLY</span></label>
+        </div>
+      </div>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">query already running on the table<b data-out="hold">300 s</b></span>
+          <input type="range" min="0" max="900" value="300" step="15" data-in="hold">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">row writes per second<b data-out="writes">200</b></span>
+          <input type="range" min="0" max="4000" value="200" step="50" data-in="writes">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">pg_repack --wait-timeout<b data-out="timeout">60 s</b></span>
+          <input type="range" min="5" max="300" value="60" step="5" data-in="timeout">
+        </label>
+      </div>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">total relation size<b data-out="size">50 GB</b></span>
+          <input type="range" min="5" max="300" value="50" step="5" data-in="size">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">of that, dead space<b data-out="bloat">60%</b></span>
+          <input type="range" min="10" max="90" value="60" step="5" data-in="bloat">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">of that, indexes<b data-out="idx">35%</b></span>
+          <input type="range" min="0" max="70" value="35" step="5" data-in="idx">
+        </label>
+      </div>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">free disk on the volume<b data-out="free">120 GB</b></span>
+          <input type="range" min="5" max="400" value="120" step="5" data-in="free">
+        </label>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="nokill"> <span>pg_repack --no-kill-backend</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="xlock"> <span>squeeze.max_xlock_time = 100ms</span></label>
+        </div>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      The table carries 400 ordinary queries per second. Rewriting is charged at
+      a flat 30&nbsp;MB/s of live data and log replay at 3,000 rows/s — both are
+      illustrative constants, not measurements. The locking, the queueing and
+      the order of the steps are the real ones.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="longest">—</b><span>longest stall</span></div>
+      <div class="dc-readout"><b data-out="queries">—</b><span>queries locked out</span></div>
+      <div class="dc-readout"><b data-out="wall">—</b><span>wall clock</span></div>
+      <div class="dc-readout"><b data-out="disk">—</b><span>free disk it needs</span></div>
+      <div class="dc-readout"><b data-out="back">—</b><span>returned to the OS</span></div>
+      <div class="dc-readout"><b data-out="state">—</b><span>outcome</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Who can use the table, second by second</figcaption>
+      <div class="dc-gantt" data-out="gantt" role="img" aria-label="lock timeline"></div>
+      <div class="dc-ticks" data-out="ticks"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> running ·
+        <span class="dc-swatch dc-swatch--warm"></span> waiting for a lock ·
+        <span class="dc-swatch dc-swatch--hot"></span> blocked, or holding ACCESS EXCLUSIVE
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Ordinary queries served, per bucket of the run</figcaption>
+      <div class="dc-bars" data-out="bars" role="img" aria-label="queries served over time"></div>
+      <p class="dc-caption">
+        Each bar is one equal slice of the wall clock. A gap with a red stub is a
+        slice in which the table answered nothing.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+  <p>
+    Start where the defaults are: a 50&nbsp;GB relation, 60% of it dead space,
+    and one <code>SELECT</code> that has five minutes left to run.
+    <code>VACUUM FULL</code> reports a <b>16 min</b> stall. Eleven of those
+    minutes are the rewrite. The other five are pure waiting, and they are the
+    expensive five, because nothing is happening: no progress, no rows copied,
+    no entry in <code>pg_stat_progress_cluster</code> — that view has no row for
+    your command until the lock is granted. Meanwhile 393,000 ordinary queries
+    pile up behind a request that has not started work.
+  </p>
+
+  <p>
+    Now drag the query slider to 0. The stall drops to 11 minutes and 273,000
+    queries. That is the floor: even with a completely idle table,
+    <code>VACUUM FULL</code> is an eleven-minute outage on this table. There is
+    no setting that improves it, because the lock is held for the whole rewrite
+    by design.
+  </p>
+
+<style>
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-lanes { display: flex; flex-direction: column; gap: 0.55rem; }
+  .dc-lane-row { display: grid; grid-template-columns: 12rem 1fr; gap: 0.8rem; align-items: center; }
+  .dc-lane-name {
+    font: 500 0.66rem/1.25 var(--mono);
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    text-align: right;
+  }
+  .dc-ticks {
+    display: grid;
+    grid-template-columns: 12rem 1fr;
+    gap: 0.8rem;
+    margin-top: 0.4rem;
+    font: 500 0.62rem/1 var(--mono);
+    color: var(--muted);
+  }
+  .dc-ticks-scale { display: flex; justify-content: space-between; }
+  .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 8rem 1fr;
+    gap: 0.9rem;
+    padding: 0.45rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="calm"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="hot"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="block"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="kill"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="fail"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="warm"] .dc-log-tag { color: var(--warm); }
+  .dc-log b { font-weight: 600; }
+  .dc-bar[data-kind="max"] { min-height: 3px; }
+  .dc-code {
+    border: 1px solid var(--rule);
+    background: var(--surface);
+    border-radius: 2px;
+    padding: 0.85rem 0.95rem;
+    overflow-x: auto;
+    font-size: 0.78rem;
+    line-height: 1.6;
+  }
+  .dc-code code {
+    background: none;
+    border: 0;
+    padding: 0;
+    font-size: 1em;
+    white-space: pre;
+  }
+  .dc-modes {
+    width: 100%;
+    border-collapse: collapse;
+    font: 400 0.78rem/1.5 var(--mono);
+    margin: 1.2rem 0 0;
+  }
+  .dc-modes th, .dc-modes td {
+    border-bottom: 1px solid var(--rule);
+    padding: 0.45rem 0.6rem 0.45rem 0;
+    text-align: left;
+    vertical-align: top;
+  }
+  .dc-modes th {
+    font: 500 0.62rem/1.2 var(--mono);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-rewrite");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var GB = 1073741824, MB = 1048576;
+  var RATE = 30 * MB;   // bytes/s of live data rewritten — illustrative
+  var APPLY = 3000;     // log rows/s replayed — illustrative
+  var APP_QPS = 400;    // ordinary queries/s on this table
+  var APP_MS = 0.02;    // one ordinary query
+  var SETUP = 1;        // pg_repack steps 1-2, under ACCESS EXCLUSIVE
+  var SWAP = 2;         // pg_repack steps 6-7, under ACCESS EXCLUSIVE
+  var XLOCK = 0.1;      // squeeze.max_xlock_time when the toggle is on
+  var AV_EVERY = 60;    // autovacuum_naptime default
+  var AV_RUN = 45;      // one autovacuum pass on this table
+  var CAP = 12 * 3600;  // give up here
+
+  // Table 13.2, Conflicting Lock Modes, PostgreSQL 18 documentation.
+  var AS = 0, RS = 1, RE = 2, SUE = 3, SH = 4, SRE = 5, EX = 6, AE = 7;
+  function bits() {
+    var m = 0;
+    for (var i = 0; i < arguments.length; i++) m |= 1 << arguments[i];
+    return m;
+  }
+  var CONFLICT = [
+    bits(AE),
+    bits(EX, AE),
+    bits(SH, SRE, EX, AE),
+    bits(SUE, SH, SRE, EX, AE),
+    bits(RE, SUE, SRE, EX, AE),
+    bits(RE, SUE, SH, SRE, EX, AE),
+    bits(RS, RE, SUE, SH, SRE, EX, AE),
+    bits(AS, RS, RE, SUE, SH, SRE, EX, AE)
+  ];
+  function conflicts(a, b) { return (CONFLICT[a] & (1 << b)) !== 0; }
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  function num(v) { return Math.round(v).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ","); }
+  function size(bytes) {
+    if (bytes >= GB) return (bytes / GB).toFixed(bytes >= 10 * GB ? 0 : 1) + " GB";
+    if (bytes >= MB) return Math.round(bytes / MB) + " MB";
+    return Math.round(bytes / 1024) + " kB";
+  }
+  function fmt(s) {
+    if (s >= 3600) return (s / 3600).toFixed(1) + " h";
+    if (s >= 90) return Math.round(s / 60) + " min";
+    if (s >= 1) return (s < 10 ? s.toFixed(1) : Math.round(s)) + " s";
+    return Math.round(s * 1000) + " ms";
+  }
+
+  // --- the model -----------------------------------------------------------
+  // Actors hold table-level locks. The long query holds ACCESS SHARE until it
+  // ends; ordinary queries hold ACCESS SHARE or ROW EXCLUSIVE for 20 ms at a
+  // time; the maintenance operation asks for whatever its documented steps ask
+  // for. A request is granted only if it conflicts with neither a held mode nor
+  // a mode some earlier waiter already asked for, which is why a pending
+  // ACCESS EXCLUSIVE stops everything behind it.
+  function simulate(cfg) {
+    var total = cfg.size * GB;
+    var idxBytes = total * cfg.idx / 100;
+    var live = total * (1 - cfg.bloat / 100);
+    var liveIdx = idxBytes * (1 - cfg.bloat / 100);
+    var dead = total - live;
+    var deadIdx = idxBytes - liveIdx;
+    var free = cfg.free * GB;
+    var rewrite = live / RATE;
+
+    var log = [], phases = [], ae = [];
+    var t = 0, peak = 0, back = 0, logRows = 0;
+    var state = "completed", cancelled = 0;
+
+    function say(kind, tag, text) { log.push({ kind: kind, tag: tag, text: text }); }
+    function phase(kind, mode, label, dur) {
+      if (dur <= 0) return;
+      phases.push({ t0: t, t1: t + dur, kind: kind, mode: mode, label: label });
+      t += dur;
+    }
+    function openAE() { var w = { t0: t, t1: t }; ae.push(w); return w; }
+
+    // How long until `mode` can be granted, given who holds what right now.
+    function waitFor(mode, deadline) {
+      var w = 0;
+      if (conflicts(mode, AS) && cfg.hold > t) w = Math.max(w, cfg.hold - t);
+      if (conflicts(mode, AS) || conflicts(mode, RE)) w = Math.max(w, APP_MS);
+      if (deadline != null && w > deadline) return { wait: deadline, timedOut: true };
+      return { wait: w, timedOut: false };
+    }
+
+    function noSpace(bytes) {
+      peak = Math.max(peak, bytes);
+      return bytes > free ? free / bytes : 0;
+    }
+
+    if (cfg.strategy === "full") {
+      var w = openAE();
+      var g = waitFor(AE);
+      phase("warm", AE, "waiting for ACCESS EXCLUSIVE", g.wait);
+      if (g.wait > 0.05) {
+        say("block", "lock queue",
+          "<code>VACUUM FULL</code> asks for ACCESS EXCLUSIVE at t=0 and cannot have it: a SELECT that started earlier holds ACCESS SHARE for another <b>" +
+          fmt(cfg.hold) + "</b>. The request joins the wait queue, and from that instant every arriving query queues behind <em>the request</em> — a query that would not have conflicted with the SELECT at all.");
+      } else {
+        say("ok", "lock queue",
+          "ACCESS EXCLUSIVE granted after " + fmt(g.wait) +
+          ", the time it takes for the ordinary queries already in flight to finish. Nothing long was running.");
+      }
+      var short = noSpace(live);
+      if (short > 0) {
+        phase("hot", AE, "rewriting until the disk fills", rewrite * short);
+        w.t1 = t;
+        state = "out of disk";
+        say("fail", "no space",
+          "The rewrite writes a complete new copy and does not release the old one until it finishes, so it needs <b>" +
+          size(live) + "</b> free. There is " + size(free) + ". It dies " + fmt(rewrite * short) +
+          " in with <code>ERROR: could not extend file: No space left on device</code>, the partial copy is discarded, and the table was locked that whole time for nothing.");
+      } else {
+        phase("hot", AE, "rewriting " + size(live) + " under ACCESS EXCLUSIVE", rewrite);
+        w.t1 = t;
+        back = dead;
+        say("hot", "exclusive",
+          "The rewrite itself takes <b>" + fmt(rewrite) + "</b> for " + size(live) +
+          " of live data. ACCESS EXCLUSIVE conflicts with every mode, so for that whole time there is no SELECT, no INSERT, no autovacuum, and no <code>EXPLAIN</code> on this table. Cancel it and every byte written is discarded.");
+      }
+    }
+
+    if (cfg.strategy === "repack") {
+      var w1 = openAE();
+      var g1 = waitFor(AE, cfg.timeout);
+      phase("warm", AE, "waiting for ACCESS EXCLUSIVE (setup)", g1.wait);
+      if (g1.timedOut && cfg.nokill) {
+        w1.t1 = t;
+        state = "skipped the table";
+        say("fail", "skipped",
+          "With <code>--no-kill-backend</code>, pg_repack waits <code>--wait-timeout</code> = <b>" +
+          cfg.timeout + " s</b> for the setup lock and then gives up on this table. Nothing was reclaimed — and the table was still unavailable for those " +
+          cfg.timeout + " s, because the pending request blocked everything that arrived behind it.");
+      } else {
+        if (g1.timedOut) {
+          cancelled = 1;
+          say("kill", "cancelled",
+            "pg_repack waited <code>--wait-timeout</code> = <b>" + cfg.timeout +
+            " s</b> and then cancelled the conflicting backend. The " + fmt(cfg.hold) +
+            " query dies with <code>ERROR: canceling statement due to user request</code>. If a backend survives the cancel, pg_repack escalates to <code>pg_terminate_backend()</code> after twice the timeout.");
+        } else if (g1.wait > 0.05) {
+          say("block", "lock queue",
+            "pg_repack's setup step takes ACCESS EXCLUSIVE too, so it waits <b>" + fmt(g1.wait) +
+            "</b> for the running SELECT — inside <code>--wait-timeout</code>, so nothing is cancelled. Every query that arrives during that wait is blocked exactly as it would be by <code>VACUUM FULL</code>.");
+        } else {
+          say("ok", "lock queue", "Setup lock granted after " + fmt(g1.wait) + ".");
+        }
+        phase("hot", AE, "ACCESS EXCLUSIVE: create the log table and the trigger", SETUP);
+        w1.t1 = t;
+        var shortR = noSpace(2 * total);
+        if (shortR > 0) {
+          phase("calm", SUE, "copying until the disk fills", rewrite * shortR);
+          state = "out of disk";
+          say("fail", "no space",
+            "pg_repack's documentation asks for free space about twice the size of the table and its indexes: <b>" +
+            size(2 * total) + "</b> against " + size(free) +
+            " free. Note that this is more than <code>VACUUM FULL</code> needs, not less. It fails during the copy and leaves the trigger and log table for you to drop by hand.");
+        } else {
+          phase("calm", SUE, "copy " + size(live) + " and build indexes, under SHARE UPDATE EXCLUSIVE", rewrite);
+          logRows = cfg.writes * rewrite;
+          say("calm", "copy",
+            "The copy runs for <b>" + fmt(rewrite) +
+            "</b> holding only SHARE UPDATE EXCLUSIVE, so reads and writes proceed normally. Two things do not: schema changes, and autovacuum — SHARE UPDATE EXCLUSIVE conflicts with itself, so this table gets no autovacuum for the entire operation and accumulates fresh dead rows while you de-bloat it.");
+          var drain = APPLY - cfg.writes;
+          if (drain <= 0) {
+            state = "never caught up";
+            logRows = cfg.writes * CAP - APPLY * (CAP - rewrite);
+            phase("warm", SUE, "replaying the log table and losing ground", CAP - t);
+            t = CAP;
+            say("fail", "catch-up",
+              "Every INSERT, UPDATE and DELETE on the source fires <code>repack_trigger</code> and appends a row to the log table. At <b>" +
+              num(cfg.writes) + " writes/s</b> rows arrive faster than the replay applies them (" + num(APPLY) +
+              "/s here), so the log never empties and the swap never happens. Twelve hours in it holds <b>" +
+              num(logRows) + "</b> rows and is still growing. This is what <code>--switch-threshold</code> exists for.");
+          } else {
+            var apply = logRows / drain;
+            phase("calm", SUE, "replay " + num(logRows) + " logged rows", apply);
+            say("calm", "catch-up",
+              "The trigger logged <b>" + num(logRows) + "</b> rows during the copy. Replay applies them at " +
+              num(APPLY) + "/s while new writes keep arriving at " + num(cfg.writes) + "/s, so the log drains at " +
+              num(drain) + "/s and empties after <b>" + fmt(apply) + "</b>.");
+            var w2 = openAE();
+            var g2 = waitFor(AE);
+            phase("warm", AE, "waiting for ACCESS EXCLUSIVE (swap)", g2.wait);
+            phase("hot", AE, "ACCESS EXCLUSIVE: swap the catalogs, drop the original", SWAP);
+            w2.t1 = t;
+            back = dead;
+            say("hot", "swap",
+              "The final swap takes ACCESS EXCLUSIVE again, for <b>" + fmt(g2.wait + SWAP) +
+              "</b>. This is the lock people mean when they call pg_repack online: short, but not absent, and it queues behind whatever is running exactly as the first one did.");
+          }
+        }
+      }
+    }
+
+    if (cfg.strategy === "squeeze") {
+      say("ok", "no setup lock",
+        "pg_squeeze takes no exclusive lock to start. It opens the source with ACCESS SHARE, creates a logical decoding slot and reads concurrent changes out of the write-ahead log rather than capturing them with a trigger. Writers pay no trigger cost and autovacuum keeps running.");
+      var shortS = noSpace(live);
+      if (shortS > 0) {
+        phase("calm", AS, "copying until the disk fills", rewrite * shortS);
+        state = "out of disk";
+        say("fail", "no space", "The new copy needs " + size(live) + " and there is " + size(free) + " free.");
+      } else {
+        phase("calm", AS, "copy " + size(live) + ", decoding changes from the write-ahead log", rewrite);
+        logRows = cfg.writes * rewrite;
+        var drainS = APPLY - cfg.writes;
+        if (drainS <= 0) {
+          state = "never caught up";
+          phase("warm", AS, "applying decoded changes and losing ground", CAP - t);
+          t = CAP;
+          say("fail", "catch-up",
+            "Logical decoding removes the trigger, not the arithmetic. At " + num(cfg.writes) +
+            " writes/s the changes arrive faster than they can be applied (" + num(APPLY) +
+            "/s here), the copy never catches up, and the decoding slot pins write-ahead log files on disk the entire time.");
+        } else {
+          var applyS = logRows / drainS;
+          phase("calm", AS, "apply " + num(logRows) + " decoded changes", applyS);
+          var attempts = 0, ok = false, held = 0, firstWait = 0;
+          while (attempts < 4 && !ok) {
+            attempts++;
+            var ws = openAE();
+            var gs = waitFor(AE);
+            if (attempts === 1) firstWait = gs.wait;
+            phase("warm", AE, "waiting for ACCESS EXCLUSIVE (final merge)", gs.wait);
+            var backlog = cfg.writes * (gs.wait + 1);
+            held = Math.max(backlog / APPLY, 0.1);
+            if (!cfg.xlock || held <= XLOCK) {
+              phase("hot", AE, "ACCESS EXCLUSIVE: final merge", held);
+              ok = true;
+            } else {
+              phase("hot", AE, "final merge attempt " + attempts + ", lock released", XLOCK);
+              phase("calm", AS, "catching up between attempts", 1);
+            }
+            ws.t1 = t;
+          }
+          if (ok) {
+            back = dead;
+            if (firstWait > 1) {
+              say("block", "final lock",
+                "The final merge needs ACCESS EXCLUSIVE and nothing in pg_squeeze cancels anybody, so it queues behind the query that is still running — and the application queues behind it, for <b>" +
+                fmt(firstWait) + "</b>. The stall lands " + fmt(rewrite) +
+                " into the operation rather than at the start, which is not an improvement: it arrives when nobody is watching the terminal.");
+            } else {
+              say("hot", "final merge",
+                "The final merge held ACCESS EXCLUSIVE for <b>" + fmt(held) +
+                "</b> on attempt " + attempts + " — long enough to apply the changes that arrived while it was taking the lock, and no longer.");
+            }
+          } else {
+            state = "max_xlock_time gave up";
+            say("fail", "max_xlock_time",
+              "With <code>squeeze.max_xlock_time = 100</code> the final merge may hold the lock for 100 ms. At " +
+              num(cfg.writes) + " writes/s there is more backlog than that to apply, so pg_squeeze releases the lock, catches up and retries. It tries four times and then fails with <code>ERROR: \"squeeze_max_xlock_time\" prevented squeeze from completion</code>. The table is untouched. Left unset — which is the default — it would instead have held the lock for as long as the merge needed.");
+          }
+        }
+      }
+    }
+
+    if (cfg.strategy === "reindex") {
+      var build = liveIdx / RATE;
+      if (idxBytes === 0) {
+        state = "nothing to rebuild";
+        say("fail", "nothing to do",
+          "This table has no indexes, so <code>REINDEX</code> has nothing to rebuild and reclaims nothing. Raise the index share to give it something to work with.");
+        phase("calm", SUE, "no indexes on this table", 1);
+      } else {
+        var shortI = noSpace(liveIdx);
+        if (shortI > 0) {
+          phase("calm", SUE, "building until the disk fills", build * shortI);
+          state = "out of disk";
+          say("fail", "no space",
+            "Each new index is built alongside the old one, so the peak requirement is " + size(liveIdx) +
+            " and there is " + size(free) + " free. A failure here leaves an invalid index named with a <code>_ccnew</code> suffix that you must drop before retrying.");
+        } else {
+          phase("warm", SUE, "waiting for transactions that could use the index", cfg.hold);
+          phase("calm", SUE, "pass 1: build " + size(liveIdx) + " of new indexes", build);
+          phase("calm", SUE, "pass 2: rows that changed during pass 1", build * 0.4);
+          phase("calm", SUE, "swap the catalogs, drop the old indexes", 2);
+          back = deadIdx;
+          say("ok", "no exclusive lock",
+            "<code>REINDEX CONCURRENTLY</code> holds SHARE UPDATE EXCLUSIVE at session level and never takes ACCESS EXCLUSIVE on the table. It waits <b>" +
+            fmt(cfg.hold) + "</b> for transactions that might be using the index, but SHARE UPDATE EXCLUSIVE does not conflict with ACCESS SHARE or ROW EXCLUSIVE, so that wait blocks no reads and no writes. This is the only strategy here whose stall is zero.");
+          say(deadIdx > 0 ? "calm" : "block", "what it reclaims",
+            "Only the index half: <b>" + size(deadIdx) + "</b> of the " + size(dead) +
+            " of dead space. The heap keeps its " + size(dead - deadIdx) +
+            ", and no amount of reindexing will change that.");
+        }
+      }
+    }
+
+    // --- consequences ------------------------------------------------------
+    var blocked = 0, longest = 0;
+    ae.forEach(function (w) {
+      var d = Math.max(0, w.t1 - w.t0);
+      blocked += d;
+      if (d > longest) longest = d;
+    });
+
+    // Autovacuum wants SHARE UPDATE EXCLUSIVE every naptime. It is modelled as
+    // never joining the queue: a real autovacuum does wait, but Postgres
+    // cancels one the moment it blocks somebody, so either way it delays no one.
+    var av = [], avBlocked = 0;
+    for (var s = AV_EVERY; s < t; s += AV_EVERY) {
+      var held = null;
+      for (var i = 0; i < phases.length; i++) {
+        if (phases[i].t0 <= s && s < phases[i].t1) { held = phases[i].mode; break; }
+      }
+      var no = held !== null && conflicts(SUE, held);
+      if (no) { avBlocked++; av.push({ t0: s, t1: Math.min(s + 1, t), kind: "hot" }); continue; }
+      if (av.length && av[av.length - 1].t1 > s && av[av.length - 1].kind === "calm") continue;
+      av.push({ t0: s, t1: Math.min(s + AV_RUN, t), kind: "calm" });
+    }
+
+    return {
+      total: total, live: live, dead: dead, deadIdx: deadIdx,
+      wall: t, longest: longest, blocked: blocked,
+      queries: Math.round(blocked * APP_QPS), peak: peak, back: back,
+      state: state, cancelled: cancelled, ae: ae, phases: phases, av: av,
+      avBlocked: avBlocked, log: log, logRows: logRows
+    };
+  }
+
+  // --- rendering -----------------------------------------------------------
+  function lane(name, slices, span, label) {
+    var html = slices.map(function (s) {
+      var left = (s.t0 / span) * 100;
+      var width = Math.max(0.25, ((s.t1 - s.t0) / span) * 100);
+      return '<i class="dc-slice" data-kind="' + (s.kind === "hot" ? "max" : s.kind === "warm" ? "spill" : "") +
+        '" style="left:' + left.toFixed(3) + '%;width:' + width.toFixed(3) + '%"' +
+        (s.label ? ' title="' + s.label + '"' : "") + "></i>";
+    }).join("");
+    return '<div class="dc-lane-row"><span class="dc-lane-name">' + name +
+      '</span><div class="dc-lane" role="img" aria-label="' + label + '">' + html + "</div></div>";
+  }
+
+  function render() {
+    var cfg = {
+      strategy: root.querySelector('[data-in="strategy"]:checked').value,
+      hold: +input("hold").value,
+      writes: +input("writes").value,
+      timeout: +input("timeout").value,
+      size: +input("size").value,
+      bloat: +input("bloat").value,
+      idx: +input("idx").value,
+      free: +input("free").value,
+      nokill: input("nokill").checked,
+      xlock: input("xlock").checked
+    };
+
+    out.hold.textContent = cfg.hold === 0 ? "none" : cfg.hold + " s";
+    out.writes.textContent = num(cfg.writes);
+    out.timeout.textContent = cfg.timeout + " s";
+    out.size.textContent = cfg.size + " GB";
+    out.bloat.textContent = cfg.bloat + "%";
+    out.idx.textContent = cfg.idx + "%";
+    out.free.textContent = cfg.free + " GB";
+
+    var m = simulate(cfg);
+    var span = Math.max(m.wall, 1);
+
+    out.longest.textContent = m.longest > 0 ? fmt(m.longest) : "none";
+    out.queries.textContent = num(m.queries);
+    out.queries.parentNode.dataset.state = m.queries > 0 ? "warn" : "";
+    out.wall.textContent = fmt(m.wall);
+    out.disk.textContent = size(m.peak);
+    out.back.textContent = size(m.back);
+    out.back.parentNode.dataset.state = m.back === 0 ? "warn" : "";
+    out.state.textContent = m.state;
+
+    // Application traffic is blocked for exactly as long as an ACCESS
+    // EXCLUSIVE lock is requested or held on the table.
+    var app = [], cursor = 0;
+    m.ae.forEach(function (w) {
+      if (w.t0 > cursor) app.push({ t0: cursor, t1: w.t0, kind: "calm" });
+      app.push({ t0: w.t0, t1: w.t1, kind: "hot" });
+      cursor = w.t1;
+    });
+    if (cursor < m.wall) app.push({ t0: cursor, t1: m.wall, kind: "calm" });
+
+    var lanes = "";
+    lanes += lane("ordinary queries", app, span,
+      m.blocked > 0
+        ? "Ordinary queries are locked out for " + fmt(m.blocked) + " of the " + fmt(m.wall) + " run."
+        : "Ordinary queries run for the whole " + fmt(m.wall) + " run.");
+    lanes += lane("the query already running", cfg.hold > 0
+      ? [{ t0: 0, t1: Math.min(cfg.hold, m.wall), kind: m.cancelled ? "hot" : "calm" }]
+      : [], span,
+      cfg.hold === 0 ? "No long query was running." :
+        m.cancelled ? "The long query was cancelled by the tool." : "The long query ran to completion.");
+    lanes += lane("autovacuum here", m.av, span,
+      m.avBlocked > 0
+        ? m.avBlocked + " autovacuum attempts on this table could not take SHARE UPDATE EXCLUSIVE."
+        : "Autovacuum could take its lock on every attempt.");
+    lanes += lane("the operation", m.phases, span, "Phases of the maintenance operation.");
+    out.gantt.innerHTML = lanes;
+
+    out.ticks.innerHTML = '<span></span><span class="dc-ticks-scale"><span>0</span><span>' +
+      fmt(span / 2) + "</span><span>" + fmt(span) + "</span></span>";
+
+    // Queries served per equal slice of the run.
+    var BUCKETS = 60, bars = [];
+    for (var i = 0; i < BUCKETS; i++) {
+      var b0 = (i / BUCKETS) * span, b1 = ((i + 1) / BUCKETS) * span;
+      var down = 0;
+      m.ae.forEach(function (w) {
+        down += Math.max(0, Math.min(b1, w.t1) - Math.max(b0, w.t0));
+      });
+      var up = Math.max(0, (b1 - b0) - down);
+      var frac = (b1 - b0) > 0 ? up / (b1 - b0) : 1;
+      bars.push('<div class="dc-bar" data-kind="' + (frac < 0.02 ? "max" : "") +
+        '" style="height:' + (frac * 100).toFixed(1) + '%"></div>');
+    }
+    out.bars.innerHTML = bars.join("");
+    out.bars.setAttribute("aria-label",
+      "Of " + fmt(m.wall) + " wall clock, the table answered nothing for " + fmt(m.blocked) +
+      ", which is " + num(m.queries) + " queries at 400 per second.");
+
+    out.log.innerHTML = m.log.map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '"><span class="dc-log-tag">' +
+        l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  var queued = false;
+  function schedule() {
+    if (queued) return;
+    queued = true;
+    window.requestAnimationFrame(function () { queued = false; render(); });
+  }
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", schedule);
+    n.addEventListener("change", schedule);
+  });
+
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>The rule that makes waiting contagious</h2>
+
+  <p>
+    Postgres grants a table-level lock only if the mode being asked for
+    conflicts with nothing. "Nothing" has two parts, and the second is the one
+    that surprises people. From <code>lock.c</code> in the server source:
+  </p>
+
+  <pre class="dc-code"><code>/*
+ * If lock requested conflicts with locks requested by waiters, must join
+ * wait queue.  Otherwise, check for conflict with already-held locks.
+ * (That's last because most complex check.)
+ */
+if (lockMethodTable-&gt;conflictTab[lockmode] &amp; lock-&gt;waitMask)
+    found_conflict = true;</code></pre>
+
+  <p>
+    <code>waitMask</code> is the union of the modes every waiter has asked for.
+    So the test is not "does my lock conflict with what is held" but "does it
+    conflict with what is held <em>or</em> with anything already in the queue".
+    Without that rule an exclusive request on a busy table would starve forever
+    behind an endless stream of readers. With it, one blocked exclusive request
+    stops every conflicting request behind it, whether or not those requests
+    conflict with each other.
+  </p>
+
+  <p>
+    Follow it through with the numbers from the panel. A reporting
+    <code>SELECT</code> holds <code>ACCESS SHARE</code>. Your
+    <code>VACUUM FULL</code> asks for <code>ACCESS EXCLUSIVE</code>, which
+    conflicts with it, so it queues. The next ordinary <code>SELECT</code> to
+    arrive also wants <code>ACCESS SHARE</code> — which does not conflict with
+    the reporting query at all, and would have been granted instantly a second
+    earlier. But it does conflict with the queued <code>ACCESS EXCLUSIVE</code>,
+    so it queues as well. Two seconds later so has every other query, and the
+    connection pool is full: at 400 queries a second, the
+    <code>max_connections</code> default of 100 — "typically 100", says the
+    documentation, since initdb lowers it if the kernel will not support it —
+    is exhausted in about a quarter of a second and the application starts seeing
+    <code>FATAL: sorry, too many clients already</code> — including on tables
+    that have nothing to do with this one.
+  </p>
+
+  <p>
+    This is why "we ran it during the maintenance window and it still took the
+    site down" is such a common story. The maintenance window was quiet in terms
+    of load; it was not quiet in terms of <em>long transactions</em>, because
+    the nightly analytics job runs then too. One 20-minute query and one
+    <code>VACUUM FULL</code> in the same window is a 20-minute total outage on
+    that table before the rewrite has copied a single row. Whether a session is
+    still holding that lock depends on what it is doing and, for
+    [[postgres-transaction-isolation-levels|transactions in REPEATABLE READ or SERIALIZABLE]],
+    on the fact that it holds its locks until commit rather than until the
+    statement ends.
+  </p>
+
+  <table class="dc-modes">
+    <thead>
+      <tr><th>Operation</th><th>Lock on the table</th><th>For how long</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>VACUUM FULL, CLUSTER</td><td>ACCESS EXCLUSIVE</td><td>the entire rewrite</td></tr>
+      <tr><td>plain VACUUM, ANALYZE</td><td>SHARE UPDATE EXCLUSIVE</td><td>the entire run, blocks no queries</td></tr>
+      <tr><td>REINDEX</td><td>blocks writes but not reads on the table, plus ACCESS EXCLUSIVE on each index</td><td>the entire rebuild</td></tr>
+      <tr><td>REINDEX CONCURRENTLY</td><td>SHARE UPDATE EXCLUSIVE (session level)</td><td>the entire rebuild, blocks no queries</td></tr>
+      <tr><td>pg_repack, full table</td><td>ACCESS EXCLUSIVE twice, SHARE UPDATE EXCLUSIVE between</td><td>seconds, then the whole copy, then seconds</td></tr>
+      <tr><td>pg_squeeze</td><td>ACCESS SHARE, then ACCESS EXCLUSIVE at the end</td><td>the copy, then the final merge</td></tr>
+    </tbody>
+  </table>
+
+  <p class="dc-caption">
+    Lock modes from the PostgreSQL 18 documentation's table of conflicting lock
+    modes; the pg_repack and pg_squeeze rows from their own documentation and
+    source. <code>CLUSTER</code> is <code>VACUUM FULL</code> plus an ordering
+    pass — same lock, same rewrite, same cost, so anything this lesson says
+    about one applies to the other.
+  </p>
+</section>
+
+<section>
+  <h2>What pg_repack actually does</h2>
+
+  <p>
+    pg_repack's documented full-table procedure is seven steps, and knowing them
+    is the difference between using it well and being surprised by it:
+  </p>
+
+  <ol>
+    <li>create a log table to record changes made to the original table;</li>
+    <li>add a trigger to the original table that writes every INSERT, UPDATE and
+      DELETE into that log table;</li>
+    <li>create a new table holding all the rows of the old one;</li>
+    <li>build the indexes on the new table;</li>
+    <li>apply everything that accumulated in the log table;</li>
+    <li>swap the tables, indexes and TOAST tables — where Postgres keeps
+      oversized column values out of line — in the system catalogs;</li>
+    <li>drop the original.</li>
+  </ol>
+
+  <p>
+    Steps 1–2 and steps 6–7 run under <code>ACCESS EXCLUSIVE</code>. Everything
+    between them runs under <code>SHARE UPDATE EXCLUSIVE</code>, which conflicts
+    with schema changes and with vacuum but not with reads or writes. That is a
+    genuinely good design, and it is why pg_repack turns an eleven-minute outage
+    into two short ones. It is not a lock-free design, and the difference shows
+    up in three places.
+  </p>
+
+  <p>
+    <b>First, both exclusive windows queue like any other.</b> Set the strategy
+    to pg_repack and leave the running query at 300&nbsp;s. The longest stall is
+    <b>61 s</b>, not two seconds: 60 of them are pg_repack waiting for the setup
+    lock with the whole table stopped behind it, and it ends only because
+    <code>--wait-timeout</code> expires and pg_repack cancels the query.
+    Now drag <code>--wait-timeout</code> up to 300, the setting a careful person
+    picks to avoid killing other people's work. The stall becomes five minutes.
+    Being polite to the reporting query means being brutal to everything else,
+    and the timeout is the dial between those two.
+  </p>
+
+  <p>
+    <b>Second, the trigger has a price.</b> Every write to the source table now
+    also writes a row to the log table, so write-heavy tables pay double for the
+    duration, in both time and write-ahead log volume. Worse, the log has to be
+    drained faster than it fills. Push <b>row writes per second</b> to 3,000 and
+    the outcome flips to <em>never caught up</em>: the log gains rows at least as
+    fast as replay removes them, the swap is never reached, and twelve hours
+    later pg_repack is still running with a log table of millions of rows. That
+    is not a hypothetical — it is why pg_repack grew a
+    <code>--switch-threshold</code> option, documented as a way "to avoid the
+    inability to catchup with write-heavy tables".
+  </p>
+
+  <p>
+    <b>Third, it needs more disk than <code>VACUUM FULL</code>, not less.</b>
+    The documentation asks for free space about twice the size of the table and
+    its indexes — for a 50&nbsp;GB relation, 100&nbsp;GB free.
+    <code>VACUUM FULL</code> on the same table needs only a copy of the
+    <em>live</em> data, 20&nbsp;GB. Drag <b>free disk on the volume</b> down to
+    60&nbsp;GB and watch the two strategies swap places: the offline tool
+    finishes, the online one fails partway and leaves a trigger and a log table
+    behind for you to drop. When the reason you are doing this is that the
+    volume is at 95%, that inversion is the whole decision.
+  </p>
+
+  <p>
+    One more constraint decides whether you can use it at all: the target table
+    must have a primary key, or at least a unique index over columns that are
+    all <code>NOT NULL</code>. Without one pg_repack refuses with
+    <code>ERROR: relation "..." must have a primary key or not-null unique
+    keys</code>, because the log replay has no way to identify the row a logged
+    change refers to. pg_squeeze has the same requirement in a different
+    spelling: it needs an identity index, which a primary key provides and which
+    you otherwise set with
+    <code>ALTER TABLE ... REPLICA IDENTITY USING INDEX ...</code>.
+  </p>
+</section>
+
+<section>
+  <h2>Where each one breaks</h2>
+
+  <p>
+    <b>pg_squeeze</b> replaces the trigger with logical decoding — reading the
+    committed changes out of the write-ahead log through a replication slot
+    instead of capturing them with a trigger — and does the whole thing inside
+    the server as a background worker. Writers pay nothing extra, and because it
+    holds only <code>ACCESS SHARE</code> during the copy, autovacuum on the table
+    keeps running. Set the strategy to pg_squeeze with the defaults and the
+    longest stall is <b>120 ms</b>.
+  </p>
+
+  <p>
+    Its boundary is at the other end. The final merge needs
+    <code>ACCESS EXCLUSIVE</code>, and pg_squeeze cancels nobody — so it queues
+    behind whatever is running <em>at that moment</em>, which is eleven minutes
+    after you started and no longer under your eye. Drag the running query to
+    900&nbsp;s with pg_squeeze selected: the stall reappears, now arriving
+    unannounced near the end of the operation. The knob for this is
+    <code>squeeze.max_xlock_time</code>, which bounds how long the lock may be
+    <em>held</em>, not how long it waits. Turn the toggle on and set writes to
+    2,000, and it fails: pg_squeeze releases the lock, catches up, and retries
+    the final stage four times before raising
+    <code>ERROR: "squeeze_max_xlock_time" prevented squeeze from completion</code>.
+    Four is not a setting: <code>pg_squeeze.c</code> retries
+    <code>for (i = 0; i &lt; 4; i++)</code> and then gives up. Left unset — the
+    default is 0, meaning no bound — it would have held the lock for as long as
+    the merge needed instead. There is no setting that gives you both. Push
+    writes to 3,000 instead and you never reach the merge at all: at that rate
+    the decoded changes arrive as fast as they can be applied and the copy
+    never catches up.
+  </p>
+
+  <p>
+    It also needs <code>wal_level = logical</code> (on PostgreSQL 18 and
+    earlier), a spare <code>max_replication_slots</code> entry and an entry in
+    <code>shared_preload_libraries</code>, so adopting it costs a restart. And
+    while it runs, its slot behaves like any other: see
+    [[postgres-replication-slots|what a replication slot retains]] for the
+    failure mode where a slot outlives the process that created it.
+  </p>
+
+  <p>
+    <b><code>REINDEX CONCURRENTLY</code></b> is the strategy people skip, and
+    the panel shows why they should not. Select it: the longest stall is
+    <b>zero</b>. It holds <code>SHARE UPDATE EXCLUSIVE</code> at session level
+    for the whole rebuild and never takes <code>ACCESS EXCLUSIVE</code> on the
+    table. It does wait for transactions that might be using the index, several times
+    over the rebuild — the documented procedure waits around each of the two
+    build passes and again before dropping the old index — but waiting on a
+    mode that does not conflict with <code>ACCESS SHARE</code> or
+    <code>ROW EXCLUSIVE</code> blocks nothing.
+  </p>
+
+  <p>
+    Its boundary is what it can reach. With indexes at 35% of the relation it
+    returns 11&nbsp;GB of the 30&nbsp;GB of dead space and the heap keeps the
+    rest. Drag the index share to 65% and it recovers 20 of 30. Drag it to 0 and
+    it recovers nothing at all. So the question to answer before choosing a
+    strategy is not "how bloated is this table" but "how much of the bloat is in
+    the indexes" — and on an update-heavy table the answer is often most of it,
+    because a B-tree never merges half-empty pages back together. That is the
+    subject of [[postgres-index-bloat|index bloat]], and it is worth checking
+    first: the cheapest rewrite is the one you find out you do not need.
+  </p>
+
+  <p>
+    <b><code>VACUUM FULL</code></b> has a boundary people meet by accident. It
+    is not resumable. Cancel it at minute ten of eleven and the new copy is
+    discarded and the old file is untouched — you paid the entire outage and
+    reclaimed nothing. The panel models this in the out-of-disk case: drag free
+    disk to 15&nbsp;GB and the run ends with <code>ERROR: could not extend
+    file</code> after holding the table for <b>14 minutes</b> — five waiting
+    for the lock and nine writing a copy it then throws away — and returns
+    <b>zero bytes</b>. There is no partial credit and no way to run it "for a
+    while".
+  </p>
+
+  <p>
+    A boundary all three rewrites share: none of them can remove a dead row that
+    is still visible to somebody. A rewrite copies the rows that are live
+    according to the same visibility horizon that
+    [[postgres-mvcc-vacuum|plain VACUUM]] uses, so if one old transaction or one
+    inactive replication slot is holding that horizon back, your expensive
+    rewrite copies the bloat into the new file and you end up where you started.
+    Check the horizon <em>before</em> booking the outage, not after.
+  </p>
+
+  <p>
+    And the rewrite gives away something you may want back. <code>VACUUM
+    FULL</code> packs pages to 100% full. A table that gets updates needs free
+    space on the page for a new row version to land beside the old one, which is
+    what [[postgres-hot-updates|a heap-only tuple update]] requires; pack it
+    solid and the first update to touch each page must go elsewhere and write to
+    every index. If you are rewriting an update-heavy table, set
+    <code>fillfactor</code> — the percentage of each page a write is allowed to
+    fill — to something like 90 first, so the rewrite leaves the room. pg_repack and pg_squeeze honour the table's <code>fillfactor</code> as
+    well. And the space plain VACUUM would have kept for reuse is tracked in
+    [[postgres-free-space-map|the free space map]], which the rewrite resets
+    along with everything else.
+  </p>
+</section>
+
+<section>
+  <h2>Doing it on a real system</h2>
+
+  <p>
+    Before anything else, find out whether you need a rewrite at all. This
+    splits the bloat between heap and indexes, which decides between an outage
+    and a free lunch:
+  </p>
+
+  <pre class="dc-code"><code>CREATE EXTENSION IF NOT EXISTS pgstattuple;
+
+SELECT pg_size_pretty(pg_relation_size('orders'))       AS heap,
+       pg_size_pretty(pg_indexes_size('orders'))        AS indexes,
+       (SELECT round(dead_tuple_percent + free_percent, 1)
+          FROM pgstattuple('orders'))                   AS heap_waste_pct;
+
+SELECT indexrelname,
+       pg_size_pretty(pg_relation_size(indexrelid))     AS size,
+       (pgstatindex(indexrelid)).avg_leaf_density       AS leaf_density
+FROM pg_stat_user_indexes WHERE relname = 'orders';</code></pre>
+
+  <p>
+    <code>pgstattuple</code> scans the whole relation, so run it on a replica or
+    off-hours. If <code>leaf_density</code> is well under 90 on the big indexes,
+    <code>REINDEX CONCURRENTLY</code> gets you that space with no stall, and you
+    may not need to touch the heap at all.
+  </p>
+
+  <p>
+    Second, find out what is running before you request the lock, because that
+    query — not the size of the table — decides the length of the outage:
+  </p>
+
+  <pre class="dc-code"><code>SELECT pid, state, now() - xact_start AS open_for, left(query, 60)
+FROM pg_stat_activity
+WHERE pid &lt;&gt; pg_backend_pid()
+  AND xact_start IS NOT NULL
+ORDER BY xact_start;</code></pre>
+
+  <p>
+    Third, never let the request queue unbounded. Setting
+    <code>lock_timeout</code> in the same session converts "the site is down"
+    into "the command failed, try again":
+  </p>
+
+  <pre class="dc-code"><code>SET lock_timeout = '3s';
+VACUUM (FULL, VERBOSE) orders;
+-- ERROR:  canceling statement due to lock timeout</code></pre>
+
+  <p>
+    A three-second <code>lock_timeout</code> with a retry loop is the single
+    most valuable habit in this entire lesson. It costs nothing when the table
+    is quiet and it makes the catastrophic case impossible: the request either
+    gets the lock almost immediately or gives up before anything has queued
+    behind it. Note that <code>statement_timeout</code> does not do this — it
+    bounds the statement once it is running, not the wait for the lock.
+  </p>
+
+  <p>
+    While a rewrite runs, this is the progress view — and its absence is
+    informative:
+  </p>
+
+  <pre class="dc-code"><code>SELECT pid, phase, heap_blks_scanned, heap_blks_total
+FROM pg_stat_progress_cluster;   -- VACUUM FULL and CLUSTER report here</code></pre>
+
+  <p>
+    If your <code>VACUUM FULL</code> has no row in that view, it has not started:
+    it is still waiting for the lock. That is guaranteed by the order of two
+    statements in <code>cluster.c</code> — <code>cluster_rel()</code> opens with
+    <code>Assert(CheckRelationLockedByMe(OldHeap, AccessExclusiveLock, false))</code>
+    and only then calls <code>pgstat_progress_start_command()</code>. That is the diagnostic difference between
+    "this is slow" and "this has not begun", and people routinely misread the
+    second as the first. To see what it is waiting for, walk the queue — the
+    blocked entry is the one with <code>granted = false</code>:
+  </p>
+
+  <pre class="dc-code"><code>SELECT a.pid, a.state, l.mode, l.granted,
+       now() - a.xact_start AS open_for,
+       pg_blocking_pids(a.pid) AS blocked_by,
+       left(a.query, 50) AS query
+FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+WHERE l.relation = 'orders'::regclass
+ORDER BY l.granted DESC, a.xact_start;</code></pre>
+
+  <p>
+    Read that output top to bottom and you can see the mechanism directly: one
+    granted <code>AccessShareLock</code> held by an old query, one ungranted
+    <code>AccessExclusiveLock</code>, and then a growing pile of ungranted
+    <code>AccessShareLock</code> rows that are waiting on nothing but the
+    <code>AccessExclusiveLock</code> in front of them.
+    <code>pg_blocking_pids()</code> on any of those returns the pid of the
+    original reporting query, which is the fastest route to the one backend you
+    need to end.
+  </p>
+
+  <p>
+    Finally, the strategy that beats all four: do not accumulate the bloat in a
+    table you have to rewrite. If the dead space comes from deleting old rows on
+    a schedule, make the table
+    [[postgres-table-partitioning|partitioned by time]] and
+    <code>DROP</code> the old partition instead — an
+    <code>ACCESS EXCLUSIVE</code> lock held for milliseconds on a table nobody
+    is reading, and the space returns to the operating system immediately. If it
+    comes from update churn, the answer is
+    [[postgres-autovacuum-tuning|per-table autovacuum settings]] aggressive
+    enough to hold a steady state, plus a lower <code>fillfactor</code> so
+    updates stay on the page. A rewrite is what you do once, after you have
+    fixed the thing that caused it.
+  </p>
+
+  <div class="dc-quiz" id="dc-rewrite-quiz">
+    <p class="dc-quiz-q">
+      At 02:00 you run <code>VACUUM FULL orders;</code> on a 200&nbsp;GB table.
+      The nightly export started at 01:55 and takes 40 minutes. Ten minutes
+      later, <code>pg_stat_progress_cluster</code> is empty and the application
+      is down. What is happening?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="slow">The rewrite is running; the progress view is only populated at the end</button>
+      <button type="button" data-choice="queue" data-correct="1">The rewrite has not started, and its queued lock is blocking the application</button>
+      <button type="button" data-choice="disk">The rewrite has run out of disk and is retrying</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: the reason the file grew in the first place, in
+    [[postgres-mvcc-vacuum|MVCC, dead tuples and what VACUUM does not do]], and
+    the settings that stop it growing again, in
+    [[postgres-autovacuum-tuning|autovacuum tuning]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-rewrite-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    slow: "pg_stat_progress_cluster gets a row as soon as the command starts working, and it reports blocks scanned as it goes. An empty view means the command holds no lock yet.",
+    queue: "Right. The ACCESS EXCLUSIVE request is queued behind the export's ACCESS SHARE lock, and every query that arrived after it is queued behind the request. You have 30 minutes of outage left before the rewrite even begins. Cancel it, and set lock_timeout next time.",
+    disk: "An out-of-disk failure raises ERROR: could not extend file and ends the command; it does not retry. And the command would have had a row in pg_stat_progress_cluster while it was writing."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

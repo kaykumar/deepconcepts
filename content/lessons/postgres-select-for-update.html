@@ -1,0 +1,1345 @@
+<section>
+  <p class="dc-lede">
+    Eight workers poll a job table with
+    <code>SELECT ... LIMIT 1 FOR UPDATE</code>. They finish 49 jobs in six
+    seconds. One worker, alone, finishes the same 49. Twelve workers also
+    finish 49, and spend 65.7 worker-seconds waiting to do it.
+  </p>
+
+  <p>
+    A <em>locking clause</em> is the <code>FOR UPDATE</code>,
+    <code>FOR NO KEY UPDATE</code>, <code>FOR SHARE</code> or
+    <code>FOR KEY SHARE</code> you can hang off the end of a
+    <code>SELECT</code>. It tells the executor to take a row-level lock on each
+    row the query returns, so that no other session can change that row until
+    your transaction ends. Everybody's first use of it is the same: read a row,
+    decide something from it, write it back, and use the lock to stop a
+    second session doing the same thing in between.
+  </p>
+
+  <p>
+    The belief that follows is that the clause makes concurrent work
+    <em>safe</em>, and that safe work still runs concurrently. It does not.
+    <code>FOR UPDATE</code> is not a flag on the query; it is a node in the
+    plan — <code>LockRows</code> — that takes one lock at a time, on one tuple
+    at a time, in whatever order the plan below it hands rows up. When several
+    sessions run the same query, they walk the same order and arrive at the
+    same first row. One takes it. The rest queue.
+  </p>
+
+  <p>
+    The panel below runs that queue. It is a model of
+    <code>ExecLockRows</code>, the executor loop in
+    <code>src/backend/executor/nodeLockRows.c</code>: for each tuple, call
+    <code>table_tuple_lock</code>, and act on what it returns — got it, would
+    block, was updated by someone else. Every worker runs
+    <code>BEGIN; SELECT ... FROM jobs WHERE state = 'ready' ORDER BY id LIMIT
+    1 FOR UPDATE;</code>, works for a fixed time, sets the rows to
+    <code>'done'</code>, and commits. Six seconds of simulated wall clock.
+  </p>
+
+  <p>
+    Start by moving <b>workers</b> from 1 to 12 and watching the hero number
+    refuse to change. Then change the <b>locking clause</b> to
+    <code>FOR UPDATE SKIP LOCKED</code> and move it again.
+  </p>
+
+  <div class="dc-sim" id="dc-sfu">
+    <div class="dc-controls">
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">worker sessions <b data-out="lworkers">8</b></span>
+        <input type="range" data-in="workers" min="1" max="12" step="1" value="8">
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">locking clause</span>
+        <select data-in="clause">
+          <option value="none">no locking clause (SELECT, then UPDATE)</option>
+          <option value="update" selected>FOR UPDATE</option>
+          <option value="skip">FOR UPDATE SKIP LOCKED</option>
+          <option value="nowait">FOR UPDATE NOWAIT</option>
+        </select>
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">rows per transaction <b data-out="llimit">LIMIT 1</b></span>
+        <input type="range" data-in="limit" min="1" max="5" step="1" value="1">
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">claim query orders by</span>
+        <select data-in="order">
+          <option value="id" selected>ORDER BY id — every worker walks the same order</option>
+          <option value="random">ORDER BY random() — each worker gets its own order</option>
+        </select>
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">work per job <b data-out="lhold">120 ms</b></span>
+        <input type="range" data-in="hold" min="20" max="400" step="20" value="120">
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">jobs ready at t=0 <b data-out="lpool">3000</b></span>
+        <input type="range" data-in="pool" min="0" max="7" step="1" value="7">
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">isolation level</span>
+        <select data-in="iso">
+          <option value="rc" selected>READ COMMITTED</option>
+          <option value="rr">REPEATABLE READ</option>
+        </select>
+      </label>
+      <div class="dc-ctl">
+        <span class="dc-ctl-label">the UPDATE that follows</span>
+        <div class="dc-toggles">
+          <label class="dc-toggle">
+            <input type="checkbox" data-in="guard" checked>
+            <span>… AND state = 'ready'</span>
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      The guard checkbox only matters with no locking clause: it is the
+      difference between <code>UPDATE jobs SET state='done' WHERE id = $1</code>
+      and the same statement with <code>AND state = 'ready'</code> on the end.
+      Everything replays from t = 0 on every change, so no number is left over
+      from the previous setting.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="fin">—</b><span>jobs finished in 6 s</span></div>
+      <div class="dc-readout"><b data-out="rate">—</b><span>jobs per second</span></div>
+      <div class="dc-readout"><b data-out="wait">—</b><span>worker-seconds blocked</span></div>
+      <div class="dc-readout"><b data-out="dup">—</b><span>jobs run twice</span></div>
+      <div class="dc-readout"><b data-out="lost">—</b><span>work thrown away</span></div>
+      <div class="dc-readout"><b data-out="dead">—</b><span>40P01 deadlocks</span></div>
+      <div class="dc-readout"><b data-out="nowait">—</b><span>55P03 lock unavailable</span></div>
+      <div class="dc-readout"><b data-out="ser">—</b><span>40001 serialization</span></div>
+      <div class="dc-readout"><b data-out="drop">—</b><span>rows locked, not returned</span></div>
+    </div>
+
+    <p class="dc-sfu-verdict" data-out="verdict" aria-live="polite"></p>
+
+    <figure class="dc-panel">
+      <figcaption>Six seconds, one lane per worker session</figcaption>
+      <div class="dc-gantt" data-out="gantt" role="img" aria-label="worker timeline"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> holding rows and doing the work ·
+        <span class="dc-swatch dc-swatch--hot"></span> blocked on a row lock ·
+        <span class="dc-swatch dc-swatch--warm"></span> transaction aborted and rolled back ·
+        grey gaps are polls that found nothing to claim.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Jobs finished, per worker</figcaption>
+      <div class="dc-bars" data-out="bars" role="img" aria-label="jobs per worker"></div>
+      <p class="dc-caption" data-out="barcap"></p>
+    </figure>
+
+    <div class="dc-sfu-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      A model of the locking rules, not a benchmark. Times are simulated: work
+      takes exactly the milliseconds you set, and scanning, planning and network
+      time are all zero, so the absolute job counts are only meaningful against
+      each other. What is taken from the source rather than invented: one
+      <code>table_tuple_lock</code> call per tuple; <code>SKIP LOCKED</code>
+      jumping to the next tuple on <code>TM_WouldBlock</code>; the re-check that
+      drops a row while keeping the lock it just took; the
+      <code>REPEATABLE READ</code> error; and the one-second delay before a
+      deadlock is even looked for.
+    </p>
+  </div>
+
+  <p>
+    At the default settings the hero number is <b>49</b>. Drag
+    <b>worker sessions</b> down to 1: still 49, with nothing blocked at all.
+    Drag it up to 12: still 49, and <b>worker-seconds blocked</b> goes from
+    41.9 at eight sessions to 65.7 at twelve. Adding workers to this queue adds
+    waiting and nothing else. The ceiling is one transaction per work period —
+    6000 ms ÷ 120 ms, less the one still in flight when the clock stops —
+    because at any instant exactly one session holds the row at the head of the
+    queue and every other session is behind it.
+  </p>
+
+  <p>
+    Now switch the clause to <code>FOR UPDATE SKIP LOCKED</code>. Eight workers
+    finish <b>392</b>. Twelve finish <b>588</b>. Worker-seconds blocked is zero,
+    because no session ever waits for another. That is an eight-fold difference
+    from adding two words, which is the size of gap that should make you
+    suspicious: <code>SKIP LOCKED</code> is not a faster way to run the same
+    query. It is a different query, and it answers a different question.
+    <code>FOR UPDATE</code> asks "lock the first ready job." <code>FOR UPDATE
+    SKIP LOCKED</code> asks "lock the first ready job that nobody else is
+    already holding" — and the second question has a different answer for each
+    worker, which is the entire point and also the entire risk.
+  </p>
+
+  <p>
+    Two more settings worth reaching before you read on. Set the clause to
+    <b>no locking clause</b> and untick the <code>AND state = 'ready'</code>
+    guard. The hero number stays at 49 — there are still only 49 distinct
+    jobs finished — but the workers performed 392 job runs to get there, so
+    <b>343 jobs ran twice</b> and nothing in the table records that they did.
+    Tick the guard back on and those duplicates become 343 units of work thrown
+    away instead: the worker did the job, then found it was not allowed to
+    record it. And set the isolation level to <code>REPEATABLE READ</code> with
+    a plain <code>FOR UPDATE</code>: the waiting does not go away — 28.2
+    worker-seconds of it — but every wait now ends in an error instead of a
+    row. 343 of them.
+  </p>
+
+<style>
+  .dc-sim select {
+    width: 100%;
+    font: 400 0.74rem/1.3 var(--mono);
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.4rem 0.45rem;
+  }
+  .dc-sfu-verdict {
+    font: 400 0.87rem/1.6 inherit;
+    color: var(--muted);
+    margin: 1rem 0 0;
+    min-height: 1.6em;
+    max-width: 72ch;
+  }
+  .dc-sfu-verdict b { color: var(--ink); }
+  .dc-sfu-log {
+    margin-top: 1.4rem;
+    border-top: 1px solid var(--rule);
+    max-height: 300px;
+    overflow-y: auto;
+    font: 400 0.76rem/1.55 var(--mono);
+  }
+  .dc-sfu-row {
+    display: grid;
+    grid-template-columns: 4.6rem 1fr;
+    gap: 0.7rem;
+    padding: 0.5rem 0.1rem;
+    border-bottom: 1px solid var(--rule);
+    color: var(--muted);
+  }
+  .dc-sfu-tag {
+    font-size: 0.62rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .dc-sfu-row[data-kind="err"] .dc-sfu-tag { color: var(--hot); }
+  .dc-sfu-row[data-kind="dupe"] .dc-sfu-tag { color: var(--hot); }
+  .dc-sfu-row[data-kind="drop"] .dc-sfu-tag { color: var(--warm); }
+  .dc-sfu-row[data-kind="commit"] .dc-sfu-tag { color: var(--calm); }
+  .dc-sfu-row b { color: var(--ink); font-weight: 600; }
+  .dc-sfu-lanelab {
+    display: grid;
+    grid-template-columns: 2.6rem 1fr;
+    gap: 0.5rem;
+    align-items: center;
+  }
+  .dc-sfu-lanelab span {
+    font: 500 0.62rem/1 var(--mono);
+    color: var(--muted);
+    text-align: right;
+  }
+  .dc-code {
+    border: 1px solid var(--rule);
+    background: var(--surface);
+    border-radius: 2px;
+    padding: 0.85rem 0.95rem;
+    overflow-x: auto;
+    font-size: 0.78rem;
+    line-height: 1.6;
+  }
+  .dc-code code { background: none; border: 0; padding: 0; font-size: 1em; white-space: pre; }
+  .dc-matrix { width: 100%; border-collapse: collapse; font: 400 0.72rem/1.3 var(--mono); }
+  .dc-matrix th, .dc-matrix td {
+    border: 1px solid var(--rule);
+    padding: 0.4rem 0.35rem;
+    text-align: center;
+  }
+  .dc-matrix th { color: var(--muted); font-weight: 500; font-size: 0.62rem; letter-spacing: 0.04em; }
+  .dc-matrix th[scope="row"] { text-align: left; white-space: nowrap; }
+  .dc-matrix td[data-c="1"] { background: var(--hot-wash); color: var(--hot); font-weight: 600; }
+  .dc-matrix td[data-c="0"] { color: var(--muted); }
+  .dc-matrix td[data-live="1"] { outline: 2px solid var(--ink); outline-offset: -2px; }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-sfu");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var WINDOW = 6000;             // ms of simulated wall clock
+  var DEADLOCK_TIMEOUT = 1000;   // the postgres default
+  var RETRY_BACKOFF = 40;        // ms a worker sleeps after an aborted transaction
+  var POOLS = [4, 8, 16, 32, 64, 128, 512, 3000];
+
+  function rng(seed) {
+    var s = seed >>> 0;
+    return function () {
+      s += 0x6d2b79f5;
+      var t = s;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  /* ---- the model ------------------------------------------------------- */
+
+  function simulate(cfg) {
+    var rand = rng(20260820);
+    var N = cfg.pool;
+    var rows = [];
+    for (var i = 0; i < N; i++) rows.push({ id: i + 1, ready: true, holder: 0 });
+
+    var W = cfg.workers, w;
+    var workers = [];
+    for (w = 0; w < W; w++) {
+      workers.push({
+        n: w + 1, state: "begin", at: w * 3,
+        claimed: [], extra: [], cand: [], ci: 0, ui: 0,
+        waitOn: 0, waitSince: 0, resume: "scan",
+        done: 0, waitMs: 0, txStart: 0, workFrom: 0
+      });
+    }
+
+    var log = [];
+    var stat = {
+      done: 0, dead: 0, nowait: 0, ser: 0, dropped: 0, dupes: 0, lost: 0,
+      waitMs: 0, txns: 0, aborts: 0, empty: 0, blocked: 0, distinct: 0
+    };
+    var lanes = [];
+    for (w = 0; w < W; w++) lanes.push([]);
+
+    function say(kind, t, text) {
+      if (log.length < 400) log.push({ kind: kind, t: t, text: text });
+    }
+    function lane(wk, t0, t1, kind) {
+      if (t1 > t0) lanes[wk.n - 1].push({ a: t0, b: t1, k: kind });
+    }
+    function holderOf(id) { return rows[id - 1].holder; }
+
+    function release(wk) {
+      var i, r;
+      for (i = 0; i < wk.claimed.length; i++) {
+        r = rows[wk.claimed[i] - 1];
+        if (r.holder === wk.n) r.holder = 0;
+      }
+      for (i = 0; i < wk.extra.length; i++) {
+        r = rows[wk.extra[i] - 1];
+        if (r.holder === wk.n) r.holder = 0;
+      }
+      wk.claimed = [];
+      wk.extra = [];
+    }
+
+    // The rows this statement's snapshot sees, in the order the plan yields them.
+    function candidates() {
+      var ids = [], i, j, k, tmp;
+      for (i = 0; i < N; i++) if (rows[i].ready) ids.push(rows[i].id);
+      if (cfg.order === "random") {
+        for (j = ids.length - 1; j > 0; j--) {
+          k = Math.floor(rand() * (j + 1));
+          tmp = ids[j]; ids[j] = ids[k]; ids[k] = tmp;
+        }
+      }
+      return ids;
+    }
+
+    // ExecLockRows: one table_tuple_lock per tuple.
+    // -> "filled" | "blocked" | "abort" | "empty"
+    function scan(wk, t) {
+      while (wk.ci < wk.cand.length) {
+        var id = wk.cand[wk.ci];
+        var r = rows[id - 1];
+
+        if (cfg.clause === "none") {
+          wk.ci++;
+          if (!r.ready) continue;
+          wk.claimed.push(id);
+          if (wk.claimed.length >= cfg.limit) return "filled";
+          continue;
+        }
+
+        if (r.holder === wk.n) { wk.ci++; continue; }
+
+        if (r.holder) {
+          if (cfg.clause === "skip") {
+            wk.ci++;
+            say("skip", t, "w" + wk.n + " reaches job " + id + ", already locked by w" + r.holder +
+              ". SKIP LOCKED makes table_tuple_lock return TM_WouldBlock, and the loop jumps straight to the next tuple.");
+            continue;
+          }
+          if (cfg.clause === "nowait") {
+            stat.nowait++;
+            say("err", t, "w" + wk.n + " reaches job " + id + ", locked by w" + r.holder +
+              ". NOWAIT: <b>ERROR 55P03 could not obtain lock on row in relation \"jobs\"</b>. The statement fails, so the whole transaction rolls back and any rows it had already locked are given up.");
+            return "abort";
+          }
+          wk.waitOn = id; wk.waitSince = t; wk.resume = "scan";
+          return "blocked";
+        }
+
+        r.holder = wk.n;
+        wk.ci++;
+        if (!r.ready) {
+          wk.extra.push(id);
+          stat.dropped++;
+          say("drop", t, "w" + wk.n + " locks the current version of job " + id +
+            ", then re-runs the WHERE against it: state is now 'done', so the row is <b>not returned</b> — but the lock is kept until w" + wk.n +
+            " commits. Anyone queued behind job " + id + " now waits for w" + wk.n + " instead.");
+          continue;
+        }
+        wk.claimed.push(id);
+        if (wk.claimed.length >= cfg.limit) return "filled";
+      }
+      return wk.claimed.length ? "filled" : "empty";
+    }
+
+    // The UPDATE that follows an unlocked SELECT. -> "done" | "blocked"
+    function applyUpdate(wk, t) {
+      while (wk.ui < wk.claimed.length) {
+        var id = wk.claimed[wk.ui];
+        var r = rows[id - 1];
+        if (r.holder && r.holder !== wk.n) {
+          wk.waitOn = id; wk.waitSince = t; wk.resume = "update";
+          return "blocked";
+        }
+        r.holder = wk.n;
+        wk.ui++;
+        if (!r.ready && cfg.guard) {
+          stat.lost++;
+          say("drop", t, "w" + wk.n + " updates job " + id + " and the re-checked WHERE state = 'ready' no longer matches: another session claimed it while w" +
+            wk.n + " was working. <b>UPDATE 0</b>. The work is thrown away — but at least it was not written twice.");
+          continue;
+        }
+        if (!r.ready && !cfg.guard) {
+          stat.dupes++;
+          say("dupe", t, "w" + wk.n + " updates job " + id + " by primary key, with no state guard. It was already finished by another worker. <b>The job has now run twice</b>, and the row shows no sign of it.");
+        }
+        r.ready = false;
+        stat.done++;
+        wk.done++;
+      }
+      return "done";
+    }
+
+    // The waits-for graph, walked only for a session that has already sat out
+    // deadlock_timeout — which is when the real check fires.
+    function inCycle(start) {
+      var seen = {}, cur = start, hops, h;
+      for (hops = 0; hops < workers.length + 2; hops++) {
+        if (!cur.waitOn) return false;
+        h = holderOf(cur.waitOn);
+        if (!h) return false;
+        if (h === start.n) return true;
+        if (seen[h]) return false;
+        seen[h] = 1;
+        cur = workers[h - 1];
+      }
+      return false;
+    }
+
+    function abortTxn(wk, t) {
+      release(wk);
+      stat.aborts++;
+      lane(wk, wk.txStart, t, "spill");
+      wk.state = "backoff";
+      wk.at = t + RETRY_BACKOFF;
+    }
+
+    for (var t = 0; t <= WINDOW; t++) {
+      for (var wi = 0; wi < W; wi++) {
+        var wk = workers[wi];
+
+        if (wk.state === "backoff" && t >= wk.at) wk.state = "begin";
+
+        if (wk.state === "begin" && t >= wk.at) {
+          wk.txStart = t;
+          stat.txns++;
+          wk.cand = candidates();
+          wk.ci = 0; wk.ui = 0;
+          wk.claimed = []; wk.extra = [];
+          wk.state = "scan";
+        }
+
+        if (wk.state === "scan") {
+          var rs = scan(wk, t);
+          if (rs === "filled") { wk.state = "work"; wk.at = t + cfg.hold; wk.workFrom = t; }
+          else if (rs === "blocked") wk.state = "wait";
+          else if (rs === "abort") abortTxn(wk, t);
+          else {
+            stat.empty++;
+            release(wk);
+            wk.state = "begin"; wk.at = t + 25;
+          }
+        }
+
+        if (wk.state === "wait") {
+          var h = holderOf(wk.waitOn);
+          if (!h || h === wk.n) {
+            var waited = t - wk.waitSince;
+            stat.waitMs += waited; wk.waitMs += waited;
+            lane(wk, wk.waitSince, t, "max");
+            if (cfg.iso === "rr" && !rows[wk.waitOn - 1].ready) {
+              stat.ser++;
+              say("err", t, "w" + wk.n + " waited " + waited + " ms for job " + wk.waitOn +
+                ", then found the row had been updated since its snapshot. Under REPEATABLE READ the executor does not follow the update chain: table_tuple_lock returns TM_Updated and it raises <b>ERROR 40001 could not serialize access due to concurrent update</b>.");
+              wk.waitOn = 0;
+              abortTxn(wk, t);
+            } else {
+              say("wake", t, "w" + wk.n + " is granted the tuple lock on job " + wk.waitOn + " after waiting " + waited + " ms.");
+              wk.waitOn = 0;
+              wk.state = wk.resume;
+            }
+          } else if (t - wk.waitSince >= DEADLOCK_TIMEOUT && inCycle(wk)) {
+            stat.dead++;
+            stat.waitMs += t - wk.waitSince;
+            lane(wk, wk.waitSince, t, "max");
+            say("err", t, "w" + wk.n + " has waited " + DEADLOCK_TIMEOUT + " ms on job " + wk.waitOn +
+              ", so its deadlock check finally runs. It finds a cycle in the waits-for graph and raises <b>ERROR 40P01 deadlock detected</b>. The " +
+              (wk.claimed.length + wk.extra.length) + " row lock(s) it already held are released and the transaction is gone.");
+            wk.waitOn = 0;
+            abortTxn(wk, t);
+          }
+        }
+
+        if (wk.state === "work" && t >= wk.at) {
+          if (cfg.clause === "none") wk.state = "update";
+          else {
+            var n = wk.claimed.length;
+            for (var i = 0; i < n; i++) rows[wk.claimed[i] - 1].ready = false;
+            release(wk);
+            stat.done += n; wk.done += n;
+            lane(wk, wk.workFrom, t, "calm");
+            say("commit", t, "w" + wk.n + " COMMIT after " + cfg.hold + " ms of work: " + n +
+              " job(s) marked done, every row lock released at once.");
+            wk.state = "begin"; wk.at = t;
+          }
+        }
+
+        if (wk.state === "update") {
+          var ru = applyUpdate(wk, t);
+          if (ru === "blocked") wk.state = "wait";
+          else {
+            release(wk);
+            lane(wk, wk.workFrom, t, "calm");
+            wk.state = "begin"; wk.at = t;
+          }
+        }
+      }
+    }
+
+    for (var wf = 0; wf < W; wf++) {
+      var wq = workers[wf];
+      if (wq.state === "wait") {
+        stat.waitMs += WINDOW - wq.waitSince;
+        wq.waitMs += WINDOW - wq.waitSince;
+        lane(wq, wq.waitSince, WINDOW, "max");
+        stat.blocked++;
+      }
+    }
+    var left = 0;
+    for (var i2 = 0; i2 < N; i2++) if (rows[i2].ready) left++;
+    stat.distinct = N - left;
+
+    return { stat: stat, workers: workers, lanes: lanes, log: log };
+  }
+
+  /* ---- wiring ---------------------------------------------------------- */
+
+  function el(name) { return root.querySelector('[data-in="' + name + '"]'); }
+  function out(name) { return root.querySelector('[data-out="' + name + '"]'); }
+
+  var CLAUSE_SQL = {
+    none: "SELECT id FROM jobs WHERE state='ready' ORDER BY id LIMIT n",
+    update: "... FOR UPDATE",
+    skip: "... FOR UPDATE SKIP LOCKED",
+    nowait: "... FOR UPDATE NOWAIT"
+  };
+
+  function cfg() {
+    return {
+      workers: +el("workers").value,
+      clause: el("clause").value,
+      limit: +el("limit").value,
+      order: el("order").value,
+      hold: +el("hold").value,
+      pool: POOLS[+el("pool").value],
+      iso: el("iso").value,
+      guard: el("guard").checked
+    };
+  }
+
+  function verdictFor(c, s) {
+    var perWorker = (s.distinct / c.workers).toFixed(1);
+    if (c.clause === "update" && c.workers > 1 && s.blocked > 0) {
+      return "<b>" + s.distinct + " jobs</b> from " + c.workers + " sessions is " + perWorker +
+        " each, and " + s.blocked + " of them are still blocked when the window closes. " +
+        "One session holds the head of the queue; the rest are queued on it, and on each other. " +
+        "The ceiling is one transaction per " + c.hold + " ms no matter how many you start.";
+    }
+    if (c.clause === "skip") {
+      if (s.empty > 400) {
+        return "<b>" + s.distinct + " jobs</b>, and " + s.empty +
+          " polls that returned nothing at all. With only " + c.pool +
+          " rows in the table, every ready row is already locked by somebody, and SKIP LOCKED reports an empty queue to a worker that is standing next to work it is not allowed to see.";
+      }
+      return "<b>" + s.distinct + " jobs</b> from " + c.workers + " sessions, " + perWorker +
+        " each, nothing blocked. No session ever waits, because no session ever asks for a row another one is holding.";
+    }
+    if (c.clause === "nowait") {
+      return "<b>" + s.distinct + " jobs</b> and <b>" + s.nowait +
+        " errors</b>. NOWAIT does not skip the locked row — it fails the statement, which rolls back the transaction. The throughput is the same as plain FOR UPDATE; the waiting has simply been converted into a retry storm.";
+    }
+    if (c.clause === "none" && !c.guard) {
+      return "<b>" + s.distinct + " distinct jobs</b> finished, but " + s.done +
+        " job runs happened: <b>" + s.dupes +
+        " of them were duplicates</b>. Without a locking clause every session's snapshot shows the same ready row, and an UPDATE by primary key has nothing to re-check.";
+    }
+    if (c.clause === "none" && c.guard) {
+      return "<b>" + s.distinct + " jobs</b>, with " + s.lost +
+        " completed units of work discarded at UPDATE time. The guard is doing its job — it turns a duplicate execution into a wasted one — but it can only do that after the work has already run.";
+    }
+    if (c.iso === "rr" && s.ser) {
+      return "<b>" + s.distinct + " jobs</b> and <b>" + s.ser +
+        " serialization failures</b>. Under REPEATABLE READ the session still waits for the lock, and then is told the row moved out from under it.";
+    }
+    return "<b>" + s.distinct + " jobs</b> in six seconds, " + perWorker + " per session.";
+  }
+
+  function render() {
+    var c = cfg();
+    out("lworkers").textContent = c.workers;
+    out("llimit").textContent = "LIMIT " + c.limit;
+    out("lhold").textContent = c.hold + " ms";
+    out("lpool").textContent = c.pool.toLocaleString();
+    el("guard").disabled = c.clause !== "none";
+
+    var r = simulate(c);
+    var s = r.stat;
+
+    out("fin").textContent = s.distinct;
+    out("rate").textContent = (s.distinct / 6).toFixed(1);
+    out("wait").textContent = (s.waitMs / 1000).toFixed(1);
+    out("dup").textContent = s.dupes;
+    out("lost").textContent = s.lost;
+    out("dead").textContent = s.dead;
+    out("nowait").textContent = s.nowait;
+    out("ser").textContent = s.ser;
+    out("drop").textContent = s.dropped;
+
+    var warn = function (name, on) {
+      out(name).parentNode.setAttribute("data-state", on ? "warn" : "");
+    };
+    warn("wait", s.waitMs > 0);
+    warn("dup", s.dupes > 0);
+    warn("lost", s.lost > 0);
+    warn("dead", s.dead > 0);
+    warn("nowait", s.nowait > 0);
+    warn("ser", s.ser > 0);
+    warn("drop", s.dropped > 0);
+
+    out("verdict").innerHTML = verdictFor(c, s);
+
+    // gantt
+    var g = out("gantt"), html = "", i, j;
+    for (i = 0; i < r.lanes.length; i++) {
+      var slices = "";
+      for (j = 0; j < r.lanes[i].length; j++) {
+        var sl = r.lanes[i][j];
+        var left = (sl.a / WINDOW) * 100;
+        var wdt = Math.max(0.12, ((sl.b - sl.a) / WINDOW) * 100);
+        slices += '<div class="dc-slice"' + (sl.k === "calm" ? "" : ' data-kind="' + sl.k + '"') +
+          ' style="left:' + left.toFixed(3) + "%;width:" + wdt.toFixed(3) + '%"></div>';
+      }
+      html += '<div class="dc-sfu-lanelab"><span>w' + (i + 1) + '</span><div class="dc-lane">' + slices + "</div></div>";
+    }
+    g.innerHTML = html;
+    g.setAttribute("aria-label",
+      c.workers + " worker sessions over six seconds. " + s.distinct + " jobs finished, " +
+      (s.waitMs / 1000).toFixed(1) + " worker-seconds spent blocked on row locks, " +
+      s.blocked + " still blocked at the end.");
+
+    // bars
+    var maxDone = 1;
+    for (i = 0; i < r.workers.length; i++) maxDone = Math.max(maxDone, r.workers[i].done);
+    var bars = "";
+    for (i = 0; i < r.workers.length; i++) {
+      var wk = r.workers[i];
+      var kind = wk.done === 0 ? "max" : (wk.waitMs > wk.done * c.hold ? "spill" : "");
+      bars += '<div class="dc-bar"' + (kind ? ' data-kind="' + kind + '"' : "") +
+        ' style="height:' + ((wk.done / maxDone) * 100).toFixed(1) + '%"></div>';
+    }
+    out("bars").innerHTML = bars;
+    out("bars").setAttribute("aria-label", "jobs finished per worker: " +
+      r.workers.map(function (x) { return "w" + x.n + " " + x.done; }).join(", "));
+    var idle = r.workers.filter(function (x) { return x.done === 0; }).length;
+    out("barcap").innerHTML = idle
+      ? '<span class="dc-swatch dc-swatch--hot"></span> ' + idle +
+        " session(s) finished nothing at all in six seconds. They were not idle; they were blocked."
+      : "Even work across sessions is what a queue is supposed to look like. Uneven bars mean some sessions are spending their time behind others.";
+
+    // log
+    var lg = r.log.slice(-26);
+    out("log").innerHTML = lg.length
+      ? lg.map(function (l) {
+          return '<div class="dc-sfu-row" data-kind="' + l.kind + '"><span class="dc-sfu-tag">' +
+            (l.t / 1000).toFixed(2) + "s " + l.kind + "</span><span>" + l.text + "</span></div>";
+        }).join("")
+      : '<div class="dc-sfu-row"><span class="dc-sfu-tag">quiet</span><span>Nothing to report: no session ever met a lock another session was holding. That is what an uncontended queue looks like.</span></div>';
+  }
+
+  var ctls = root.querySelectorAll("[data-in]");
+  for (var q = 0; q < ctls.length; q++) {
+    ctls[q].addEventListener("input", render);
+    ctls[q].addEventListener("change", render);
+  }
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>What a row lock actually is</h2>
+
+  <p>
+    There is no lock table with a row in it for every locked tuple. Postgres
+    cannot afford one: a single statement can lock millions of rows, and shared
+    memory is fixed at startup. The design document for the mechanism,
+    <code>src/backend/access/heap/README.tuplock</code>, opens with exactly that
+    constraint and describes a two-level scheme.
+  </p>
+
+  <p>
+    The first level lives <em>in the tuple</em>. "A tuple is marked as locked by
+    setting the current transaction's XID as its XMAX, and setting additional
+    infomask bits to distinguish this case from the more normal case of having
+    deleted the tuple." The <b>XID</b> is the 32-bit transaction id Postgres
+    hands each writing transaction; <b>xmax</b> is the header field that
+    normally records which transaction deleted or superseded a row version. So
+    a row lock costs one write to a heap page, and it is stored in the same
+    place a deletion would be. This is why <code>SELECT ... FOR UPDATE</code>
+    dirties pages and generates write-ahead log traffic even though it is
+    spelled <code>SELECT</code> — and why it is disallowed on a standby.
+  </p>
+
+  <p>
+    That storage answers "who holds it" but not "who is next", and the README is
+    explicit about the consequence: waking on the transaction's XID alone "will
+    release all waiters concurrently, so there would be a race condition as to
+    which waiter gets the tuple, potentially leading to indefinite starvation of
+    some waiters." So there is a second level. A session that must wait takes an
+    ordinary heavyweight lock on the tuple's location first:
+  </p>
+
+  <pre class="dc-code"><code>LockTuple()
+XactLockTableWait()
+mark tuple as locked by me
+UnlockTuple()</code></pre>
+
+  <p>
+    <code>LockTuple()</code> is the queue. It decides who gets the row next, in
+    arrival order, and because "at most one tuple-level lock will be held or
+    awaited per backend at any time" that queue cannot overflow the lock table.
+    This is the piece the simulation reproduces: waiters do not stampede when a
+    holder commits, they file past one at a time. It is also why the convoy is
+    so orderly and so slow. Fair queueing on a contended resource is still
+    queueing.
+  </p>
+
+  <p>
+    When two sessions hold compatible locks on the same row — two
+    <code>FOR SHARE</code> readers, say — one XID is not enough, and xmax
+    becomes a <b>MultiXactId</b>: a pointer into a separate structure listing
+    every transaction that holds a lock on that tuple, and with what strength.
+    MultiXactIds are a 32-bit counter of their own, with their own freezing and
+    their own wraparound risk, which is the connection between a heavy
+    <code>FOR SHARE</code> workload and
+    [[postgres-transaction-id-wraparound|wraparound maintenance]].
+  </p>
+</section>
+
+<section>
+  <h2>The lock lands on rows you did not ask for</h2>
+
+  <p>
+    Set the clause back to <code>FOR UPDATE</code> and look at the readout
+    labelled <b>rows locked, not returned</b>. At the default settings it is
+    non-zero, and it is not a modelling artefact. The
+    <code>SELECT</code> reference says it plainly:
+  </p>
+
+  <blockquote>
+    <p>
+      "In addition, rows that satisfied the query conditions as of the query
+      snapshot will be locked, although they will not be returned if they were
+      updated after the snapshot and no longer satisfy the query conditions."
+    </p>
+  </blockquote>
+
+  <p>
+    Here is the sequence. Your statement takes its snapshot and sees job 7 in
+    state <code>'ready'</code>. Another session has it locked, so you wait.
+    That session commits, having set job 7 to <code>'done'</code>. You are
+    granted the tuple lock, and now the executor has a choice to make about
+    which version of job 7 it is even talking about.
+  </p>
+
+  <p>
+    At <code>READ COMMITTED</code> it follows the chain. In
+    <code>nodeLockRows.c</code> the flag
+    <code>TUPLE_LOCK_FLAG_FIND_LAST_VERSION</code> is added only when
+    <code>!IsolationUsesXactSnapshot()</code> — that is, only at
+    <code>READ COMMITTED</code>. The lock is taken on the newest version, the
+    executor sets <code>epq_needed</code>, and the <b>EvalPlanQual</b>
+    machinery — the executor's re-evaluation path, which re-runs the query's
+    qualifier against a row version the snapshot never saw — asks whether the
+    new version still matches <code>state = 'ready'</code>. It does not. The
+    comment on the next line is the whole behaviour in ten words:
+  </p>
+
+  <pre class="dc-code"><code>if (TupIsNull(slot))
+{
+    /* Updated tuple fails qual, so ignore it and go on */
+    goto lnext;
+}</code></pre>
+
+  <p>
+    The row is not returned. The lock stays. Row locks are held to the end of
+    the transaction, always, and there is no statement that releases one early.
+    So your session is now holding a row it is not going to process, and the
+    next session queued behind job 7 is waiting on <em>you</em>. That is the
+    cascade you can watch in the timeline: the head of the queue keeps moving,
+    and the tail keeps re-forming one row further along.
+  </p>
+
+  <p>
+    Two consequences worth carrying around. First, <code>SELECT ... FOR
+    UPDATE</code> can return fewer rows than the same <code>SELECT</code>
+    without the clause, run at the same instant, and this is not a bug — it is
+    the documented re-check. Code that asserts on the row count will fire in
+    production and never in staging. Second, the set of rows you have locked is
+    not the set of rows you were given, so reasoning about your own lock
+    footprint from your result set is wrong in the direction that causes
+    outages.
+  </p>
+
+  <p>
+    The reference adds two more rules that surprise people. <code>LIMIT</code>
+    stops the locking early — "locking stops once enough rows have been returned
+    to satisfy the limit" — but <code>OFFSET</code> does not: "rows skipped over
+    by <code>OFFSET</code> will get locked." A paginated
+    <code>OFFSET 10000 LIMIT 20 FOR UPDATE</code> locks 10,020 rows to hand you
+    twenty. And a locking clause inside a sub-<code>SELECT</code> locks only
+    what the sub-query actually returns to the outer query, which can be far
+    fewer rows than reading the sub-query alone suggests, because the outer
+    query's conditions are pushed down into it.
+  </p>
+</section>
+
+<section>
+  <h2>Why an unrelated INSERT is hanging</h2>
+
+  <p>
+    "<code>SELECT FOR UPDATE</code> is blocking everything" is almost never
+    literally true — a plain <code>SELECT</code> is never blocked by a row
+    lock, at any strength, because a reader does not need the lock at all. The
+    table-level lock a locking clause takes is <code>ROW SHARE</code>, which
+    conflicts only with <code>EXCLUSIVE</code> and
+    <code>ACCESS EXCLUSIVE</code>. In practice that means
+    <code>DROP TABLE</code>, <code>TRUNCATE</code>, <code>VACUUM FULL</code>
+    and most forms of <code>ALTER TABLE</code>, which take
+    <code>ACCESS EXCLUSIVE</code>, plus one non-DDL case that catches people:
+    <code>REFRESH MATERIALIZED VIEW CONCURRENTLY</code> takes
+    <code>EXCLUSIVE</code>. Your dashboards keep working throughout.
+  </p>
+
+  <p>
+    What does hang, mysteriously, is an <code>INSERT</code> into a completely
+    different table. The reason is that there are four row lock strengths, not
+    one, and only some pairs of them conflict. Choose a mode below and see what
+    it stops.
+  </p>
+
+  <div class="dc-sim" id="dc-sfulock">
+    <div class="dc-controls dc-controls--tight">
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">session A holds, on customers row 42</span>
+        <select data-in="held">
+          <option value="KEY SHARE">SELECT ... FOR KEY SHARE</option>
+          <option value="SHARE">SELECT ... FOR SHARE</option>
+          <option value="NO KEY UPDATE">SELECT ... FOR NO KEY UPDATE</option>
+          <option value="UPDATE" selected>SELECT ... FOR UPDATE</option>
+        </select>
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">session B then runs</span>
+        <select data-in="op">
+          <option value="select">SELECT * FROM customers WHERE id = 42</option>
+          <option value="insertchild" selected>INSERT INTO orders (customer_id) VALUES (42)</option>
+          <option value="updnonkey">UPDATE customers SET last_seen = now() WHERE id = 42</option>
+          <option value="updkey">UPDATE customers SET id = 43 WHERE id = 42</option>
+          <option value="delete">DELETE FROM customers WHERE id = 42</option>
+          <option value="forshare">SELECT ... FOR SHARE</option>
+          <option value="forupdate">SELECT ... FOR UPDATE</option>
+          <option value="drop">DROP TABLE customers</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="res">—</b><span>session B</span></div>
+      <div class="dc-readout"><b data-out="bmode">—</b><span>lock B needs</span></div>
+      <div class="dc-readout"><b data-out="amode">—</b><span>lock A holds</span></div>
+    </div>
+
+    <p class="dc-sfu-verdict" data-out="why" aria-live="polite"></p>
+
+    <figure class="dc-panel">
+      <figcaption>Table 13.3, conflicting row-level locks</figcaption>
+      <table class="dc-matrix" data-out="matrix"></table>
+      <p class="dc-caption">
+        Rows are the mode being requested, columns the mode already held. A
+        marked cell is a conflict, which means a wait. Reproduced from the
+        PostgreSQL 18 documentation; the highlighted cell is the pair you have
+        selected.
+      </p>
+    </figure>
+  </div>
+
+  <p>
+    The default pairing is the one that generates support tickets. Session A
+    holds a plain <code>FOR UPDATE</code> on a customer row — perhaps just to
+    serialise an update to that customer's balance. Session B inserts an order
+    that references that customer. The insert has nothing to do with the
+    balance and touches no column session A cares about, and it blocks.
+  </p>
+
+  <p>
+    It blocks because a foreign-key check is itself a locking
+    <code>SELECT</code>. In <code>src/backend/utils/adt/ri_triggers.c</code>,
+    the referential-integrity trigger opens the parent table
+    "in <code>RowShareLock</code> mode since that's what our eventual
+    <code>SELECT FOR KEY SHARE</code> will get on it", and then builds this
+    query:
+  </p>
+
+  <pre class="dc-code"><code>SELECT 1 FROM [ONLY] &lt;pktable&gt; x WHERE pkatt1 = $1 [AND ...]
+       FOR KEY SHARE OF x</code></pre>
+
+  <p>
+    <code>FOR KEY SHARE</code> exists precisely to be the weakest thing that
+    still works for this: it stops the parent row being deleted or having its
+    key changed out from under the check, and nothing else. Look at its row in
+    the matrix — it conflicts with exactly one mode, <code>FOR UPDATE</code>,
+    and <code>FOR UPDATE</code> is the mode everybody types.
+  </p>
+
+  <p>
+    The fix is one phrase. If your transaction is not going to change the row's
+    key — and if it is a primary key, it almost never is — write
+    <code>FOR NO KEY UPDATE</code>. It is the same exclusive lock against other
+    writers, minus the conflict with foreign-key checks, and it is exactly what
+    a plain <code>UPDATE</code> of a non-key column takes anyway. Set the held
+    mode to <code>NO KEY UPDATE</code> in the panel and watch the child insert
+    go through while everything you actually wanted to exclude still waits.
+  </p>
+
+  <p>
+    The same matrix explains the last surprise: <code>DELETE</code> takes
+    <code>FOR UPDATE</code>, and an <code>UPDATE</code> takes
+    <code>FOR UPDATE</code> too if it modifies a column with a unique index on
+    it that could be used in a foreign key. Otherwise it takes
+    <code>FOR NO KEY UPDATE</code>. So whether one of your updates blocks
+    another session's insert depends on which columns that update happens to
+    set — which is why the same code path can be fine for months and start
+    blocking the day someone adds a column to the <code>SET</code> list.
+  </p>
+
+<style>
+  .dc-sfu-modes { display: none; }
+</style>
+<script>
+(function () {
+  var root = document.getElementById("dc-sfulock");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var MODES = ["KEY SHARE", "SHARE", "NO KEY UPDATE", "UPDATE"];
+  // Table 13.3 of the PostgreSQL 18 documentation. conflict[requested][held].
+  var CONFLICT = {
+    "KEY SHARE":     { "KEY SHARE": 0, "SHARE": 0, "NO KEY UPDATE": 0, "UPDATE": 1 },
+    "SHARE":         { "KEY SHARE": 0, "SHARE": 0, "NO KEY UPDATE": 1, "UPDATE": 1 },
+    "NO KEY UPDATE": { "KEY SHARE": 0, "SHARE": 1, "NO KEY UPDATE": 1, "UPDATE": 1 },
+    "UPDATE":        { "KEY SHARE": 1, "SHARE": 1, "NO KEY UPDATE": 1, "UPDATE": 1 }
+  };
+
+  var OPS = {
+    select:      { mode: null, label: "no row lock at all",
+      why: "A plain SELECT takes no row lock and reads whichever version its snapshot allows. Readers are never blocked by writers in Postgres, and a locking clause does not change that." },
+    insertchild: { mode: "KEY SHARE", label: "FOR KEY SHARE, taken by the foreign-key trigger",
+      why: "The insert into orders fires a referential-integrity trigger that runs SELECT 1 FROM customers WHERE id = $1 FOR KEY SHARE. It needs only to know the parent will not vanish." },
+    updnonkey:   { mode: "NO KEY UPDATE", label: "FOR NO KEY UPDATE, taken implicitly by UPDATE",
+      why: "An UPDATE that changes no column with a foreign-key-usable unique index on it takes the weaker exclusive mode." },
+    updkey:      { mode: "UPDATE", label: "FOR UPDATE, taken implicitly by a key UPDATE",
+      why: "This UPDATE changes the primary key, so it takes the full FOR UPDATE strength — the same lock a DELETE takes." },
+    delete:      { mode: "UPDATE", label: "FOR UPDATE, taken implicitly by DELETE",
+      why: "DELETE always acquires FOR UPDATE on the row it removes." },
+    forshare:    { mode: "SHARE", label: "FOR SHARE, requested explicitly",
+      why: "A shared row lock: several sessions may hold it at once, and xmax becomes a MultiXactId when they do." },
+    forupdate:   { mode: "UPDATE", label: "FOR UPDATE, requested explicitly",
+      why: "The strongest row lock. It conflicts with every other row lock mode, including the weakest." },
+    drop:        { mode: "TABLE", label: "ACCESS EXCLUSIVE on the whole table",
+      why: "This is the one case that is not about rows. DROP TABLE takes ACCESS EXCLUSIVE, which conflicts with the ROW SHARE table lock every locking clause takes — so it waits for session A regardless of which row mode A chose." }
+  };
+
+  function el(n) { return root.querySelector('[data-in="' + n + '"]'); }
+  function out(n) { return root.querySelector('[data-out="' + n + '"]'); }
+
+  function render() {
+    var held = el("held").value;
+    var op = OPS[el("op").value];
+    var blocked;
+
+    if (op.mode === null) blocked = false;
+    else if (op.mode === "TABLE") blocked = true;
+    else blocked = !!CONFLICT[op.mode][held];
+
+    out("res").textContent = blocked ? "waits" : "proceeds";
+    out("res").parentNode.setAttribute("data-state", blocked ? "warn" : "");
+    out("bmode").textContent = op.mode === null ? "none" : (op.mode === "TABLE" ? "ACCESS EXCLUSIVE" : "FOR " + op.mode);
+    out("amode").textContent = "FOR " + held;
+
+    out("why").innerHTML = op.why + " " + (blocked
+      ? "<b>Session B blocks</b> until session A's transaction ends — it will wait indefinitely, and a wait is not an error."
+      : "<b>Session B proceeds immediately.</b> The two modes are compatible, so no queue forms.");
+
+    var rows = '<tr><th></th><th colspan="4">mode already held by A</th></tr><tr><th scope="col">requested by B</th>';
+    for (var c = 0; c < MODES.length; c++) rows += "<th>" + MODES[c] + "</th>";
+    rows += "</tr>";
+    for (var r = 0; r < MODES.length; r++) {
+      rows += '<tr><th scope="row">FOR ' + MODES[r] + "</th>";
+      for (var c2 = 0; c2 < MODES.length; c2++) {
+        var v = CONFLICT[MODES[r]][MODES[c2]];
+        var live = (op.mode === MODES[r] && held === MODES[c2]) ? ' data-live="1"' : "";
+        rows += '<td data-c="' + v + '"' + live + ">" + (v ? "conflict" : "—") + "</td>";
+      }
+      rows += "</tr>";
+    }
+    var m = out("matrix");
+    m.innerHTML = rows;
+    m.setAttribute("aria-label",
+      "Session A holds FOR " + held + ". Session B needs " + (op.mode === null ? "no row lock" : op.mode) +
+      ". Session B " + (blocked ? "waits." : "proceeds."));
+  }
+
+  var ins = root.querySelectorAll("[data-in]");
+  for (var i = 0; i < ins.length; i++) ins[i].addEventListener("change", render);
+  render();
+})();
+</script>
+</section>
+
+<section>
+  <h2>What the isolation level changes</h2>
+
+  <p>
+    Everything above is <code>READ COMMITTED</code> behaviour, which is the
+    default and what almost every application gets. Set the simulation's
+    isolation level to <code>REPEATABLE READ</code> and the shape of the failure
+    changes completely: the same 49 jobs finish, but 343 transactions die with
+    an error instead of quietly losing a row.
+  </p>
+
+  <p>
+    The branch is one line of <code>nodeLockRows.c</code>:
+  </p>
+
+  <pre class="dc-code"><code>case TM_Updated:
+    if (IsolationUsesXactSnapshot())
+        ereport(ERROR,
+                (errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+                 errmsg("could not serialize access due to concurrent update")));</code></pre>
+
+  <p>
+    <code>IsolationUsesXactSnapshot()</code> is true for
+    <code>REPEATABLE READ</code> and <code>SERIALIZABLE</code> — the levels that
+    freeze one snapshot for the whole transaction, described in
+    [[postgres-transaction-isolation-levels|isolation levels]]. Such a
+    transaction is not permitted to lock a version it cannot see, so there is no
+    chain to follow and no re-check to run: it waits for the other session, then
+    raises SQLSTATE 40001. Note the order. It <em>still waits</em>. Raising the
+    isolation level does not turn a lock wait into a fast failure; it turns a
+    slow success into a slow failure.
+  </p>
+
+  <p>
+    This is not a reason to avoid <code>REPEATABLE READ</code>. It is a reason
+    that a locking clause and a high isolation level together demand a retry
+    loop that re-runs the whole transaction, because the transaction is now the
+    unit that fails — see
+    [[postgres-serialization-failure-retry|writing a correct retry loop]].
+    The same is true of the other retryable error: two sessions taking row
+    locks in different orders produce SQLSTATE 40P01, and unlike a
+    serialization failure, that one is available at every isolation level. Set
+    the claim query to <code>ORDER BY random()</code>, the batch size to 3 and
+    the ready pool to 32, and the panel produces 5 deadlocks in six seconds
+    where <code>ORDER BY id</code> produces none — see
+    [[postgres-deadlocks|deadlock detection]] for what happens in the second
+    those sessions spend waiting before anybody looks for the cycle.
+  </p>
+
+  <p>
+    That contrast is the practical rule. Deadlock between row locks needs two
+    things: sessions that lock more than one row, and sessions that lock them in
+    different orders. Removing either one removes the deadlock. A batch claim
+    with a stable <code>ORDER BY</code> has both properties under control;
+    <code>ORDER BY random()</code>, which people reach for precisely to spread
+    workers apart, destroys the second one.
+  </p>
+</section>
+
+<section>
+  <h2>Where SKIP LOCKED stops helping</h2>
+
+  <p>
+    <code>SKIP LOCKED</code> is the right answer for a queue and the wrong
+    answer for almost everything else, and the documentation says so in one
+    sentence: "Skipping locked rows provides an inconsistent view of the data,
+    so this is not suitable for general purpose work, but can be used to avoid
+    lock contention with multiple consumers accessing a queue-like table."
+  </p>
+
+  <p>
+    Take that literally. The query returns a result that depends on what other
+    sessions happened to be holding at that instant. Two identical queries a
+    millisecond apart return different rows. An aggregate over a
+    <code>SKIP LOCKED</code> sub-query returns a number that was never true.
+    <code>SELECT count(*) ... FOR UPDATE SKIP LOCKED</code> tells you how much
+    work is <em>unclaimed</em>, not how much work exists, and if you graph it as
+    queue depth it will read zero during your busiest minute.
+  </p>
+
+  <p>
+    Reach that state in the panel. Set the clause to
+    <code>FOR UPDATE SKIP LOCKED</code>, workers to 12, and drag <b>jobs ready
+    at t=0</b> down to 8. The workers finish 8 jobs and then poll 2,839 times
+    finding nothing — with the number of ready rows smaller than the
+    number of consumers, every unlocked row is gone and each remaining worker is
+    told, correctly and uselessly, that the queue is empty. A poller that
+    interprets an empty result as "sleep for a second" now sleeps while work
+    sits in the table.
+  </p>
+
+  <p>
+    The second boundary is ordering. Priority in a queue is expressed as
+    <code>ORDER BY priority DESC, run_at</code>, and <code>SKIP LOCKED</code>
+    steps over any high-priority row that is currently held. A worker will
+    happily take a low-priority job while a high-priority one is in flight
+    somewhere else, so the guarantee degrades from "highest priority first" to
+    "highest priority that is free". For most systems that is fine. For a system
+    where priority means a deadline, it is a bug that only appears under load.
+  </p>
+
+  <p>
+    And there is a boundary neither clause can cross. Both
+    <code>FOR UPDATE</code> and <code>SKIP LOCKED</code> lock <em>rows that
+    exist</em>. Neither one can lock a row that has not been inserted yet, so
+    neither prevents the classic check-then-insert race: two sessions check that
+    no booking exists for room 4 at 10:00, both find nothing, both insert. No
+    row lock can help, because there was no row. The answers there are a unique
+    constraint, a <code>SERIALIZABLE</code> transaction, or an advisory lock on
+    a hash of the key — not a locking clause.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    The diagnostic sequence takes about a minute. Start with who is waiting for
+    whom:
+  </p>
+
+  <pre class="dc-code"><code>SELECT pid, state, wait_event_type, wait_event,
+       pg_blocking_pids(pid) AS blocked_by,
+       now() - xact_start AS xact_age,
+       left(query, 70) AS query
+FROM pg_stat_activity
+WHERE backend_type = 'client backend'
+  AND wait_event_type = 'Lock'
+ORDER BY xact_age DESC;</code></pre>
+
+  <p>
+    <code>wait_event = 'transactionid'</code> means the session is waiting for
+    another transaction to end — it has reached
+    <code>XactLockTableWait()</code> and is holding a place in the queue.
+    <code>wait_event = 'tuple'</code> means it is waiting for
+    <code>LockTuple()</code>, the second-level queue, which tells you there are
+    at least two sessions already queued for the same row. Seeing many sessions
+    on <code>tuple</code> is the signature of the convoy, and it is the
+    difference between "one slow transaction" and "a structural queue".
+  </p>
+
+  <p>
+    Then look at the locks themselves. Row locks do not appear in
+    <code>pg_locks</code> as such — remember they live in the tuple header — but
+    the waits do:
+  </p>
+
+  <pre class="dc-code"><code>SELECT l.pid, l.locktype, l.mode, l.granted,
+       l.transactionid, l.relation::regclass, l.page, l.tuple
+FROM pg_locks l
+WHERE l.locktype IN ('transactionid', 'tuple')
+ORDER BY l.granted, l.pid;</code></pre>
+
+  <p>
+    An ungranted row with <code>locktype = 'transactionid'</code> and
+    <code>mode = 'ShareLock'</code> is a session waiting on a row lock. An
+    ungranted <code>locktype = 'tuple'</code> names the exact page and tuple
+    offset being fought over, which you can turn back into a row with
+    <code>SELECT * FROM jobs WHERE ctid = '(page,tuple)'</code>. If the same
+    <code>(page, tuple)</code> pair has several waiters, you have found the head
+    of your queue.
+  </p>
+
+  <p>
+    Turn on the log line that makes this visible without anyone watching. It is
+    off by default in PostgreSQL 18:
+  </p>
+
+  <pre class="dc-code"><code>ALTER SYSTEM SET log_lock_waits = on;   -- logs any wait longer than deadlock_timeout
+SELECT pg_reload_conf();</code></pre>
+
+  <p>
+    Every wait that outlasts <code>deadlock_timeout</code> — 1000 ms by default,
+    which is also the delay before a deadlock is even looked for — then produces
+    a <code>process ... still waiting for ShareLock on transaction ...</code>
+    line naming both sessions and both statements. Counting those lines per hour
+    is the cheapest queue-contention metric there is. Check the default before
+    you rely on it: it is <code>off</code> in PostgreSQL 18 and has already been
+    flipped to <code>on</code> for the next major release, so on a newer server
+    you may find these lines already in your log.
+  </p>
+
+  <p>
+    If you chose <code>NOWAIT</code>, that setting will not show you anything,
+    because a failed acquisition is not a wait. PostgreSQL 18 added a second
+    parameter for exactly that case, also off by default:
+  </p>
+
+  <pre class="dc-code"><code>ALTER SYSTEM SET log_lock_failures = on;
+SELECT pg_reload_conf();</code></pre>
+
+  <p>
+    Its documentation is narrow and worth quoting, because it tells you what
+    the parameter is for: it <q>controls whether a detailed log message is
+    produced when a lock acquisition fails</q>, and <q>currently, only lock
+    failures due to <code>SELECT NOWAIT</code> is supported</q>. Turn it on for
+    an hour if the <b>55P03</b> readout in the panel above describes your
+    application, and you will get the losing statement rather than an error
+    count.
+  </p>
+
+  <p>
+    Finally, confirm what the plan is doing rather than what you think you
+    wrote:
+  </p>
+
+  <pre class="dc-code"><code>EXPLAIN (ANALYZE, BUFFERS)
+SELECT id FROM jobs
+WHERE state = 'ready'
+ORDER BY id
+LIMIT 5
+FOR UPDATE SKIP LOCKED;
+
+ Limit
+   -&gt;  LockRows
+         -&gt;  Index Scan using jobs_state_id_idx on jobs
+               Index Cond: (state = 'ready'::text)</code></pre>
+
+  <p>
+    Three things to read off it. <code>LockRows</code> must sit
+    <em>below</em> <code>Limit</code> and above the scan — that is the node the
+    whole lesson is about, and if it is missing your locking clause did not
+    survive the rewrite (a common casualty of putting the clause in a
+    <code>WITH</code> query, where the reference says it does not apply). The
+    scan under it should be an index scan; a sequential scan means every poll
+    walks the dead rows too, and a queue table accumulates those faster than
+    anything else in your schema, which is where a queue meets
+    [[postgres-index-bloat|index bloat]] and
+    [[postgres-mvcc-vacuum|vacuum]]. Third, compare <code>Buffers: shared
+    hit</code> against the row count: a claim that returns five rows and touches
+    four hundred buffers is walking dead tuples to find them. Do not read
+    <code>Rows Removed by Filter</code> as that measure — it counts <em>live</em>
+    rows that failed the qualifier, and dead tuples never reach the filter at
+    all, because the visibility check discards them first. In the plan above
+    there is no filter to read: the predicate became an
+    <code>Index Cond</code>. For dead-tuple accumulation, query
+    <code>pg_stat_user_tables</code> for <code>n_dead_tup</code> and
+    <code>last_autovacuum</code> on the queue table directly.
+  </p>
+
+  <p>
+    One structural note, because it saves more time than any of the above: a
+    queue table's rows are inserted, updated several times and then deleted,
+    which is the worst possible workload for both the heap and its indexes.
+    Keeping the claim path index-only and the row narrow — no payload column
+    that gets rewritten, a low <code>fillfactor</code> so claims can stay
+    on-page as [[postgres-hot-updates|heap-only tuple updates]] — is worth more
+    than any amount of tuning to the locking clause.
+  </p>
+
+  <div class="dc-quiz" id="dc-sfu-quiz">
+    <p class="dc-quiz-q">
+      A worker runs <code>SELECT id FROM jobs WHERE state='ready' ORDER BY id
+      LIMIT 10 FOR UPDATE SKIP LOCKED</code> and gets 4 rows back, while
+      <code>SELECT count(*) FROM jobs WHERE state='ready'</code> in another
+      session returns 900. What is the most likely explanation?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="bloat">The index is bloated and the scan gave up early</button>
+      <button type="button" data-choice="locked" data-correct="1">896 of those ready rows are locked by other sessions right now</button>
+      <button type="button" data-choice="limit">SKIP LOCKED and LIMIT cannot be combined, so LIMIT was ignored</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Two directions from here. If your transactions are ending in errors rather
+    than waits, the question is what a retry has to re-read and what it must
+    never carry over:
+    [[postgres-serialization-failure-retry|serialization failures and retry]].
+    If they are ending in <code>40P01</code>, the mechanism that decides which
+    session dies, and why nothing notices for a whole second, is
+    [[postgres-deadlocks|deadlock detection]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-sfu-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    bloat: "Bloat costs pages read, not rows returned. A scan never stops early because the index is fat — it stops when the Limit node above it is satisfied or when the scan runs out of tuples.",
+    locked: "Right, and this is the inconsistent view the documentation warns about. SKIP LOCKED reports what is claimable, not what exists. If you are graphing queue depth from a SKIP LOCKED query you are graphing the wrong thing, and it will read lowest exactly when you are busiest.",
+    limit: "They combine fine. LIMIT stops the locking once enough rows have been returned, which is why LIMIT with a locking clause is cheap and OFFSET with one is not — rows skipped by OFFSET do get locked."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

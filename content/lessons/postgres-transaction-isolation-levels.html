@@ -1,0 +1,1469 @@
+<section>
+  <p class="dc-lede">
+    Postgres has four isolation level names and three behaviours —
+    <code>READ UNCOMMITTED</code> is treated as <code>READ COMMITTED</code>. The
+    level you pick does not decide whether two transactions collide. It decides
+    what happens when they do: <code>READ COMMITTED</code> silently re-points
+    your <code>UPDATE</code> at the row version the other session left behind,
+    <code>REPEATABLE READ</code> raises an error instead, and
+    <code>SERIALIZABLE</code> additionally aborts transactions that never
+    touched the same row at all.
+  </p>
+
+  <p>
+    An <em>isolation level</em> is two rules. The first is when a statement
+    takes its <b>snapshot</b> — the list of transactions whose work counts as
+    committed for the purposes of this read. The second is what the executor
+    does when a row it wanted to write has already been written by a
+    transaction that committed after that snapshot was taken. Everything else
+    in this lesson follows from those two rules.
+  </p>
+
+  <p>
+    The SQL standard names three read anomalies and one broader failure.
+    A <b>dirty read</b> is seeing a row version written by a transaction that
+    has not committed. A <b>non-repeatable read</b> is reading a row twice in
+    one transaction and getting two different values because someone else
+    committed in between. A <b>phantom read</b> is running the same
+    <code>WHERE</code> clause twice and getting a different <em>set</em> of
+    rows. A <b>serialization anomaly</b> is the general case: the committed
+    result is one that no serial order of those transactions could have
+    produced, even though every individual read was consistent.
+  </p>
+
+  <p>
+    Postgres never permits a dirty read at any level, because a version stamped
+    with an in-progress transaction id — the <b>XID</b>, the 32-bit number
+    Postgres assigns each writing transaction — simply fails the visibility
+    test. Its <code>REPEATABLE READ</code> also excludes phantom reads, which is
+    stronger than the standard requires. What it still permits, and what the
+    documentation's own table calls a serialization anomaly, is the thing that
+    breaks production invariants: <b>write skew</b>. Two transactions read the
+    same condition, each writes a <em>different</em> row, neither ever sees a
+    conflict, and the condition they both checked is false by the time they
+    have both committed.
+  </p>
+
+  <p>
+    The panel below is a working multiversion concurrency control engine —
+    <b>MVCC</b>, the scheme where an <code>UPDATE</code> writes a new row
+    version rather than overwriting the old one, described in
+    [[postgres-mvcc-vacuum|MVCC and vacuum]]. Two sessions sit side by side.
+    You choose which one runs its next statement, so the interleaving is yours.
+    Start with the preset schedule, then change the isolation levels underneath
+    the same schedule and watch the outcome change. Read the decision log: it
+    states, for every statement, which row version was chosen and why the
+    others were rejected.
+  </p>
+
+  <div class="dc-sim" id="dc-iso">
+    <div class="dc-controls dc-controls--tight">
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">scenario</span>
+        <select data-in="scenario">
+          <option value="dirty">dirty read — can T2 see uncommitted work?</option>
+          <option value="nonrepeatable" selected>non-repeatable read — the same row, read twice</option>
+          <option value="phantom">phantom read — the same WHERE, run twice</option>
+          <option value="lostupdate">lost update — read 100, write back 110</option>
+          <option value="recompute">the same thing written as balance = balance + 10</option>
+          <option value="writeskew">write skew — two doctors, one on-call rule</option>
+          <option value="recheck">the DELETE that deletes nothing</option>
+        </select>
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">session T1 runs at</span>
+        <select data-in="l1">
+          <option value="RU">READ UNCOMMITTED</option>
+          <option value="RC" selected>READ COMMITTED</option>
+          <option value="RR">REPEATABLE READ</option>
+          <option value="SER">SERIALIZABLE</option>
+        </select>
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">session T2 runs at</span>
+        <select data-in="l2">
+          <option value="RU">READ UNCOMMITTED</option>
+          <option value="RC" selected>READ COMMITTED</option>
+          <option value="RR">REPEATABLE READ</option>
+          <option value="SER">SERIALIZABLE</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="dc-acts">
+      <button type="button" class="dc-act" data-in="step1">Run next statement in T1</button>
+      <button type="button" class="dc-act" data-in="step2">Run next statement in T2</button>
+      <button type="button" class="dc-act" data-in="preset">Play the classic interleaving</button>
+      <button type="button" class="dc-act" data-in="undo">Undo last step</button>
+      <button type="button" class="dc-act" data-in="reset">Reset</button>
+    </div>
+
+    <p class="dc-help">
+      Changing an isolation level replays the schedule you already built, so you
+      can watch one interleaving behave differently at each level. Changing the
+      scenario starts a new schedule.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="verdict">—</b><span data-out="verdictlab">outcome</span></div>
+      <div class="dc-readout"><b data-out="metric">—</b><span data-out="metriclab">state</span></div>
+      <div class="dc-readout"><b data-out="s1">—</b><span>T1</span></div>
+      <div class="dc-readout"><b data-out="s2">—</b><span>T2</span></div>
+      <div class="dc-readout"><b data-out="steps">0</b><span>statements run</span></div>
+      <div class="dc-readout"><b data-out="sireads">0</b><span>SIRead locks held</span></div>
+    </div>
+
+    <p class="dc-iso-verdict" data-out="detail" aria-live="polite"></p>
+
+    <figure class="dc-panel">
+      <figcaption>The schedule you built</figcaption>
+      <div class="dc-iso-sched" data-out="sched" role="img" aria-label="transaction schedule"></div>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Every row version in the table, and who can see it</figcaption>
+      <div class="dc-iso-heap" data-out="heap" role="img" aria-label="row versions"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> visible to that session ·
+        <span class="dc-swatch dc-swatch--warm"></span> written by a transaction still running ·
+        <span class="dc-swatch dc-swatch--hot"></span> committed, but invisible to that session's snapshot
+      </p>
+    </figure>
+
+    <div class="dc-iso-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      This is a model of the visibility rules, not of the executor. Real
+      snapshots carry an <code>xmin</code>/<code>xmax</code> pair plus a list of
+      in-progress XIDs, which is what this uses; row locks, predicate locks and
+      the read/write conflict graph are modelled at row granularity, where
+      Postgres promotes them to page and relation granularity under memory
+      pressure. Serializable Snapshot Isolation here aborts a transaction at
+      <code>COMMIT</code> when it sits in the middle of a read/write cycle whose
+      other end has already committed; the real implementation can detect the
+      same structure earlier and may abort a different member of the cycle.
+      Every rule the decision log states is from the PostgreSQL 18
+      documentation, chapter 13.
+    </p>
+  </div>
+
+  <p>
+    With the default schedule — <b>non-repeatable read</b>, both sessions at
+    <code>READ COMMITTED</code> — press <b>Play the classic interleaving</b>.
+    T1 reads a balance of 100, T2 changes it to 150 and commits, T1 reads the
+    same row again and gets 150. One transaction, two answers. Now set T1 to
+    <code>REPEATABLE READ</code> without touching the schedule. The same
+    statements in the same order return 100 both times, because T1's snapshot
+    was frozen at its first statement and T2's XID is above the snapshot's
+    horizon forever.
+  </p>
+
+  <p>
+    Then switch to the <b>write skew</b> scenario and put both sessions at
+    <code>REPEATABLE READ</code>. Each transaction checks that two doctors are
+    on call, each takes itself off call, both commit, and the number of doctors
+    on call is zero. No error, no conflict, no row written twice. Only
+    <code>SERIALIZABLE</code> on <em>both</em> sessions turns that into an
+    error — set just one of them to <code>SERIALIZABLE</code> and the invariant
+    breaks exactly as before.
+  </p>
+
+<style>
+  .dc-acts { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 1.1rem; }
+  .dc-act {
+    font: 500 0.7rem/1.2 var(--mono);
+    letter-spacing: 0.04em;
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    color: var(--ink);
+    padding: 0.5rem 0.7rem;
+    border-radius: 2px;
+    cursor: pointer;
+  }
+  .dc-act:hover { border-color: var(--ink); }
+  .dc-act[disabled] { opacity: 0.4; cursor: default; }
+  .dc-sim select {
+    width: 100%;
+    font: 400 0.78rem/1.3 var(--mono);
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.4rem 0.45rem;
+  }
+  .dc-iso-verdict {
+    font: 400 0.85rem/1.6 var(--sans, inherit);
+    color: var(--muted);
+    margin: 0.9rem 0 0;
+    min-height: 1.6em;
+  }
+  .dc-iso-sched, .dc-iso-heap {
+    display: grid;
+    font: 400 0.75rem/1.5 var(--mono);
+    border-top: 1px solid var(--rule);
+  }
+  .dc-iso-sched { grid-template-columns: 2.2rem 1fr 1fr; }
+  .dc-iso-heap { grid-template-columns: 2.6rem 1fr 4.5rem 4.5rem 3.4rem 3.4rem; }
+  .dc-iso-sched > div, .dc-iso-heap > div {
+    padding: 0.4rem 0.55rem;
+    border-bottom: 1px solid var(--rule);
+    overflow-wrap: anywhere;
+  }
+  .dc-iso-head { font-size: 0.64rem; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+  .dc-iso-n { color: var(--muted); }
+  .dc-iso-sql { display: block; }
+  .dc-iso-res { display: block; color: var(--muted); margin-top: 0.15rem; }
+  .dc-iso-cell[data-kind="idle"] { opacity: 0.35; }
+  .dc-iso-cell[data-kind="blocked"] .dc-iso-res { color: var(--warm); }
+  .dc-iso-cell[data-kind="error"] .dc-iso-res { color: var(--hot); }
+  .dc-iso-cell[data-kind="commit"] .dc-iso-res { color: var(--calm); }
+  .dc-iso-see[data-kind="yes"] { color: var(--calm); }
+  .dc-iso-see[data-kind="no"] { color: var(--hot); }
+  .dc-iso-see[data-kind="wait"] { color: var(--warm); }
+  .dc-iso-see[data-kind="gone"] { color: var(--muted); }
+  .dc-iso-dead { color: var(--muted); text-decoration: line-through; }
+  .dc-iso-log {
+    margin-top: 1.25rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-iso-row {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-iso-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-iso-row[data-kind="read"] .dc-iso-tag { color: var(--muted); }
+  .dc-iso-row[data-kind="write"] .dc-iso-tag { color: var(--calm); }
+  .dc-iso-row[data-kind="block"] .dc-iso-tag { color: var(--warm); }
+  .dc-iso-row[data-kind="error"] .dc-iso-tag { color: var(--hot); }
+  .dc-iso-row[data-kind="commit"] .dc-iso-tag { color: var(--calm); }
+  .dc-iso-row[data-kind="ssi"] .dc-iso-tag { color: var(--warm); }
+  .dc-iso-row[data-kind="verdict"] .dc-iso-tag { color: var(--hot); }
+  .dc-iso-log b { font-weight: 600; }
+  .dc-code {
+    border: 1px solid var(--rule);
+    background: var(--surface);
+    border-radius: 2px;
+    padding: 0.85rem 0.95rem;
+    overflow-x: auto;
+    font-size: 0.78rem;
+    line-height: 1.6;
+  }
+  .dc-code code { background: none; border: 0; padding: 0; font-size: 1em; white-space: pre; }
+</style>
+
+<script>
+(function () {
+/*ENGINE-START*/
+  var BOOT = 1;              // the XID that loaded the seed rows
+  var FIRST_XID = 100;       // the next XID the model hands out
+  var LEVELS = { RU: "READ UNCOMMITTED", RC: "READ COMMITTED", RR: "REPEATABLE READ", SER: "SERIALIZABLE" };
+
+  function clone(o) { var c = {}; for (var k in o) c[k] = o[k]; return c; }
+  function fmt(v) { return v === true ? "true" : v === false ? "false" : String(v); }
+  function rowText(vals, cols) {
+    return cols.map(function (c) { return c + "=" + fmt(vals[c]); }).join(" ");
+  }
+
+  // ---- scenarios ----------------------------------------------------------
+  var ACCT = ["id", "owner", "balance"];
+  var DUTY = ["id", "doctor", "on_call"];
+  function seedAcct() {
+    return [{ id: 1, owner: "alice", balance: 100 }, { id: 2, owner: "bob", balance: 101 }];
+  }
+  function seedDuty() {
+    return [{ id: 1, doctor: "alice", on_call: true }, { id: 2, doctor: "bob", on_call: true }];
+  }
+  var COMMIT = { op: "commit", sql: "COMMIT;" };
+
+  var SCEN = {
+    dirty: {
+      table: "accounts", cols: ACCT, seed: seedAcct,
+      t1: [
+        { op: "update", sql: "UPDATE accounts SET balance = 500 WHERE id = 1;",
+          where: function (r) { return r.id === 1; },
+          set: function (r) { return { balance: 500 }; } },
+        COMMIT
+      ],
+      t2: [
+        { op: "select", sql: "SELECT balance FROM accounts WHERE id = 1;",
+          where: function (r) { return r.id === 1; }, show: ["balance"],
+          save: "seen", pick: function (rows) { return rows.length ? rows[0].balance : null; } },
+        COMMIT
+      ],
+      preset: ["T1", "T2", "T1", "T2"],
+      metric: function (st, rows) {
+        var seen = st.tx.T2.saved.seen;
+        return { label: "T2 read", value: seen === undefined ? "—" : fmt(seen), bad: false };
+      },
+      verdict: function (st, rows) {
+        return {
+          word: "no dirty read", kind: "clean",
+          detail: "T2 read 100 while T1's uncommitted version said 500, at every level including READ UNCOMMITTED. " +
+            "Postgres has no mode that shows you an uncommitted row version: the version's xmin is in the snapshot's in-progress list, so it fails the visibility test before any isolation rule is consulted."
+        };
+      }
+    },
+
+    nonrepeatable: {
+      table: "accounts", cols: ACCT, seed: seedAcct,
+      t1: [
+        { op: "select", sql: "SELECT balance FROM accounts WHERE id = 1;",
+          where: function (r) { return r.id === 1; }, show: ["balance"],
+          save: "a", pick: function (rows) { return rows.length ? rows[0].balance : null; } },
+        { op: "select", sql: "SELECT balance FROM accounts WHERE id = 1;   -- again",
+          where: function (r) { return r.id === 1; }, show: ["balance"],
+          save: "b", pick: function (rows) { return rows.length ? rows[0].balance : null; } },
+        COMMIT
+      ],
+      t2: [
+        { op: "update", sql: "UPDATE accounts SET balance = 150 WHERE id = 1;",
+          where: function (r) { return r.id === 1; },
+          set: function (r) { return { balance: 150 }; } },
+        COMMIT
+      ],
+      preset: ["T1", "T2", "T2", "T1", "T1"],
+      metric: function (st) {
+        var a = st.tx.T1.saved.a, b = st.tx.T1.saved.b;
+        return { label: "T1's two reads", value: (a === undefined ? "—" : a) + " / " + (b === undefined ? "—" : b), bad: a !== b && b !== undefined };
+      },
+      verdict: function (st) {
+        var a = st.tx.T1.saved.a, b = st.tx.T1.saved.b;
+        if (a === b) {
+          return {
+            word: "stable", kind: "clean",
+            detail: "Both reads returned " + fmt(a) + ". T1's snapshot was frozen at its first statement, so T2's committed version is above the snapshot horizon and stays invisible for T1's whole life — that is all REPEATABLE READ is."
+          };
+        }
+        return {
+          word: "non-repeatable read", kind: "anomaly",
+          detail: "T1 read " + fmt(a) + " and then " + fmt(b) + " for the same row in one transaction. Under READ COMMITTED each statement takes a fresh snapshot, so anything committed between two statements becomes visible to the second one. No error is raised because nothing is wrong by that level's definition."
+        };
+      }
+    },
+
+    phantom: {
+      table: "accounts", cols: ACCT, seed: seedAcct,
+      t1: [
+        { op: "select", sql: "SELECT count(*) FROM accounts WHERE balance >= 100;",
+          where: function (r) { return r.balance >= 100; }, agg: "count",
+          save: "a", pick: function (rows) { return rows.length; } },
+        { op: "select", sql: "SELECT count(*) FROM accounts WHERE balance >= 100;   -- again",
+          where: function (r) { return r.balance >= 100; }, agg: "count",
+          save: "b", pick: function (rows) { return rows.length; } },
+        COMMIT
+      ],
+      t2: [
+        { op: "insert", sql: "INSERT INTO accounts VALUES (3, 'carol', 100);",
+          values: { id: 3, owner: "carol", balance: 100 } },
+        COMMIT
+      ],
+      preset: ["T1", "T2", "T2", "T1", "T1"],
+      metric: function (st) {
+        var a = st.tx.T1.saved.a, b = st.tx.T1.saved.b;
+        return { label: "T1's two counts", value: (a === undefined ? "—" : a) + " / " + (b === undefined ? "—" : b), bad: a !== b && b !== undefined };
+      },
+      verdict: function (st) {
+        var a = st.tx.T1.saved.a, b = st.tx.T1.saved.b;
+        if (a === b) {
+          return {
+            word: "no phantom", kind: "clean",
+            detail: "Both counts returned " + a + ". Postgres's REPEATABLE READ excludes phantom reads, which is stronger than the SQL standard demands: the inserted row's xmin is above T1's frozen snapshot, and a snapshot does not care whether a row is new or merely changed."
+          };
+        }
+        return {
+          word: "phantom read", kind: "anomaly",
+          detail: "The same WHERE clause matched " + a + " rows and then " + b + ". Under READ COMMITTED the second statement takes a new snapshot, and a row inserted and committed in between now satisfies the predicate. Nothing T1 read has changed value — the set of rows changed."
+        };
+      }
+    },
+
+    lostupdate: {
+      table: "accounts", cols: ACCT, seed: seedAcct,
+      t1: [
+        { op: "select", sql: "SELECT balance FROM accounts WHERE id = 1;   -- application reads it",
+          where: function (r) { return r.id === 1; }, show: ["balance"],
+          save: "b", pick: function (rows) { return rows.length ? rows[0].balance : null; } },
+        { op: "update",
+          sql: function (tx) { return "UPDATE accounts SET balance = " + ((tx.saved.b || 0) + 10) + " WHERE id = 1;   -- read value + 10"; },
+          where: function (r) { return r.id === 1; },
+          set: function (r, tx) { return { balance: (tx.saved.b || 0) + 10 }; } },
+        COMMIT
+      ],
+      t2: [
+        { op: "select", sql: "SELECT balance FROM accounts WHERE id = 1;   -- application reads it",
+          where: function (r) { return r.id === 1; }, show: ["balance"],
+          save: "b", pick: function (rows) { return rows.length ? rows[0].balance : null; } },
+        { op: "update",
+          sql: function (tx) { return "UPDATE accounts SET balance = " + ((tx.saved.b || 0) + 10) + " WHERE id = 1;   -- read value + 10"; },
+          where: function (r) { return r.id === 1; },
+          set: function (r, tx) { return { balance: (tx.saved.b || 0) + 10 }; } },
+        COMMIT
+      ],
+      preset: ["T1", "T2", "T1", "T2", "T1", "T2"],
+      metric: function (st, rows) {
+        var r = rows.filter(function (x) { return x.id === 1; })[0];
+        return { label: "final balance", value: r ? r.balance : "—", bad: !!r && r.balance < 120 };
+      },
+      verdict: function (st, rows) {
+        var r = rows.filter(function (x) { return x.id === 1; })[0];
+        if (r && r.balance >= 120) {
+          return { word: "both applied", kind: "clean", detail: "Both increments landed: 100 + 10 + 10 = " + r.balance + "." };
+        }
+        return {
+          word: "lost update", kind: "anomaly",
+          detail: "Two sessions each added 10 to a balance of 100 and the row now says " + (r ? r.balance : "?") +
+            ". Both read 100, both wrote the literal 110, and READ COMMITTED's rule for a write conflict is to re-check the WHERE clause against the winner's row version and then apply your statement to it. The WHERE still matched, so the second write was applied — over the top of the first. The database did exactly what it promised."
+        };
+      }
+    },
+
+    recompute: {
+      table: "accounts", cols: ACCT, seed: seedAcct,
+      t1: [
+        { op: "select", sql: "SELECT balance FROM accounts WHERE id = 1;   -- application reads it",
+          where: function (r) { return r.id === 1; }, show: ["balance"],
+          save: "b", pick: function (rows) { return rows.length ? rows[0].balance : null; } },
+        { op: "update", sql: "UPDATE accounts SET balance = balance + 10 WHERE id = 1;",
+          where: function (r) { return r.id === 1; },
+          set: function (r) { return { balance: r.balance + 10 }; } },
+        COMMIT
+      ],
+      t2: [
+        { op: "select", sql: "SELECT balance FROM accounts WHERE id = 1;   -- application reads it",
+          where: function (r) { return r.id === 1; }, show: ["balance"],
+          save: "b", pick: function (rows) { return rows.length ? rows[0].balance : null; } },
+        { op: "update", sql: "UPDATE accounts SET balance = balance + 10 WHERE id = 1;",
+          where: function (r) { return r.id === 1; },
+          set: function (r) { return { balance: r.balance + 10 }; } },
+        COMMIT
+      ],
+      preset: ["T1", "T2", "T1", "T2", "T1", "T2"],
+      metric: function (st, rows) {
+        var r = rows.filter(function (x) { return x.id === 1; })[0];
+        return { label: "final balance", value: r ? r.balance : "—", bad: !!r && r.balance < 120 };
+      },
+      verdict: function (st, rows) {
+        var r = rows.filter(function (x) { return x.id === 1; })[0];
+        if (r && r.balance >= 120) {
+          return {
+            word: "both applied", kind: "clean",
+            detail: "The balance is " + r.balance + " — nothing was lost, at the same isolation level that lost 10 in the previous scenario. The arithmetic happens inside the UPDATE, so when READ COMMITTED re-points the statement at the winner's row version it adds 10 to <em>that</em> version's value, not to the one the application read a second earlier."
+          };
+        }
+        return { word: "lost update", kind: "anomaly", detail: "Final balance " + (r ? r.balance : "?") + "." };
+      }
+    },
+
+    writeskew: {
+      table: "oncall", cols: DUTY, seed: seedDuty,
+      t1: [
+        { op: "select", sql: "SELECT count(*) FROM oncall WHERE on_call;   -- rule: must stay >= 1",
+          where: function (r) { return r.on_call === true; }, agg: "count",
+          save: "n", pick: function (rows) { return rows.length; } },
+        { op: "update", sql: "UPDATE oncall SET on_call = false WHERE id = 1;   -- alice goes off call",
+          where: function (r) { return r.id === 1; },
+          set: function () { return { on_call: false }; } },
+        COMMIT
+      ],
+      t2: [
+        { op: "select", sql: "SELECT count(*) FROM oncall WHERE on_call;   -- rule: must stay >= 1",
+          where: function (r) { return r.on_call === true; }, agg: "count",
+          save: "n", pick: function (rows) { return rows.length; } },
+        { op: "update", sql: "UPDATE oncall SET on_call = false WHERE id = 2;   -- bob goes off call",
+          where: function (r) { return r.id === 2; },
+          set: function () { return { on_call: false }; } },
+        COMMIT
+      ],
+      preset: ["T1", "T2", "T1", "T2", "T1", "T2"],
+      metric: function (st, rows) {
+        var n = rows.filter(function (r) { return r.on_call === true; }).length;
+        return { label: "doctors still on call", value: n, bad: n === 0 };
+      },
+      verdict: function (st, rows) {
+        var n = rows.filter(function (r) { return r.on_call === true; }).length;
+        if (n === 0) {
+          return {
+            word: "write skew", kind: "anomaly",
+            detail: "Both transactions checked that two doctors were on call, both were right, and nobody is on call now. They never touched the same row, so there is no write conflict to detect and no error to raise. In any serial order the second transaction would have counted 1 and stopped. This is the anomaly REPEATABLE READ is defined to permit."
+          };
+        }
+        return { word: "rule held", kind: "clean", detail: n + " doctor(s) still on call." };
+      }
+    },
+
+    recheck: {
+      table: "accounts", cols: ACCT, seed: seedAcct,
+      t1: [
+        { op: "update", sql: "UPDATE accounts SET balance = balance + 1;   -- every row",
+          where: function () { return true; },
+          set: function (r) { return { balance: r.balance + 1 }; } },
+        COMMIT
+      ],
+      t2: [
+        { op: "delete", sql: "DELETE FROM accounts WHERE balance = 101;",
+          where: function (r) { return r.balance === 101; } },
+        COMMIT
+      ],
+      preset: ["T1", "T2", "T1", "T2"],
+      metric: function (st, rows) {
+        var d = st.tx.T2.saved.deleted;
+        return { label: "rows deleted by T2", value: d === undefined ? "—" : d, bad: d === 0 };
+      },
+      verdict: function (st, rows) {
+        var d = st.tx.T2.saved.deleted;
+        var has101 = rows.some(function (r) { return r.balance === 101; });
+        if (d === 0 && has101) {
+          return {
+            word: "0 rows deleted", kind: "anomaly",
+            detail: "A row with balance = 101 existed before T2 ran and exists now, and <code>DELETE FROM accounts WHERE balance = 101</code> deleted nothing. T2's snapshot found bob at 101; by the time T1 released the row lock, bob was 102 and no longer matched the re-checked WHERE clause. Alice became 101 but was 100 in T2's snapshot, so she was never a candidate. This example is from the PostgreSQL documentation."
+          };
+        }
+        return { word: d + " deleted", kind: "clean", detail: "T2 deleted " + d + " row(s)." };
+      }
+    }
+  };
+
+  // ---- engine -------------------------------------------------------------
+  function mkTx(name, level) {
+    return {
+      name: name, level: level, xid: 0, snap: null, stmtSnap: null,
+      status: "running", pc: 0, saved: {}, reads: [], inConf: [], outConf: [],
+      blockedOn: 0, commitSeq: 0, error: null
+    };
+  }
+
+  function txByXid(st, xid) {
+    if (!xid) return null;
+    if (st.tx.T1.xid === xid) return st.tx.T1;
+    if (st.tx.T2.xid === xid) return st.tx.T2;
+    return null;
+  }
+
+  function statusOf(st, xid) {
+    if (xid === BOOT) return "committed";
+    var t = txByXid(st, xid);
+    return t ? t.status : "committed";
+  }
+
+  function xidOk(st, x, snap, tx) {
+    if (!x) return false;
+    if (tx && tx.xid && x === tx.xid) return true;
+    if (x >= snap.xmax) return false;
+    for (var i = 0; i < snap.xip.length; i++) if (snap.xip[i] === x) return false;
+    return statusOf(st, x) === "committed";
+  }
+
+  function visible(st, t, snap, tx) {
+    return xidOk(st, t.xmin, snap, tx) && !(t.xmax && xidOk(st, t.xmax, snap, tx));
+  }
+
+  function takeSnapshot(st, tx) {
+    var frozen = tx.level === "RR" || tx.level === "SER";
+    if (frozen && tx.snap) return tx.snap;
+    var xip = [];
+    var other = tx.name === "T1" ? st.tx.T2 : st.tx.T1;
+    if (other.xid && other.status === "running") xip.push(other.xid);
+    var s = { xmax: st.nextXid, xip: xip, fresh: true };
+    tx.snap = s;
+    return s;
+  }
+
+  function ensureXid(st, tx, log) {
+    if (tx.xid) return;
+    tx.xid = st.nextXid++;
+    log("write", tx.name + " is assigned XID <b>" + tx.xid +
+      "</b> at its first write. Until now it held only a virtual transaction id and appeared in no other session's snapshot.");
+  }
+
+  function versions(st, key) {
+    return st.tuples.filter(function (t) { return t.key === key; });
+  }
+  function successor(st, t) {
+    for (var i = 0; i < st.tuples.length; i++) if (st.tuples[i].prev === t.n) return st.tuples[i];
+    return null;
+  }
+
+  // --- serializable snapshot isolation bookkeeping ---
+  function edge(st, from, to, why, log) {
+    if (from === to) return;
+    if (from.outConf.indexOf(to.name) >= 0) return;
+    from.outConf.push(to.name);
+    to.inConf.push(from.name);
+    log("ssi", "read/write dependency <b>" + from.name + " &rarr; " + to.name +
+      "</b>: " + why + ". " + from.name + " read a state that does not include " + to.name +
+      "'s write, so " + from.name + " must be ordered first in any equivalent serial run.");
+  }
+
+  function noteRead(st, tx, whereFn, keys, log) {
+    if (tx.level !== "SER") return;
+    tx.reads.push({ where: whereFn, keys: keys });
+    var other = tx.name === "T1" ? st.tx.T2 : st.tx.T1;
+    if (other.level !== "SER" || !other.xid) return;
+    for (var i = 0; i < st.tuples.length; i++) {
+      var t = st.tuples[i];
+      var wroteIt = t.xmin === other.xid || t.xmax === other.xid;
+      if (!wroteIt) continue;
+      if (!whereFn(t.vals) && keys.indexOf(t.key) < 0) continue;
+      if (t.xmin === other.xid && visible(st, t, tx.stmtSnap, tx)) continue;
+      edge(st, tx, other, "row " + t.key + " was written by " + other.name +
+        " and " + tx.name + " could not see that write", log);
+      return;
+    }
+  }
+
+  function noteWrite(st, tx, key, vals, log) {
+    if (tx.level !== "SER") return;
+    var other = tx.name === "T1" ? st.tx.T2 : st.tx.T1;
+    if (other.level !== "SER" || other.status === "aborted") return;
+    for (var i = 0; i < other.reads.length; i++) {
+      var r = other.reads[i];
+      if (r.keys.indexOf(key) >= 0 || r.where(vals)) {
+        edge(st, other, tx, other.name + " holds an SIRead lock covering row " + key +
+          ", which " + tx.name + " has now written", log);
+        return;
+      }
+    }
+  }
+
+  function siReadCount(st) {
+    var n = 0;
+    ["T1", "T2"].forEach(function (k) {
+      var tx = st.tx[k];
+      if (tx.level !== "SER" || tx.status === "aborted") return;
+      var keys = [];
+      tx.reads.forEach(function (r) {
+        r.keys.forEach(function (key) { if (keys.indexOf(key) < 0) keys.push(key); });
+      });
+      n += keys.length;
+    });
+    return n;
+  }
+
+  // --- statement execution ---
+  function abortTx(st, tx, code, msg, tail, log) {
+    tx.status = "aborted";
+    tx.error = { code: code, msg: msg, tail: tail, who: tx.name };
+    log("error", "<b>" + tx.name + " ERROR:  " + msg + "</b> (SQLSTATE " + code +
+      "). " + tail + " The session stays in a failed transaction block: every further statement returns " +
+      "<em>current transaction is aborted, commands ignored until end of transaction block</em> until it sends ROLLBACK.");
+    return { kind: "error", text: "ERROR " + code };
+  }
+
+  function commitTx(st, tx, log) {
+    if (tx.level === "SER" && tx.inConf.length) {
+      var committedOut = tx.outConf.filter(function (n) { return st.tx[n].status === "committed"; });
+      if (committedOut.length) {
+        return abortTx(st, tx, "40001", "could not serialize access due to read/write dependencies among transactions",
+          "There is a cycle in the apparent order of execution: " + tx.inConf[0] + " &rarr; " + tx.name +
+          " &rarr; " + committedOut[0] + ", and " + committedOut[0] +
+          " has already committed, so this transaction is the one rolled back to break it. Retry the whole transaction, including the reads.", log);
+      }
+    }
+    tx.status = "committed";
+    tx.commitSeq = ++st.commits;
+    log("commit", tx.name + " commits" + (tx.xid ? " (XID " + tx.xid + ")" : " (it never wrote, so it never took an XID)") +
+      ". Every version it wrote becomes visible to snapshots taken from now on — and to no snapshot taken earlier.");
+    return { kind: "commit", text: "COMMIT" };
+  }
+
+  function describeSnap(tx) {
+    var s = tx.stmtSnap;
+    return "snapshot: everything below XID " + s.xmax + " counts as committed" +
+      (s.xip.length ? ", except in-progress [" + s.xip.join(", ") + "]" : ", nothing in progress") + ".";
+  }
+
+  function doSelect(st, tx, s, log) {
+    var snap = tx.stmtSnap;
+    var hit = [], keys = [], why = [];
+    for (var i = 0; i < st.tuples.length; i++) {
+      var t = st.tuples[i];
+      if (!visible(st, t, snap, tx)) {
+        if (s.where(t.vals) && t.xmin !== BOOT) {
+          var owner = txByXid(st, t.xmin);
+          if (owner && owner !== tx) {
+            why.push("version " + t.n + " (" + rowText(t.vals, st.sc.cols) + ") written by " + owner.name +
+              " is rejected: XID " + t.xmin + " is " +
+              (owner.status === "running" ? "still in progress" : "committed, but at or above the snapshot horizon " + snap.xmax));
+          }
+        }
+        continue;
+      }
+      if (!s.where(t.vals)) continue;
+      hit.push(t.vals);
+      if (keys.indexOf(t.key) < 0) keys.push(t.key);
+    }
+    if (s.save) tx.saved[s.save] = s.pick(hit);
+    noteRead(st, tx, s.where, keys, log);
+
+    var res = s.agg === "count" ? "count = " + hit.length
+      : hit.length === 0 ? "0 rows"
+      : hit.map(function (v) { return (s.show || st.sc.cols).map(function (c) { return c + " " + fmt(v[c]); }).join(", "); }).join(" | ");
+
+    log("read", tx.name + " (" + LEVELS[tx.level] + ") &rarr; <b>" + res + "</b>. " +
+      (tx.level === "RC" || tx.level === "RU"
+        ? "A new snapshot is taken at the start of this statement. "
+        : "The snapshot frozen at this transaction's first statement is reused. ") +
+      describeSnap(tx) +
+      (why.length ? " " + why.join("; ") + "." : ""));
+    return { kind: "ok", text: res };
+  }
+
+  function applyUpdate(st, tx, target, s, log, note) {
+    var newVals = clone(target.vals);
+    var changes = s.set(target.vals, tx);
+    for (var k in changes) newVals[k] = changes[k];
+    target.xmax = tx.xid;
+    var fresh = { n: st.tuples.length + 1, key: target.key, vals: newVals, xmin: tx.xid, xmax: 0, prev: target.n };
+    st.tuples.push(fresh);
+    noteWrite(st, tx, target.key, newVals, log);
+    log("write", tx.name + " updates row " + target.key + ": version " + target.n + " gets xmax = " + tx.xid +
+      " and version " + fresh.n + " (" + rowText(newVals, st.sc.cols) + ") is written with xmin = " + tx.xid +
+      ". " + note + " The row is now locked for other writers until " + tx.name + " ends.");
+  }
+
+  function applyDelete(st, tx, target, log, note) {
+    target.xmax = tx.xid;
+    noteWrite(st, tx, target.key, target.vals, log);
+    log("write", tx.name + " deletes row " + target.key + ": version " + target.n + " gets xmax = " + tx.xid +
+      ", and nothing new is written. " + note);
+  }
+
+  // Returns "ok" | "blocked" | "error"
+  function doWrite(st, tx, s, log) {
+    var snap = tx.stmtSnap;
+    var isDelete = s.op === "delete";
+    ensureXid(st, tx, log);
+    var matched = 0, skipped = 0, blockedOn = 0;
+
+    // Only versions that existed when the statement started are candidates —
+    // a statement never sees the versions it writes itself.
+    var scanned = st.tuples.length;
+    for (var i = 0; i < scanned; i++) {
+      var t = st.tuples[i];
+      if (!visible(st, t, snap, tx)) continue;
+      if (!s.where(t.vals)) continue;
+      if (t.xmax === tx.xid) continue;
+
+      if (!t.xmax) {
+        matched++;
+        if (isDelete) applyDelete(st, tx, t, log, "No other transaction had touched it.");
+        else applyUpdate(st, tx, t, s, log, "No other transaction had touched it.");
+        continue;
+      }
+
+      var owner = txByXid(st, t.xmax);
+      var ost = owner ? owner.status : "committed";
+
+      if (ost === "running") {
+        blockedOn = t.xmax;
+        log("block", tx.name + " wants row " + t.key + ", but version " + t.n + " already carries xmax = " +
+          t.xmax + " from " + owner.name + ", which is still running. " + tx.name +
+          " blocks on the row lock — this is an ordinary lock wait, identical at every isolation level, and it appears in pg_stat_activity as wait_event_type = Lock. Nothing is decided until " +
+          owner.name + " commits or rolls back.");
+        return { kind: "blocked", text: "waiting for " + owner.name, blockedOn: blockedOn };
+      }
+
+      if (ost === "aborted") {
+        matched++;
+        if (isDelete) applyDelete(st, tx, t, log, "The transaction that had locked it rolled back, so its xmax is ignored and the original version is still current.");
+        else applyUpdate(st, tx, t, s, log, "The transaction that had locked it rolled back, so its effects are negated and this version is still current.");
+        continue;
+      }
+
+      // The other writer committed after our snapshot was taken.
+      if (tx.level === "RR" || tx.level === "SER") {
+        return abortTx(st, tx, "40001", "could not serialize access due to concurrent update",
+          "Row " + t.key + " was changed by " + (owner ? owner.name : "another transaction") + " (XID " + t.xmax +
+          ") after this transaction's snapshot was taken. A REPEATABLE READ or SERIALIZABLE transaction may not modify a row it cannot see the current version of, so it is rolled back rather than allowed to write over an update it never read.", log);
+      }
+
+      // READ COMMITTED: follow the chain to the newest version and re-check WHERE.
+      var cur = t, hops = 0;
+      while (cur.xmax && statusOf(st, cur.xmax) === "committed" && hops < 20) {
+        var nxt = successor(st, cur);
+        if (!nxt) { cur = null; break; }
+        cur = nxt; hops++;
+      }
+      if (!cur) {
+        skipped++;
+        log("read", tx.name + " (READ COMMITTED) finds row " + t.key + " was deleted by " + (owner ? owner.name : "another transaction") +
+          " while it waited. The documented rule is that the second writer ignores a row the first one deleted, so this row is silently dropped from the statement.");
+        continue;
+      }
+      if (cur.xmax && statusOf(st, cur.xmax) === "running") {
+        log("block", tx.name + " follows the version chain of row " + t.key + " and finds the newest version locked again.");
+        return { kind: "blocked", text: "waiting", blockedOn: cur.xmax };
+      }
+      if (s.where(cur.vals)) {
+        matched++;
+        var note = "READ COMMITTED re-checked the WHERE clause against version " + cur.n + " (" +
+          rowText(cur.vals, st.sc.cols) + "), the one " + (owner ? owner.name : "the other transaction") +
+          " committed while this statement waited. It still matches, so the statement is applied to <em>that</em> version instead of the one the snapshot showed.";
+        if (isDelete) applyDelete(st, tx, cur, log, note);
+        else applyUpdate(st, tx, cur, s, log, note);
+      } else {
+        skipped++;
+        log("read", tx.name + " (READ COMMITTED) re-checks the WHERE clause against version " + cur.n + " (" +
+          rowText(cur.vals, st.sc.cols) + "), which " + (owner ? owner.name : "the other transaction") +
+          " committed while this statement waited. It <b>no longer matches</b>, so the row is dropped from the statement — even though the version this statement originally found did match. Rows that started matching are lost, and rows that only started matching after the snapshot were never candidates.");
+      }
+    }
+
+    if (s.op === "delete") tx.saved.deleted = (tx.saved.deleted || 0) + matched;
+    var word = isDelete ? "DELETE " : "UPDATE ";
+    log(matched ? "write" : "read", tx.name + " &rarr; <b>" + word + matched + "</b>" +
+      (skipped ? " (" + skipped + " row(s) found by the snapshot were dropped after the re-check)" : "") + ". " + describeSnap(tx));
+    return { kind: "ok", text: word + matched };
+  }
+
+  function doInsert(st, tx, s, log) {
+    ensureXid(st, tx, log);
+    var t = { n: st.tuples.length + 1, key: s.values.id, vals: clone(s.values), xmin: tx.xid, xmax: 0, prev: 0 };
+    st.tuples.push(t);
+    noteWrite(st, tx, t.key, t.vals, log);
+    log("write", tx.name + " inserts version " + t.n + " (" + rowText(t.vals, st.sc.cols) + ") with xmin = " + tx.xid +
+      ". No existing row is touched, so there is nothing for another writer to block on — which is exactly why an insert can produce a phantom that no row lock would have prevented.");
+    return { kind: "ok", text: "INSERT 1" };
+  }
+
+  function exec(st, tx, s, resuming, log) {
+    if (!resuming) tx.stmtSnap = takeSnapshot(st, tx);
+    if (s.op === "commit") return commitTx(st, tx, log);
+    if (s.op === "select") return doSelect(st, tx, s, log);
+    if (s.op === "insert") return doInsert(st, tx, s, log);
+    return doWrite(st, tx, s, log);
+  }
+
+  function stmtsFor(st, tx) { return tx.name === "T1" ? st.sc.t1 : st.sc.t2; }
+  function sqlOf(s, tx) { return typeof s.sql === "function" ? s.sql(tx) : s.sql; }
+
+  function wake(st, finished, log) {
+    var other = finished.name === "T1" ? st.tx.T2 : st.tx.T1;
+    if (!other.blockedOn || other.blockedOn !== finished.xid) return;
+    other.blockedOn = 0;
+    var s = stmtsFor(st, other)[other.pc];
+    log("block", other.name + " stops waiting: " + finished.name + " has " + finished.status +
+      ". The row lock is released and the blocked statement resumes with the snapshot it took before it waited.");
+    var r = exec(st, other, s, true, log);
+    st.steps.push({ lane: other.name, sql: sqlOf(s, other), res: r.text, kind: r.kind, resumed: true });
+    if (r.kind === "ok" || r.kind === "commit") other.pc++;
+    if (r.kind === "blocked") other.blockedOn = r.blockedOn;
+    if (r.kind === "commit" || r.kind === "error") wake(st, other, log);
+  }
+
+  function step(st, lane, log) {
+    var tx = st.tx[lane];
+    if (tx.status !== "running") {
+      log("error", lane + " has already " + tx.status + ". A finished transaction runs no more statements.");
+      return;
+    }
+    if (tx.blockedOn) {
+      log("block", lane + " is blocked waiting for a row lock. Its connection is busy: a real client cannot send it another statement until the current one returns.");
+      return;
+    }
+    var list = stmtsFor(st, tx);
+    if (tx.pc >= list.length) {
+      log("error", lane + " has no statements left in this scenario.");
+      return;
+    }
+    var s = list[tx.pc];
+    var r = exec(st, tx, s, false, log);
+    st.steps.push({ lane: lane, sql: sqlOf(s, tx), res: r.text, kind: r.kind });
+    if (r.kind === "ok" || r.kind === "commit") tx.pc++;
+    if (r.kind === "blocked") tx.blockedOn = r.blockedOn;
+    if (r.kind === "commit" || r.kind === "error") wake(st, tx, log);
+  }
+
+  function committedRows(st) {
+    var snap = { xmax: st.nextXid + 1, xip: [] };
+    var out = [];
+    for (var i = 0; i < st.tuples.length; i++) {
+      var t = st.tuples[i];
+      if (visible(st, t, snap, null)) out.push(t.vals);
+    }
+    return out;
+  }
+
+  function runSchedule(cfg, moves) {
+    var sc = SCEN[cfg.scenario];
+    var st = {
+      sc: sc, nextXid: FIRST_XID, tuples: [], log: [], commits: 0, steps: [],
+      tx: { T1: mkTx("T1", cfg.l1 === "RU" ? "RC" : cfg.l1), T2: mkTx("T2", cfg.l2 === "RU" ? "RC" : cfg.l2) }
+    };
+    st.tx.T1.shown = cfg.l1;
+    st.tx.T2.shown = cfg.l2;
+    sc.seed().forEach(function (r) {
+      st.tuples.push({ n: st.tuples.length + 1, key: r.id, vals: clone(r), xmin: BOOT, xmax: 0, prev: 0 });
+    });
+    var log = function (kind, text) { st.log.push({ kind: kind, text: text }); };
+    if (cfg.l1 === "RU" || cfg.l2 === "RU") {
+      log("read", "READ UNCOMMITTED is accepted and then treated as READ COMMITTED. Postgres implements three distinct levels behind four names, because a snapshot cannot be asked to show a version whose writer has not committed.");
+    }
+    moves.forEach(function (m) { step(st, m, log); });
+    return st;
+  }
+
+  function verdictOf(st) {
+    var t1 = st.tx.T1, t2 = st.tx.T2;
+    var err = t1.error || t2.error;
+    var rows = committedRows(st);
+    if (err) {
+      return { word: err.code, kind: "error", label: "SQLSTATE",
+        detail: "<b>" + err.who + " was rolled back: " + err.msg + "</b>. " + err.tail };
+    }
+    if (t1.status !== "committed" || t2.status !== "committed") {
+      return { word: "…", kind: "partial", label: "outcome",
+        detail: "Schedule not finished. Run the remaining statements in both sessions — the anomaly is only decided once both have committed." };
+    }
+    var v = st.sc.verdict(st, rows);
+    v.label = "outcome";
+    return v;
+  }
+/*ENGINE-END*/
+
+  // ---- ui -----------------------------------------------------------------
+  var root = document.getElementById("dc-iso");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  var moves = [];
+
+  function esc(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  function cfg() {
+    return { scenario: input("scenario").value, l1: input("l1").value, l2: input("l2").value };
+  }
+
+  function seeState(st, t, tx) {
+    if (!tx.snap) return { k: "gone", s: "—" };
+    if (visible(st, t, tx.snap, tx)) return { k: "yes", s: "sees" };
+    var owner = txByXid(st, t.xmin);
+    if (owner && owner.status === "running") return { k: "wait", s: "uncommitted" };
+    if (t.xmax && statusOf(st, t.xmax) === "committed") return { k: "gone", s: "dead" };
+    return { k: "no", s: "hidden" };
+  }
+
+  function render() {
+    var c = cfg();
+    var st = runSchedule(c, moves);
+    var v = verdictOf(st);
+    var rows = committedRows(st);
+    var metric = st.sc.metric(st, rows);
+
+    out.verdict.textContent = v.word;
+    out.verdict.parentNode.dataset.state = v.kind === "clean" ? "" : "warn";
+    out.verdictlab.textContent = v.label;
+    out.detail.innerHTML = v.detail;
+    out.metric.textContent = metric.value;
+    out.metriclab.textContent = metric.label;
+    out.metric.parentNode.dataset.state = metric.bad ? "warn" : "";
+    out.steps.textContent = st.steps.length;
+    out.sireads.textContent = siReadCount(st);
+
+    ["T1", "T2"].forEach(function (name, i) {
+      var tx = st.tx[name];
+      var word = tx.status === "running" ? (tx.blockedOn ? "blocked" : "running") : tx.status;
+      var el = i === 0 ? out.s1 : out.s2;
+      el.textContent = word;
+      el.parentNode.dataset.state = (tx.status === "aborted" || tx.blockedOn) ? "warn" : "";
+    });
+
+    // schedule
+    var h = '<div class="dc-iso-head">#</div>' +
+      '<div class="dc-iso-head">T1 &middot; ' + LEVELS[c.l1] + '</div>' +
+      '<div class="dc-iso-head">T2 &middot; ' + LEVELS[c.l2] + '</div>';
+    st.steps.forEach(function (s, i) {
+      var cell = '<span class="dc-iso-sql">' + esc(s.sql) + '</span><span class="dc-iso-res">&rarr; ' +
+        esc(s.res) + (s.resumed ? " (resumed after the wait)" : "") + "</span>";
+      h += '<div class="dc-iso-n">' + (i + 1) + "</div>";
+      h += '<div class="dc-iso-cell" data-kind="' + (s.lane === "T1" ? s.kind : "idle") + '">' + (s.lane === "T1" ? cell : "") + "</div>";
+      h += '<div class="dc-iso-cell" data-kind="' + (s.lane === "T2" ? s.kind : "idle") + '">' + (s.lane === "T2" ? cell : "") + "</div>";
+    });
+    var nextCell = function (name) {
+      var tx = st.tx[name];
+      var list = stmtsFor(st, tx);
+      if (tx.status !== "running") return "<em>" + tx.status + "</em>";
+      if (tx.blockedOn) return "<em>blocked, waiting on a row lock</em>";
+      if (tx.pc >= list.length) return "<em>done</em>";
+      return esc(sqlOf(list[tx.pc], tx));
+    };
+    h += '<div class="dc-iso-n">next</div>' +
+      '<div class="dc-iso-cell" data-kind="idle">' + nextCell("T1") + "</div>" +
+      '<div class="dc-iso-cell" data-kind="idle">' + nextCell("T2") + "</div>";
+    out.sched.innerHTML = h;
+    out.sched.setAttribute("aria-label",
+      st.steps.length + " statements run. T1 is " + st.tx.T1.status + ", T2 is " + st.tx.T2.status + ". Outcome: " + v.word + ".");
+
+    // heap
+    var g = '<div class="dc-iso-head">ver</div><div class="dc-iso-head">' + st.sc.table + " row</div>" +
+      '<div class="dc-iso-head">xmin</div><div class="dc-iso-head">xmax</div>' +
+      '<div class="dc-iso-head">T1</div><div class="dc-iso-head">T2</div>';
+    st.tuples.forEach(function (t) {
+      var dead = t.xmax && statusOf(st, t.xmax) === "committed";
+      var a = seeState(st, t, st.tx.T1), b = seeState(st, t, st.tx.T2);
+      g += '<div class="dc-iso-n">' + t.n + "</div>" +
+        '<div class="' + (dead ? "dc-iso-dead" : "dc-iso-live") + '">' + esc(rowText(t.vals, st.sc.cols)) + "</div>" +
+        '<div class="dc-iso-n">' + t.xmin + "</div>" +
+        '<div class="dc-iso-n">' + (t.xmax || "—") + "</div>" +
+        '<div class="dc-iso-see" data-kind="' + a.k + '">' + a.s + "</div>" +
+        '<div class="dc-iso-see" data-kind="' + b.k + '">' + b.s + "</div>";
+    });
+    out.heap.innerHTML = g;
+    out.heap.setAttribute("aria-label",
+      st.tuples.length + " row versions exist; " + rows.length + " are live in the final committed state.");
+
+    // log
+    var log = st.log.slice();
+    log.push({ kind: "verdict", text: v.detail });
+    out.log.innerHTML = log.map(function (l) {
+      return '<div class="dc-iso-row" data-kind="' + l.kind + '"><span class="dc-iso-tag">' +
+        l.kind + '</span><span>' + l.text + "</span></div>";
+    }).join("");
+
+    input("step1").disabled = st.tx.T1.status !== "running" || !!st.tx.T1.blockedOn;
+    input("step2").disabled = st.tx.T2.status !== "running" || !!st.tx.T2.blockedOn;
+    input("undo").disabled = moves.length === 0;
+  }
+
+  input("step1").addEventListener("click", function () { moves.push("T1"); render(); });
+  input("step2").addEventListener("click", function () { moves.push("T2"); render(); });
+  input("preset").addEventListener("click", function () {
+    moves = SCEN[cfg().scenario].preset.slice();
+    render();
+  });
+  input("undo").addEventListener("click", function () { moves.pop(); render(); });
+  input("reset").addEventListener("click", function () { moves = []; render(); });
+  input("scenario").addEventListener("change", function () { moves = []; render(); });
+  input("l1").addEventListener("change", render);
+  input("l2").addEventListener("change", render);
+
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>What READ COMMITTED actually promises</h2>
+
+  <p>
+    It promises exactly one thing: no statement ever sees a row version written
+    by a transaction that had not committed when that statement began. That is
+    the whole guarantee. It says nothing about two statements agreeing with each
+    other, and — this is the part that surprises people — it says nothing about
+    a <em>single</em> statement seeing a consistent picture either.
+  </p>
+
+  <p>
+    Run the <b>DELETE that deletes nothing</b> scenario with both sessions at
+    <code>READ COMMITTED</code> and press the preset. T1 adds 1 to every
+    balance. T2 runs <code>DELETE FROM accounts WHERE balance = 101</code> and
+    deletes zero rows, even though a row with a balance of 101 exists both
+    before T2 starts and after it finishes. The decision log shows why, and it
+    is not a bug — it is the documented rule:
+  </p>
+
+  <blockquote>
+    <p>
+      "If the first updater commits, the second updater will ignore the row if
+      the first updater deleted it, otherwise it will attempt to apply its
+      operation to the updated version of the row. The search condition of the
+      command (the <code>WHERE</code> clause) is re-evaluated to see if the
+      updated version of the row still matches the search condition."
+    </p>
+  </blockquote>
+
+  <p>
+    T2's snapshot found bob at 101. T2 blocked on the row lock. When T1
+    committed, bob was 102, the re-checked <code>WHERE</code> no longer matched,
+    and the row was dropped from the statement. Meanwhile alice had become 101 —
+    but alice was 100 in T2's snapshot, so she was never a candidate and no
+    re-check applies to her. The statement saw one version of the world for
+    finding rows and another for writing them.
+  </p>
+
+  <p>
+    That same re-check is what makes the two <b>lost update</b> scenarios end
+    differently at the identical isolation level. In the first, both sessions
+    read 100 and issue <code>SET balance = 110</code>. The second one waits, the
+    re-check passes, and 110 is written over 110: the final balance is 110 and
+    one increment is gone. In the second, both issue
+    <code>SET balance = balance + 10</code>. The re-check re-points the
+    statement at the winner's version, the arithmetic runs against
+    <em>that</em> version, and the balance ends at 120. Nothing about the
+    isolation level changed. The difference is whether the value being written
+    was computed inside the statement or carried in from a read that is now
+    stale.
+  </p>
+
+  <p>
+    So the rule for <code>READ COMMITTED</code> is narrow and worth memorising.
+    A read-modify-write cycle that passes through your application — read a
+    row, compute in Python, write it back — is not safe at this level. Doing the
+    arithmetic in SQL is safe for that one row. Anything that reads several rows
+    and writes a conclusion drawn from them is not safe at all, because the
+    rows were read under different snapshots than the one you write under.
+  </p>
+</section>
+
+<section>
+  <h2>REPEATABLE READ is snapshot isolation with a different name</h2>
+
+  <p>
+    One snapshot is taken at the start of the transaction's first query or
+    data-modifying statement — not at <code>BEGIN</code> — and every statement
+    after that uses it. Nothing another transaction commits can enter your view
+    for the rest of your transaction. That is what removes non-repeatable reads,
+    and in Postgres it also removes phantom reads, because a snapshot has no
+    concept of "new row" versus "changed row": a version whose <code>xmin</code>
+    is above your horizon is invisible either way. In the documentation's
+    anomaly table, the phantom-read cell for this level reads
+    "Allowed, but not in PG".
+  </p>
+
+  <p>
+    The cost is that writes can now fail. A transaction at this level may not
+    modify a row whose current version it cannot see, so any collision with a
+    concurrent committed update ends in:
+  </p>
+
+  <pre class="dc-code"><code>ERROR:  could not serialize access due to concurrent update
+SQLSTATE 40001</code></pre>
+
+  <p>
+    Set both sessions to <code>REPEATABLE READ</code> in either lost-update
+    scenario and you get exactly that: T2 waits, T1 commits, T2 is rolled back.
+    The failure mode has moved from silent corruption to a loud error, which is
+    a strictly better place for it to live — but only if the application
+    retries. Postgres will not retry for you and says so directly: it "does not
+    offer an automatic retry facility, since it cannot do so with any guarantee
+    of correctness." The retry must re-run the reads too, because the values
+    they returned are exactly what turned out to be stale.
+  </p>
+
+  <p>
+    And now the part people are not told. Switch to <b>write skew</b>, set both
+    sessions to <code>REPEATABLE READ</code>, and press the preset. Both
+    transactions count two doctors on call. Each takes a different doctor off
+    call. There is no row they both wrote, so there is no conflict to detect.
+    Both commit. Zero doctors are on call, and the rule both of them checked is
+    now false.
+  </p>
+
+  <p>
+    Every ingredient here is normal application code: a
+    <code>SELECT</code> that validates a rule, an <code>UPDATE</code> that acts
+    on it. The reason it fails is structural. Under snapshot isolation a
+    transaction that reads data written by a concurrent transaction sees the
+    older state, so it "appears to have executed first" regardless of the real
+    order. When two transactions each appear to have gone first, there is no
+    serial order consistent with both, and any invariant that spans more than
+    the rows you wrote can be violated without either transaction noticing.
+    The stable snapshot is what makes this possible: it guarantees your view is
+    <em>consistent</em>, never that it is <em>current</em>.
+  </p>
+
+  <p>
+    One operational side effect belongs here too. A <code>REPEATABLE READ</code>
+    transaction registers its snapshot for its entire lifetime, so a session
+    that opens one and goes idle holds the oldest visible transaction id back
+    for the whole cluster. That is the scenario in
+    [[postgres-mvcc-vacuum|MVCC and vacuum]] where dead rows become
+    unremovable, and if it runs long enough it turns into
+    [[postgres-transaction-id-wraparound|transaction ID wraparound]]. Under
+    <code>READ COMMITTED</code>, a read-only session that goes idle releases its
+    snapshot at the end of each statement and does no such damage.
+  </p>
+</section>
+
+<section>
+  <h2>What SERIALIZABLE adds, and what it costs</h2>
+
+  <p>
+    <code>SERIALIZABLE</code> is <code>REPEATABLE READ</code> plus one thing: a
+    monitor. It uses the same snapshots and takes no extra locks that block
+    anybody. What it adds is <b>Serializable Snapshot Isolation</b> (SSI), which
+    records what each transaction read and watches for the pattern that makes
+    write skew possible.
+  </p>
+
+  <p>
+    The record it keeps is a <b>predicate lock</b> — an entry describing the
+    rows a query examined, which shows up in <code>pg_locks</code> with mode
+    <code>SIReadLock</code>. It is not a lock in the blocking sense. The
+    documentation is explicit: these locks "do not cause any blocking and
+    therefore can not play any part in causing a deadlock." They exist so the
+    server can answer one question later: if this other transaction's write had
+    happened first, would that earlier read have returned something different?
+  </p>
+
+  <p>
+    When the answer is yes, Postgres records a <b>read/write dependency</b>: the
+    reader must be ordered before the writer in any equivalent serial run. Run
+    the write-skew scenario with both sessions at <code>SERIALIZABLE</code> and
+    the log names both of them — T1 read the row T2 wrote, and T2 read the row
+    T1 wrote. Each must go first. That is a cycle, and the second transaction to
+    commit is rolled back to break it:
+  </p>
+
+  <pre class="dc-code"><code>ERROR:  could not serialize access due to read/write dependencies among transactions
+HINT:  The transaction might succeed if retried.
+SQLSTATE 40001</code></pre>
+
+  <p>
+    Notice what the simulation's <b>SIRead locks held</b> readout does when you
+    switch a session to <code>SERIALIZABLE</code>: predicate locks appear on the
+    rows a <code>SELECT</code> merely looked at. That is the difference between
+    the two errors. "Concurrent update" is about a row you tried to write.
+    "Read/write dependencies" is about a row you only <em>read</em> — a
+    transaction can be aborted for a conflict on data it never modified, which
+    is the single most surprising thing about this level.
+  </p>
+
+  <p>
+    Now the boundary that matters more than any of it. Set T1 to
+    <code>SERIALIZABLE</code> and leave T2 at <code>READ COMMITTED</code>, and
+    run write skew again. Both commit. Nobody is on call. The guarantee is not a
+    property of your session — it is a property of the <em>set</em> of
+    transactions, and it holds only for transactions that are all running at
+    <code>SERIALIZABLE</code>. One legacy job, one ORM that opens connections
+    with the default level, one <code>psql</code> session run by hand, and the
+    protection is gone for the rows they touch. This is why the documentation
+    recommends setting <code>default_transaction_isolation = serializable</code>
+    cluster-wide, and even checking the level in a trigger, rather than setting
+    it per transaction and hoping.
+  </p>
+
+  <p>
+    Three more edges are worth knowing before you turn it on:
+  </p>
+
+  <ul>
+    <li>
+      <b>It does not extend to replicas.</b> The documentation carries an
+      explicit warning: this protection "does not yet extend to hot standby
+      mode &hellip; or logical replicas", so a read on a standby is not covered
+      even if it asks for the level. If you rely on it, run those reads on the
+      primary.
+    </li>
+    <li>
+      <b>It still allows errors a serial run would not produce.</b> A
+      check-then-insert can raise a unique-constraint violation (SQLSTATE 23505)
+      rather than a serialization failure, because the server cannot always
+      connect the insert to the earlier read. Retry logic that only catches
+      40001 will miss it.
+    </li>
+    <li>
+      <b>False positives are a tuning parameter.</b> Predicate locks are
+      promoted from tuple to page to relation granularity when the lock table
+      fills, and a promoted lock covers rows the query never read, so unrelated
+      transactions start conflicting. The relevant defaults are
+      <code>max_pred_locks_per_transaction</code> at 64,
+      <code>max_pred_locks_per_page</code> at 2 — only two rows per page get
+      individual locks before the whole page is locked — and
+      <code>max_pred_locks_per_relation</code> at −2, meaning
+      <code>max_pred_locks_per_transaction</code> ÷ 2 pages before the entire
+      relation is locked. A sequential scan always takes a relation-level
+      predicate lock, so a missing index turns into a serialization-failure
+      storm.
+    </li>
+  </ul>
+
+  <p>
+    This is the opposite trade from
+    [[databricks-delta-concurrency|Delta Lake's optimistic concurrency]], and
+    the contrast is clarifying. Delta lets both writers work, compares the files
+    each one touched at commit time, and fails the loser with
+    <code>ConcurrentAppendException</code> at file granularity — coarse, but it
+    needs no bookkeeping during the transaction. Postgres tracks conflicts as
+    they happen, at row and predicate granularity, and can therefore tell you
+    that two transactions conflicted over a row neither of them wrote. Both
+    systems end at the same place: <b>the writer must be prepared to run again.</b>
+  </p>
+</section>
+
+<section>
+  <h2>Choosing, and checking it on a real system</h2>
+
+  <p>
+    The decision is not "how much safety do I want". It is "what does this
+    transaction assume, and does anything else write that data":
+  </p>
+
+  <ul>
+    <li>Single-row read-modify-write, arithmetic expressible in SQL:
+      <code>READ COMMITTED</code> is correct. Write
+      <code>SET n = n + 1</code>, never <code>SET n = 42</code> computed from an
+      earlier read.</li>
+    <li>Read a value in the application, decide, write it back:
+      <code>READ COMMITTED</code> is wrong. Use
+      <code>SELECT … FOR UPDATE</code> to take the row lock at read time —
+      see [[postgres-select-for-update|explicit row locks]] — or move up a
+      level and retry.</li>
+    <li>A report or export that must be internally consistent:
+      <code>REPEATABLE READ</code>, and keep it short. Read-only transactions
+      never raise serialization failures.</li>
+    <li>A rule that spans rows the transaction does not write — balance
+      non-negative, at least one on call, no overlapping bookings:
+      <code>SERIALIZABLE</code> for every transaction that touches those tables,
+      or an explicit lock that covers the whole predicate. Nothing else works.</li>
+  </ul>
+
+  <p>
+    To watch it happen for yourself, open two <code>psql</code> sessions side by
+    side and run this — it is the write-skew scenario, and it commits cleanly at
+    the level most applications run at:
+  </p>
+
+  <pre class="dc-code"><code>-- setup, once
+CREATE TABLE oncall (id int primary key, doctor text, on_call boolean);
+INSERT INTO oncall VALUES (1,'alice',true), (2,'bob',true);
+
+-- session 1                         -- session 2
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+                                     BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT count(*) FROM oncall
+  WHERE on_call;          -- 2
+                                     SELECT count(*) FROM oncall
+                                       WHERE on_call;          -- 2
+UPDATE oncall SET on_call = false
+  WHERE id = 1;
+                                     UPDATE oncall SET on_call = false
+                                       WHERE id = 2;
+COMMIT;
+                                     COMMIT;                   -- succeeds
+
+SELECT count(*) FROM oncall WHERE on_call;   -- 0</code></pre>
+
+  <p>
+    Re-run it with <code>ISOLATION LEVEL SERIALIZABLE</code> on both and the
+    second <code>COMMIT</code> fails with 40001. Re-run it with
+    <code>SERIALIZABLE</code> on one side only and it succeeds again, leaving
+    nobody on call — that third run is the one to show a colleague who believes
+    setting the level on the important transaction is enough.
+  </p>
+
+  <p>
+    Four things to check in a live system, in the order you need them:
+  </p>
+
+  <pre class="dc-code"><code>-- 1. what level is this session actually getting?
+SHOW default_transaction_isolation;
+SELECT current_setting('transaction_isolation');
+
+-- 2. who is blocked on a row lock right now, and behind whom
+SELECT pid, state, wait_event_type, wait_event,
+       pg_blocking_pids(pid) AS blocked_by,
+       now() - xact_start AS open_for, left(query, 60) AS query
+FROM pg_stat_activity
+WHERE backend_type = 'client backend' AND state &lt;&gt; 'idle';
+
+-- 3. predicate locks, i.e. what SSI is currently tracking
+SELECT locktype, relation::regclass, page, tuple, pid
+FROM pg_locks WHERE mode = 'SIReadLock' ORDER BY pid;
+
+-- 4. rollbacks over time, the cheap serialization-failure proxy
+SELECT datname, xact_commit, xact_rollback,
+       round(100.0 * xact_rollback / nullif(xact_commit + xact_rollback, 0), 2) AS pct_rollback
+FROM pg_stat_database WHERE datname = current_database();</code></pre>
+
+  <p>
+    Query 2 is the one that ends a "the database is hanging" incident:
+    <code>wait_event_type = 'Lock'</code> with <code>wait_event = 'transactionid'</code>
+    means a writer is waiting for another transaction to end, which is the
+    ordinary row-lock wait the simulation shows — identical at every isolation
+    level, and unrelated to SSI. <code>pg_blocking_pids()</code> names the
+    session to talk to. If the wait resolves into a
+    <code>deadlock detected</code> error, that is SQLSTATE 40P01 after
+    <code>deadlock_timeout</code> (default 1 second) — see
+    [[postgres-deadlocks|deadlocks]] — and it is retryable for the same
+    reason 40001 is.
+  </p>
+
+  <p>
+    Query 3 returning rows tells you SSI is doing work; a <code>locktype</code>
+    of <code>relation</code> rather than <code>tuple</code> or <code>page</code>
+    tells you a lock has been promoted and your serialization-failure rate is
+    about to include transactions that never overlapped. Query 4 has no
+    dedicated counter for 40001, so the rollback ratio plus a log grep is what
+    people actually use: set <code>log_min_error_statement = error</code> and
+    count occurrences of <code>could not serialize access</code>, split by which
+    of the two messages it is. "Concurrent update" means contention on specific
+    hot rows. "Read/write dependencies" means your transactions are reading
+    wider than they write, and the fix is usually a narrower
+    <code>SELECT</code> or an index that turns a sequential scan into an index
+    scan.
+  </p>
+
+  <p>
+    Finally, whatever level you choose, wrap writes in a retry loop that
+    re-executes the transaction from the first statement — not just the failed
+    statement — on SQLSTATE 40001 and 40P01, with a small randomised backoff and
+    a cap. The documentation is blunt that retries may be needed more than once
+    under contention. A retry that reuses values read during the failed attempt
+    reintroduces exactly the anomaly the abort prevented; see
+    [[postgres-serialization-failure-retry|writing a correct retry loop]].
+  </p>
+
+  <div class="dc-quiz" id="dc-iso-quiz">
+    <p class="dc-quiz-q">
+      A booking service checks <code>SELECT count(*) FROM slots WHERE room = 4
+      AND ts = '10:00'</code>, sees 0, and inserts a booking. Two requests do
+      this simultaneously, both at <code>REPEATABLE READ</code>. There is no
+      unique constraint. What happens?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="err">One gets "could not serialize access due to concurrent update"</button>
+      <button type="button" data-choice="block">The second one blocks until the first commits, then sees the row</button>
+      <button type="button" data-choice="both" data-correct="1">Both count 0, both insert, and the room is double-booked</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Two directions from here. The mechanism underneath every level is which row
+    version a snapshot can see, and the versions the losers leave behind are
+    what [[postgres-mvcc-vacuum|VACUUM]] exists to clean up. The alternative to
+    raising the level — taking the lock yourself, at read time, so there is no
+    conflict to detect later — is [[postgres-select-for-update|SELECT FOR
+    UPDATE]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-iso-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    err: "No row is written twice, so there is no write conflict to detect. Both transactions insert a new row; that error only fires when a transaction tries to modify a row version another transaction has already changed.",
+    block: "Nothing blocks. A row lock exists only on a row that exists — an INSERT creates a new row, so there is nothing for the second transaction to wait on, and its snapshot cannot see the other insert anyway.",
+    both: "Right. This is write skew in its most common disguise: the phantom you are checking for is a row that does not exist yet, so no snapshot rule and no row lock can help. SERIALIZABLE on both sides catches it via the predicate lock on the count; a unique constraint on (room, ts) catches it without any isolation change, and is the cheaper fix."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

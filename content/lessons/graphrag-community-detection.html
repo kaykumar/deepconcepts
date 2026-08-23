@@ -1,0 +1,964 @@
+<section>
+  <p class="dc-lede">
+    A GraphRAG community is not a topic. It is a set of entities that are more
+    densely connected to each other than a random graph with the same degrees
+    would be — and that is the whole definition. The clustering step never reads
+    your documents. It receives an edge list of entity names and relationship
+    weights, and it returns a partition.
+  </p>
+
+  <p>
+    The algorithm is <em>hierarchical Leiden</em>: run one community detection
+    pass over the whole graph, then take any community bigger than
+    <code>max_cluster_size</code> and run the same pass again inside it, which
+    creates a deeper level. Repeat until nothing is too big. Community detection
+    here means partitioning the graph so as to maximise <em>modularity</em> — a
+    score that rewards edges falling inside a community and penalises
+    communities for being large. Every community produced at every level then
+    gets its own summary written by a model.
+  </p>
+
+  <p>
+    One number decides how many communities exist: Leiden's
+    <code>resolution</code>, which sets how hard modularity penalises size.
+    In GraphRAG it is written as <code>resolution=1.0</code> in the body of
+    <code>hierarchical_leiden.py</code>. There is no configuration key for it,
+    no command-line flag, and no mention of it in the documentation. The
+    parameter people do reach for, <code>max_cluster_size</code>, does something
+    completely different.
+  </p>
+
+  <p>
+    The panel below builds a small entity graph, runs a real modularity
+    partition on it, and then performs the real size-based split. Move
+    <b>resolution</b> first and watch the communities merge and shatter. Then
+    move <b>max_cluster_size</b> across its whole range and watch the top row of
+    the matrix not move at all.
+  </p>
+
+  <div class="dc-sim" id="dc-leiden">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">resolution (hard-coded 1.0)<b data-out="gamma">1.00</b></span>
+          <input type="range" min="30" max="300" value="100" step="5" data-in="gamma">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">max_cluster_size<b data-out="mcs">10</b></span>
+          <input type="range" min="3" max="20" value="10" step="1" data-in="mcs">
+        </label>
+      </div>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">spurious cross-topic relationships<b data-out="noise">10</b></span>
+          <input type="range" min="0" max="45" value="10" step="1" data-in="noise">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">random_seed<b data-out="seed">1</b></span>
+          <input type="range" min="1" max="12" value="1" step="1" data-in="seed">
+        </label>
+      </div>
+      <div class="dc-toggles">
+        <label class="dc-toggle"><input type="checkbox" data-in="lcc" checked> <span>use_lcc (default: on)</span></label>
+        <label class="dc-toggle"><input type="checkbox" data-in="weighted" checked> <span>use extracted relationship weights</span></label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      The corpus is synthetic: 65 entities planted in 5 topics of 14, 12, 10, 9
+      and 7, plus two 3-entity groups that are internally complete but attached
+      to the rest by a single relationship, 3 hub entities linked across topics,
+      and 2 detached pairs. Real mechanism: the modularity objective with a
+      resolution parameter, local moving with aggregation, splitting communities
+      into connected pieces, the recursive re-partition of anything over
+      <code>max_cluster_size</code>, the largest-connected-component filter, and
+      relationship weights used as edge weights. Modelled: the corpus itself and
+      the 1-10 relationship strengths, which a real run gets from the extraction
+      model. "Groups recovered" is a score for this simulation only — a real
+      index has no ground truth to check against.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="rec">—</b><span>planted groups recovered</span></div>
+      <div class="dc-readout"><b data-out="l0">—</b><span>communities at level 0</span></div>
+      <div class="dc-readout"><b data-out="depth">—</b><span>levels in the tree</span></div>
+      <div class="dc-readout"><b data-out="reports">—</b><span>community reports to write</span></div>
+      <div class="dc-readout"><b data-out="mod">—</b><span>modularity at &gamma;=1</span></div>
+      <div class="dc-readout"><b data-out="big">—</b><span>largest community</span></div>
+      <div class="dc-readout"><b data-out="drop">—</b><span>entities with no community</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Detected community &times; planted group — one row per level-0 community</figcaption>
+      <div class="dc-mtx" data-out="mtx"></div>
+      <p class="dc-caption">
+        Each row is a community the algorithm found; each column is a group that
+        was actually planted in the corpus. A clean partition puts one filled
+        cell in every row and every column.
+        <span class="dc-swatch dc-swatch--calm"></span> group recovered as its own community ·
+        <span class="dc-swatch dc-swatch--warm"></span> group split across communities ·
+        <span class="dc-swatch dc-swatch--hot"></span> community that blends two groups — its report will describe both as one thing
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Level-0 community sizes — magenta bars get re-partitioned</figcaption>
+      <div class="dc-bars" data-out="bars" aria-label="sizes of the detected communities" role="img"></div>
+      <p class="dc-caption">
+        <code>max_cluster_size</code> is applied <em>after</em> this partition
+        exists. It cannot change the bars; it only decides which of them are
+        broken into a deeper level.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+  <p>
+    The <b>communities at level 0</b> readout is the one to watch while you drag
+    <code>max_cluster_size</code> from 3 to 20. It does not move. Neither does
+    the matrix, nor <b>groups recovered</b>, nor modularity. What moves is
+    <b>community reports to write</b>, which goes from about 35 down to 7 — a
+    five-fold change in
+    [[graphrag-indexing-cost|what the index costs to build]] and in what
+    [[graphrag-global-search-fanout|global search has to read]], produced by a
+    parameter that most people believe controls granularity.
+  </p>
+<style>
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-mtx { display: flex; flex-direction: column; gap: 2px; overflow-x: auto; }
+  .dc-mtx-row {
+    display: grid;
+    grid-template-columns: 7.5rem repeat(9, minmax(2.2rem, 1fr));
+    gap: 2px;
+    align-items: stretch;
+    font: 400 0.68rem/1.5 var(--mono);
+    min-width: 34rem;
+  }
+  .dc-mtx-name {
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding-right: 0.4rem;
+    align-self: center;
+  }
+  .dc-mtx-head .dc-mtx-name, .dc-mtx-head .dc-mtx-col {
+    color: var(--muted);
+    font-size: 0.6rem;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    background: none;
+    text-align: center;
+  }
+  .dc-mtx-col {
+    background: var(--rule);
+    text-align: center;
+    padding: 0.3rem 0;
+    color: var(--muted);
+  }
+  .dc-mtx-col[data-kind="calm"] { background: var(--calm); color: var(--surface); }
+  .dc-mtx-col[data-kind="warm"] { background: var(--warm); color: var(--surface); }
+  .dc-mtx-col[data-kind="hot"] { background: var(--hot); color: var(--surface); }
+  .dc-log {
+    margin-top: 1.25rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 7.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="cost"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="note"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-leiden");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  // --- the planted corpus ---------------------------------------------------
+  var TOPICS = [
+    { name: "contracts", n: 14 },
+    { name: "shipping", n: 12 },
+    { name: "regulators", n: 10 },
+    { name: "financing", n: 9 },
+    { name: "people", n: 7 }
+  ];
+  var TIGHT = [{ host: 0, n: 3, name: "audit trio" }, { host: 2, n: 3, name: "permit trio" }];
+  var HUBS = 3;
+  var ISLANDS = [2, 2];
+  var COLS = ["contracts", "shipping", "regulators", "financing", "people", "audit trio", "permit trio", "hubs", "detached"];
+  var PLANTED = 7;   // the first seven columns are groups with a ground truth
+
+  function seeded(s) {
+    var x = (s | 0) || 1;
+    return function () {
+      x = (x * 1103515245 + 12345) % 2147483648;
+      if (x < 0) x += 2147483648;
+      return x / 2147483648;
+    };
+  }
+
+  /**
+   * Build the entity graph. The structure seed is fixed, so moving random_seed
+   * changes only the order the clustering visits nodes in — never the corpus.
+   */
+  function buildCorpus(noise) {
+    var rnd = seeded(20260813);
+    var group = [], topicMembers = [], id = 0, i, j;
+    for (i = 0; i < TOPICS.length; i++) {
+      var mem = [];
+      for (j = 0; j < TOPICS[i].n; j++) { group[id] = i; mem.push(id); id++; }
+      topicMembers.push(mem);
+    }
+    var tightMembers = [];
+    for (i = 0; i < TIGHT.length; i++) {
+      var tm = [];
+      for (j = 0; j < TIGHT[i].n; j++) { group[id] = TOPICS.length + i; tm.push(id); id++; }
+      tightMembers.push(tm);
+    }
+    var hubs = [];
+    for (i = 0; i < HUBS; i++) { group[id] = -1; hubs.push(id); id++; }
+    var islands = [];
+    for (i = 0; i < ISLANDS.length; i++) {
+      var isl = [];
+      for (j = 0; j < ISLANDS[i]; j++) { group[id] = -2; isl.push(id); id++; }
+      islands.push(isl);
+    }
+    var seen = {}, edges = [];
+    function add(a, b, kind) {
+      if (a === b) return;
+      var k = a < b ? a + ":" + b : b + ":" + a;
+      if (seen[k]) return;
+      // The extraction model emits a 1-10 strength for every relationship, and
+      // cluster_graph hands that column to Leiden as the edge weight.
+      var w = kind === "noise" ? 2 + Math.floor(rnd() * 8) : 6 + Math.floor(rnd() * 4);
+      seen[k] = 1;
+      edges.push([a, b, w, kind || "real"]);
+    }
+    topicMembers.forEach(function (mem) {
+      for (var k = 1; k < mem.length; k++) add(mem[k], mem[Math.floor(rnd() * k)]);
+      var extra = Math.round(mem.length * 0.6);
+      for (var e = 0; e < extra; e++) {
+        add(mem[Math.floor(rnd() * mem.length)], mem[Math.floor(rnd() * mem.length)]);
+      }
+    });
+    tightMembers.forEach(function (tm, ti) {
+      for (var a = 0; a < tm.length; a++) for (var b = a + 1; b < tm.length; b++) add(tm[a], tm[b]);
+      var host = topicMembers[TIGHT[ti].host];
+      add(tm[0], host[Math.floor(rnd() * host.length)]);
+    });
+    var pool = [].concat.apply([], topicMembers);
+    hubs.forEach(function (h) {
+      for (var k = 0; k < 6; k++) add(h, pool[Math.floor(rnd() * pool.length)]);
+    });
+    islands.forEach(function (isl) {
+      for (var k = 1; k < isl.length; k++) add(isl[k], isl[k - 1]);
+    });
+    for (var e2 = 0; e2 < noise; e2++) {
+      var t1 = Math.floor(rnd() * topicMembers.length), t2 = Math.floor(rnd() * topicMembers.length);
+      if (t1 === t2) t2 = (t2 + 1) % topicMembers.length;
+      add(topicMembers[t1][Math.floor(rnd() * topicMembers[t1].length)],
+          topicMembers[t2][Math.floor(rnd() * topicMembers[t2].length)], "noise");
+    }
+    return {
+      N: id, group: group, edges: edges, hubs: hubs,
+      topicMembers: topicMembers, tightMembers: tightMembers
+    };
+  }
+
+  // --- modularity clustering ------------------------------------------------
+
+  function structOf(nodes, edges) {
+    var adj = {}, deg = {};
+    nodes.forEach(function (n) { adj[n] = {}; deg[n] = 0; });
+    edges.forEach(function (e) {
+      var a = e[0], b = e[1], w = e[2];
+      if (a === b) { deg[a] += 2 * w; return; }   // self loop: an aggregated community's internal edges
+      adj[a][b] = (adj[a][b] || 0) + w;
+      adj[b][a] = (adj[b][a] || 0) + w;
+      deg[a] += w; deg[b] += w;
+    });
+    return { adj: adj, deg: deg };
+  }
+
+  /**
+   * One local-moving sweep. For each node in turn, try moving it to the
+   * community of each neighbour and keep the move that raises modularity most.
+   * The gain of putting node i into community C is
+   *   (weight from i into C) - resolution * degree(i) * degree(C) / 2m
+   * which is the whole of the modularity objective, one node at a time.
+   */
+  function localMoving(nodes, st, m2, gamma, rnd) {
+    var comm = {}, tot = {};
+    nodes.forEach(function (n) { comm[n] = n; tot[n] = st.deg[n]; });
+    var order = nodes.slice();
+    for (var i = order.length - 1; i > 0; i--) {
+      var j = Math.floor(rnd() * (i + 1)), t = order[i];
+      order[i] = order[j]; order[j] = t;
+    }
+    var moved = true, guard = 0, any = false;
+    while (moved && guard++ < 30) {
+      moved = false;
+      for (var k = 0; k < order.length; k++) {
+        var n = order[k], cn = comm[n], wTo = {}, nb = st.adj[n], nbr;
+        for (nbr in nb) { var c = comm[nbr]; wTo[c] = (wTo[c] || 0) + nb[nbr]; }
+        tot[cn] -= st.deg[n];
+        var best = cn, bestGain = (wTo[cn] || 0) - gamma * st.deg[n] * tot[cn] / m2;
+        for (var c2 in wTo) {
+          var g = wTo[c2] - gamma * st.deg[n] * (tot[c2] || 0) / m2;
+          if (g > bestGain + 1e-9) { bestGain = g; best = +c2; }
+        }
+        tot[best] = (tot[best] || 0) + st.deg[n];
+        if (best !== cn) { comm[n] = best; moved = true; any = true; }
+      }
+    }
+    return { comm: comm, moved: any };
+  }
+
+  /** Leiden's guarantee, in its simplest form: no community may be internally disconnected. */
+  function splitDisconnected(nodes, edges, member) {
+    var byC = {}, adj = {};
+    nodes.forEach(function (n) { adj[n] = []; (byC[member[n]] = byC[member[n]] || []).push(n); });
+    edges.forEach(function (e) {
+      if (e[0] !== e[1] && adj[e[0]] && adj[e[1]]) { adj[e[0]].push(e[1]); adj[e[1]].push(e[0]); }
+    });
+    var outM = {}, next = 100000, splits = 0;
+    Object.keys(byC).forEach(function (c) {
+      var mem = byC[c], inSet = {}, seen = {}, first = true;
+      mem.forEach(function (n) { inSet[n] = 1; });
+      mem.forEach(function (s) {
+        if (seen[s]) return;
+        var label = first ? +c : next++;
+        if (!first) splits++;
+        first = false;
+        var q = [s]; seen[s] = 1;
+        while (q.length) {
+          var v = q.pop();
+          outM[v] = label;
+          adj[v].forEach(function (u) { if (inSet[u] && !seen[u]) { seen[u] = 1; q.push(u); } });
+        }
+      });
+    });
+    return { member: outM, splits: splits };
+  }
+
+  function aggregate(nodes, edges, member) {
+    var agg = {}, nodesOut = {};
+    edges.forEach(function (e) {
+      var a = member[e[0]], b = member[e[1]];
+      var k = a < b ? a + ":" + b : b + ":" + a;
+      agg[k] = (agg[k] || 0) + e[2];
+    });
+    nodes.forEach(function (n) { nodesOut[member[n]] = 1; });
+    return {
+      nodes: Object.keys(nodesOut).map(Number),
+      edges: Object.keys(agg).map(function (k) { var p = k.split(":"); return [+p[0], +p[1], agg[k]]; })
+    };
+  }
+
+  /** Local moving, then collapse each community to one node, then repeat. */
+  function partition(nodeIds, edgeList, gamma, seed) {
+    var rnd = seeded(seed * 7919 + 13), member = {}, m2 = 0;
+    nodeIds.forEach(function (n) { member[n] = n; });
+    edgeList.forEach(function (e) { m2 += 2 * e[2]; });
+    if (!m2) return member;
+    var curNodes = nodeIds.slice(), curEdges = edgeList.slice(), mapping = {};
+    nodeIds.forEach(function (n) { mapping[n] = n; });
+    for (var pass = 0; pass < 8; pass++) {
+      var r = localMoving(curNodes, structOf(curNodes, curEdges), m2, gamma, rnd);
+      if (!r.moved) break;
+      nodeIds.forEach(function (n) { member[n] = r.comm[mapping[n]]; });
+      member = splitDisconnected(nodeIds, edgeList, member).member;
+      nodeIds.forEach(function (n) { mapping[n] = member[n]; });
+      var agg = aggregate(nodeIds, edgeList, member);
+      curNodes = agg.nodes; curEdges = agg.edges;
+      if (curNodes.length <= 1) break;
+    }
+    return member;
+  }
+
+  function modularity(nodeIds, edges, member, gamma) {
+    var m = 0, deg = {}, inW = {}, tot = {};
+    nodeIds.forEach(function (n) { deg[n] = 0; });
+    edges.forEach(function (e) {
+      m += e[2]; deg[e[0]] += e[2]; deg[e[1]] += e[2];
+      if (member[e[0]] === member[e[1]]) inW[member[e[0]]] = (inW[member[e[0]]] || 0) + e[2];
+    });
+    if (!m) return 0;
+    nodeIds.forEach(function (n) { tot[member[n]] = (tot[member[n]] || 0) + deg[n]; });
+    var q = 0;
+    Object.keys(tot).forEach(function (c) {
+      q += (inW[c] || 0) / m - gamma * Math.pow(tot[c] / (2 * m), 2);
+    });
+    return q;
+  }
+
+  function groupsOf(nodeIds, member) {
+    var by = {};
+    nodeIds.forEach(function (n) { (by[member[n]] = by[member[n]] || []).push(n); });
+    return Object.keys(by).map(function (k) { return by[k]; })
+      .sort(function (a, b) { return b.length - a.length || a[0] - b[0]; });
+  }
+
+  function largestComponent(nodes, edges) {
+    var adj = {};
+    nodes.forEach(function (n) { adj[n] = []; });
+    edges.forEach(function (e) { adj[e[0]].push(e[1]); adj[e[1]].push(e[0]); });
+    var seen = {}, best = [];
+    nodes.forEach(function (s) {
+      if (seen[s]) return;
+      var q = [s], comp = [];
+      seen[s] = 1;
+      while (q.length) {
+        var v = q.pop(); comp.push(v);
+        adj[v].forEach(function (u) { if (!seen[u]) { seen[u] = 1; q.push(u); } });
+      }
+      if (comp.length > best.length) best = comp;
+    });
+    return best;
+  }
+
+  function n(v) { return Math.round(v).toLocaleString("en-US"); }
+
+  // --- the run --------------------------------------------------------------
+
+  function compute() {
+    var gamma = +input("gamma").value / 100;
+    var maxCluster = +input("mcs").value;
+    var noise = +input("noise").value;
+    var seed = +input("seed").value;
+    var useLcc = input("lcc").checked;
+    var weighted = input("weighted").checked;
+
+    var corpus = buildCorpus(noise);
+    var edges = corpus.edges;
+    if (!weighted) edges = edges.map(function (e) { return [e[0], e[1], 1, e[3]]; });
+    var nodes = [], i;
+    for (i = 0; i < corpus.N; i++) nodes.push(i);
+
+    var log = [], dropped = 0;
+    if (useLcc) {
+      var keep = largestComponent(nodes, edges), inK = {};
+      keep.forEach(function (x) { inK[x] = 1; });
+      dropped = nodes.length - keep.length;
+      nodes = keep.slice().sort(function (a, b) { return a - b; });
+      edges = edges.filter(function (e) { return inK[e[0]] && inK[e[1]]; });
+    }
+
+    var member = partition(nodes, edges, gamma, seed);
+    var q = modularity(nodes, edges, member, 1);
+    var l0 = groupsOf(nodes, member);
+
+    // Stability: re-run at the next seed and measure how many co-clustered
+    // entity pairs survive. Nothing about the graph changed.
+    var alt = partition(nodes, edges, gamma, seed === 12 ? 1 : seed + 1);
+    var pairsTogether = 0, pairsKept = 0;
+    for (i = 0; i < nodes.length; i++) {
+      for (var j2 = i + 1; j2 < nodes.length; j2++) {
+        if (member[nodes[i]] === member[nodes[j2]]) {
+          pairsTogether++;
+          if (alt[nodes[i]] === alt[nodes[j2]]) pairsKept++;
+        }
+      }
+    }
+
+    // Hierarchical split: re-partition anything over max_cluster_size.
+    var all = l0.map(function (g) { return { level: 0, nodes: g, split: false }; });
+    var queue = all.slice(), head = 0, guard = 0, splitCount = 0, stuck = [];
+    while (head < queue.length && guard++ < 800 && all.length < 400) {
+      var comm = queue[head++];
+      if (comm.nodes.length <= maxCluster || comm.level >= 5) continue;
+      var inS = {};
+      comm.nodes.forEach(function (x) { inS[x] = 1; });
+      var subEdges = edges.filter(function (e) { return inS[e[0]] && inS[e[1]]; });
+      var kids = groupsOf(comm.nodes, partition(comm.nodes, subEdges, gamma, seed));
+      if (kids.length <= 1) { stuck.push(comm.nodes.length); continue; }
+      comm.split = true; splitCount++;
+      kids.forEach(function (k) {
+        var child = { level: comm.level + 1, nodes: k, split: false };
+        all.push(child); queue.push(child);
+      });
+    }
+    var byLevel = {};
+    all.forEach(function (a) { byLevel[a.level] = (byLevel[a.level] || 0) + 1; });
+    var depth = Object.keys(byLevel).length;
+
+    // Matrix: rows are detected communities, columns are planted groups.
+    var planted = corpus.topicMembers.concat(corpus.tightMembers);
+    var rows = l0.map(function (g) {
+      var counts = [], t;
+      for (t = 0; t < COLS.length; t++) counts.push(0);
+      g.forEach(function (x) {
+        var gr = corpus.group[x];
+        if (gr >= 0) counts[gr]++;
+        else if (gr === -1) counts[PLANTED]++;
+        else counts[PLANTED + 1]++;
+      });
+      return { size: g.length, counts: counts, nodes: g };
+    });
+
+    var recovered = 0, recoveredCols = {}, notes = [];
+    planted.forEach(function (g, gi) {
+      var counts = {}, best = null, bestN2 = 0;
+      g.forEach(function (x) { if (member[x] !== undefined) counts[member[x]] = (counts[member[x]] || 0) + 1; });
+      Object.keys(counts).forEach(function (k) { if (counts[k] > bestN2) { bestN2 = counts[k]; best = +k; } });
+      var host = best === null ? null : l0.filter(function (c) { return member[c[0]] === best; })[0];
+      var csize = host ? host.length : 0;
+      var ok = host && bestN2 / g.length >= 0.8 && bestN2 / csize >= 0.7;
+      if (ok) { recovered++; recoveredCols[gi] = 1; }
+      notes.push({ gi: gi, hit: bestN2, size: g.length, csize: csize, ok: !!ok });
+    });
+
+    // A community is "blended" when two different planted groups each put at
+    // least three entities into it. Its report has to describe both at once.
+    rows.forEach(function (r) {
+      var big = 0;
+      for (var t = 0; t < PLANTED; t++) if (r.counts[t] >= 3) big++;
+      r.blended = big >= 2;
+    });
+
+    // --- the decision log ---------------------------------------------------
+    var totalW = 0, edgeCount = edges.length;
+    edges.forEach(function (e) { totalW += e[2]; });
+
+    log.push({
+      kind: "note", tag: "partition",
+      text: "resolution <b>" + gamma.toFixed(2) + "</b> over " + n(nodes.length) +
+        " entities and " + n(edgeCount) + " relationships settles at <b>" + n(l0.length) +
+        "</b> communities, modularity <b>" + q.toFixed(3) +
+        "</b> (scored at resolution 1 so the numbers stay comparable). " +
+        (gamma < 0.9
+          ? "Below 1.0 the size penalty is weaker, so merging two groups into one community still raises the score."
+          : gamma > 1.1
+            ? "Above 1.0 the size penalty is harsher, so splitting a real group in half can raise the score."
+            : "This is the value GraphRAG uses, and it is not adjustable.")
+    });
+
+    notes.slice(TOPICS.length).forEach(function (nt, ti) {
+      var tight = corpus.tightMembers[ti];
+      var internal = 3;   // the group is a triangle: three internal relationships
+      var bound = Math.sqrt(2 * edgeCount);
+      log.push({
+        kind: nt.ok ? "ok" : "warn",
+        tag: "resolution limit",
+        text: "the " + TIGHT[ti].name + " is 3 entities with <b>" + internal +
+          "</b> relationships between them and <b>1</b> to the rest of the graph. " +
+          "Fortunato and Barthelemy showed modularity struggles to resolve a module holding fewer than about " +
+          "sqrt(2L) = <b>" + bound.toFixed(0) + "</b> of the graph's " + n(edgeCount) + " links. " +
+          (nt.ok
+            ? "At this resolution it survives as its own community."
+            : "It is absorbed into a community of <b>" + n(nt.csize) +
+              "</b> entities, and it has no report of its own at any level. Raise resolution to make it visible.")
+      });
+    });
+
+    var over = rows.filter(function (r) { return r.size > maxCluster; }).length;
+    log.push({
+      kind: "cost", tag: "split",
+      text: "<b>" + n(over) + "</b> of " + n(l0.length) + " communities exceed max_cluster_size <b>" +
+        maxCluster + "</b> and are re-partitioned. The tree ends up <b>" + depth +
+        (depth === 1 ? "</b> level deep" : "</b> levels deep") + " holding <b>" + n(all.length) +
+        "</b> communities in total — that is <b>" + n(all.length) +
+        "</b> model calls to write reports, one per community per level. " +
+        (stuck.length
+          ? "But " + n(stuck.length) + " oversized " + (stuck.length === 1 ? "community" : "communities") +
+            " (largest: " + n(Math.max.apply(null, stuck)) +
+            " entities) could not be split at all: every subdivision lowers modularity, so it stays over the limit."
+          : "Every oversized community could be subdivided.")
+    });
+
+    log.push({
+      kind: "note", tag: "level 0",
+      text: "the level-0 partition is computed <b>before</b> max_cluster_size is consulted, so this row of the tree is identical for every value of it. " +
+        "Drag max_cluster_size now: the matrix, the modularity and the recovered count all hold still while the report count moves by a factor of five."
+    });
+
+    if (dropped) {
+      log.push({
+        kind: "warn", tag: "use_lcc",
+        text: "<b>" + n(dropped) + "</b> entities sit outside the largest connected component and were removed before clustering. " +
+          "They get no community, no report, and no row in any answer. Nothing warns you: a query simply never mentions them."
+      });
+    } else {
+      log.push({
+        kind: "ok", tag: "use_lcc",
+        text: "use_lcc is off, so the two detached pairs are clustered too. They form their own tiny communities, and each one costs a full community report."
+      });
+    }
+
+    var stab = pairsTogether ? pairsKept / pairsTogether : 1;
+    log.push({
+      kind: stab < 0.9 ? "warn" : "ok", tag: "seed",
+      text: "re-running with random_seed " + (seed === 12 ? 1 : seed + 1) +
+        " on the identical graph keeps <b>" + Math.round(stab * 100) +
+        "%</b> of the entity pairs that currently share a community. " +
+        "Leiden is stochastic; GraphRAG pins the seed to 0xDEADBEEF so that a rebuild reproduces the index, not because the answer is right."
+    });
+
+    log.push({
+      kind: "note", tag: "weights",
+      text: weighted
+        ? "relationship weights are on: the extraction model's own 1-10 strength guess is being used as the edge weight, so a confidently-scored spurious link pulls two topics together harder than a correct weak one."
+        : "relationship weights are off: every relationship counts as 1. Compare the recovered count with the toggle on — a partition that changes when you stop trusting the model's strength guesses was partly built out of those guesses."
+    });
+
+    return {
+      rows: rows, recoveredCols: recoveredCols, recovered: recovered, planted: planted.length,
+      l0: l0, all: all, depth: depth, q: q, dropped: dropped, maxCluster: maxCluster,
+      log: log, gamma: gamma
+    };
+  }
+
+  function render() {
+    var m = compute();
+
+    out.gamma.textContent = (+input("gamma").value / 100).toFixed(2);
+    out.mcs.textContent = input("mcs").value;
+    out.noise.textContent = input("noise").value;
+    out.seed.textContent = input("seed").value;
+
+    out.rec.textContent = m.recovered + " of " + m.planted;
+    out.l0.textContent = n(m.l0.length);
+    out.depth.textContent = n(m.depth);
+    out.reports.textContent = n(m.all.length);
+    out.mod.textContent = m.q.toFixed(3);
+    out.big.textContent = n(m.rows[0] ? m.rows[0].size : 0);
+    out.drop.textContent = n(m.dropped);
+    out.drop.parentNode.dataset.state = m.dropped ? "warn" : "";
+    out.rec.parentNode.dataset.state = "";
+
+    var head = '<div class="dc-mtx-row dc-mtx-head"><span class="dc-mtx-name">community</span>' +
+      COLS.map(function (c) { return '<span class="dc-mtx-col">' + c + "</span>"; }).join("") + "</div>";
+    out.mtx.innerHTML = head + m.rows.slice(0, 18).map(function (r, i) {
+      var cells = r.counts.map(function (c, ci) {
+        var kind = "";
+        if (c > 0 && ci < PLANTED) kind = r.blended ? "hot" : (m.recoveredCols[ci] ? "calm" : "warm");
+        return '<span class="dc-mtx-col" data-kind="' + kind + '">' + (c || "") + "</span>";
+      }).join("");
+      return '<div class="dc-mtx-row"><span class="dc-mtx-name">c' + i + " &middot; " + r.size + "</span>" + cells + "</div>";
+    }).join("");
+    out.mtx.setAttribute(
+      "aria-label",
+      m.l0.length + " communities detected; " + m.recovered + " of " + m.planted +
+      " planted groups were recovered as a community of their own"
+    );
+
+    var maxSize = m.rows[0] ? m.rows[0].size : 1;
+    out.bars.innerHTML = m.rows.map(function (r) {
+      return '<div class="dc-bar" data-kind="' + (r.size > m.maxCluster ? "max" : "") +
+        '" style="height:' + Math.max(4, (r.size / maxSize) * 100) + '%" title="' +
+        r.size + ' entities"></div>';
+    }).join("") || '<div class="dc-bar" style="height:2%"></div>';
+    out.bars.setAttribute(
+      "aria-label",
+      m.l0.length + " communities sized " + m.rows.map(function (r) { return r.size; }).join(", ") +
+      "; those over " + m.maxCluster + " entities are re-partitioned into a deeper level"
+    );
+
+    out.log.innerHTML = m.log.map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (el) {
+    el.addEventListener("input", render);
+    el.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>What modularity actually maximises</h2>
+
+  <p>
+    Modularity compares your graph to a coin flip. For a candidate partition it
+    computes, for every community, the fraction of the graph's edge weight that
+    falls inside that community, and subtracts the fraction you would expect if
+    the same nodes kept their degrees but were wired at random. Sum that over
+    communities and you have the score. A partition scores well when its
+    communities are surprisingly dense relative to that random baseline.
+  </p>
+
+  <p>
+    Written out for one community, the quantity being maximised is
+    <code>(internal weight / total weight) - resolution &times; (community degree
+    / 2 &times; total weight)&sup2;</code>. The first term rewards edges landing
+    inside. The second is a size penalty: a community's total degree enters
+    squared, so a community twice as large is penalised four times as much.
+    <code>resolution</code> is the multiplier on that penalty and nothing else.
+    Set it to 0.5 and large communities become cheap, so the algorithm merges.
+    Set it to 2.0 and they become expensive, so it splits. That single number is
+    the difference between "five topics" and "thirteen fragments" on the same
+    graph, and you saw both above without touching the corpus.
+  </p>
+
+  <p>
+    Two consequences follow immediately, and both matter more than the choice of
+    algorithm.
+  </p>
+
+  <p>
+    The first is that <b>modularity has a smallest visible scale</b>. Because
+    the baseline is the whole graph, a small group has to beat the odds of being
+    connected by chance across the <em>entire</em> corpus. Fortunato and
+    Barthélemy proved the consequence in 2007: modularity optimisation may fail
+    to separate modules whose internal link count is around
+    <code>sqrt(2L)</code> or smaller, where <code>L</code> is the total number of
+    links, <em>even when the modules are unambiguous</em>. Their example is two
+    cliques joined by a single edge, which modularity merges. In the simulation
+    the audit trio is exactly that construction: three entities, three
+    relationships between them, one relationship out. At 105 relationships the
+    bound is about 14, and 3 is far below it, so the trio disappears into a
+    larger community and never gets a report of its own. On a real corpus with
+    200,000 relationships the bound is around 630 internal links — which means
+    every genuinely small, tightly-knit group in your data is invisible to the
+    clustering at every level of the hierarchy.
+  </p>
+
+  <p>
+    The second is that <b>the resolution that suits your corpus is not the
+    resolution you get</b>. Sweep the slider in the simulation and the recovered
+    count peaks below 1.0 for this graph; a different corpus would peak above
+    it. GraphRAG calls <code>gn.hierarchical_leiden(...)</code> with
+    <code>resolution=1.0</code> written inline, alongside
+    <code>randomness=0.001</code>, <code>use_modularity=True</code> and
+    <code>iterations=1</code>. None of these are exposed through
+    <code>settings.yaml</code>. If you need a different resolution you are
+    editing the package or calling the clustering yourself and writing the
+    communities table by hand.
+  </p>
+</section>
+
+<section>
+  <h2>The level is a splitting cascade, not a zoom control</h2>
+
+  <p>
+    Level 0 is the partition of the whole graph. Level 1 exists only inside
+    communities that were bigger than <code>max_cluster_size</code>, because
+    those get re-partitioned. Level 2 exists only inside the level-1 communities
+    that are <em>still</em> too big. Nothing else creates a level.
+  </p>
+
+  <p>
+    That has an awkward implication for anyone choosing a
+    <code>--community-level</code>: the tree is not the same depth everywhere.
+    A dense region of your graph may go four levels down while a sparse region
+    stops at level 0. Asking for level 2 does not mean "everything at medium
+    granularity" — it means "each entity's deepest community that is at level 2
+    or shallower", which mixes a level-2 fragment of your densest topic with a
+    level-0 community that was never split at all. That is why the same flag
+    behaves so differently on two corpora, and it is the question behind issue
+    1532: "How do we choose a community level given a query? Is this something
+    that we need to experiment with manually?" There is no principled answer
+    because the levels do not mean the same thing across the graph.
+  </p>
+
+  <p>
+    The other half is the cost. Reports are generated for <em>every</em>
+    community at <em>every</em> level, not just the level you intend to query.
+    The indexer explodes the community table so each entity appears once per
+    level it belongs to, and generates one report per community per level, from
+    the deepest level upward. In the simulation, dropping
+    <code>max_cluster_size</code> from 20 to 3 leaves the level-0 partition
+    untouched and takes the report count from 7 to about 35. You paid five times
+    as much for a hierarchy whose top row is character-for-character identical.
+  </p>
+
+  <p>
+    So the real trade the parameter controls is: how much of the graph gets
+    summarised at fine grain. Small <code>max_cluster_size</code> means many
+    small communities deep in the tree, each with a report that names specific
+    entities. Large means few coarse communities whose reports compress dozens
+    of entities into the same 2,000-token cap set by
+    <code>community_reports.max_length</code>. Neither changes what the
+    top-level communities <em>are</em>.
+  </p>
+</section>
+
+<section>
+  <h2>What Leiden guarantees, and three things it does not</h2>
+
+  <p>
+    Leiden exists because Louvain — the algorithm everyone used before it — has
+    a defect that went unnoticed for a decade. Traag, Waltman and van Eck showed
+    in 2019 that Louvain "may yield arbitrarily badly connected communities", up
+    to and including communities that are internally disconnected: two groups of
+    entities with no path between them, reported as one community and therefore
+    summarised into one report. In their experiments up to 25% of communities
+    were badly connected and up to 16% were disconnected. Leiden adds a
+    refinement phase and proves the result cannot happen. That guarantee is the
+    entire reason GraphRAG uses it, and it is worth having.
+  </p>
+
+  <p>
+    It is also the only guarantee you get. Three things it does not give you:
+  </p>
+
+  <p>
+    <b>It is not deterministic across seeds.</b> Leiden visits nodes in a
+    randomised order and accepts moves with a small randomness parameter, so two
+    runs over the identical graph produce different partitions. Move the
+    <code>random_seed</code> slider in the simulation: the graph does not
+    change by one edge, and the community count and the recovered count both
+    move. GraphRAG pins <code>seed = 0xDEADBEEF</code> for this reason. What it
+    buys you is reproducibility, not correctness — and note what it means for
+    incremental indexing. Add documents, re-cluster, and community <em>7</em> is
+    now a different set of entities than it was yesterday. Community ids are not
+    stable identities.
+  </p>
+
+  <p>
+    <b>It does not know what your entities mean.</b> The input is
+    <code>(source, target, weight)</code>. Entity descriptions, types and
+    embeddings are not consulted. Two entities that any reader would file
+    together end up in different communities if the extraction step never
+    emitted a relationship between them, and that is a common outcome —
+    see [[graphrag-entity-resolution|what happens when one entity became four
+    nodes]], which is upstream of everything here. Clustering cannot repair a
+    graph; it can only partition the one it is given.
+  </p>
+
+  <p>
+    <b>It silently discards whatever is not in the main component.</b>
+    <code>use_lcc</code> defaults to true, and it means exactly what it says:
+    build the largest connected component and throw the rest away. A ten-page
+    document whose entities never got linked to the main body of the corpus is
+    not clustered, not summarised, and not retrievable through any community
+    path. Turn the toggle off in the simulation and the two detached pairs
+    reappear as their own communities, each costing a full report.
+  </p>
+
+  <p>
+    There is a related failure that is a genuine bug rather than a design
+    choice. The query-side level filter compares <code>level &lt;= n</code>, and
+    an entity with no community assignment has a missing level, which fails that
+    comparison silently. Issue 2348 reports the result: 10 of 151 entities
+    surviving into the query context. Four separate pull requests are open
+    against it. If your answers are thin in a way that looks like retrieval, count
+    the rows in your entities table and compare with what the query path actually
+    loaded.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it yourself</h2>
+
+  <p>
+    Everything above is visible in the output parquet files before you spend a
+    penny on reports or queries. Three checks, in order of how often they find
+    something.
+  </p>
+
+  <p>
+    <b>The size distribution.</b> Load <code>communities.parquet</code> and
+    group by <code>level</code>, then look at the size of each community. Two
+    shapes are bad news. One giant community holding most of the graph at level
+    0 means the resolution is too low for your corpus, and since you cannot
+    raise it, your real lever is the graph: prune spurious relationships, or
+    raise the extraction quality so the edges you do have are the ones that
+    matter. A long tail of 2- and 3-entity communities at level 0 means the
+    opposite — the graph is fragmented and the connected structure Leiden needs
+    is not there.
+  </p>
+
+  <p>
+    <b>The report count against the level you query.</b>
+    <code>len(communities)</code> is your report bill; the subset at or below
+    your <code>--community-level</code> is what a query reads. If those two
+    numbers are far apart you are paying to summarise levels you never look at.
+    Raise <code>max_cluster_size</code> until the tree stops growing levels you
+    do not query.
+  </p>
+
+  <p>
+    <b>The entities that vanished.</b> Compare
+    <code>len(entities)</code> with the number of distinct entity titles
+    appearing across all communities. The difference is what
+    <code>use_lcc</code> removed, and it is usually larger than people expect on
+    a corpus of unrelated documents. If it is more than a few percent, your
+    corpus is not one graph; consider indexing the disconnected parts
+    separately rather than letting them be deleted.
+  </p>
+
+  <p>
+    For a direct read on partition quality, GraphRAG ships modularity
+    calculations in <code>graphrag/graphs/modularity.py</code> — root, leaf,
+    whole-graph and largest-component variants. A modularity near 0 means the
+    partition is no better than chance and community reports are summarising
+    noise. Values around 0.4 to 0.7 are the normal range for a graph with real
+    structure, which is the band the simulation sits in at default settings.
+  </p>
+
+  <div class="dc-quiz" id="dc-leiden-quiz">
+    <p class="dc-quiz-q">
+      Your index has 900 communities at level 0 and you think that is too many —
+      the reports are fragmentary. You change <code>max_cluster_size</code> from
+      10 to 40 and re-index. What happens to the level-0 communities?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="fewer">There are far fewer, and each is bigger</button>
+      <button type="button" data-choice="same" data-correct="1">There are still 900, in the same shape</button>
+      <button type="button" data-choice="more">There are more, because splitting is deferred</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: what this tree costs to build, one model call per community per level
+    on top of the extraction bill, in
+    [[graphrag-indexing-cost|the indexing cost lesson]]; and what happens when a
+    query walks the graph directly instead of reading its summaries, in
+    [[graphrag-multi-hop-traversal|multi-hop traversal]]. If the communities look
+    wrong and you suspect the graph rather than the clustering, the problem is
+    usually one entity that became four nodes — start at
+    [[graphrag-entity-resolution|entity resolution]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-leiden-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    fewer: "That is what the name suggests, but the level-0 partition is computed before max_cluster_size is consulted. The parameter only governs which of the resulting communities get re-partitioned into a deeper level.",
+    same: "Right. Level 0 is unchanged; what you removed is the deeper levels. Your report count drops sharply and your reports get coarser, but the 900 top-level communities are the same 900. To change those you would need a different resolution, which GraphRAG does not expose, or a different graph.",
+    more: "No — deferring the split cannot create level-0 communities. Raising the threshold produces fewer communities in total, all of them from the deeper levels that no longer exist."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

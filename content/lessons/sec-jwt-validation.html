@@ -1,0 +1,711 @@
+<section>
+  <p class="dc-lede">
+    A verified signature answers one question: were these exact bytes signed by
+    a key I hold? It does not answer who issued the token, who it was minted
+    for, what kind of token it is, or whether it is still in date. Every one of
+    those is a separate check, and a library called with defaults performs none
+    of them.
+  </p>
+
+  <p>
+    The panel below is a resource server — a billing API — deciding whether to
+    accept a bearer token. On the left is the token as presented. On the right
+    is the set of checks the verifier has been configured to run. Turn the
+    checks off one at a time and read the log: it prints every step of the
+    validation pipeline, the verdict, and the reason.
+  </p>
+
+  <p>
+    Start with the <b>jwt.verify(token, key)</b> preset and leave the token
+    legitimate. It is accepted, and the log is almost entirely grey — steps that
+    did not run. Now change one thing about the token. The verdict does not
+    move.
+  </p>
+
+  <div class="dc-sim" id="dc-jwt">
+    <div class="dc-controls">
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">The token as presented</legend>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">alg header</span>
+          <select data-in="alg">
+            <option value="RS256">RS256 — the issuer's signing algorithm</option>
+            <option value="none">none — header declares an unsecured JWT</option>
+            <option value="HS256">HS256 — header asks for a symmetric MAC</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">key hint in the header</span>
+          <select data-in="key">
+            <option value="known">kid 2026-05-a — a key in the issuer's key set</option>
+            <option value="unknown">kid 2027-01-x — not in the issuer's key set</option>
+            <option value="jku">jku — header names its own key set URL</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">iss claim</span>
+          <select data-in="iss">
+            <option value="a">/tenant-a — your issuer</option>
+            <option value="b">/tenant-b — another tenant, same provider</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">aud claim</span>
+          <select data-in="aud">
+            <option value="this">the billing API</option>
+            <option value="sibling">the notifications API — same issuer</option>
+            <option value="client">spa-client-7f3 — an ID token's audience</option>
+            <option value="none">absent</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">exp claim</span>
+          <select data-in="exp">
+            <option value="fresh">9 minutes from now</option>
+            <option value="stale">40 minutes ago</option>
+          </select>
+        </label>
+      </fieldset>
+
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">What the verifier checks</legend>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="algs"> <span>Accept only algorithms on a fixed list</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="keysrc"> <span>Take keys only from the issuer's configured key set</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="exps"> <span>Check <code>exp</code> (60s skew allowed)</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="isss"> <span>Check <code>iss</code> equals the expected issuer</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="auds"> <span>Check <code>aud</code> contains this API</span></label>
+        </div>
+        <p class="dc-help">
+          Signature verification always runs. It is the check nobody forgets.
+        </p>
+        <div class="dc-presets">
+          <button type="button" data-preset="naive">jwt.verify(token, key)</button>
+          <button type="button" data-preset="common">signature + expiry</button>
+          <button type="button" data-preset="full">RFC 8725</button>
+        </div>
+      </fieldset>
+    </div>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="verdict">—</b><span>this verifier says</span></div>
+      <div class="dc-readout"><b data-out="correct">—</b><span>a correct verifier says</span></div>
+      <div class="dc-readout"><b data-out="stopped">—</b><span>stopped at</span></div>
+      <div class="dc-readout"><b data-out="skipped">—</b><span>checks not run</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>The token, decoded — all values illustrative</figcaption>
+      <pre class="dc-wire" data-out="wire" aria-label="Decoded token header and claims"></pre>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Validation pipeline</figcaption>
+      <div class="dc-vlog" data-out="log" aria-live="polite"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> check ran ·
+        <span class="dc-swatch dc-swatch--merged"></span> nothing to check ·
+        <span class="dc-swatch dc-swatch--hot"></span> the gap this token walked through
+      </p>
+    </figure>
+
+    <p class="dc-consequence" data-out="effect" aria-live="polite"></p>
+  </div>
+
+  <p>
+    The instructive combination is <b>alg: none</b> with the naive preset. There
+    is no signature at all — the third segment of the token is empty — and the
+    token is still accepted, because a verifier that reads its instructions out
+    of the header will faithfully carry out an instruction to check nothing.
+    Turn on the algorithm list and the same token is rejected before a key is
+    ever loaded. That ordering is the whole idea: the algorithm is a property of
+    your configuration, never of the token.
+  </p>
+
+<style>
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.75rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-sim select {
+    width: 100%;
+    font: inherit;
+    font-size: 0.85rem;
+    padding: 0.35rem 0.4rem;
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+  }
+  .dc-presets { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.35rem; }
+  .dc-presets button {
+    font: 500 0.72rem/1 var(--mono);
+    padding: 0.42rem 0.6rem;
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+    cursor: pointer;
+  }
+  .dc-presets button:hover { border-color: var(--ink); }
+  .dc-wire {
+    margin: 0;
+    padding: 0.9rem 0;
+    font: 400 0.76rem/1.6 var(--mono);
+    white-space: pre-wrap;
+    word-break: break-word;
+    color: var(--muted);
+  }
+  .dc-wire b { color: var(--ink); font-weight: 600; }
+  .dc-vlog { border-top: 1px solid var(--rule); font: 400 0.78rem/1.55 var(--mono); }
+  .dc-vrow {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.45rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-vtag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-vrow[data-kind="pass"] .dc-vtag { color: var(--calm); }
+  .dc-vrow[data-kind="reject"] .dc-vtag { color: var(--calm); }
+  .dc-vrow[data-kind="gap"] .dc-vtag { color: var(--hot); }
+  .dc-vrow[data-kind="gap"] { background: var(--hot-wash); }
+  .dc-vrow[data-kind="skip"] .dc-vtag { color: var(--muted); }
+  .dc-vrow[data-kind="skip"] span:last-child { color: var(--muted); }
+  .dc-vlog b { font-weight: 600; }
+  .dc-consequence {
+    margin: 1.25rem 0 0;
+    font-size: 0.9rem;
+    line-height: 1.6;
+    min-height: 1.2em;
+  }
+  .dc-consequence[data-kind="bad"] { color: var(--hot); }
+  .dc-consequence[data-kind="ok"] { color: var(--muted); }
+  .dc-readout--hero[data-state="ok"] b { color: var(--calm); }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-jwt");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  // Everything here is an illustrative model of a validation pipeline. The
+  // identifiers are deliberately fictional .test names and the signature is a
+  // placeholder string, not a real token.
+  var ISS_OK = "https://login.example-idp.test/tenant-a";
+  var ISS_OTHER = "https://login.example-idp.test/tenant-b";
+  var AUD_OK = "https://api.example.test/billing";
+  var AUD_SIB = "https://api.example.test/notifications";
+  var AUD_CLIENT = "spa-client-7f3";
+  var NOW = 1786000000;
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  function token() {
+    return {
+      alg: input("alg").value,
+      key: input("key").value,
+      iss: input("iss").value === "a" ? ISS_OK : ISS_OTHER,
+      tenant: input("iss").value,
+      audKind: input("aud").value,
+      aud: { "this": AUD_OK, sibling: AUD_SIB, client: AUD_CLIENT, none: null }[input("aud").value],
+      fresh: input("exp").value === "fresh"
+    };
+  }
+
+  function checks(all) {
+    if (all) return { algs: true, keysrc: true, exps: true, isss: true, auds: true };
+    return {
+      algs: input("algs").checked,
+      keysrc: input("keysrc").checked,
+      exps: input("exps").checked,
+      isss: input("isss").checked,
+      auds: input("auds").checked
+    };
+  }
+
+  function wire(t) {
+    var header = { alg: t.alg, typ: "at+jwt" };
+    if (t.key === "jku") {
+      header.jku = "https://static.example-cdn.test/pub/keys.json";
+      header.kid = "k1";
+    } else {
+      header.kid = t.key === "known" ? "2026-05-a" : "2027-01-x";
+    }
+    var claims = {
+      iss: t.iss,
+      sub: "user-84213",
+      aud: t.aud,
+      exp: t.fresh ? NOW + 540 : NOW - 2400,
+      iat: NOW - 300,
+      scope: "invoices:write"
+    };
+    if (t.aud === null) delete claims.aud;
+    var sig = t.alg === "none" ? "" : "«placeholder signature over header.payload»";
+    return "<b>header</b>  " + JSON.stringify(header, null, 2).replace(/\n/g, "\n         ") +
+      "\n\n<b>claims</b>  " + JSON.stringify(claims, null, 2).replace(/\n/g, "\n         ") +
+      "\n\n<b>sig</b>     " + (sig === "" ? "(empty third segment)" : sig) +
+      "\n\n         verifier expects iss " + ISS_OK + "\n         verifier expects aud " + AUD_OK +
+      "\n         verifier holds the RSA public keys 2026-05-a, 2026-02-a\n         wall clock " + NOW;
+  }
+
+  // The pipeline. Each step appends a row and may stop the run, exactly as a
+  // short-circuiting verifier would.
+  function run(t, c) {
+    var log = [];
+    var add = function (tag, kind, text) { log.push({ tag: tag, kind: kind, text: text }); };
+    var stopped = null;
+    var stop = function (tag, text) {
+      add(tag, "reject", text);
+      stopped = tag;
+    };
+
+    // 1. algorithm
+    if (c.algs) {
+      if (t.alg !== "RS256") {
+        stop("algorithm", "Header says <b>alg: " + t.alg + "</b>. The accepted set is <b>[\"RS256\"]</b>, taken from configuration and never from the token. Rejected before a key is loaded.");
+      } else {
+        add("algorithm", "pass", "Header says <b>alg: RS256</b>, which is on the configured list.");
+      }
+    } else if (t.alg === "RS256") {
+      add("algorithm", "skip", "No allowlist. The header happens to say RS256, so nothing goes wrong today.");
+    } else {
+      add("algorithm", "gap", "No allowlist, so the verifier will do whatever <b>alg: " + t.alg + "</b> asks. It has to read this field before it can check any signature, which is exactly why the field cannot be trusted.");
+    }
+    if (stopped) return { verdict: "rejected", at: stopped, log: log };
+
+    // 2. key resolution
+    if (t.key === "unknown") {
+      stop("key", "No key with <b>kid 2027-01-x</b> in the issuer's key set, so there is nothing to verify against. This is the rotation failure, not an attack: the issuer signed with a key this verifier has not fetched.");
+    } else if (t.key === "jku") {
+      if (c.keysrc) {
+        stop("key", "The header carries a <b>jku</b> naming its own key set. Ignored: keys come only from the issuer's configured jwks_uri, and <code>kid</code> selects among those. <b>k1</b> is not one of them.");
+      } else {
+        add("key", "gap", "The verifier resolved the key by following the token's own <b>jku</b> header. The token has nominated the key that will judge it, so the signature check below is a formality.");
+      }
+    } else {
+      add("key", c.keysrc ? "pass" : "skip", "<b>kid 2026-05-a</b> resolves to a key in the issuer's published key set." + (c.keysrc ? "" : " No constraint on where keys may come from, but this token did not ask for one."));
+    }
+    if (stopped) return { verdict: "rejected", at: stopped, log: log };
+
+    // 3. signature — always attempted
+    if (t.alg === "none") {
+      add("signature", "gap", "Third segment is empty. With <b>alg: none</b> there is nothing to verify, and a verifier taking instructions from the header reports success. The claims below are simply whatever the presenter typed.");
+    } else if (t.alg === "HS256") {
+      add("signature", "gap", "The header asked for HMAC-SHA256, so the RSA <b>public</b> key held for this issuer was used as the HMAC secret. That key is published at the issuer's jwks_uri, so the MAC verifies. Cryptographically correct, and worth nothing.");
+    } else {
+      add("signature", "pass", "RSA-SHA256 verifies against <b>2026-05-a</b>. Established: these bytes were signed by that key and are unaltered. Not established: who this token is for.");
+    }
+
+    // 4. exp
+    if (c.exps) {
+      if (t.fresh) {
+        add("exp", "pass", "exp is 9 minutes ahead of the wall clock, inside the 60s skew allowance.");
+      } else {
+        stop("exp", "exp is <b>40 minutes in the past</b>. Rejected — RFC 7519 §4.1.4: a JWT MUST NOT be accepted on or after its expiry.");
+      }
+    } else {
+      add("exp", t.fresh ? "skip" : "gap", t.fresh
+        ? "Not checked. The token happens to be in date."
+        : "Not checked. The token expired <b>40 minutes ago</b> and the verifier has no opinion about it.");
+    }
+    if (stopped) return { verdict: "rejected", at: stopped, log: log };
+
+    // 5. iss
+    if (c.isss) {
+      if (t.tenant === "a") {
+        add("iss", "pass", "iss matches the expected issuer exactly, so the key that signed this really is that issuer's key.");
+      } else {
+        stop("iss", "iss is <b>" + ISS_OTHER + "</b>, not the configured issuer. Rejected — a valid signature from a neighbouring tenant of the same provider is still not your issuer.");
+      }
+    } else {
+      add("iss", t.tenant === "a" ? "skip" : "gap", t.tenant === "a"
+        ? "Not checked. This token is from the right issuer anyway."
+        : "Not checked. The token was minted for <b>tenant-b</b> of the same provider, and the verifier never looked.");
+    }
+    if (stopped) return { verdict: "rejected", at: stopped, log: log };
+
+    // 6. aud
+    if (c.auds) {
+      if (t.audKind === "this") {
+        add("aud", "pass", "aud names this API. RFC 7519 §4.1.3: the principal processing the token has identified itself in the audience.");
+      } else if (t.audKind === "none") {
+        stop("aud", "No <b>aud</b> claim. Rejected — RFC 8725 §3.9: when one issuer serves several relying parties, a token with no audience is a token for no one.");
+      } else {
+        stop("aud", "aud is <b>" + t.aud + "</b>, which is not this API. Rejected — this is the substitution case in RFC 8725 §2.7, and the claim check is the only thing that catches it.");
+      }
+    } else {
+      add("aud", t.audKind === "this" ? "skip" : "gap",
+        t.audKind === "this" ? "Not checked. This token was for this API anyway."
+        : t.audKind === "none" ? "Not checked, and there is no <b>aud</b> claim to check."
+        : "Not checked. The token names <b>" + t.aud + "</b> as its audience and this API accepted it regardless.");
+    }
+    if (stopped) return { verdict: "rejected", at: stopped, log: log };
+
+    return { verdict: "accepted", at: null, log: log };
+  }
+
+  function consequences(t) {
+    var reasons = [];
+    if (t.alg === "none") reasons.push("nothing signed these claims");
+    if (t.alg === "HS256") reasons.push("the signature was made with a key the issuer publishes");
+    if (t.key === "jku") reasons.push("the token chose its own verification key");
+    if (!t.fresh) reasons.push("it expired 40 minutes ago");
+    if (t.tenant === "b") reasons.push("it belongs to another tenant");
+    if (t.audKind === "sibling") reasons.push("it was minted for the notifications service");
+    if (t.audKind === "client") reasons.push("it is an ID token for a browser client, not an API access token");
+    if (t.audKind === "none") reasons.push("it names no audience");
+    return reasons;
+  }
+
+  function render() {
+    var t = token();
+    var mine = run(t, checks(false));
+    var ideal = run(t, checks(true));
+
+    out.wire.innerHTML = wire(t);
+    out.verdict.textContent = mine.verdict;
+    out.correct.textContent = ideal.verdict;
+    out.stopped.textContent = mine.at || "nothing";
+    var c = checks(false);
+    var off = 0;
+    for (var k in c) { if (!c[k]) off++; }
+    out.skipped.textContent = off + " of 5";
+    out.skipped.parentNode.dataset.state = off ? "warn" : "";
+
+    var divergent = mine.verdict === "accepted" && ideal.verdict === "rejected";
+    out.verdict.parentNode.dataset.state = divergent ? "" : "ok";
+
+    out.log.innerHTML = mine.log.map(function (l) {
+      return '<div class="dc-vrow" data-kind="' + l.kind + '"><span class="dc-vtag">' +
+        l.tag + '</span><span>' + l.text + "</span></div>";
+    }).join("");
+
+    var reasons = consequences(t);
+    if (divergent) {
+      out.effect.dataset.kind = "bad";
+      out.effect.innerHTML = "Accepted, and it should not have been: " + reasons.join("; ") +
+        ". The billing API is about to act on <b>scope: invoices:write</b> for <b>sub user-84213</b> on this token's say-so.";
+    } else if (mine.verdict === "accepted") {
+      out.effect.dataset.kind = "ok";
+      out.effect.innerHTML = "Accepted, correctly. Count how many rows above are grey — with those checks off, this token and a hostile one take exactly the same path to the same verdict.";
+    } else {
+      out.effect.dataset.kind = "ok";
+      out.effect.innerHTML = "Rejected at <b>" + mine.at + "</b>. Everything after that step never ran, which is why the one error your logs show is rarely the only thing wrong with a token.";
+    }
+  }
+
+  var PRESETS = {
+    naive: { algs: false, keysrc: false, exps: false, isss: false, auds: false },
+    common: { algs: false, keysrc: false, exps: true, isss: false, auds: false },
+    full: { algs: true, keysrc: true, exps: true, isss: true, auds: true }
+  };
+
+  Array.prototype.forEach.call(root.querySelectorAll("[data-preset]"), function (b) {
+    b.addEventListener("click", function () {
+      var p = PRESETS[b.getAttribute("data-preset")];
+      for (var k in p) { input(k).checked = p[k]; }
+      render();
+    });
+  });
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Why the header cannot be trusted, even though it is signed</h2>
+
+  <p>
+    The usual objection is that the JOSE header is inside the signed input, so
+    tampering with it should break the signature. That is true and it does not
+    help. To check a signature at all, the verifier must first decide which
+    algorithm to run and which key to run it with — and the only place that
+    information appears in the token is the header it has not yet verified.
+    <code>alg</code> is consumed before verification, so at the moment of use it
+    is unauthenticated input. RFC 7515 §4.1.1 makes <code>alg</code> mandatory
+    precisely so the verifier knows what to do; it never says the verifier
+    should obey it.
+  </p>
+
+  <p>
+    RFC 8725 — the JWT Best Current Practices document — states the rule as an
+    implementation requirement in §3.1: a library MUST let the caller specify a
+    supported set of algorithms and MUST NOT use any others, and each key MUST
+    be used with exactly one algorithm. Two distinct failures follow from
+    ignoring it, both listed in §2.1:
+  </p>
+
+  <ul>
+    <li>
+      <b><code>alg: none</code></b>. The unsecured JWS is a real, registered
+      variant with an empty signature segment. A verifier without an allowlist
+      treats "no signature" as "signature checked".
+    </li>
+    <li>
+      <b>RS256 rewritten as HS256</b>. The verifier holds one key for the
+      issuer: an RSA public key. Handed a token whose header asks for HMAC, a
+      library that takes a single opaque key parameter and picks the algorithm
+      from the header will use those public key bytes as the HMAC secret. The
+      key is <em>published</em> — the issuer serves it from its
+      <code>jwks_uri</code> — so the MAC verifies. RFC 8725 cites this as
+      CVE-2015-9235.
+    </li>
+  </ul>
+
+  <p>
+    Note what this means for the defence: rejecting <code>none</code> is not
+    enough. The second case uses a perfectly respectable algorithm. Only an
+    allowlist bound to the key type closes both. Set the token to
+    <b>HS256</b> in the panel with the algorithm check off and read the
+    signature line — it says <em>verified</em>, and that is the honest report of
+    what the cryptography did.
+  </p>
+
+  <p>
+    Most maintained libraries now refuse to verify without an explicit
+    algorithm list. The failure survives in the layers people write around
+    them: gateway plugins, bespoke middleware, a helper that takes
+    <code>alg</code> from the decoded header "so it works with both our
+    issuers", and test doubles that leak into production paths.
+  </p>
+</section>
+
+<section>
+  <h2><code>kid</code> is a hint, not an instruction</h2>
+
+  <p>
+    RFC 7515 §4.1.4 defines <code>kid</code> as "a hint indicating which key was
+    used" — it selects among keys you already trust. The failure is treating it
+    as a lookup instruction, and the sharpest form of that is the sibling
+    headers <code>jku</code> (§4.1.2) and <code>x5u</code> (§4.1.5), which carry
+    a URL. A verifier that resolves a key by dereferencing a URL the token
+    supplies has let the token nominate its own judge. RFC 8725 §3.10 asks
+    implementations to treat all of these as untrusted received claims: don't
+    follow <code>jku</code> or <code>x5u</code> blindly, because it is
+    server-side request forgery with extra steps, and sanitise <code>kid</code>
+    before it reaches a database or directory lookup.
+  </p>
+
+  <p>
+    Select the <b>jku</b> option and toggle the key-source check. With it on,
+    the log rejects at key resolution and never reaches the signature. With it
+    off, the signature verifies perfectly — against a key the presenter chose.
+    This is the case where "the signature is valid" is most obviously worthless.
+  </p>
+
+  <p>
+    The correct binding is the one RFC 8725 §3.8 requires: the keys used must
+    belong to the issuer. In OpenID Connect that binding is concrete — the
+    <code>iss</code> value is an HTTPS URL whose metadata document names a
+    <code>jwks_uri</code>, and that URL is the only place keys come from. So
+    <code>iss</code> checking is not merely a claim check; it is what makes key
+    resolution meaningful. Checking <code>iss</code> while accepting keys from
+    anywhere, or resolving keys correctly while ignoring <code>iss</code>, each
+    leaves half the binding undone.
+  </p>
+
+  <p>
+    Choose <b>kid 2027-01-x</b> to see the other outcome, the one your on-call
+    rotation actually meets: no matching key, rejected either way,
+    <code>IDX10501 Signature validation failed. Unable to match 'kid'</code> or
+    your stack's equivalent. That is a key-rotation liveness bug — the issuer
+    signed with a key your cache has not picked up — and it is worth learning to
+    tell apart from the security cases above, because the log line looks
+    similar and the fix is completely different. See
+    [[sec-jwks-key-rotation|how key sets rotate]].
+  </p>
+</section>
+
+<section>
+  <h2><code>aud</code> and the substitution attack</h2>
+
+  <p>
+    RFC 8725 §2.7 names this directly. A token legitimately presented to one
+    recipient is replayed by that recipient at a different one. Nothing is
+    forged; the signature is genuine, the issuer is yours, the token is in
+    date. The notifications service, holding a real token a user gave it, calls
+    the billing API with it. If billing checks only the signature, the call
+    succeeds.
+  </p>
+
+  <p>
+    That is why RFC 7519 §4.1.3 is unusually strong for an optional claim: each
+    principal processing a JWT MUST identify itself with a value in
+    <code>aud</code>, and if it does not find itself there when the claim is
+    present, it MUST reject the token. RFC 8725 §3.9 completes the rule for the
+    common case — if one issuer serves more than one relying party, the token
+    MUST carry <code>aud</code> and the recipient MUST reject it when the
+    audience is absent or not associated with it. In the panel, the
+    <b>absent</b> option is the one people find surprising: a missing
+    <code>aud</code> is not a pass, it is a token that names no recipient and
+    therefore names no one.
+  </p>
+
+  <p>
+    The <b>spa-client-7f3</b> option is the neighbouring problem, cross-JWT
+    confusion (§2.8): an OIDC ID token is a JWT from the same issuer, signed
+    with the same key, whose audience is the browser client's ID. It is a
+    statement about who logged in, not an authorisation to call anything. An
+    API that verifies signatures and skips <code>aud</code> cannot tell the two
+    apart. RFC 8725 §3.11 and §3.12 add the defence-in-depth layer: give each
+    kind of token an explicit <code>typ</code> — <code>at+jwt</code> for OAuth
+    access tokens — and write validation rules for different kinds of token
+    that are mutually exclusive, so one profile's rules reject the other's
+    tokens outright.
+  </p>
+
+  <p>
+    <code>iss</code> deserves the same suspicion. Multi-tenant providers issue
+    tokens per tenant from the same infrastructure; some serve them from the
+    same key. Select <b>/tenant-b</b> and turn the issuer check off, and a
+    signature from your own provider carries someone else's tenant into your
+    API. This is also the check that people quietly weaken first, usually by
+    accepting a list of issuers during a migration and never trimming it back.
+  </p>
+</section>
+
+<section>
+  <h2>Where validation ends</h2>
+
+  <p>
+    Every check in the panel is a check on the token in front of you. None of
+    them is a check on the world. Three limits follow, and they are the reason
+    stateless tokens are a trade rather than a free win.
+  </p>
+
+  <p>
+    <b>There is no revocation.</b> A signed, unexpired, correctly audienced
+    token remains valid until <code>exp</code>, whatever has happened to the
+    session behind it. A user disabled at 10:00 keeps working until their
+    access token runs out. The only levers are short lifetimes, a denylist
+    consulted on every request, or token introspection — and the last two put
+    the network call back that JWTs were adopted to remove. See
+    [[sec-token-revocation|the revocation problem]].
+  </p>
+
+  <p>
+    <b>Clock skew is a real parameter.</b> RFC 7519 §4.1.4 permits "some small
+    leeway, usually no more than a few minutes" on <code>exp</code>, and §4.1.5
+    the same on <code>nbf</code>. Leeway of an hour to make a flaky test pass is
+    an hour of extra token lifetime for every token, and it never gets removed.
+  </p>
+
+  <p>
+    <b>Validation is not confidentiality.</b> The payload is base64url, not
+    encryption. Anything in a JWT is readable by anything that handles it,
+    including proxies, logs and browser storage.
+  </p>
+</section>
+
+<section>
+  <h2>Checking your own service</h2>
+
+  <p>
+    Read the call site, not the middleware's name. What you are looking for is a
+    verification call whose arguments do not mention an algorithm list, an
+    audience and an issuer:
+  </p>
+
+  <ul>
+    <li>
+      <b>Node,</b> <code>jsonwebtoken</code>: <code>jwt.verify(t, key)</code>
+      with no options object. The <code>algorithms</code>, <code>audience</code>
+      and <code>issuer</code> options each default to unchecked.
+    </li>
+    <li>
+      <b>Python,</b> PyJWT: <code>jwt.decode(t, key, algorithms=[...])</code>
+      without <code>audience=</code> and <code>issuer=</code>. Worse,
+      <code>options={"verify_signature": False}</code> disables the claim checks
+      too — a combination people reach for while debugging and then commit.
+    </li>
+    <li>
+      <b>Go,</b> <code>golang-jwt</code>: a <code>Keyfunc</code> that returns a
+      key without inspecting <code>token.Method</code>. That function is the
+      algorithm allowlist; if it ignores the method, there isn't one.
+    </li>
+    <li>
+      <b>Java / Spring:</b> a <code>JwtDecoder</code> built from a JWK set URL
+      alone. Issuer and audience live in the
+      <code>OAuth2TokenValidator</code> chain, and the audience validator is the
+      one you have to add yourself.
+    </li>
+    <li>
+      <b>Gateways:</b> whatever your ingress calls its JWT plugin, find the
+      field that lists permitted algorithms and the field that lists accepted
+      audiences. If either is blank, it is not filtering on them.
+    </li>
+  </ul>
+
+  <p>
+    Then test it from outside, in staging: take a token your own service issues
+    for a <em>different</em> audience and present it to this API. That single
+    request is the whole of the substitution attack from the defender's side,
+    and a correct service answers 401 with an audience error. If it answers 200,
+    you have found it. This is also the test to put in CI, because audience
+    checking is configuration and configuration regresses silently.
+  </p>
+
+  <div class="dc-quiz" id="dc-jwt-quiz">
+    <p class="dc-quiz-q">
+      Your API rejects <code>alg: none</code>, pins the issuer, checks
+      <code>exp</code>, and resolves keys only from the issuer's
+      <code>jwks_uri</code>. It does not check <code>aud</code>. Your identity
+      provider also issues tokens to an internal reporting service. What is
+      exposed?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="nothing">Nothing — every token is genuinely from our issuer</button>
+      <button type="button" data-choice="sub" data-correct="1">The reporting service's token works on this API</button>
+      <button type="button" data-choice="forge">An attacker can forge tokens</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: the flow that hands out these tokens in the first place, and the two
+    parameters everyone conflates —
+    [[sec-oauth-pkce-state|PKCE and the state parameter]]. Then the other
+    validation pipeline engineers assume is one check,
+    [[sec-tls-chain-validation|certificate chain validation]], and the storage
+    side of authentication, [[sec-password-hashing-kdf|password hashing and
+    work factors]].
+  </p>
+</section>
+
+
+<script>
+(function () {
+  var root = document.getElementById("dc-jwt-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    nothing: "Every token is from your issuer, and that is the problem. The reporting service holds real, correctly signed, in-date tokens from that issuer. Without an aud check, this API cannot distinguish them from its own.",
+    sub: "Right. This is RFC 8725 §2.7 substitution: a token legitimately issued to one recipient, replayed at another. Nothing is forged, so no signature or issuer check can see it. Only the audience claim carries that information.",
+    forge: "No — with the algorithm list, pinned issuer and a key set fetched from the issuer, forgery is closed off. The exposure is replay of genuine tokens by another legitimate holder."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

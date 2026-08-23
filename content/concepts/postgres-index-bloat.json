@@ -1,0 +1,168 @@
+{
+  "slug": "postgres-index-bloat",
+  "title": "Why a B-tree Index Never Shrinks",
+  "aliases": [
+    "index bloat",
+    "B-tree index bloat",
+    "REINDEX CONCURRENTLY",
+    "pgstatindex",
+    "pgstattuple",
+    "avg_leaf_density",
+    "leaf_fragmentation",
+    "bottom-up index deletion",
+    "deduplicate_items",
+    "index fillfactor",
+    "half-dead page",
+    "leaf page split"
+  ],
+  "technology": "Postgres",
+  "subsystem": [
+    "storage",
+    "indexes",
+    "btree"
+  ],
+  "difficulty": 4,
+  "readMinutes": 18,
+  "status": "review",
+  "tier": "pro",
+  "summary": "A B-tree leaf page is only ever split, never merged: nbtree deletes a page when it becomes completely empty and has no mechanism for combining two half-empty neighbours, so an index whose keys are deleted evenly keeps every page it ever allocated at whatever density the deletes left behind, and only a rebuild recovers the space.",
+  "misconception": "That index bloat is table bloat in a different file, so VACUUM will eventually clear it and VACUUM FULL on the table certainly will. VACUUM deletes the dead index entries and reports success, but it can free a leaf page only if that page ends up entirely empty — and the workload that bloats an index worst, deleting most but not all of the keys in every range, produces almost no empty pages at all. The index sits at 10% density forever, and REINDEX, not VACUUM, is the operation that fixes it.",
+  "edges": [
+    {
+      "slug": "postgres-hot-updates",
+      "kind": "prerequisite",
+      "note": "Non-HOT updates are where most version-churn index entries come from in the first place."
+    },
+    {
+      "slug": "postgres-mvcc-vacuum",
+      "kind": "prerequisite",
+      "note": "Index entries become dead by the same visibility rule that makes heap tuples dead."
+    },
+    {
+      "slug": "postgres-vacuum-full-alternatives",
+      "kind": "next",
+      "note": "REINDEX CONCURRENTLY is the index-shaped member of the same family of online rewrites."
+    },
+    {
+      "slug": "postgres-index-only-scans",
+      "kind": "mentions",
+      "note": "A bloated index costs an index-only scan more pages for the same rows."
+    },
+    {
+      "slug": "postgres-autovacuum-tuning",
+      "kind": "mentions",
+      "note": "Index cleanup is a phase of vacuum, and vacuum_index_cleanup can switch it off entirely."
+    },
+    {
+      "slug": "postgres-replication-slots",
+      "kind": "mentions",
+      "note": "A deleted index page is recyclable only once its stamped XID is visible to everyone, which a slot can hold back."
+    },
+    {
+      "slug": "postgres-free-space-map",
+      "kind": "mentions",
+      "note": "A deleted leaf page goes to the index's own FSM, which tracks whole empty pages rather than free space inside a page; the panel's 'free pages a split can reuse' readout is that queue."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://news.ycombinator.com/item?id=28486623",
+      "source": "hackernews",
+      "signal": "179 points, 89 comments",
+      "weight": 89,
+      "note": "PostgreSQL 14's index bloat work reached the front page; the comments show that even experienced users could not say what does and does not make an index shrink.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/281728/vacuum-analyse-not-reducing-index-bloat-only-vacuum-full",
+      "source": "stackoverflow",
+      "signal": "1 vote, 1,144 views, 1 answer",
+      "weight": 1144,
+      "note": "The exact misconception in the title: vacuum ran, the index did not shrink, so the conclusion drawn is that only VACUUM FULL works.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/62642234/index-size-after-autovacuum",
+      "source": "stackoverflow",
+      "signal": "3 votes, 5,083 views, 2 answers",
+      "weight": 5083,
+      "note": "Autovacuum ran to completion and the index file is unchanged; the asker expects the file to track its contents.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/72596661/postgresql-index-bloat-ratio-more-than-table-bloat-ratio-and-autovacuum-vacuum-s",
+      "source": "stackoverflow",
+      "signal": "3 votes, 1,534 views, 1 answer",
+      "weight": 1534,
+      "note": "Notices that the index bloat ratio exceeds the table's and reaches for autovacuum_vacuum_scale_factor, which cannot affect it.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/254305/what-accounts-for-a-large-single-index-size-other-than-bloat",
+      "source": "stackoverflow",
+      "signal": "5 votes, 476 views, 1 answer",
+      "weight": 476,
+      "note": "Trying to account for an index's size without a model of page splits or leaf density.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/56704625/index-bloat-on-gin-index-for-insert-only-table",
+      "source": "stackoverflow",
+      "signal": "0 votes, 434 views, 0 answers",
+      "weight": 434,
+      "note": "An insert-only table with a bloating index — the case that rules out dead tuples as the explanation, and got no answer.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/67486465/understanding-a-table-bloat-query",
+      "source": "stackoverflow",
+      "signal": "0 votes, 733 views, 2 answers",
+      "weight": 733,
+      "note": "The estimation queries people copy from wikis are opaque enough that reading their output is itself a question.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=11425343",
+      "source": "hackernews",
+      "signal": "146 points, 34 comments",
+      "weight": 34,
+      "note": "A general treatment of Postgres bloat that treats heap and index bloat as one topic, which is where the conflation starts.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/current/routine-reindex.html",
+      "source": "docs",
+      "signal": "official reference, PostgreSQL 18",
+      "note": "States the rule in two sentences — empty pages are reclaimed, partly-empty pages are not — but never says how rarely a page ends up empty.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/access/nbtree/README",
+      "source": "docs",
+      "signal": "primary source, REL_18_STABLE",
+      "note": "The design document: 'Merging partly-full pages would allow better space reuse, but it seems impractical', plus the two-stage page deletion and the FSM recycling rule.",
+      "capturedAt": "2026-08-13"
+    }
+  ],
+  "symptoms": [
+    "index is bigger than the table",
+    "VACUUM does not reduce index size",
+    "VACUUM ANALYZE not reducing index bloat",
+    "disk usage did not drop after deleting millions of rows",
+    "pg_relation_size on the index keeps growing",
+    "avg_leaf_density is very low",
+    "primary key index huge after a purge",
+    "index bloat but no dead tuples",
+    "should I REINDEX or VACUUM FULL",
+    "INVALID index named _ccnew after REINDEX CONCURRENTLY",
+    "ERROR:  could not create unique index \"orders_pkey\"",
+    "queries got slower after a big DELETE"
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-14",
+  "review": {
+    "passedAt": null,
+    "reviewer": "write-lesson (simulation repair)",
+    "accuracyNotes": "REPAIRED 2026-08-22 in response to the 2026-08-21 unpublish. Still status: review, still passedAt: null — this has not been gated. The accuracy gate's diagnosis was correct and is now fixed; the prose was right about PostgreSQL throughout and the model was what inverted the lesson.\n\nMODEL FIXES.\n(1) Scattered deletes are now drawn from a shuffled permutation of the 500,000 DISTINCT keys (Fisher-Yates over an Int32Array, seeded, built once and cached), instead of rnd()*ROWS sampled with replacement. A row can be deleted once, as in a real table, so a leaf page can no longer be emptied by receiving more decrements than it holds. Confirmed: 'pages that became empty' is now 0 for the scattered pattern at EVERY reachable setting — swept over rows deleted 0-95 x inserted 0-100 x fillfactor 50-100 x both insert positions x vacuum on/off, and the vacuum() splice cascade the gate identified is gone with it. The decision log now prints the live probability (0.9^366 = 1.8e-17 at the defaults) as the reason.\n(2) The 'whole key ranges' pattern uses 250 blocks of exactly 2,000 keys instead of 256 blocks of 1953.125, which had an off-by-one that deleted one key of the following block.\n(3) Internal pages are now derived from the high-water leaf count rather than the current one, so the file is monotone: the hero readout can never fall below the build size unless REINDEX is ticked. Asserted in the sweep.\n(4) The gate's second suggestion — auto-switching the insert position to the right edge on the retention pattern — was NOT taken, deliberately. Silently coupling two controls hides the finding. Instead the prose pairs them explicitly and the panel keeps the mismatched combination as the boundary case, with its own decision-log branch: a retention purge frees pages only if nothing writes into the purged range before the next vacuum round, and at 'oldest keys' + 'keys anywhere' the panel reads 22.4 MB / 0 pages emptied and says why. That is the strongest state in the lesson and it is now taught rather than hidden.\n\nREADOUTS. 'wasted space' (file minus rebuild) collapsed the distinction the lesson is built on and was replaced by two readouts: 'stranded inside live pages' (empty bytes inside pages still linked into the tree — only REINDEX collects these) and 'free pages a split can reuse' (whole pages on the index FSM — no rebuild needed). At 90% deleted with no inserts, scattered reads 9.7 MB stranded / 0 free, and whole key ranges reads 313 kB stranded / 1,205 free, while the hero reads 10.7 MB for both. Every log line now uses a plural(n, one, many) helper plus verb and pronoun agreement; a count-of-one hunt found and fixed 'They went ... after they were unlinked' at emptied = 1.\n\nFIGURES. Every quoted number was re-derived from the corrected model; none of the old ones survived. Document-order replay (scripts/replay.mjs, 20 steps, 75 assertions, 0 mismatches, starting from the free preview's final state) is the source of all of them, and it asserts decision-log substrings as well as readouts. The free preview now runs three beats at the page defaults: 10.7 MB / 26.9% / 0 emptied, then inserts to 0% (10.7 MB / 9.0% / 9.7 MB stranded), then whole key ranges (10.7 MB unchanged / 75.7% / 1,205 emptied / 313 kB stranded). The old '3.2 MB' claim is gone.\n\nCORRECTION TO THE PREVIOUS NOTE: the page count was NOT correct. ceil(500,000 / 366) = 1,367, not 1,366; the last page holds 44 entries. The prose said 1,366 in two places and now says 1,367. The rest of the arithmetic the gate verified does hold: 8192 - 24 - 16 = 8,152 usable bytes, 16-byte index tuple + 4-byte line pointer = 20, 8152/20 = 407 entries, floor(407 x 0.9) = 366 at fillfactor 90.\n\nTHE FILLFACTOR SECTION WAS ALSO WRONG, though the gate did not reach it. It told the reader to drag fillfactor 90 -> 100 at 100% inserts and re-read the split count, where the model gives 2,287 vs 2,286 — no visible difference, because at that insert volume the end state is fillfactor-independent. The documentation's claim is about the transient, so the instruction now drops inserts to 5% first, where fillfactor 90 costs 2 splits and 10.7 MB against fillfactor 100's 1,228 splits and 19.3 MB. The 2,286/2,287 convergence is now stated in the prose as the reason the end state hides the trap.\n\nSOURCES RE-VERIFIED AGAINST PRIMARY TEXT, all quoted verbatim: nbtree README at REL_18_STABLE (fetched raw) for the 'completely empty of items' passage including its '---' dash, the next-transaction-counter / 'visible to everyone' passage, and the pre-14 'VACUUM would only place _old_ deleted pages ... in the FSM' passage; routine-reindex for 'most, but not all, keys in each range' and 'just to improve access speed'; CREATE INDEX for the fillfactor-100 'sudden flood of page splits' sentence, for leaf pages being filled to fillfactor 'also when extending the index at the right', and for 'B-tree deduplication is never used with indexes that have a non-key column' (which sits in the INCLUDE clause description, the scope the lesson uses it for); sql-reindex for both lock sentences, the two table scans, and the _ccnew/_ccold recovery; pgstattuple for the pgstatindex column list and the page-by-page accumulation sentence; nbtinsert.c for _bt_delete_or_dedup_one_page. The claim that plain REINDEX blocks nearly all reads of the table was previously unsourced folklore in this lesson and is now verified in src/backend/optimizer/util/plancat.c: get_relation_info() opens EVERY index of the relation with the executor's lock mode, quoted in the bullet.\n\nVERIFICATION TIER. content:build 0 errors 0 warnings. Document-order replay 20 steps / 75 assertions / 0 mismatches. Shim sweep over 18,912 control states: no throws, no NaN/Infinity/undefined, no negative readouts, no plural or verb disagreement, hero never below build size, scattered never empties a page. jsdom run over 1,800 states in a real DOM: no console errors, 90 bars with valid CSS heights at every state, 5-6 decision-log rows, live aria-label on the role=img bars at every state, and all three quiz buttons set the right state and non-empty feedback. Dev server /c/postgres-index-bloat returns 200 with all seven readouts present.\n\nNOT DONE, for the gate: I did not re-check the evidence URLs or their vote/view counts, and I did not touch the quiz's marked-correct answer (index_size about 40 GB, avg_leaf_density about 5), which is right about real PostgreSQL; its feedback now names the exact panel setting that reproduces it (95% deleted, scattered, 0% inserted -> avg_leaf_density 4.5%, 0 pages emptied, 10.2 MB of a 10.7 MB file stranded). publishedAt is still 2026-08-14 from the original publish; status is the authority and it says review."
+  }
+}

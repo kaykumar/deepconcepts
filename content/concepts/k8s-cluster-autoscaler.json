@@ -1,0 +1,140 @@
+{
+  "slug": "k8s-cluster-autoscaler",
+  "title": "Scale Up and Scale Down Are Two Different Programs",
+  "aliases": [
+    "cluster-autoscaler.kubernetes.io/safe-to-evict",
+    "scale-down-utilization-threshold",
+    "scale-down-unneeded-time",
+    "scale-down-delay-after-add",
+    "max-node-provision-time",
+    "node group template",
+    "least-waste",
+    "NotTriggerScaleUp",
+    "TriggeredScaleUp",
+    "didn't trigger scale-up",
+    "skip-nodes-with-local-storage",
+    "skip-nodes-with-system-pods",
+    "balance-similar-node-groups",
+    "expander",
+    "scale-from-zero"
+  ],
+  "technology": "Kubernetes",
+  "subsystem": [
+    "control plane",
+    "autoscaling"
+  ],
+  "difficulty": 4,
+  "readMinutes": 16,
+  "status": "queued",
+  "tier": "pro",
+  "summary": "The cluster autoscaler runs two unrelated algorithms under one name. Scale-up forks its cluster snapshot, adds one hypothetical node built from a node group's template, and asks the scheduler's own predicates whether a sample pod would fit on it. Scale-down walks real nodes comparing the sum of their pods' requests to allocatable, then runs an ordered drainability gate that has nothing to do with capacity. Neither loop reads the other's inputs, so a cluster can be removing a node and unable to schedule a pod in the same ten-second scan.",
+  "misconception": "That the cluster autoscaler is one feedback loop that sizes the cluster to the load. It is two programs that never speak, and both of them reason about requests rather than usage — the second half being inherited from the scheduler and covered in the scheduling lesson. What is specific to the autoscaler is the asymmetry. Scale-up is a simulation against a node that does not exist: fork the snapshot, add one template node, take Pods[0] out of each equivalence group and run CheckPredicates on it. If that sample pod does not fit the template, it emits NotTriggerScaleUp and does nothing, forever, on every scan — and it never considers whether two new nodes would help, because there is only ever one test node in the snapshot. Scale-down never looks at pending pods at all: it compares the larger of the CPU and memory request ratios against --scale-down-utilization-threshold, and a node under the line still needs to clear five ordered blocking rules. The consequence people cannot predict is that both can be true at once — pods stuck Pending because no template fits them, while a node is drained and deleted for being quiet. The safety valve usually cited, --scale-down-delay-after-add, does not help, because it is armed by a scale-up and no scale-up happened.",
+  "symptoms": [
+    "autoscaler not adding nodes",
+    "pods pending but nodes have room",
+    "pod didn't trigger scale-up (it wouldn't fit if a new node is added)",
+    "NotTriggerScaleUp pod didn't trigger scale-up: 2 Insufficient cpu",
+    "cluster autoscaler not scaling down",
+    "node at 5% cpu but the autoscaler will not remove it",
+    "max node group size reached",
+    "in backoff after failed scale-up",
+    "scale-up not happening even though HPA added replicas",
+    "autoscaler will not scale my node group from zero",
+    "cluster-autoscaler.kubernetes.io/safe-to-evict false",
+    "not enough pod disruption budget to move",
+    "pod with local storage present",
+    "non-daemonset, non-mirrored, non-pdb-assigned kube-system pod present",
+    "is not replicated cluster autoscaler",
+    "how long does the cluster autoscaler take to remove a node"
+  ],
+  "edges": [
+    {
+      "slug": "k8s-scheduling",
+      "kind": "prerequisite",
+      "note": "Scale-up calls the scheduler's own CheckPredicates against a hypothetical node, so filtering and allocatable are assumed here rather than taught. That lesson also owns the requests-not-usage point for the scheduler; this one inherits it and does not re-derive it."
+    },
+    {
+      "slug": "k8s-hpa",
+      "kind": "contrasts-with",
+      "note": "The HorizontalPodAutoscaler is the one that reads utilisation, and it changes replica counts. The cluster autoscaler reads unschedulable pods and changes node counts. Confusing the two is why people expect a busy cluster to grow."
+    },
+    {
+      "slug": "k8s-pod-priority-preemption",
+      "kind": "prerequisite",
+      "note": "Preemption runs first and can make a pod schedulable without a new node; the autoscaler only sees the pods preemption could not place."
+    },
+    {
+      "slug": "k8s-qos-classes",
+      "kind": "mentions",
+      "note": "A pod with no requests contributes nothing to the utilisation sum, so a node full of BestEffort pods reads as empty to the scale-down check."
+    },
+    {
+      "slug": "k8s-deployments-replicasets",
+      "kind": "mentions",
+      "note": "Having a controller is a drainability requirement: a bare pod blocks its node from ever being removed."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://github.com/kubernetes/autoscaler/issues/3268",
+      "source": "github",
+      "signal": "10 comments, closed; the title is the error string verbatim",
+      "weight": 10,
+      "note": "\"pod didn't trigger scale-up (it wouldn't fit if a new node is added): 1 max limit reached\" — the message people paste into search engines, and it conflates two very different causes.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/kubernetes/autoscaler/issues/501",
+      "source": "github",
+      "signal": "10 comments, closed",
+      "weight": 10,
+      "note": "\"Deploying StatefulSet doesn't trigger scale up\" — a volume/zone predicate failing against the node group template, which looks identical to a capacity problem from the pod's events.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/kubernetes/autoscaler/issues/3947",
+      "source": "github",
+      "signal": "28 comments, closed",
+      "weight": 28,
+      "note": "\"Ability to ignore some containers (sidecars) when evaluating if a pod is evictable\" — a service-mesh sidecar with an emptyDir pins every node in the cluster, and the request for an exception ran for years.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/kubernetes/autoscaler/issues/1358",
+      "source": "github",
+      "signal": "7 comments, closed, titled simply \"Cluster is not scaling down\"",
+      "weight": 7,
+      "note": "The canonical shape of the scale-down complaint: nodes are visibly idle and nothing happens.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/kubernetes/autoscaler/blob/cluster-autoscaler-release-1.36/cluster-autoscaler/core/scaleup/orchestrator/orchestrator.go",
+      "source": "github",
+      "signal": "primary source: SchedulablePodGroups, read directly at the 1.36 release branch",
+      "note": "The entire scale-up decision, and it is about twenty lines: Fork() the snapshot, AddNodeInfo(the template node), then for each equivalence group take samplePod := eg.Pods[0] and call CheckPredicates. One hypothetical node, one sample pod per group. Nothing in it can express 'add two nodes for this pod'.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://github.com/kubernetes/autoscaler/blob/cluster-autoscaler-release-1.36/cluster-autoscaler/simulator/utilization/info.go",
+      "source": "github",
+      "signal": "primary source: Calculate and CalculateUtilizationOfResource, read directly",
+      "note": "Utilisation is sum(PodRequests)/Allocatable, and Calculate returns the LARGER of the CPU and memory ratios. Two details beyond the docs: under --ignore-daemonsets-utilization the DaemonSet requests come off the numerator AND the denominator, and on a GPU node the function returns GPU utilisation and skips CPU and memory entirely.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://github.com/kubernetes/autoscaler/blob/cluster-autoscaler-release-1.36/cluster-autoscaler/config/flags/flags.go",
+      "source": "github",
+      "signal": "primary source: flag defaults, read directly",
+      "note": "The defaults people guess wrong: --expander is least-waste, not random; --skip-nodes-with-local-storage, --skip-nodes-with-system-pods and --skip-nodes-with-custom-controller-pods are all true; --ignore-daemonsets-utilization is false. The threshold flag's own help text is the clearest statement of what utilisation means: 'The maximum value between the sum of cpu requests and sum of memory requests of all pods running on the node divided by node's corresponding allocatable resource'.",
+      "capturedAt": "2026-08-22"
+    },
+    {
+      "url": "https://github.com/kubernetes/autoscaler/blob/cluster-autoscaler-release-1.36/cluster-autoscaler/simulator/drainability/rules/rules.go",
+      "source": "github",
+      "signal": "primary source: rules.Default(), read directly",
+      "note": "The gate a node must clear after it is under the threshold, in evaluation order: mirror, longterminating, replicacount, then the interrupting checks (daemonset, safetoevict, terminal, oncompletion), then the five blocking checks — replicated, system, notsafetoevict, localstorage, pdbrule. Three of them are switched off by flags that default to on.",
+      "capturedAt": "2026-08-22"
+    }
+  ],
+  "discoveredAt": "2026-08-14"
+}

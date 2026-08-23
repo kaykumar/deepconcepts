@@ -1,0 +1,812 @@
+<section>
+  <p class="dc-lede">
+    A task never gets the executor's memory. It gets the executor's memory
+    divided by the number of tasks running on that executor, after two fixed
+    deductions. Every confusing thing about Spark memory — why more cores made
+    the job spill, why raising memory did nothing, why the container was killed
+    while the heap looked fine — comes out of that one division and the two
+    deductions in front of it.
+  </p>
+
+  <p>
+    The layout is fixed and comes from
+    <code>UnifiedMemoryManager</code>. Start with the Java heap, which is what
+    <code>spark.executor.memory</code> sets. Subtract a hard-coded 300 MiB
+    reserve. Of what is left, <code>spark.memory.fraction</code> (default
+    <code>0.6</code>) is the <b>unified region</b> shared by execution and
+    storage; the other 40% is <b>user memory</b>, for the objects your own code
+    and Spark's internal metadata allocate. Inside the unified region,
+    <code>spark.memory.storageFraction</code> (default <code>0.5</code>) marks
+    how much cached data is immune from eviction.
+  </p>
+
+  <p>
+    The panel computes that layout and then divides it among your tasks. The
+    control to move first is <b>spark.executor.cores</b>, because it changes the
+    answer without changing a single byte of memory.
+  </p>
+
+  <div class="dc-sim" id="dc-exec-mem">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">spark.executor.memory<b data-out="heap">8 GiB</b></span>
+          <input type="range" min="1" max="64" value="8" step="1" data-in="heap" aria-label="spark.executor.memory in gibibytes">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">spark.executor.cores<b data-out="cores">4</b></span>
+          <input type="range" min="1" max="16" value="4" step="1" data-in="cores" aria-label="spark.executor.cores, the number of concurrent tasks">
+        </label>
+      </div>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">spark.memory.fraction<b data-out="frac">0.60</b></span>
+          <input type="range" min="10" max="90" value="60" step="5" data-in="frac" aria-label="spark.memory.fraction, in hundredths">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">spark.memory.storageFraction<b data-out="sfrac">0.50</b></span>
+          <input type="range" min="0" max="90" value="50" step="5" data-in="sfrac" aria-label="spark.memory.storageFraction, in hundredths">
+        </label>
+      </div>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">cached data held by storage<b data-out="cache">0 MiB</b></span>
+          <input type="range" min="0" max="8192" value="0" step="128" data-in="cache" aria-label="cached bytes currently held in the storage pool, in mebibytes">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">typical task needs<b data-out="need">400 MiB</b></span>
+          <input type="range" min="64" max="2048" value="400" step="16" data-in="need" aria-label="working set a typical task needs, in mebibytes">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">biggest task ÷ typical<b data-out="skew">1×</b></span>
+          <input type="range" min="1" max="40" value="1" step="1" data-in="skew" aria-label="ratio of the biggest task's working set to a typical task's">
+        </label>
+      </div>
+    </div>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="ceiling">—</b><span>memory ceiling per task</span></div>
+      <div class="dc-readout"><b data-out="pool">—</b><span>execution pool</span></div>
+      <div class="dc-readout"><b data-out="spill">—</b><span>spilled to disk</span></div>
+      <div class="dc-readout"><b data-out="container">—</b><span>container asked from the cluster</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Where an executor's memory goes</figcaption>
+      <div class="dc-mem" data-out="map" role="img" aria-label="executor memory regions"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--merged"></span> the two greys are the
+        300 MiB reserve and user memory ·
+        <span class="dc-swatch dc-swatch--calm"></span> unified region: execution ·
+        <span class="dc-swatch dc-swatch--warm"></span> cached, immune from eviction ·
+        <span class="dc-swatch dc-swatch--hot"></span> off-heap overhead, outside the heap entirely
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>What each concurrent task needs against what it may have</figcaption>
+      <div class="dc-tasks" data-out="tasks" role="img" aria-label="per-task memory demand against the per-task ceiling"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> fits in memory ·
+        <span class="dc-swatch dc-swatch--warm"></span> the part that spills to disk ·
+        the vertical rule is the per-task ceiling
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+    <p class="dc-help">
+      The regions, the 300 MiB reserve, the per-task division and the overhead
+      formula are Spark 3.5's, from <code>UnifiedMemoryManager.scala</code>,
+      <code>ExecutionMemoryPool.scala</code> and <code>ResourceProfile.scala</code>.
+      Working-set sizes are illustrative.
+    </p>
+  </div>
+
+  <p>
+    Leave everything at its default and drag <b>spark.executor.cores</b> from 4
+    to 16. The heap has not changed by one byte, but the ceiling per task falls
+    from 1.2 GiB to 296 MiB, and tasks that fitted comfortably now spill. This is
+    why "give the executor more cores, it has plenty of memory" is a change to
+    the memory configuration, whether or not anyone meant it that way.
+  </p>
+
+<style>
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-code {
+    border-left: 2px solid var(--rule);
+    padding: 0.15rem 0 0.15rem 0.9rem;
+    overflow-x: auto;
+    font: 400 0.78rem/1.7 var(--mono);
+  }
+  .dc-mem { display: flex; flex-direction: column; gap: 0.5rem; }
+  .dc-mem-bar { display: flex; height: 34px; width: 100%; gap: 1px; }
+  .dc-mem-seg {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    background: var(--calm);
+    font: 500 0.6rem/1 var(--mono);
+    color: var(--surface);
+    white-space: nowrap;
+  }
+  .dc-mem-seg[data-kind="reserve"] { background: var(--muted); }
+  .dc-mem-seg[data-kind="user"] { background: var(--rule); color: var(--ink); }
+  .dc-mem-seg[data-kind="cached"] { background: var(--warm); }
+  .dc-mem-seg[data-kind="overhead"] { background: var(--hot); }
+  .dc-mem-key {
+    display: flex;
+    justify-content: space-between;
+    font: 500 0.64rem/1.4 var(--mono);
+    color: var(--muted);
+  }
+  .dc-tasks { display: flex; flex-direction: column; gap: 4px; position: relative; }
+  .dc-task-row { display: grid; grid-template-columns: 4.5rem 1fr; gap: 0.7rem; align-items: center; }
+  .dc-task-name { font: 500 0.66rem/1 var(--mono); color: var(--muted); }
+  .dc-task-track { position: relative; height: 14px; background: var(--rule); }
+  .dc-task-fill { position: absolute; top: 0; bottom: 0; left: 0; background: var(--calm); }
+  .dc-task-fill[data-kind="spill"] { background: var(--warm); left: auto; }
+  .dc-task-cap { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--ink); }
+  .dc-log {
+    margin-top: 1.25rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="good"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="cost"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="bad"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="plain"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+  @media (max-width: 560px) {
+    .dc-log-row, .dc-task-row { grid-template-columns: 1fr; gap: 0.15rem; }
+    .dc-mem-seg { font-size: 0; }
+  }
+</style><script>
+(function () {
+  var root = document.getElementById("dc-exec-mem");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  var RESERVE = 300;          // RESERVED_SYSTEM_MEMORY_BYTES, in MiB
+  var OVERHEAD_MIN = 384;     // ResourceProfile.MEMORY_OVERHEAD_MIN_MIB
+  var OVERHEAD_FACTOR = 0.1;  // spark.executor.memoryOverheadFactor
+
+  function mib(v) {
+    return v >= 1024 ? (v / 1024).toFixed(1) + " GiB" : Math.round(v) + " MiB";
+  }
+
+  function compute() {
+    var heap = +input("heap").value * 1024;
+    var cores = +input("cores").value;
+    var frac = +input("frac").value / 100;
+    var sfrac = +input("sfrac").value / 100;
+    var cached = +input("cache").value;
+    var need = +input("need").value;
+    var skew = +input("skew").value;
+
+    var usable = heap - RESERVE;
+    var unified = usable * frac;
+    var user = usable * (1 - frac);
+    var storageRegion = unified * sfrac;
+    var cachedHeld = Math.min(cached, unified);
+    var immune = Math.min(cachedHeld, storageRegion);
+
+    // UnifiedMemoryManager.computeMaxExecutionPoolSize
+    var execPool = unified - immune;
+    var ceiling = execPool / cores;
+    var guarantee = execPool / (2 * cores);
+
+    var overhead = Math.max(OVERHEAD_FACTOR * heap, OVERHEAD_MIN);
+    var container = heap + overhead;
+
+    var tasks = [];
+    for (var i = 0; i < cores; i++) {
+      var want = i === 0 && skew > 1 ? need * skew : need;
+      tasks.push({ name: "task " + i, want: want, spill: Math.max(0, want - ceiling) });
+    }
+    var totalSpill = tasks.reduce(function (a, t) { return a + t.spill; }, 0);
+
+    var log = [];
+    log.push({
+      kind: "plain", tag: "layout",
+      text: "heap <b>" + mib(heap) + "</b> − " + RESERVE + " MiB reserve = " + mib(usable) +
+        " usable. Unified region = " + mib(usable) + " × " + frac.toFixed(2) + " = <b>" +
+        mib(unified) + "</b>. User memory = " + mib(user) + ", which nothing here can spill."
+    });
+
+    if (cachedHeld > 0) {
+      if (immune >= storageRegion && cachedHeld > storageRegion) {
+        log.push({
+          kind: "cost", tag: "storage",
+          text: "storage holds " + mib(cachedHeld) + ". The immune portion is " + mib(unified) +
+            " × " + sfrac.toFixed(2) + " = <b>" + mib(storageRegion) + "</b>; the " +
+            mib(cachedHeld - storageRegion) + " above it was borrowed from execution and " +
+            "<b>will be evicted</b> when execution asks. Execution pool = " + mib(unified) +
+            " − " + mib(immune) + " = <b>" + mib(execPool) + "</b>."
+        });
+      } else {
+        log.push({
+          kind: "cost", tag: "storage",
+          text: "storage holds " + mib(cachedHeld) + ", all of it below the " + mib(storageRegion) +
+            " immune line, so <b>none of it can be evicted</b>. Execution pool = " + mib(unified) +
+            " − " + mib(immune) + " = <b>" + mib(execPool) + "</b>."
+        });
+      }
+    }
+
+    log.push({
+      kind: "plain", tag: "per task",
+      text: "with <b>" + cores + "</b> concurrent tasks, ExecutionMemoryPool caps each at " +
+        "maxPoolSize / numActiveTasks = " + mib(execPool) + " / " + cores + " = <b>" + mib(ceiling) +
+        "</b>, and lets each reach poolSize / (2 × " + cores + ") = " + mib(guarantee) +
+        " before it is made to wait for another task to release memory."
+    });
+
+    if (totalSpill > 0) {
+      log.push({
+        kind: "cost", tag: "spill",
+        text: "the biggest task wants <b>" + mib(tasks[0].want) + "</b> and may hold " + mib(ceiling) +
+          ", so it sorts and writes <b>" + mib(tasks[0].spill) + "</b> to local disk across " +
+          Math.ceil(tasks[0].want / ceiling) + " passes, then merges them. This is a slowdown, " +
+          "not a failure — the sorter is designed for it."
+      });
+    } else {
+      log.push({
+        kind: "good", tag: "spill",
+        text: "every task's working set fits under the " + mib(ceiling) + " ceiling. No spill."
+      });
+    }
+
+    if (skew > 1) {
+      log.push({
+        kind: "bad", tag: "skew",
+        text: "the biggest task holds <b>" + skew + "×</b> a typical task's rows. Raising " +
+          "spark.executor.memory raises <em>every</em> ceiling by the same factor, so it can " +
+          "remove the spill — but the task still reads " + skew + "× the data, and the stage " +
+          "still waits for it."
+      });
+    }
+
+    log.push({
+      kind: "plain", tag: "container",
+      text: "the cluster manager is asked for heap + memoryOverhead = " + mib(heap) + " + max(0.10 × " +
+        mib(heap) + ", 384 MiB) = <b>" + mib(container) + "</b>. Python workers, Netty shuffle " +
+        "buffers and thread stacks live in that " + mib(overhead) +
+        ", not in anything above — and exceeding it gets the process killed from outside."
+    });
+
+    return {
+      heap: heap, usable: usable, unified: unified, user: user, execPool: execPool,
+      immune: immune, cachedHeld: cachedHeld, ceiling: ceiling, overhead: overhead,
+      container: container, tasks: tasks, totalSpill: totalSpill, log: log
+    };
+  }
+
+  function seg(kind, width, label) {
+    return '<div class="dc-mem-seg" data-kind="' + kind + '" style="width:' + width +
+      '%" title="' + label + '">' + (width > 9 ? label : "") + "</div>";
+  }
+
+  function render() {
+    var m = compute();
+    out.heap.textContent = input("heap").value + " GiB";
+    out.cores.textContent = input("cores").value;
+    out.frac.textContent = (+input("frac").value / 100).toFixed(2);
+    out.sfrac.textContent = (+input("sfrac").value / 100).toFixed(2);
+    out.cache.textContent = mib(+input("cache").value);
+    out.need.textContent = mib(+input("need").value);
+    out.skew.textContent = input("skew").value + "×";
+
+    out.ceiling.textContent = mib(m.ceiling);
+    out.pool.textContent = mib(m.execPool);
+    out.spill.textContent = m.totalSpill > 0 ? mib(m.totalSpill) : "none";
+    out.spill.parentNode.dataset.state = m.totalSpill > 0 ? "warn" : "";
+    out.container.textContent = mib(m.container);
+
+    var total = m.container;
+    var pct = function (v) { return (v / total) * 100; };
+    out.map.innerHTML =
+      '<div class="dc-mem-bar">' +
+        seg("reserve", pct(300), "300 MiB reserve") +
+        seg("user", pct(m.user), "user " + mib(m.user)) +
+        seg("cached", pct(m.immune), "cached " + mib(m.immune)) +
+        seg("exec", pct(m.execPool), "execution " + mib(m.execPool)) +
+        seg("overhead", pct(m.overhead), "overhead " + mib(m.overhead)) +
+      "</div>" +
+      '<div class="dc-mem-key"><span>0</span><span>heap ends at ' + mib(m.heap) +
+        '</span><span>' + mib(m.container) + "</span></div>";
+    out.map.setAttribute(
+      "aria-label",
+      "of a " + mib(m.container) + " container: " + mib(m.user) + " user memory, " +
+        mib(m.execPool) + " execution pool, " + mib(m.immune) + " immune cache, " +
+        mib(m.overhead) + " off-heap overhead"
+    );
+
+    var widest = Math.max.apply(null, m.tasks.map(function (t) { return t.want; }));
+    var scale = Math.max(widest, m.ceiling) * 1.05;
+    out.tasks.innerHTML = m.tasks.map(function (t) {
+      var kept = Math.min(t.want, m.ceiling);
+      return '<div class="dc-task-row"><span class="dc-task-name">' + t.name + "</span>" +
+        '<span class="dc-task-track">' +
+          '<span class="dc-task-fill" style="width:' + (kept / scale) * 100 + '%"></span>' +
+          (t.spill > 0
+            ? '<span class="dc-task-fill" data-kind="spill" style="left:' + (kept / scale) * 100 +
+              "%;width:" + (t.spill / scale) * 100 + '%"></span>'
+            : "") +
+          '<span class="dc-task-cap" style="left:' + (m.ceiling / scale) * 100 + '%"></span>' +
+        "</span></div>";
+    }).join("");
+    out.tasks.setAttribute(
+      "aria-label",
+      m.tasks.length + " concurrent tasks against a " + mib(m.ceiling) + " ceiling; biggest wants " +
+        mib(widest)
+    );
+
+    out.log.innerHTML = m.log.map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>The arithmetic, once, with numbers</h2>
+
+  <p>
+    For an 8 GiB executor at the defaults:
+  </p>
+
+  <pre class="dc-code"><code>heap                 8192 MiB   (spark.executor.memory)
+- reserve             300 MiB   (a constant in the source, not configurable)
+= usable             7892 MiB
+x 0.60               4735 MiB   unified region (execution + storage)
+x 0.40               3157 MiB   user memory (your objects, Spark's own structures)
+
+storage region       2368 MiB   = 4735 x storageFraction 0.5, immune from eviction
+per-task ceiling     1184 MiB   = execution pool 4735 / 4 concurrent tasks
+per-task guarantee    592 MiB   = pool / (2 x 4), the point below which a task blocks</code></pre>
+
+  <p>
+    Two of those lines are worth arguing with. The 300 MiB reserve is
+    <code>RESERVED_SYSTEM_MEMORY_BYTES</code>, a literal constant; an executor
+    configured with less than 1.5× it — 450 MiB — refuses to start at all, with
+    an <code>INVALID_EXECUTOR_MEMORY</code> error. And user memory is not spare —
+    it holds anything your user-defined functions allocate, the objects a
+    <code>mapPartitions</code> builds, and Spark's own bookkeeping. Raising
+    <code>spark.memory.fraction</code> to 0.8 takes that space, and the symptom
+    of taking too much is a heap <code>OutOfMemoryError</code> in code that has
+    nothing to do with shuffling.
+  </p>
+</section>
+
+<section>
+  <h2>Execution and storage share, but not symmetrically</h2>
+
+  <p>
+    The unified region has a soft boundary, and the asymmetry is the part people
+    get wrong. Both directions of borrowing are allowed, but only one direction
+    of taking-back is.
+  </p>
+
+  <ul>
+    <li><b>Storage borrows from execution</b>, and when execution wants that
+      memory back, cached blocks are <b>evicted</b> until it has enough. Your
+      cached DataFrame quietly loses partitions and gets recomputed.</li>
+    <li><b>Execution borrows from storage</b>, and storage can <b>never</b> take
+      it back. The source comment gives the reason plainly: implementing it is
+      complex. So a <code>cache()</code> that arrives while a shuffle is running
+      may simply fail to store, and those blocks go straight to their fallback
+      storage level.</li>
+  </ul>
+
+  <p>
+    <code>spark.memory.storageFraction</code> is the floor under the first bullet:
+    storage below that line is immune. The exact expression is
+    <code>maxMemory − min(storageUsed, storageRegionSize)</code>, and it is the
+    execution pool's size. Set <b>cached data</b> to 3 GiB in the panel with the
+    defaults: 2.3 GiB of it is protected, so the execution pool shrinks from
+    4.6 GiB to 2.3 GiB and every task's ceiling halves. Caching is not free even
+    when it looks like it fits.
+  </p>
+
+  <p>
+    Now drag <b>storageFraction</b> to 0. Nothing is immune, the cache is fully
+    evictable, and execution gets the whole region back. That is the correct
+    setting for a job that caches nothing, and the reason the tuning guide still
+    tells you to leave it at 0.5 is that a job which caches something and then
+    recomputes it repeatedly is usually slower than one that spills.
+  </p>
+</section>
+
+<section>
+  <h2>Spilling is the design, not the failure</h2>
+
+  <p>
+    When a task reaches its ceiling, it does not fail. The sorter it is using —
+    <code>UnsafeExternalSorter</code> for a sort, <code>ShuffleExternalSorter</code>
+    for a shuffle write — sorts what it holds, writes that run to local disk, and
+    frees the memory. At the end it merges the runs. A task with a 1.2 GiB
+    ceiling and a 6 GiB working set does this five times.
+  </p>
+
+  <p>
+    So spill is a slowdown, not an error, and the amount is bounded by disk
+    rather than by memory. Two things do turn it into an error. The first is a
+    single record, or a single group of records held together, that cannot fit in
+    the ceiling at all — a 2 GiB array built by a <code>collect_list</code> over
+    one hot key has nowhere to go. The second is user memory, which has no
+    spilling mechanism: a Java object you allocated is either in the heap or the
+    JVM throws.
+  </p>
+
+  <p>
+    This is exactly the distinction the Spark UI blurs. A stage with heavy spill
+    and a stage that OOMs look like the same "not enough memory" problem, and
+    only one of them is.
+  </p>
+</section>
+
+<section>
+  <h2>Why more memory hides skew instead of fixing it</h2>
+
+  <p>
+    Here is the whole argument in one line: raising
+    <code>spark.executor.memory</code> raises the ceiling for <em>every</em>
+    task by the same factor, and skew is about one task having more
+    <em>work</em>, which the ceiling does not touch.
+  </p>
+
+  <p>
+    The panel below runs the stage. Four tasks per executor, one of them holding
+    the [[spark-shuffle|hot partition]]. Drag the memory slider and watch two
+    numbers move in opposite ways.
+  </p>
+
+  <div class="dc-sim" id="dc-exec-stage">
+    <div class="dc-controls dc-controls--tight">
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">spark.executor.memory<b data-out="m2">8 GiB</b></span>
+        <input type="range" min="2" max="64" value="8" step="2" data-in="m2" aria-label="spark.executor.memory in gibibytes">
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">biggest task ÷ typical<b data-out="s2">20×</b></span>
+        <input type="range" min="1" max="40" value="20" step="1" data-in="s2" aria-label="skew ratio of the biggest task">
+      </label>
+      <div class="dc-toggles">
+        <label class="dc-toggle"><input type="checkbox" data-in="split"> <span>split the hot partition into 8 (salting, or the AQE skew rule)</span></label>
+      </div>
+    </div>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="wall">—</b><span>stage wall-clock</span></div>
+      <div class="dc-readout"><b data-out="s2spill">—</b><span>spilled to disk</span></div>
+      <div class="dc-readout"><b data-out="idle">—</b><span>core-time idle waiting</span></div>
+      <div class="dc-readout"><b data-out="floor">—</b><span>wall-clock with no spill at all</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>The stage, 16 tasks over 4 slots</figcaption>
+      <div class="dc-gantt" data-out="gantt" role="img" aria-label="task timeline across four executor slots"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> processing ·
+        <span class="dc-swatch dc-swatch--warm"></span> extra time caused by spilling ·
+        <span class="dc-swatch dc-swatch--hot"></span> the task that gates the stage
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log2" aria-live="polite"></div>
+    <p class="dc-help">
+      A teaching model, not a benchmark: processing runs at a flat 200 MiB/s and
+      a spill round-trip at 150 MiB/s, and scheduling is instantaneous. The shape
+      — spill vanishing while wall-clock does not — is the point, not the seconds.
+    </p>
+  </div>
+
+  <p>
+    At 8 GiB and 20× skew the stage takes 2.2 minutes and the hot task spills
+    6.7 GiB. Drag to 32 GiB and it is 1.4 minutes with 3.1 GiB of spill; at
+    64 GiB the spill readout says <b>none</b>, which in the Spark UI reads as a
+    solved problem. The wall-clock is then 40 seconds and stops improving no
+    matter how much more memory you add, because one core still has to read
+    7.8 GiB of rows. That floor is the fourth readout, and eight times the
+    memory bought you 2.2 minutes down to 40 seconds — while 69% of the stage's
+    core-time is still idle.
+  </p>
+
+  <p>
+    Now tick <b>split the hot partition into 8</b>. Wall-clock falls by roughly
+    the factor you split by, at 8 GiB, with the spill still happening. Splitting
+    the work beats enlarging the container, every time, and the two are not
+    substitutes. That splitting is what salting does by hand and what
+    [[spark-aqe|adaptive query execution]] does automatically — and it is exactly
+    what neither can do when the partition is a single key, which is the wall
+    described in [[spark-partitioning|the partitioning lesson]].
+  </p>
+<script>
+(function () {
+  var root = document.getElementById("dc-exec-stage");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  var SLOTS = 4;
+  var TYPICAL = 400;      // MiB per ordinary task
+  var CPU_RATE = 200;     // MiB/s processed
+  var DISK_RATE = 150;    // MiB/s for a spill write plus its read back
+
+  function mib(v) {
+    return v >= 1024 ? (v / 1024).toFixed(1) + " GiB" : Math.round(v) + " MiB";
+  }
+  function secs(v) {
+    return v >= 60 ? (v / 60).toFixed(1) + " min" : v.toFixed(1) + " s";
+  }
+
+  function compute() {
+    var heap = +input("m2").value * 1024;
+    var skew = +input("s2").value;
+    var split = input("split").checked;
+
+    var unified = (heap - 300) * 0.6;
+    var ceiling = unified / SLOTS;
+
+    // 15 ordinary tasks plus the hot one, which may be split into 8 pieces.
+    var work = [];
+    for (var i = 0; i < 15; i++) work.push(TYPICAL);
+    var hot = TYPICAL * skew;
+    if (split) {
+      for (var j = 0; j < 8; j++) work.push(hot / 8);
+    } else {
+      work.push(hot);
+    }
+
+    var cost = work.map(function (w) {
+      var spill = Math.max(0, w - ceiling);
+      // A spill is written once and read back once.
+      return { mb: w, spill: spill, time: w / CPU_RATE + (2 * spill) / DISK_RATE };
+    });
+
+    // Longest-first onto SLOTS slots, which is what a scheduler with all tasks
+    // ready approximates.
+    var order = cost.slice().sort(function (a, b) { return b.time - a.time; });
+    var lanes = [];
+    for (var s = 0; s < SLOTS; s++) lanes.push({ end: 0, slices: [] });
+    order.forEach(function (t) {
+      var lane = lanes.reduce(function (a, b) { return a.end <= b.end ? a : b; });
+      lane.slices.push({ start: lane.end, time: t.time, spill: t.spill, mb: t.mb });
+      lane.end += t.time;
+    });
+
+    var wall = Math.max.apply(null, lanes.map(function (l) { return l.end; }));
+    var busy = cost.reduce(function (a, t) { return a + t.time; }, 0);
+    var idle = wall * SLOTS - busy;
+    var totalSpill = cost.reduce(function (a, t) { return a + t.spill; }, 0);
+    var noSpillWall = (function () {
+      var l2 = [];
+      for (var s = 0; s < SLOTS; s++) l2.push(0);
+      cost.slice().sort(function (a, b) { return b.mb - a.mb; }).forEach(function (t) {
+        var i = l2.indexOf(Math.min.apply(null, l2));
+        l2[i] += t.mb / CPU_RATE;
+      });
+      return Math.max.apply(null, l2);
+    })();
+
+    var biggest = Math.max.apply(null, cost.map(function (t) { return t.mb; }));
+    var log = [];
+    log.push({
+      kind: "plain", tag: "ceiling",
+      text: "unified region = (" + mib(heap) + " − 300 MiB) × 0.6 = " + mib(unified) +
+        "; with " + SLOTS + " slots each task may hold <b>" + mib(ceiling) + "</b>."
+    });
+    log.push({
+      kind: totalSpill > 0 ? "cost" : "good", tag: "spill",
+      text: totalSpill > 0
+        ? "the biggest task carries " + mib(biggest) + " and spills <b>" + mib(totalSpill) +
+          "</b> in total, costing " + secs((2 * totalSpill) / DISK_RATE) + " of disk round-trip."
+        : "nothing spills: the biggest task carries " + mib(biggest) + ", under the " +
+          mib(ceiling) + " ceiling."
+    });
+    log.push({
+      kind: wall > noSpillWall * 1.2 ? "cost" : "bad", tag: "wall-clock",
+      text: "stage takes <b>" + secs(wall) + "</b>. With infinite memory and no spill at all it " +
+        "would take " + secs(noSpillWall) + ", because one core still has to read " + mib(biggest) +
+        " at " + CPU_RATE + " MiB/s. <b>" + secs(noSpillWall) + " is the floor memory cannot go below.</b>"
+    });
+    log.push({
+      kind: idle > busy * 0.3 ? "bad" : "good", tag: "idle",
+      text: Math.round((idle / (wall * SLOTS)) * 100) + "% of the stage's core-time is <b>idle</b>, " +
+        "with " + (SLOTS - 1) + " slots finished and waiting for one task. " +
+        (split
+          ? "Splitting the hot partition into 8 is what brought this down."
+          : "No amount of memory reduces this number; only dividing the work does.")
+    });
+
+    return { lanes: lanes, wall: wall, idle: idle, totalSpill: totalSpill, noSpillWall: noSpillWall, log: log, biggest: biggest };
+  }
+
+  function render() {
+    var m = compute();
+    out.m2.textContent = input("m2").value + " GiB";
+    out.s2.textContent = input("s2").value + "×";
+
+    out.wall.textContent = secs(m.wall);
+    out.s2spill.textContent = m.totalSpill > 0 ? mib(m.totalSpill) : "none";
+    out.s2spill.parentNode.dataset.state = m.totalSpill > 0 ? "warn" : "";
+    out.idle.textContent = Math.round((m.idle / (m.wall * 4)) * 100) + "%";
+    out.idle.parentNode.dataset.state = m.idle > m.wall * 4 * 0.3 ? "warn" : "";
+    out.floor.textContent = secs(m.noSpillWall);
+
+    out.gantt.innerHTML = m.lanes.map(function (l) {
+      return '<div class="dc-lane">' + l.slices.map(function (s) {
+        var kind = s.mb > 3 * TYPICAL ? "max" : s.spill > 0 ? "spill" : "";
+        return '<div class="dc-slice" data-kind="' + kind + '" style="left:' +
+          (s.start / m.wall) * 100 + "%;width:" + (s.time / m.wall) * 100 + '%" title="' +
+          mib(s.mb) + " in " + secs(s.time) + '"></div>';
+      }).join("") + "</div>";
+    }).join("");
+    out.gantt.setAttribute(
+      "aria-label",
+      "four slots; the stage ends after " + secs(m.wall) + ", gated by one task carrying " +
+        mib(m.biggest)
+    );
+
+    out.log2.innerHTML = m.log.map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+
+<section>
+  <h2>The memory that is not in the heap</h2>
+
+  <p>
+    A cluster manager does not allocate you a heap. It allocates a container, and
+    the container is:
+  </p>
+
+  <pre class="dc-code"><code>container = spark.executor.memory + spark.executor.memoryOverhead
+memoryOverhead defaults to max(0.10 x spark.executor.memory, 384 MiB)</code></pre>
+
+  <p>
+    The overhead holds everything the JVM allocates outside its heap: thread
+    stacks, the metaspace, Netty's off-heap network buffers for shuffle
+    transfers, memory-mapped files, and — the big one — Python worker processes
+    for PySpark. On Kubernetes the factor defaults to <code>0.40</code> rather
+    than <code>0.10</code> for non-JVM jobs, precisely because Python breaks the
+    10% assumption.
+  </p>
+
+  <p>
+    This is a different budget with a different failure. Exceed the heap and the
+    JVM throws <code>java.lang.OutOfMemoryError</code> with a stack trace.
+    Exceed the container and the cluster manager kills the process from outside:
+    <code>Container killed by YARN for exceeding memory limits. 9.2 GB of 9.0 GB
+    physical memory used</code>, or on Kubernetes an
+    <code>ExecutorLostFailure</code> with exit code 137, which is the
+    [[k8s-memory-limits-oomkill|kernel OOM killer]] rather than the JVM. Raising
+    <code>spark.executor.memory</code> in response to the second message makes
+    the container bigger and the heap bigger, so it sometimes appears to work —
+    but if the pressure is Python or network buffers, you have moved the
+    boundary rather than the usage, and the same message returns at a larger
+    scale.
+  </p>
+</section>
+
+<section>
+  <h2>Diagnosing it in your own cluster</h2>
+
+  <p>
+    Read these four in order, and stop at the first one that answers you.
+  </p>
+
+  <ul>
+    <li><b>Spill columns, in the stage's task summary.</b> The Spark UI stage page
+      has <b>Spill (Memory)</b> and <b>Spill (Disk)</b> rows with Min / 25th /
+      Median / 75th / Max. If Median is 0 and Max is large, one task is spilling
+      and you have skew, not a memory shortage. If every quartile is large, the
+      whole stage is too big for its budget and memory genuinely helps.</li>
+    <li><b>The ratio in the same table.</b> Compare Max to Median for
+      <b>Shuffle Read Size / Records</b>. Skew is a ratio, and it is the only
+      number that tells you whether splitting or enlarging is the right fix.</li>
+    <li><b>The executor page.</b> Look at <b>Peak Execution Memory</b> against
+      your computed ceiling, and at <b>GC Time</b> as a share of task time. GC
+      above about 10% of task time is a user-memory problem, not an execution
+      one — the fix is fewer or smaller objects, or a lower
+      <code>spark.memory.fraction</code>, not a bigger heap.</li>
+    <li><b>The kill message itself.</b> If it names physical memory and a
+      container size, the heap is irrelevant; raise
+      <code>spark.executor.memoryOverhead</code>. If it is a Java
+      <code>OutOfMemoryError</code>, note whether the stack is inside a sorter
+      (execution, spillable, so the real cause is one indivisible record or group)
+      or inside your own code (user memory, not spillable at all).</li>
+  </ul>
+
+  <div class="dc-quiz" id="dc-exec-quiz">
+    <p class="dc-quiz-q">
+      An executor has 16 GiB and 8 cores, defaults elsewhere. A stage spills
+      heavily. Someone doubles <code>spark.executor.memory</code> to 32 GiB and
+      also doubles cores to 16, to "keep the ratio". What happens to the per-task
+      ceiling?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="double">It doubles, along with the memory</button>
+      <button type="button" data-choice="same" data-correct="1">It stays about the same, so the spilling is unchanged</button>
+      <button type="button" data-choice="half">It halves, because the reserve is charged per core</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: where the oversized partition came from, in
+    [[spark-shuffle|the shuffle]]; how rows were assigned to it, in
+    [[spark-partitioning|partitioning]]; and the other budget a bad size estimate
+    can blow up, in [[spark-broadcast-join|the broadcast join]] and
+    [[spark-driver-memory|driver memory]].
+  </p>
+<script>
+(function () {
+  var root = document.getElementById("dc-exec-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    double: "The pool doubles, but so does the number of tasks sharing it. The ceiling is pool divided by concurrent tasks, so the two changes cancel.",
+    same: "Right. 16 GiB with 8 cores gives (16384 - 300) x 0.6 / 8 = 1206 MiB per task; 32 GiB with 16 cores gives (32768 - 300) x 0.6 / 16 = 1218 MiB. The 300 MiB reserve is the only reason it is not exactly equal. Twice the cluster cost, same spill.",
+    half: "The 300 MiB reserve is per executor, not per core, and it is subtracted once before the fractions are applied. Doubling both memory and cores leaves the ceiling essentially unchanged."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>
+</section>
+
+
+
+

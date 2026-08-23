@@ -1,0 +1,145 @@
+{
+  "slug": "postgres-table-partitioning",
+  "title": "Partitioning Only Helps the Queries That Name the Key",
+  "aliases": [
+    "declarative partitioning",
+    "Postgres partition pruning",
+    "enable_partition_pruning",
+    "enable_partitionwise_join",
+    "enable_partitionwise_aggregate",
+    "Subplans Removed",
+    "never executed",
+    "constraint_exclusion",
+    "ATTACH PARTITION",
+    "DETACH PARTITION",
+    "PARTITION BY RANGE",
+    "PARTTARGET_PLANNER",
+    "PARTTARGET_INITIAL",
+    "PARTTARGET_EXEC",
+    "prune_append_rel_partitions",
+    "unprunableRelids",
+    "partitioned index",
+    "max_locks_per_transaction"
+  ],
+  "technology": "Postgres",
+  "subsystem": [
+    "planner",
+    "partitioning"
+  ],
+  "difficulty": 4,
+  "readMinutes": 16,
+  "status": "queued",
+  "tier": "pro",
+  "summary": "Partition pruning is the only thing partitioning does for a SELECT, and it happens in one of three places — during planning against Const values only, at executor startup for stable expressions and external parameters, or per outer row for exec Params — so a WHERE clause that wraps the partition key in a cast or a function prunes nothing and pays for every partition instead.",
+  "misconception": "That partitioning a big table makes queries on it faster. It makes exactly one class of query faster — the ones whose WHERE clause compares the partition key to something the pruning code can evaluate — and it makes every other query and every plan measurably worse. partprune.c is explicit about the tiers: \"When pruning in the planner, we only support pruning using comparisons to constants. We cannot prune on the basis of anything that's not immutable.\" Stable expressions such as now() and external parameters are pushed to executor-startup pruning, and exec Params from a parameterised nested loop to per-scan pruning. Anything else — `occurred_at::date = DATE '…'`, `date_trunc('month', occurred_at) = …`, a filter on a non-key column — matches no partition key at all, so every partition is planned, opened and scanned. Meanwhile the planner builds paths for every partition that survives plan-time pruning, which the documentation states plainly: \"Planning times become longer and memory consumption becomes higher when more partitions remain after the planner performs partition pruning.\" Partitioning is a data-lifecycle and locality feature that buys query speed only for queries shaped to use it.",
+  "symptoms": [
+    "partitioning did not make my queries faster",
+    "query scans all partitions postgres",
+    "partition pruning not happening with now()",
+    "Subplans Removed 0 in explain",
+    "why is my partitioned query slower than the unpartitioned table",
+    "planning time went up after partitioning",
+    "there is no unique constraint matching given keys for referenced table",
+    "unique constraint on partitioned table must include partition key",
+    "out of shared memory you might need to increase max_locks_per_transaction",
+    "CREATE INDEX CONCURRENTLY is not supported on partitioned tables",
+    "date_trunc in where clause breaks partition pruning",
+    "prepared statement scans every partition",
+    "partitionwise join not being used",
+    "how many partitions is too many postgres",
+    "detach partition instead of delete"
+  ],
+  "edges": [
+    {
+      "slug": "postgres-vacuum-full-alternatives",
+      "kind": "contrasts-with",
+      "note": "Dropping a partition is the space reclamation that VACUUM FULL cannot give you without an exclusive lock, which is the strongest real argument for partitioning a table."
+    },
+    {
+      "slug": "postgres-mvcc-vacuum",
+      "kind": "mentions",
+      "note": "Each partition is a separate relation with its own dead tuples, its own visibility map and its own autovacuum schedule, which is where the locality benefit actually comes from."
+    },
+    {
+      "slug": "postgres-index-only-scans",
+      "kind": "mentions",
+      "note": "An index on a partitioned table is a partitioned index — one physical index per partition — so visibility-map coverage is per partition too."
+    },
+    {
+      "slug": "postgres-autovacuum-tuning",
+      "kind": "next",
+      "note": "Autovacuum thresholds are evaluated per partition against that partition's own row count, which changes the arithmetic completely once a table is split."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://news.ycombinator.com/item?id=46292148",
+      "source": "hackernews",
+      "signal": "93 points, 6 comments",
+      "weight": 93,
+      "note": "\"The pitfalls of partitioning Postgres yourself\" — the pitfalls being enumerated are all planner and constraint behaviour, not storage.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=12543651",
+      "source": "hackernews",
+      "signal": "137 points, 32 comments",
+      "weight": 137,
+      "note": "\"Pgslice: Postgres partitioning as easy as pie\" — a tool exists because the manual path is error-prone, and the thread is about what the tool cannot make easy.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=48844476",
+      "source": "hackernews",
+      "signal": "14 points, 1 comment",
+      "weight": 14,
+      "note": "\"How to Achieve Pruning When Querying by Non-Partitioned Columns in PostgreSQL\" — the title is the misconception's shape: people want pruning from clauses that cannot produce it.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=38965965",
+      "source": "hackernews",
+      "signal": "32 points, 11 comments",
+      "weight": 32,
+      "note": "\"Partitioning Postgres tables by timestamp based UUIDs\" — an attempt to make an existing key prunable, which is the work partitioning turns out to require.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/citusdata/django-multitenant/issues/129",
+      "source": "github",
+      "signal": "8 comments, open",
+      "weight": 8,
+      "note": "\"there is no unique constraint matching given keys for referenced table\" — the constraint limitation reaching an ORM's users, who did not choose the partition key and cannot easily change it.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/current/ddl-partitioning.html",
+      "source": "docs",
+      "signal": "primary source: §5.12.4 Partition Pruning on the three pruning times, §5.12.5 on constraint exclusion, §5.12.6 Best Practices on planning cost and per-session metadata",
+      "note": "The documentation states both that pruning can happen at execution time and that planning cost grows with surviving partitions, which are the two halves people never hold at once.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/partitioning/partprune.c",
+      "source": "github",
+      "signal": "primary source: PARTTARGET_PLANNER / PARTTARGET_INITIAL / PARTTARGET_EXEC and the Const-only restriction in match_clause_to_partition_key",
+      "note": "The three pruning tiers as an enum, and the comment saying the planner tier accepts constants only.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/utils/misc/guc_tables.c",
+      "source": "github",
+      "signal": "primary source: enable_partition_pruning defaults true; enable_partitionwise_join and enable_partitionwise_aggregate both default false",
+      "note": "The two optimisations people assume partitioning turns on are off, and have been since they were added.",
+      "capturedAt": "2026-08-21"
+    },
+    {
+      "url": "https://github.com/postgres/postgres/blob/master/src/backend/optimizer/util/inherit.c",
+      "source": "github",
+      "signal": "primary source: expand_partitioned_rtentry calls prune_append_rel_partitions before opening any child, then try_table_open on the surviving partitions only",
+      "note": "Plan-time pruning happens before the planner opens or locks a child relation, which is why it is the cheap tier.",
+      "capturedAt": "2026-08-21"
+    }
+  ],
+  "discoveredAt": "2026-08-14"
+}

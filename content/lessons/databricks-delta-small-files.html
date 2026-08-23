@@ -1,0 +1,679 @@
+<section>
+  <p class="dc-lede">
+    <code>OPTIMIZE</code> is supposed to fix small files, and quite often it runs
+    for an hour, reports success, and leaves the file count exactly where it was.
+    Nothing is broken. Bin-packing compaction works inside one partition
+    directory at a time, and it throws away any group of files that turned out to
+    contain only one file. If your table is partitioned finely enough, those two
+    rules together mean there is no work it is permitted to do.
+  </p>
+
+  <p>
+    The panel below is a streaming ingest table. Choose how the writes are laid
+    out, then read the decision log: it prints which files became candidates,
+    how they were grouped, and which groups were discarded before anything was
+    written. Read it once as it loads, then make three moves — partition scheme
+    to five-minute, <b>micro-batches per hour</b> to 12, <b>output files per
+    micro-batch</b> to 1 — and watch <code>OPTIMIZE</code> do nothing at all.
+  </p>
+
+  <div class="dc-sim" id="dc-smallfiles">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">partition scheme<b data-out="schemelbl">—</b></span>
+          <select data-in="scheme">
+            <option value="none">CLUSTER BY — no partition columns</option>
+            <option value="day">PARTITIONED BY (event_date)</option>
+            <option value="hour" selected>PARTITIONED BY (event_date, hour)</option>
+            <option value="min5">PARTITIONED BY (event_date, hour, minute_5)</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">target file size<b data-out="targetlbl">256 MB</b></span>
+          <select data-in="target">
+            <option value="128">128 MB — auto compaction default</option>
+            <option value="256" selected>256 MB — Databricks autotune under 2.56 TB</option>
+            <option value="512">512 MB</option>
+            <option value="1024">1 GB — open-source OPTIMIZE default</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">data written per hour<b data-out="ratelbl">500 MB</b></span>
+          <input type="range" min="100" max="20000" value="500" step="100" data-in="rate">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">micro-batches per hour<b data-out="batcheslbl">60</b></span>
+          <input type="range" min="1" max="120" value="60" step="1" data-in="batches">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">output files per micro-batch<b data-out="fpblbl">8</b></span>
+          <input type="range" min="1" max="16" value="8" step="1" data-in="fpb">
+        </label>
+      </div>
+
+      <div class="dc-toggles">
+        <label class="dc-toggle"><input type="checkbox" data-in="reorg"> <span>REORG TABLE instead of OPTIMIZE</span></label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      One day of writes. File sizes vary around the average, as they do in
+      reality, so the packer's behaviour is not a formula. Table-wide figures are
+      one partition's result multiplied by the number of partitions that received
+      data; the panel below draws a single partition in full.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="after">—</b><span>files after OPTIMIZE</span></div>
+      <div class="dc-readout"><b data-out="before">—</b><span>files before</span></div>
+      <div class="dc-readout"><b data-out="skipped">—</b><span>bins dropped for holding one file</span></div>
+      <div class="dc-readout"><b data-out="tasks">—</b><span>scan tasks for one day</span></div>
+      <div class="dc-readout"><b data-out="tombs">—</b><span>tombstones held for 7 days</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption data-out="binlbl">One partition, packed into bins</figcaption>
+      <div class="dc-bins" data-out="bins" role="img" aria-label="bin packing result"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> file in a bin that will be rewritten ·
+        <span class="dc-swatch dc-swatch--hot"></span> file in a bin that was dropped, so it survives untouched.
+        Block width is proportional to file size.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+  <p>
+    As it loads — hourly partitions, 60 micro-batches an hour, 8 files each —
+    one hourly directory holds 480 files averaging 1.0 MB. They pack into two
+    bins, nothing is dropped, and the table's <b>11,520</b> files become
+    <b>48</b>; the day's scan drops from 454 tasks to 96. Now make the three
+    moves. Twelve micro-batches an hour writing one file each is exactly one file
+    per five-minute directory, so every bin holds one file, every bin is dropped,
+    and the hero readout sits at <b>288</b> — the same 288 it started from, with
+    <code>numFilesAdded: 0</code> in the log. Running <code>OPTIMIZE</code>
+    hourly instead of nightly will not change it, and neither will any target
+    file size: walk the target from 128 MB to 1 GB and the readout stays at 288
+    at all four settings, because a bin of one is dropped whatever the bin was
+    allowed to hold.
+  </p>
+
+<style>
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-sim select {
+    width: 100%;
+    font: 400 0.78rem/1.3 var(--mono);
+    padding: 0.45rem 0.4rem;
+    border: 1px solid var(--rule);
+    background: var(--surface);
+    color: var(--ink);
+    border-radius: 2px;
+  }
+  .dc-bins { display: flex; flex-direction: column; gap: 4px; margin-top: 0.4rem; }
+  .dc-bin {
+    display: flex;
+    align-items: stretch;
+    gap: 2px;
+    border: 1px solid var(--rule);
+    border-left-width: 3px;
+    border-left-color: var(--calm);
+    padding: 3px;
+    min-height: 22px;
+  }
+  .dc-bin[data-kind="dropped"] { border-left-color: var(--hot); background: var(--hot-wash); }
+  .dc-bin-tag {
+    flex: none;
+    width: 9.5rem;
+    font: 500 0.62rem/1.5 var(--mono);
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .dc-bin[data-kind="dropped"] .dc-bin-tag { color: var(--hot); }
+  .dc-bin-files { display: flex; gap: 2px; flex: 1 1 auto; align-items: stretch; }
+  .dc-file { background: var(--calm); min-width: 2px; height: 16px; }
+  .dc-bin[data-kind="dropped"] .dc-file { background: var(--hot); }
+  .dc-log {
+    margin-top: 1.25rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 7rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+    color: var(--muted);
+  }
+  .dc-log-row[data-kind="pass"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="fail"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log b { font-weight: 600; }
+  .dc-readout[data-state="ok"] b { color: var(--calm); }
+  @media (max-width: 620px) {
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+    .dc-bin-tag { width: 6rem; }
+  }
+</style><script>
+(function () {
+  var root = document.getElementById("dc-smallfiles");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var MIN_FILE_MB = 1024;   // optimize.minFileSize, 1 GiB in open-source Delta
+  var OPEN_COST_MB = 4;     // spark.sql.files.openCostInBytes
+  var MAX_SPLIT_MB = 128;   // spark.sql.files.maxPartitionBytes
+  var PARTS = { none: 1, day: 1, hour: 24, min5: 288 };
+  var SCHEME_LABEL = { none: "1 scope", day: "1 / day", hour: "24 / day", min5: "288 / day" };
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var inp = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  var n = function (v) { return Math.round(v).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ","); };
+  var mb = function (v) { return v >= 1024 ? (v / 1024).toFixed(1) + " GB" : v.toFixed(v < 10 ? 1 : 0) + " MB"; };
+  var pl = function (c, one, many) { return c === 1 ? one : many; };
+
+  // Deterministic pseudo-random sizes, so the same controls always draw the
+  // same partition. Real files are never all the same size, and the packer's
+  // behaviour depends on that.
+  function sizes(count, avg, seed) {
+    var s = seed % 2147483647;
+    if (s <= 0) s += 2147483646;
+    var list = [];
+    for (var i = 0; i < count; i++) {
+      s = (s * 16807) % 2147483647;
+      var u = (s - 1) / 2147483646;
+      list.push(Math.max(0.5, avg * (0.45 + 1.1 * u)));
+    }
+    return list;
+  }
+
+  function build() {
+    var scheme = inp("scheme").value;
+    var target = +inp("target").value;
+    var rate = +inp("rate").value;
+    var batches = +inp("batches").value;
+    var fpb = +inp("fpb").value;
+    var reorg = inp("reorg").checked;
+
+    // A micro-batch writes into whichever directory is open when it runs, so
+    // the number of directories that receive anything is bounded by the number
+    // of micro-batches, not by the number of directories the scheme defines.
+    // One micro-batch an hour fills 24 directories whether they are hourly or
+    // five-minute ones.
+    var batchesPerDay = batches * 24;
+    var mbPerDay = rate * 24;
+    var partitions = Math.min(PARTS[scheme], batchesPerDay);
+    var perPart = Math.max(1, Math.round((batchesPerDay / partitions) * fpb));
+    var totalBefore = perPart * partitions;
+    // Derived from the file count actually drawn, so the day's bytes are
+    // conserved however the writes are laid out.
+    var avg = mbPerDay / totalBefore;
+
+    var files = sizes(perPart, avg, batches * 7919 + fpb * 104729 + rate + target);
+
+    var log = [];
+    // 1. candidates
+    var candidates = files.filter(function (f) { return f < MIN_FILE_MB; });
+    log.push({ kind: candidates.length ? "pass" : "fail", tag: "candidates", text:
+      "<b>" + candidates.length + "</b> of " + files.length + " " +
+      pl(files.length, "file", "files") + " in this partition " +
+      pl(candidates.length, "is", "are") + " below <code>optimize.minFileSize</code> (" +
+      MIN_FILE_MB + " MB), so " + pl(candidates.length, "it is a candidate", "they are candidates") +
+      ". Average file is " + mb(avg) + "." +
+      (candidates.length ? "" :
+        " Nothing here is small, so bin-packing has no work at all — this table's problem, if it has one, is not file count.") });
+
+    // 2 + 3. group by partition, then first-fit bin pack ascending
+    var sorted = candidates.slice().sort(function (a, b) { return a - b; });
+    var bins = [], cur = [], curSize = 0;
+    sorted.forEach(function (f) {
+      if (f + curSize > target) {
+        if (cur.length) bins.push(cur);
+        cur = [f]; curSize = f;
+      } else { cur.push(f); curSize += f; }
+    });
+    if (cur.length) bins.push(cur);
+    log.push({ kind: "pass", tag: "bin pack", text:
+      "sorted ascending and packed first-fit to <b>" + target + " MB</b> → <b>" +
+      bins.length + "</b> bin" + (bins.length === 1 ? "" : "s") +
+      ". Files from other partitions are never considered: the packer only ever sees one directory." });
+
+    // 4. drop single-file bins
+    var kept = bins.filter(function (b) { return b.length > 1 || reorg; });
+    var dropped = bins.length - kept.length;
+    if (dropped > 0) {
+      log.push({ kind: "fail", tag: "drop", text:
+        "<b>" + dropped + "</b> bin" + (dropped === 1 ? "" : "s") +
+        " held a single file. <code>bin.size &gt; 1</code> fails, so " +
+        (dropped === 1 ? "it is" : "they are") +
+        " discarded and " + (dropped === 1 ? "that file is" : "those files are") + " left exactly as " +
+        (dropped === 1 ? "it is" : "they are") + "." });
+    } else if (reorg && bins.some(function (b) { return b.length === 1; })) {
+      log.push({ kind: "warn", tag: "drop", text:
+        "<code>REORG TABLE</code> sets <code>reorg.nonEmpty</code>, so single-file bins survive the filter and are rewritten anyway — useful for applying deletion vectors, wasteful for compaction." });
+    } else {
+      log.push({ kind: "pass", tag: "drop", text: "every bin holds more than one file, so none are discarded." });
+    }
+
+    var rewritten = kept.reduce(function (a, b) { return a + b.length; }, 0);
+    var rewrittenMB = kept.reduce(function (a, b) {
+      return a + b.reduce(function (x, y) { return x + y; }, 0);
+    }, 0);
+    var perPartAfter = files.length - rewritten + kept.length;
+    var totalAfter = perPartAfter * partitions;
+
+    log.push({ kind: rewritten ? "pass" : "fail", tag: "output", text: rewritten
+      ? "<b>" + rewritten + "</b> " + pl(rewritten, "file", "files") + " (" + mb(rewrittenMB) +
+        ") rewritten into <b>" + kept.length + "</b>. This partition goes from " +
+        files.length + " " + pl(files.length, "file", "files") + " to " + perPartAfter +
+        "; across " + n(partitions) + " partition" + (partitions === 1 ? "" : "s") + ", " +
+        n(totalBefore) + " → <b>" + n(totalAfter) + "</b>."
+      : "no bin survived the filter. <code>numFilesAdded: 0</code>, <code>numFilesRemoved: 0</code>. The command succeeds and the table is unchanged." });
+
+    if (rewritten) {
+      log.push({ kind: "warn", tag: "commit", text:
+        "the commit carries <b>" + n(rewritten * partitions) +
+        "</b> <code>remove</code> " + pl(rewritten * partitions, "action", "actions") +
+        ". They stay in the table state as tombstones for <code>delta.deletedFileRetentionDuration</code> (7 days), so the checkpoint is wider — and storage larger — until <code>VACUUM</code> runs." });
+    }
+
+    // Spark's scan planning: every file is charged openCostInBytes on top of
+    // its own size, then files are packed into splits of maxPartitionBytes.
+    function tasks(count, totalMB) { return Math.max(1, Math.ceil((totalMB + count * OPEN_COST_MB) / MAX_SPLIT_MB)); }
+    var tBefore = tasks(totalBefore, mbPerDay);
+    var tAfter = tasks(totalAfter, mbPerDay);
+    log.push({ kind: tAfter < tBefore ? "pass" : "warn", tag: "scan", text:
+      "reading this day costs <b>" + n(tBefore) + "</b> tasks before and <b>" + n(tAfter) +
+      "</b> after: <code>(" + n(mbPerDay) + " MB + files × " + OPEN_COST_MB + " MB) ÷ " +
+      MAX_SPLIT_MB + " MB</code>. The per-file charge is <code>openCostInBytes</code>, not real bytes." });
+
+    return {
+      scheme: scheme, target: target, rate: rate, batches: batches, fpb: fpb,
+      partitions: partitions, perPart: perPart, avg: avg,
+      bins: bins, kept: kept, dropped: dropped, reorg: reorg,
+      totalBefore: totalBefore, totalAfter: totalAfter,
+      tombs: rewritten * partitions, tAfter: tAfter, log: log
+    };
+  }
+
+  function render() {
+    var m = build();
+
+    out.schemelbl.textContent = SCHEME_LABEL[m.scheme];
+    out.targetlbl.textContent = m.target >= 1024 ? "1 GB" : m.target + " MB";
+    out.ratelbl.textContent = n(m.rate) + " MB";
+    out.batcheslbl.textContent = m.batches;
+    out.fpblbl.textContent = m.fpb;
+
+    out.after.textContent = n(m.totalAfter);
+    out.after.parentNode.dataset.state = m.totalAfter < m.totalBefore / 2 ? "ok" : "";
+    out.before.textContent = n(m.totalBefore);
+    out.skipped.textContent = n(m.dropped * m.partitions);
+    out.tasks.textContent = n(m.tAfter);
+    out.tombs.textContent = n(m.tombs);
+
+    out.binlbl.textContent = "One partition: " + m.perPart + " file" +
+      (m.perPart === 1 ? "" : "s") + ", average " + mb(m.avg) +
+      ", packed to " + (m.target >= 1024 ? "1 GB" : m.target + " MB");
+
+    var show = m.bins.slice(0, 10);
+    var rows = show.map(function (b, i) {
+      var kind = (b.length > 1 || m.reorg) ? "kept" : "dropped";
+      var total = b.reduce(function (x, y) { return x + y; }, 0);
+      var blocks = b.map(function (f) {
+        return '<div class="dc-file" style="flex:0 0 ' +
+          ((f / m.target) * 100).toFixed(2) + '%" title="' + mb(f) + '"></div>';
+      }).join("");
+      return '<div class="dc-bin" data-kind="' + kind + '"><span class="dc-bin-tag">bin ' +
+        (i + 1) + " · " + b.length + " file" + (b.length === 1 ? "" : "s") + " · " + mb(total) +
+        '</span><span class="dc-bin-files">' + blocks + "</span></div>";
+    });
+    if (m.bins.length > show.length) {
+      rows.push('<div class="dc-bin"><span class="dc-bin-tag">… ' +
+        n(m.bins.length - show.length) + " more bins</span><span class=\"dc-bin-files\"></span></div>");
+    }
+    if (!rows.length) {
+      rows.push('<div class="dc-bin"><span class="dc-bin-tag">no bins</span>' +
+        '<span class="dc-bin-files">every file is already at or above ' + MIN_FILE_MB +
+        " MB, so none of them are candidates</span></div>");
+    }
+    out.bins.innerHTML = rows.join("");
+    out.bins.setAttribute("aria-label",
+      m.bins.length + " " + pl(m.bins.length, "bin", "bins") + " in this partition, " +
+      m.dropped + " dropped for holding a single file. Table goes from " + n(m.totalBefore) +
+      " files to " + n(m.totalAfter) + ".");
+
+    out.log.innerHTML = m.log.map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '"><span class="dc-log-tag">' +
+        l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (el) {
+    el.addEventListener("input", render);
+    el.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>The two rules that decide everything</h2>
+
+  <p>
+    Delta's optimize planner does four things in order, and the second and fourth
+    are where compaction quietly stops.
+  </p>
+
+  <p>
+    <b>1. Pick candidates.</b> Keep files smaller than
+    <code>optimize.minFileSize</code>, which in open-source Delta defaults to
+    1 GiB, plus any file whose ratio of deleted rows exceeds
+    <code>optimize.maxDeletedRowsRatio</code>, default 0.05. That second clause is
+    a separate mechanism — it is how [[databricks-deletion-vectors|deletion
+    vectors]] eventually get applied to disk — and it means a large file with
+    6% of its rows logically deleted is a candidate even though it is not small.
+  </p>
+
+  <p>
+    <b>2. Group by partition.</b> Candidates are grouped by their partition
+    values. Every later step happens inside one group. There is no step anywhere
+    that considers two files from different partition directories together, and
+    no setting that adds one. This is the rule people do not know they are
+    relying on.
+  </p>
+
+  <p>
+    <b>3. Bin-pack.</b> Within a partition, files are sorted ascending by size
+    and packed first-fit until adding the next file would exceed the target.
+    Ascending order matters: it puts the tiny files together, which is usually
+    what you want, and it also means a file larger than the target always ends up
+    alone at the end of the sequence.
+  </p>
+
+  <p>
+    <b>4. Drop the useless bins.</b> The filter is one line:
+  </p>
+
+  <pre><code>bins.filter { bin =&gt;
+  bin.size &gt; 1 ||                                  // more than one file, or
+  bin.size == 1 &amp;&amp; optimizeContext.reorg.nonEmpty || // REORG rewrites anyway
+  isMultiDimClustering                             // ZORDER / liquid clustering
+}</code></pre>
+
+  <p>
+    A bin holding one file is discarded, because rewriting one file into one file
+    of the same size would burn compute and produce no improvement. Sensible in
+    isolation. Combined with rule 2, it is the reason a finely partitioned table
+    is uncompactable: if a directory only ever receives one file, its bin always
+    has one file, and that file is never touched again for as long as the table
+    exists.
+  </p>
+
+  <p>
+    Notice the two escapes in that same filter, both visible in the panel.
+    <code>REORG TABLE</code> sets <code>reorg.nonEmpty</code> and rewrites
+    singletons regardless — tick the box and the dropped-bin count goes to zero,
+    at the cost of rewriting every candidate file whether or not it helps.
+    And <code>isMultiDimClustering</code> is true for
+    [[databricks-zorder-data-skipping|ZORDER]] and for
+    [[databricks-liquid-clustering|liquid clustering]], which is a second, quieter
+    reason those two commands cost so much more: they never drop a bin.
+  </p>
+</section>
+
+<section>
+  <h2>Why the target file size so often changes nothing</h2>
+
+  <p>
+    Leave the scheme at five-minute partitions, put <b>micro-batches per hour</b>
+    back to 60 and <b>output files per micro-batch</b> to 4, and walk the target
+    file size from 128 MB to 1 GB. The readout reads <b>288</b> at all four
+    settings. Then set the data rate to 20,000 MB per hour and walk it again:
+    4,608, 2,304, 1,152, 576. In the first case the target does not matter at
+    all; in the second it decides everything.
+  </p>
+
+  <p>
+    The reason is that the target is an upper bound on a bin, not a goal. A bin
+    can only contain what the partition contains. If a directory holds four files
+    of 60 MB each, raising the target from 256 MB to 1 GB changes the result from
+    "one bin of four" to "one bin of four". If the same directory holds four
+    files of 400 MB each, a 256 MB target puts each one in its own bin and drops
+    all four, while a 1 GB target packs two per bin and halves the file count.
+  </p>
+
+  <p>
+    Databricks makes this worse in a way that is documented but easy to miss. On
+    managed tables the target is autotuned from the current table size: 256 MB
+    for tables below 2.56 TB, growing linearly to 1 GB at 10 TB, then flat. The
+    documentation adds, plainly, that "when the target file size for a table
+    grows, existing files are not re-optimized into larger files by the
+    <code>OPTIMIZE</code> command. A large table can therefore always have some
+    files that are smaller than the target size." Your 256 MB files from last
+    year are, by the current 1 GB target, small — and they will still never be
+    merged, because each of them alone plus one more would blow the bin, so they
+    pack two at a time or not at all depending on their exact sizes.
+  </p>
+
+  <p>
+    The two automatic mechanisms have their own numbers, and they are not the
+    same numbers. <b>Optimized writes</b>
+    (<code>delta.autoOptimize.optimizeWrite</code>) shuffles data before writing
+    so that each partition gets fewer, larger files, targeting 128 MB when set to
+    <code>true</code>. <b>Auto compaction</b>
+    (<code>delta.autoOptimize.autoCompact</code>) runs after a successful write,
+    on the same cluster, also targeting 128 MB, and only when a directory already
+    holds at least <code>autoCompact.minNumFiles</code> small files — 50 by
+    default. That trigger is the auto-compaction equivalent of the single-file
+    bin rule: a five-minute partition receiving four files per batch will not
+    reach 50 within the window auto compaction looks at, so it never fires, and
+    the table quietly accumulates.
+  </p>
+</section>
+
+<section>
+  <h2>What the small files actually cost</h2>
+
+  <p>
+    "Reading many files is slow" is true and is the smallest part of it. Three
+    costs are larger, and none of them appear in a scan's byte counter.
+  </p>
+
+  <p>
+    <b>Task overhead in the planner.</b> Spark decides how many tasks a scan
+    needs by adding a fixed per-file charge to every file:
+    <code>spark.sql.files.openCostInBytes</code>, default 4 MB, documented as
+    "the estimated cost to open a file, measured by the number of bytes could be
+    scanned in the same time." Files are then packed into tasks of at most
+    <code>spark.sql.files.maxPartitionBytes</code>, default 128 MB. So 100,000
+    files of 1 MB are not 100 GB of work; they are 100,000 × 5 MB = 500 GB of
+    <em>charged</em> bytes, and roughly 3,900 tasks to read 100 GB. The panel's
+    task readout uses exactly this arithmetic. This is the same accounting that
+    governs [[spark-partitioning|how Spark splits files into partitions]] in
+    general.
+  </p>
+
+  <p>
+    <b>Metadata on every table open.</b> A checkpoint holds one row per live
+    file. A table with four million files makes every reader on every cluster
+    parse four million rows before the query planner has a file list — driver
+    time, invisible in the stage timeline. That is the expensive half, and it is
+    covered in [[databricks-transaction-log|the transaction log lesson]].
+  </p>
+
+  <p>
+    <b>The compaction commit itself.</b> Watch the tombstone readout: it counts
+    one <code>remove</code> action for every file the run rewrote. Standing where
+    the last section left you — five-minute partitions, 4 files per micro-batch,
+    20,000 MB an hour, a 1 GB target — the panel rewrites 5,760 files into 576
+    and the readout says <b>5,760</b>. Those tombstones stay in the table state
+    for
+    <code>delta.deletedFileRetentionDuration</code>, one week by default, so
+    <code>VACUUM</code> can honour readers holding older snapshots. For a week
+    after a large compaction your checkpoint is <em>wider</em> than it was
+    before, and the old files still occupy storage. Compaction is a bet that the
+    steady state is worth a week of extra metadata; on a table you compact
+    nightly, that week never ends.
+  </p>
+</section>
+
+<section>
+  <h2>The fix, and why it is a layout change rather than a schedule change</h2>
+
+  <p>
+    Every lever inside <code>OPTIMIZE</code> is bounded by the partition
+    directory. So the only durable fix is to stop creating directories that are
+    too small to compact.
+  </p>
+
+  <p>
+    A useful sizing rule falls straight out of the panel: a partition should
+    receive, per compaction window, enough data to fill at least two bins.
+    Fewer than two files and nothing happens; fewer than about ten and you are
+    compacting the same bytes repeatedly for little gain. At 3,000 MB an hour
+    with a 256 MB target, that means an hourly partition is comfortable, a
+    five-minute partition is not, and a daily partition is generous. Databricks'
+    own guidance — do not partition a table below about 1 TB, and expect at least
+    1 GB per partition value — is this rule with the numbers rounded.
+  </p>
+
+  <p>
+    Go back to the uncompactable table — five-minute partitions, 12 micro-batches
+    an hour, one file each, 500 MB an hour — where the panel reads 288 files in
+    and 288 files out with 288 bins dropped. Now set the scheme to <b>no
+    partition columns</b> and change nothing else. The same 288 files are now one
+    bin-packing scope, no bin holds a single file, and the readout goes to
+    <b>50</b>. The scan drops from 103 tasks to 96. Nothing about the data
+    changed; only what the packer was allowed to look at. This is the mechanical
+    argument for [[databricks-liquid-clustering|liquid clustering]] that gets
+    lost behind the query-performance argument. Clustering keys give you locality
+    without directories, so the compactor's scope is the whole table, and the
+    thing that was structurally impossible becomes routine.
+  </p>
+
+  <p>
+    Two things that are not fixes. Running <code>OPTIMIZE</code> more often does
+    not change which bins are legal — it changes how often you discover that
+    there are none. And <code>coalesce(n)</code> or <code>repartition(n)</code>
+    immediately before a write fights optimized writes rather than helping it;
+    Databricks explicitly recommends against it when optimized writes are on,
+    because both are trying to decide the same thing and the manual one wins.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it yourself</h2>
+
+  <p>
+    Start with the ratio, not the count:
+  </p>
+
+  <pre><code>DESCRIBE DETAIL my_table;
+-- numFiles, sizeInBytes  ->  sizeInBytes / numFiles</code></pre>
+
+  <p>
+    Below roughly 16 MB average you are paying more in per-file charge than in
+    bytes. Then find out whether <code>OPTIMIZE</code> is allowed to help, by
+    reading <code>operationMetrics</code> on the last <code>OPTIMIZE</code> row of
+    <code>DESCRIBE HISTORY</code>. The fields that answer the question are
+    <code>numFilesAdded</code>, <code>numFilesRemoved</code> and
+    <code>numRemovedBytes</code>. A run with a large
+    <code>numFilesAdded</code> and a similar <code>numFilesRemoved</code> is
+    working. A run with <code>numFilesAdded: 0</code> found no legal bin at all,
+    and the next thing to check is how many files each partition receives.
+  </p>
+
+  <p>
+    The direct measurement is a group-by on the partition columns:
+  </p>
+
+  <pre><code>SELECT input_file_name() AS f, count(*) AS rows
+FROM my_table WHERE event_date = '2026-08-12'
+GROUP BY f;</code></pre>
+
+  <p>
+    Count the distinct files per partition value. Two or fewer and the single-file
+    rule is your answer. Also check <code>operationParameters.auto</code> on
+    <code>OPTIMIZE</code> rows: <code>true</code> means auto compaction ran,
+    <code>false</code> means somebody ran the command. If you see none of the
+    former, auto compaction is either off or never reaching its 50-file trigger.
+  </p>
+
+  <p>
+    Finally, <code>SHOW TBLPROPERTIES my_table</code> and look for
+    <code>delta.targetFileSize</code>. If it is set, autotuning is off for this
+    table and the value is whatever somebody chose, possibly years ago against a
+    table a hundredth of the current size.
+  </p>
+
+  <div class="dc-quiz" id="dc-smallfiles-quiz">
+    <p class="dc-quiz-q">
+      A table partitioned by <code>(event_date, region)</code> holds 300 regions.
+      A nightly batch writes about 2 GB spread across all of them. Nightly
+      <code>OPTIMIZE</code> runs for 40 minutes and
+      <code>numFilesAdded</code> is 0. The target file size is 256 MB. What is
+      the cheapest change that actually reduces the file count?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="target">Lower <code>delta.targetFileSize</code> to 64 MB so the small files fit a bin</button>
+      <button type="button" data-choice="often">Run <code>OPTIMIZE</code> hourly instead of nightly</button>
+      <button type="button" data-choice="drop" data-correct="1">Drop <code>region</code> from the partitioning and make it a clustering key</button>
+      <button type="button" data-choice="auto">Turn on auto compaction so files are merged at write time</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Read next: [[databricks-liquid-clustering|clustering keys instead of
+    partition columns]], which is this problem's structural answer, and
+    [[databricks-transaction-log|the transaction log]], where the file count is
+    actually charged. If your compaction job keeps losing races against ingest,
+    that is [[databricks-delta-concurrency|Delta's optimistic concurrency
+    control]], not this.
+  </p>
+<script>
+(function () {
+  var root = document.getElementById("dc-smallfiles-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    target: "The target is an upper bound on a bin, not a way to create one. 2 GB over 300 regions is about 7 MB per directory per night, so each directory holds one or two files and the bin is whatever the directory contains — no target changes that. Reproduce it in the panel: five-minute partitions, 100 MB an hour, 12 micro-batches an hour, one file each. That is 288 directories holding one 8.3 MB file, and the readout stays at 288 for every target from 128 MB to 1 GB.",
+    often: "Running more often gives each partition even less data per run, so bins get smaller and more of them hold a single file. The schedule cannot create work that the partition boundary forbids.",
+    drop: "Right. 2 GB across 300 region directories is about 7 MB each — nothing to pack. Removing region from the partitioning makes the day one bin-packing scope with 2 GB in it, and region as a clustering key still gives you the skipping you were partitioning for. This is the one change that alters what OPTIMIZE is permitted to do.",
+    auto: "Auto compaction is bounded by the same partition directories, and it only triggers when one holds at least autoCompact.minNumFiles small files, 50 by default. A directory receiving one or two files a night will never reach it."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>
+</section>
+
+
+
+

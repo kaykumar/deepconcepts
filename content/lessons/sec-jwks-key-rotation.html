@@ -1,0 +1,704 @@
+<section>
+  <p class="dc-lede">
+    Rotating a JSON Web Token signing key looks like three steps: make a new
+    key, start signing with it, delete the old one. Run those three steps in
+    order and you will return 401 to a fraction of your traffic for a window
+    you did not choose. The reason is that no verifier holds your keys — it
+    holds a <em>copy</em> of your key set from whenever it last asked, and it
+    validates against that copy.
+  </p>
+
+  <p>
+    A JWKS — a JSON Web Key Set, the document at your <code>jwks_uri</code>
+    listing the public keys anyone may use to check your signatures — is
+    fetched over HTTP and cached. In the .NET identity model libraries that
+    cache lasts <b>12 hours</b> by default. So there are two separate overlaps
+    to get right, and they have different lengths:
+  </p>
+
+  <ul>
+    <li>
+      the new key has to be <em>published</em> long enough before its first use
+      that every cache in the world has seen it;
+    </li>
+    <li>
+      the old key has to <em>stay published</em> long enough after its last use
+      that every token it signed has expired.
+    </li>
+  </ul>
+
+  <p>
+    The panel below runs 48 hours of a fleet of 40 verifier instances, each
+    with its own staggered cache, taking 2,400 requests a minute between them.
+    Key B is published at hour 0. You choose when signing switches to it and
+    when key A is deleted. The chart counts every validation that failed and
+    the log says which of the two overlaps was too short.
+  </p>
+
+  <p>
+    Do three things in order. <b>One:</b> read the defaults — the new key goes
+    into service the instant it is published, and 772,254 requests are rejected
+    over 11 hours 41 minutes, peaking at 90% of all traffic. <b>Two:</b> drag
+    <b>publish &rarr; first use</b> to 12 hours. Zero. <b>Three:</b> put it back at
+    0 and set the verifier to <em>re-read the key set on every unknown key
+    id</em>. Also zero — so re-reading looks like it has solved rotation.
+  </p>
+
+  <p>
+    Now, with that still selected, drag <b>keep the old key</b> from 1 hour to
+    0. The rejections come back — 70,860 of them — and this time nothing you
+    change about the verifier removes them.
+  </p>
+
+  <div class="dc-sim" id="dc-jwks">
+    <div class="dc-controls">
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">publish → first use <b data-out="leadv">0 h</b></span>
+        <input type="range" data-in="lead" min="0" max="12" step="1" value="0"
+               aria-label="Hours between publishing the new key and first signing with it">
+        <span class="dc-mini">how long key B sits in the key set unused</span>
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">keep the old key <b data-out="retv">1 h</b></span>
+        <input type="range" data-in="ret" min="0" max="24" step="1" value="1"
+               aria-label="Hours the old key stays published after its last use">
+        <span class="dc-mini">how long key A stays in the key set after the switch</span>
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">verifier key-set cache</span>
+        <select data-in="ttl" aria-label="How long a verifier caches the key set">
+          <option value="300">5 minutes — PyJWT's default lifespan</option>
+          <option value="600">10 minutes — node-jwks-rsa's cacheMaxAge</option>
+          <option value="3600">1 hour</option>
+          <option value="43200" selected>12 hours — .NET's AutomaticRefreshInterval</option>
+        </select>
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">access token lifetime</span>
+        <select data-in="life" aria-label="Access token lifetime">
+          <option value="300">5 minutes</option>
+          <option value="900">15 minutes</option>
+          <option value="3600" selected>1 hour</option>
+          <option value="28800">8 hours</option>
+        </select>
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">what a verifier does with an unknown key id</span>
+        <select data-in="mode" aria-label="Verifier behaviour on an unrecognised key identifier">
+          <option value="none">nothing — wait for the next scheduled refresh</option>
+          <option value="throttled">re-read the key set, at most once every 5 minutes</option>
+          <option value="always">re-read the key set on every unknown key id</option>
+        </select>
+      </label>
+    </div>
+
+    <p class="dc-help">
+      All three behaviours ship today. "Nothing" is a hand-rolled verifier or a
+      gateway configured with a static key set; the five-minute throttle is
+      .NET's <code>DefaultRefreshInterval</code>; unthrottled re-reading is
+      PyJWT's <code>PyJWKClient</code>, which refreshes and retries once for
+      every key id it does not recognise.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="fails">—</b><span>failed validations in 48 h</span></div>
+      <div class="dc-readout"><b data-out="worst">—</b><span>worst minute, share rejected</span></div>
+      <div class="dc-readout"><b data-out="span">—</b><span>how long rejections lasted</span></div>
+      <div class="dc-readout"><b data-out="peak">—</b><span>peak key-set reads per minute</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>What is published, and what is signing</figcaption>
+      <div class="dc-lanes">
+        <span class="dc-lane-name">key A published</span>
+        <span class="dc-lane" data-out="laneA" role="img" aria-label="hours during which key A is present in the key set"></span>
+        <span class="dc-lane-name">key B published</span>
+        <span class="dc-lane" data-out="laneB" role="img" aria-label="hours during which key B is present in the key set"></span>
+        <span class="dc-lane-name">signing with</span>
+        <span class="dc-lane" data-out="laneS" role="img" aria-label="which key is being used to sign, hour by hour"></span>
+        <span class="dc-lane-name"></span>
+        <span class="dc-ticks" data-out="ticks"></span>
+      </div>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Rejected validations, per hour</figcaption>
+      <div class="dc-bars" data-out="bars" role="img" aria-label="rejected validations per hour across the 48 hour window"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--hot"></span> the worst hour ·
+        <span class="dc-swatch dc-swatch--calm"></span> every other hour with rejections.
+        Request volume is flat at 2,400 a minute; the bars are counts, not rates.
+        Absolute numbers are this fictional deployment's, not a benchmark.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>What the two overlaps came to</figcaption>
+      <div class="dc-vlog" data-out="log" aria-live="polite"></div>
+    </figure>
+  </div>
+
+  <p>
+    The arithmetic behind both lines in that log is arithmetic you can do on
+    paper. The publish overlap has to be at least the verifier cache lifetime,
+    because that is the longest anyone can go without noticing a new key. The
+    retire overlap has to be at least the token lifetime, because that is the
+    longest a token signed by the old key can still be presented. Neither
+    number is in any specification. Both are in your configuration.
+  </p>
+
+<style>
+  .dc-sim select {
+    width: 100%;
+    font: inherit;
+    font-size: 0.85rem;
+    padding: 0.35rem 0.4rem;
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+  }
+  .dc-mini {
+    display: block;
+    margin-top: 0.35rem;
+    font: 400 0.72rem/1.4 var(--mono);
+    color: var(--muted);
+  }
+  .dc-lanes { display: grid; grid-template-columns: 8rem 1fr; gap: 6px 0.7rem; align-items: center; margin-top: 0.4rem; }
+  .dc-lane-name { font: 500 0.62rem/1 var(--mono); color: var(--muted); text-align: right; letter-spacing: 0.03em; }
+  .dc-lanes .dc-lane { height: 14px; }
+  .dc-ticks { display: flex; justify-content: space-between; font: 500 0.6rem/1 var(--mono); color: var(--muted); }
+  .dc-vlog { border-top: 1px solid var(--rule); font-size: 0.86rem; line-height: 1.55; }
+  .dc-vrow {
+    display: grid;
+    grid-template-columns: 5.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.55rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-vtag {
+    font: 600 0.62rem/1.7 var(--mono);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .dc-vrow[data-kind="ok"] .dc-vtag { color: var(--calm); }
+  .dc-vrow[data-kind="bad"] .dc-vtag { color: var(--hot); }
+  .dc-vrow[data-kind="bad"] { background: var(--hot-wash); }
+  .dc-vrow[data-kind="warn"] .dc-vtag { color: var(--warm); }
+  .dc-vrow[data-kind="warn"] { background: var(--warm-wash); }
+  .dc-readout--hero[data-state="ok"] b { color: var(--calm); }
+  .dc-readout[data-state="warn"] b { color: var(--warm); }
+  @media (max-width: 640px) {
+    .dc-lanes { grid-template-columns: 5.5rem 1fr; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-jwks");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  // One minute per step, two days of it. Forty verifier instances behind a
+  // load balancer, each with its own cache phase, sharing a flat request rate.
+  // The volumes are this fictional deployment's; the cache and throttle
+  // defaults are the real ones from the libraries named in the controls.
+  var MIN = 2880;          // minutes simulated
+  var N = 40;              // verifier instances
+  var RATE = 2400;         // requests per minute across the fleet
+  var PER = RATE / N;      // per instance per minute
+  var THROTTLE = 5;        // minutes between throttled re-reads (.NET default)
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (n) { return root.querySelector('[data-in="' + n + '"]'); };
+
+  function hm(mins) {
+    if (mins <= 0) return "none";
+    if (mins < 60) return mins + " min";
+    var h = Math.floor(mins / 60), m = mins % 60;
+    return h + " h" + (m ? " " + m + " min" : "");
+  }
+  function num(n) { return n.toLocaleString("en-US"); }
+
+  function model(leadMin, retMin, ttlMin, lifeMin, mode) {
+    var removeA = leadMin + retMin;   // minute key A leaves the key set
+    // What the published document contains at a given minute.
+    var hasA = function (s) { return s < removeA; };       // true for s < 0 too
+    var hasB = function (s) { return s >= 0; };            // B published at minute 0
+
+    var lastSeen = new Array(N);      // minute of this instance's newest copy
+    var lastPull = new Array(N);      // minute it last re-read out of schedule
+    var phase = new Array(N);
+    for (var i = 0; i < N; i++) {
+      phase[i] = Math.floor(i * ttlMin / N);
+      lastPull[i] = -1e9;
+    }
+
+    var perHour = new Array(Math.ceil(MIN / 60)).fill(0);
+    var total = 0, failed = 0, worst = 0, firstFail = -1, lastFail = -1, peakPulls = 0;
+
+    for (var t = 0; t < MIN; t++) {
+      var pulls = 0;
+      // Fraction of this minute's tokens that were signed with the old key:
+      // tokens are minted evenly across the last `lifeMin` minutes.
+      var fA = (leadMin - (t - lifeMin)) / lifeMin;
+      fA = fA < 0 ? 0 : fA > 1 ? 1 : fA;
+      var minuteFails = 0;
+
+      for (var j = 0; j < N; j++) {
+        // Newest scheduled copy this instance holds.
+        var k = Math.floor((t - phase[j]) / ttlMin);
+        var sched = phase[j] + k * ttlMin;
+        if (sched === t) pulls++;
+        var seen = sched > lastPull[j] ? sched : lastPull[j];
+
+        var reqA = Math.round(PER * fA);
+        var reqB = PER - reqA;
+        total += PER;
+
+        var missA = reqA > 0 && !hasA(seen);
+        var missB = reqB > 0 && !hasB(seen);
+
+        if (missA || missB) {
+          if (mode === "always") {
+            // PyJWT refreshes and retries inside the same call, so one read per
+            // request that could not resolve its key id, and no rejection if
+            // the key turns up.
+            pulls += (missA ? reqA : 0) + (missB ? reqB : 0);
+            seen = t;
+          } else if (mode === "throttled" && t - lastPull[j] >= THROTTLE) {
+            // .NET asks for a refresh after a validation failure. This
+            // request still fails; the newer copy arrives for the next one.
+            pulls++;
+            lastPull[j] = t;
+          }
+          // Re-read or not, a key that is no longer published cannot be found.
+          var f = 0;
+          if (reqA > 0 && !hasA(seen)) f += reqA;
+          if (reqB > 0 && !hasB(seen)) f += reqB;
+          if (f > 0) {
+            failed += f;
+            minuteFails += f;
+            perHour[Math.floor(t / 60)] += f;
+            if (firstFail < 0) firstFail = t;
+            lastFail = t;
+          }
+        }
+      }
+      if (minuteFails > worst) worst = minuteFails;
+      if (pulls > peakPulls) peakPulls = pulls;
+    }
+
+    return {
+      failed: failed, total: total, perHour: perHour,
+      worstShare: worst / RATE,
+      span: firstFail < 0 ? 0 : lastFail - firstFail + 1,
+      peakPulls: peakPulls,
+      removeA: removeA,
+      publishGap: leadMin, ttl: ttlMin, life: lifeMin, ret: retMin, mode: mode
+    };
+  }
+
+  function lanes(m, leadMin) {
+    var pct = function (x) { return (100 * x / MIN) + "%"; };
+    var a = '<span class="dc-slice" style="left:0;width:' +
+      pct(Math.min(m.removeA, MIN)) + '"></span>';
+    var b = '<span class="dc-slice" style="left:0;width:100%"></span>';
+    var s = '<span class="dc-slice" data-kind="spill" style="left:0;width:' + pct(Math.min(leadMin, MIN)) + '"></span>' +
+      '<span class="dc-slice" style="left:' + pct(Math.min(leadMin, MIN)) + ";width:" + pct(Math.max(0, MIN - leadMin)) + '"></span>';
+    return [a, b, s];
+  }
+
+  function render() {
+    var leadMin = Number(input("lead").value) * 60;
+    var retMin = Number(input("ret").value) * 60;
+    var ttlMin = Number(input("ttl").value) / 60;
+    var lifeMin = Number(input("life").value) / 60;
+    var mode = input("mode").value;
+    var m = model(leadMin, retMin, ttlMin, lifeMin, mode);
+
+    out.leadv.textContent = leadMin / 60 + " h";
+    out.retv.textContent = retMin / 60 + " h";
+    out.fails.textContent = num(m.failed);
+    out.worst.textContent = m.worstShare === 0 ? "0%" : (m.worstShare * 100).toFixed(m.worstShare < 0.01 ? 2 : 0) + "%";
+    out.span.textContent = hm(m.span);
+    out.peak.textContent = num(m.peakPulls);
+
+    out.fails.parentNode.dataset.state = m.failed === 0 ? "ok" : "bad";
+    out.peak.parentNode.dataset.state = m.peakPulls > 200 ? "warn" : "";
+
+    var L = lanes(m, leadMin);
+    out.laneA.innerHTML = L[0];
+    out.laneB.innerHTML = L[1];
+    out.laneS.innerHTML = L[2];
+    out.ticks.innerHTML = "<span>0 h</span><span>12 h</span><span>24 h</span><span>36 h</span><span>48 h</span>";
+
+    var max = Math.max.apply(null, m.perHour) || 1;
+    out.bars.innerHTML = m.perHour.map(function (v) {
+      var kind = v === max && v > 0 ? "max" : "";
+      return '<span class="dc-bar"' + (kind ? ' data-kind="' + kind + '"' : "") +
+        ' style="height:' + (v === 0 ? 0 : Math.max(2, 100 * v / max)) + '%"></span>';
+    }).join("");
+
+    // The two rules, stated as the comparison each one actually is.
+    var rows = [];
+    var pubOk = mode !== "none" || leadMin >= ttlMin;
+    rows.push({
+      kind: pubOk ? "ok" : "bad",
+      tag: "publish",
+      text: mode === "none"
+        ? "Key B was published " + hm(leadMin) + " before its first use, against a cache that lasts " +
+          hm(ttlMin) + ". " + (pubOk
+            ? "Every instance had refreshed on schedule before the first B-signed token arrived."
+            : "An instance that refreshed just before publication does not look again for " + hm(ttlMin) +
+              ", and it rejects every B-signed token until it does.")
+        : "Key B was published " + hm(leadMin) + " before its first use. That number does not matter here: " +
+          "these verifiers re-read the key set when they meet a key id they do not know, so B is found on demand" +
+          (mode === "throttled" ? ", after at most " + THROTTLE + " minutes of rejections per instance." : ", immediately.")
+    });
+
+    var retOk = retMin >= lifeMin;
+    rows.push({
+      kind: retOk ? "ok" : "bad",
+      tag: "retire",
+      text: "Key A was deleted " + hm(retMin) + " after its last use, and the tokens it signed live " +
+        hm(lifeMin) + ". " + (retOk
+          ? "The last A-signed token expired before the key disappeared, so nothing outlived its key."
+          : "For " + hm(lifeMin - retMin) + " there were unexpired, correctly signed, entirely legitimate tokens " +
+            "whose key was no longer published. <b>Re-reading the key set does not help</b> — the key is not there to find.")
+    });
+
+    if (mode === "always" && m.peakPulls > RATE / 4) {
+      rows.push({
+        kind: "warn",
+        tag: "load",
+        text: "At the peak this fleet made <b>" + num(m.peakPulls) + " key-set reads in one minute</b>, because " +
+          "an unresolvable key id triggers a read on every single request. A verifier configured this way turns " +
+          "any flood of tokens with an unknown key id into the same flood against your key endpoint."
+      });
+    }
+    if (mode === "throttled" && !retOk) {
+      rows.push({
+        kind: "warn",
+        tag: "throttle",
+        text: "The five-minute throttle is doing nothing useful here. Each instance spends one read every " +
+          THROTTLE + " minutes confirming that key A is still gone."
+      });
+    }
+    rows.push({
+      kind: m.failed === 0 ? "ok" : "bad",
+      tag: "result",
+      text: m.failed === 0
+        ? "No request was rejected. Both overlaps were long enough, and the rotation was invisible."
+        : num(m.failed) + " of " + num(m.total) + " requests were rejected, over " + hm(m.span) +
+          ", peaking at " + (m.worstShare * 100).toFixed(m.worstShare < 0.01 ? 2 : 0) +
+          "% of traffic in the worst minute. Every one of them carried a valid, unexpired, correctly signed token."
+    });
+
+    out.log.innerHTML = rows.map(function (r) {
+      return '<div class="dc-vrow" data-kind="' + r.kind + '"><span class="dc-vtag">' +
+        r.tag + "</span><span>" + r.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>The whole protocol is one paragraph, and it omits the numbers</h2>
+
+  <p>
+    OpenID Connect Core §10.1.1 is the specification of key rotation, and it is
+    a single paragraph. Compressed, it says: publish your keys in a JWK Set at
+    <code>jwks_uri</code>; put the key's identifier in the token header so the
+    verifier knows which one to use; add new keys periodically; begin using a
+    new one "at its discretion"; the verifier "knows to go back to the
+    <code>jwks_uri</code> location to re-retrieve the keys when it sees an
+    unfamiliar" key id; and the document "SHOULD retain recently decommissioned
+    signing keys for a reasonable period of time to facilitate a smooth
+    transition."
+  </p>
+
+  <p>
+    Two phrases in there are doing all the work, and neither is a number.
+  </p>
+
+  <p>
+    <b>"At its discretion"</b> is only true if the second phrase holds — if
+    every verifier really does go back and look when it meets an unfamiliar key
+    id. Set the verifier control to <em>nothing</em> and the panel shows what
+    "at its discretion" costs when it does not: the signer's discretion becomes
+    the verifiers' outage. The specification describes a pull-on-demand
+    protocol, and a large share of deployed verifiers implement a
+    fixed-lifetime cache instead.
+  </p>
+
+  <p>
+    <b>"A reasonable period of time"</b> is the second overlap, and it is the
+    one with an exact answer. A token signed at the moment before you stopped
+    using key A expires exactly one token lifetime later. Until then it is
+    valid in every sense — signature correct, claims correct, in date — and the
+    only thing that can reject it is the absence of its key. So "reasonable"
+    means <em>at least the maximum token lifetime you issue</em>, plus whatever
+    clock skew you allow. There is no shorter correct answer, and no verifier
+    behaviour that rescues a shorter one.
+  </p>
+</section>
+
+<section>
+  <h2>Why re-reading fixes one half and not the other</h2>
+
+  <p>
+    Both halves produce the same log line. In PyJWT it reads
+    <code>Unable to find a signing key that matches: "…"</code>; in node-jwks-rsa
+    it is a <code>SigningKeyNotFoundError</code>; in the .NET libraries it is
+    <code>IDX10503: Signature validation failed. The token's kid is: '…', but
+    did not match any keys</code>. One message, two completely different
+    situations, and the difference decides whether your incident is over in a
+    minute or in eight hours. Only the .NET one prints the
+    <code>Keys tried</code> list that tells you which situation you are in;
+    with the other two you have to log it yourself.
+  </p>
+
+  <p>
+    <b>Unknown key id, key is present in the document.</b> The verifier's copy
+    is stale. Re-reading resolves it, and every library that does so recovers
+    on its own. This is the recoverable half, and it is what §10.1.1 is
+    describing.
+  </p>
+
+  <p>
+    <b>Unknown key id, key is absent from the document.</b> The verifier's copy
+    is fine. The key is gone. Re-reading returns the same document that already
+    failed, and the request fails again. Nothing recovers until every affected
+    token has expired — you cannot re-sign a token in someone else's hands, for
+    the same reason you cannot recall one; see
+    [[sec-token-revocation|what already-issued tokens are immune to]]. Drag
+    <b>keep the old key</b> to 0 with the verifier set to re-read on every
+    unknown key id: 70,860 requests are still rejected, and the fleet is now
+    making 2,160 key-set reads a minute — one per rejected request — to keep
+    learning the same thing.
+  </p>
+
+  <p>
+    That second case is also the only reason to be careful about the emergency
+    version of this operation. Deleting a compromised key immediately is
+    correct and it will reject every unexpired token signed with it. That is
+    the point. What matters is knowing, before you do it, that the blast radius
+    is one token lifetime of your entire estate, and that
+    [[sec-jwt-validation|nothing else in the validation pipeline]] will soften
+    it.
+  </p>
+</section>
+
+<section>
+  <h2>Three libraries, three different rotations</h2>
+
+  <p>
+    The same rotation schedule is safe or catastrophic depending on which
+    verifier is reading it, and the differences are in default arguments rather
+    than in documentation.
+  </p>
+
+  <ul>
+    <li>
+      <b>Microsoft.IdentityModel (.NET)</b> caches the whole discovery
+      configuration, key set included.
+      <code>DefaultAutomaticRefreshInterval</code> is <b>12 hours</b>; an
+      out-of-band refresh triggered by a validation failure is rate-limited by
+      <code>DefaultRefreshInterval</code>, <b>5 minutes</b>. So a new key can
+      cost up to five minutes of rejections per instance, and a fleet that
+      restarts rarely can be running on a twelve-hour-old key set.
+    </li>
+    <li>
+      <b>node-jwks-rsa</b> memoises <em>per key id</em>, not per document, with
+      <code>cacheMaxAge</code> of <b>600,000 ms</b> — ten minutes. An unfamiliar
+      key id is a cache miss, so it reads immediately. Rotation is nearly free
+      here, which is why the library also ships
+      <code>jwksRequestsPerMinute</code>, defaulting to <b>10</b> when rate
+      limiting is switched on, and raising a rate-limit error past it.
+    </li>
+    <li>
+      <b>PyJWT's <code>PyJWKClient</code></b> caches the key set for
+      <code>lifespan</code>, <b>300 seconds</b>, and on an unmatched key id it
+      refreshes and retries once — with no throttle of any kind. Rotation is
+      free; a burst of tokens carrying a key id you never published is a burst
+      of synchronous HTTP requests from your API to your identity provider.
+    </li>
+  </ul>
+
+  <p>
+    Read that list as one sentence: <b>the safe publish lead time for your
+    system is the largest cache lifetime among all your verifiers</b>, and you
+    do not control most of them. Partners, mobile clients, sidecars,
+    gateways and that one service still on a framework version from three years
+    ago all get a vote. Twenty-four hours of lead is not conservative; it is
+    roughly two of .NET's cache intervals, which is the smallest number that
+    survives an instance refreshing one minute before you published.
+  </p>
+</section>
+
+<section>
+  <h2>The schedule, written down</h2>
+
+  <p>
+    Everything above collapses into four timestamps. Set them, in this order,
+    and the rotation is invisible.
+  </p>
+
+  <ol>
+    <li>
+      <b>T₀ — publish.</b> Add the new key to the JWK Set. Sign nothing with
+      it. The document now has both keys, which is legal, ordinary and how the
+      set is meant to look most of the time.
+    </li>
+    <li>
+      <b>T₀ + max verifier cache — switch.</b> Start signing with the new key
+      and stop using the old one. Use the largest cache lifetime you can
+      identify, then double it. In the panel, any lead at or beyond the cache
+      lifetime drives the publish half of the failure count to zero even with
+      re-reading turned off entirely.
+    </li>
+    <li>
+      <b>Switch + max token lifetime + skew — retire.</b> Remove the old key.
+      Take the lifetime from a real token's <code>exp</code> minus its
+      <code>iat</code>, not from configuration, and add whatever clock skew
+      your verifiers tolerate.
+    </li>
+    <li>
+      <b>Then keep going.</b> Publish the <em>next</em> key at retire time.
+      Steady state is two keys in the set at all times, one signing and one
+      warming up, and rotation stops being an event you schedule an outage for.
+    </li>
+  </ol>
+
+  <p>
+    Two things to check before you trust the schedule. First, that your key set
+    is served with cache headers you chose. OpenID Connect Core §10.2.1 says
+    the <code>jwks_uri</code> response SHOULD carry a
+    <code>Cache-Control</code> header with a <code>max-age</code> directive, and
+    if the document has none an intermediate proxy will invent one — at which
+    point the cache you have to beat is no longer the one in the library. Second, that
+    the token header's key id is actually present and matches the key set's
+    entries — the identifier is a hint the verifier looks up, and a signer that
+    omits it forces every verifier to try every key, which works right up until
+    the moment the set has two keys of the same type.
+  </p>
+</section>
+
+<section>
+  <h2>Measuring your own two overlaps</h2>
+
+  <p>
+    Both numbers are observable today, and neither requires the identity
+    provider's cooperation.
+  </p>
+
+  <ul>
+    <li>
+      <b>Your retire overlap is one subtraction.</b> Decode a real token from
+      production and compute <code>exp − iat</code> — the expiry claim minus the
+      issued-at claim, both Unix timestamps in seconds. That is the minimum number
+      of seconds the old key must remain published after its last use. If your
+      provider issues several token types, take the longest — refresh tokens
+      and identity tokens are often signed by the same key with very different
+      lifetimes.
+    </li>
+    <li>
+      <b>Your publish overlap is a grep.</b> Search your services for the cache
+      settings by name: <code>AutomaticRefreshInterval</code>,
+      <code>cacheMaxAge</code>, <code>lifespan</code>,
+      <code>jwks-refresh-interval</code>. Anything you do not find is running
+      on the library default, which is the value in the list above and is
+      usually the largest one in your estate.
+    </li>
+    <li>
+      <b>Look at the key set right now.</b>
+      <code>curl -s $ISSUER/.well-known/openid-configuration</code>, take
+      <code>jwks_uri</code>, and fetch it. Count the keys. One key means you
+      have never rotated, or you rotate by cutover and have simply been lucky.
+      Two or three with different identifiers means someone set this up
+      properly.
+    </li>
+    <li>
+      <b>Look at the response headers on that same request.</b>
+      <code>curl -sI</code> the <code>jwks_uri</code>. Whatever
+      <code>Cache-Control: max-age</code> says is what every proxy between you
+      and the provider will honour, and it stacks on top of the library cache
+      rather than replacing it.
+    </li>
+    <li>
+      <b>Instrument the two cases separately.</b> When your verifier raises a
+      key-not-found, log the key id from the token header <em>and</em> the list
+      of key ids in the copy it was holding, plus that copy's age. Those three
+      values tell you in one line whether you are stale or whether the key is
+      gone, and they are the difference between waiting a minute and declaring
+      an incident.
+    </li>
+    <li>
+      <b>Rehearse it in staging with the clock.</b> Publish a key, wait,
+      switch, wait, retire — and take a 401 count at each step. A rotation that
+      has never been run is a runbook, not a capability, and the first time you
+      need it will be the day a key leaked.
+    </li>
+  </ul>
+
+  <div class="dc-quiz" id="dc-jwks-quiz">
+    <p class="dc-quiz-q">
+      Your access tokens live 8 hours. You publish key B, immediately start
+      signing with it, and delete key A one hour later. Your verifiers all
+      re-read the key set whenever they meet an unknown key id. What happens?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="fine">Nothing — the re-read handles both keys</button>
+      <button type="button" data-choice="win" data-correct="1">Roughly seven hours of rejections, for tokens signed with A after it was deleted</button>
+      <button type="button" data-choice="short">A brief spike while the caches catch up, then normal</button>
+      <button type="button" data-choice="hour">One hour of rejections, ending when key A is deleted</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    The same overlap shows up wherever one party publishes a key and another
+    caches it. Pinning a public key in a mobile client is this problem with a
+    worse failure mode, because the stale copy is on a device you cannot reach
+    — see [[sec-certificate-pinning|why a pin set needs a backup pin]]. And the
+    reason anyone rotates in the first place sits next door in
+    [[sec-mutual-tls|what a private key at the other end of a connection is
+    actually proving]].
+  </p>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-jwks-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var fb = root.querySelector('[data-out="feedback"]');
+  var NOTE = {
+    win: "Correct. The last token signed with key A was minted moments before the switch and is valid for eight hours. Key A was gone after one, so for the remaining seven hours those tokens have no key to check against. Re-reading returns a document that does not contain key A, so it changes nothing.",
+    fine: "Re-reading only helps when the key exists somewhere. Here key A was deleted while tokens it signed were still in date, and no number of reads will produce a key that is not published.",
+    short: "That is the publish-side failure, and the re-read does fix it. The retire-side failure is the one running here, and it lasts until the last A-signed token expires.",
+    hour: "Backwards. The rejections start when key A is deleted, not before — while it is still published, everything validates."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("[data-choice]"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("[data-choice]"), function (o) {
+        o.dataset.state = o.hasAttribute("data-correct") ? "right" : (o === b ? "wrong" : "");
+      });
+      fb.textContent = NOTE[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>
+</section>

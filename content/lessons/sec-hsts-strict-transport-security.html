@@ -1,0 +1,826 @@
+<section>
+  <p class="dc-lede">
+    HTTP Strict Transport Security — HSTS — is not a switch on your server that
+    makes the site HTTPS-only. It is a note the browser writes down after it has
+    already had one clean HTTPS conversation with you, and then obeys. Which
+    means it does nothing on the visit where it would have helped most, and
+    everything on the visit where your certificate has just expired.
+  </p>
+
+  <p>
+    The header is one line: <code>Strict-Transport-Security: max-age=31536000;
+    includeSubDomains</code>. RFC 6797 turns it into an entry in a store the
+    browser keeps — the host's name, an expiry time, and whether subdomains are
+    covered. From then on, whenever that browser is about to load any
+    <code>http://</code> URL, it checks the store first and rewrites the scheme
+    before a packet leaves the machine. Nothing about this happens on your
+    server. All of it happens in a store you cannot read, on a machine you do
+    not control, for a duration you chose in advance.
+  </p>
+
+  <p>
+    The panel is that store, plus one navigation. Pick what is happening, set
+    the header you serve, and read the log: every rule the browser applied, with
+    its section number.
+  </p>
+
+  <p>
+    Start with <b>a first-ever visit, with an attacker on the network</b>, and
+    turn <b>max-age</b> up as high as it will go.
+  </p>
+
+  <div class="dc-sim" id="dc-hsts">
+    <div class="dc-controls">
+      <fieldset class="dc-hfs">
+        <legend class="dc-ctl-label">What is happening</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-hsts-sc" value="bootstrap" checked> <span>A first-ever visit: the user follows an <code>http://</code> link from an email, on a network the attacker controls</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-hsts-sc" value="return"> <span>A returning user types the bare hostname, with the attacker still there</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-hsts-sc" value="cookie"> <span>The attacker registers a subdomain of yours and points the browser at it (RFC 6797 §14.4)</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-hsts-sc" value="certfail"> <span>Your certificate expired this morning. Nobody is attacking anything</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-hsts-sc" value="rollback"> <span>You have decided to stop using HSTS and are serving <code>max-age=0</code></span></label>
+      </fieldset>
+
+      <fieldset class="dc-hfs">
+        <legend class="dc-ctl-label">The header you serve</legend>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">max-age <b data-out="mav">31536000 s (1 year)</b></span>
+          <input type="range" data-in="ma" min="0" max="5" step="1" value="4">
+        </label>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="inc" checked> <span><code>includeSubDomains</code></span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="preload"> <span>Also on the browser's built-in preload list</span></label>
+        </div>
+        <p class="dc-help">
+          In the rollback scenario the slider is the max-age you <em>have been</em>
+          serving; the response itself carries <code>max-age=0</code>.
+        </p>
+      </fieldset>
+
+      <fieldset class="dc-hfs">
+        <legend class="dc-ctl-label">The browser and the user</legend>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Days since the last successful HTTPS visit <b data-out="dv">1</b></span>
+          <input type="range" data-in="days" min="0" max="800" step="1" value="1">
+        </label>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="httpsFirst"> <span>Browser warns before any plaintext load of a public site</span></label>
+          <label class="dc-toggle"><input type="checkbox" data-in="click"> <span>The user clicks through security warnings</span></label>
+        </div>
+      </fieldset>
+    </div>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="verdict">—</b><span>outcome</span></div>
+      <div class="dc-readout"><b data-out="plain">—</b><span>plaintext requests sent</span></div>
+      <div class="dc-readout"><b data-out="expiry">—</b><span>policy expires in</span></div>
+      <div class="dc-readout"><b data-out="rollback">—</b><span>time to withdraw it</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>What the browser did</figcaption>
+      <div class="dc-hlog" data-out="log" aria-live="polite"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> the policy did its job &middot;
+        <span class="dc-swatch dc-swatch--warm"></span> a judgement call, not a rule &middot;
+        <span class="dc-swatch dc-swatch--hot"></span> where the harm happened &middot;
+        <span class="dc-swatch dc-swatch--merged"></span> context
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>The browser's HSTS store, afterwards</figcaption>
+      <div class="dc-hstore" data-out="store" aria-live="polite"></div>
+      <p class="dc-caption">
+        This store belongs to one browser profile on one machine. Every other
+        client in the world has its own, in a different state, and you cannot
+        see any of them.
+      </p>
+    </figure>
+
+    <p class="dc-hsays" data-out="effect" aria-live="polite"></p>
+  </div>
+
+  <p>
+    On a first-ever visit the max-age slider does nothing at all. Two years, one
+    year, five minutes: one plaintext request leaves the browser either way, and
+    the attacker answers it and drops your header on the floor. RFC 6797 names
+    this in §14.6 — the <b>bootstrap MITM vulnerability</b> — and is blunt about
+    it: the user agent <q>uses an insecure channel in the initial attempt to
+    interact with the specified server</q>. The header cannot protect the
+    request that would have carried it to you.
+  </p>
+
+<style>
+  .dc-hfs { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.7rem; }
+  .dc-hfs legend { padding: 0; margin-bottom: 0.4rem; }
+  .dc-hlog { border-top: 1px solid var(--rule); font: 400 0.78rem/1.55 var(--mono); }
+  .dc-hrow {
+    display: grid;
+    grid-template-columns: 6rem 1fr;
+    gap: 0.9rem;
+    padding: 0.45rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-htag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+    color: var(--muted);
+  }
+  .dc-hrow[data-kind="ok"] .dc-htag { color: var(--calm); }
+  .dc-hrow[data-kind="warn"] .dc-htag { color: var(--warm); }
+  .dc-hrow[data-kind="bad"] .dc-htag { color: var(--hot); }
+  .dc-hrow[data-kind="bad"] { background: var(--hot-wash); }
+  .dc-hrow[data-kind="none"] .dc-htext { color: var(--muted); }
+  .dc-hstore { border-top: 1px solid var(--rule); font: 400 0.78rem/1.5 var(--mono); }
+  .dc-hsrow {
+    display: grid;
+    grid-template-columns: 11rem 7rem 9rem 1fr;
+    gap: 0.7rem;
+    padding: 0.5rem 0;
+    border-bottom: 1px solid var(--rule);
+    align-items: baseline;
+  }
+  .dc-hsrow b { font-weight: 600; }
+  .dc-hsrow span { color: var(--muted); }
+  .dc-hsrow[data-kind="dead"] b, .dc-hsrow[data-kind="dead"] span { color: var(--hot); }
+  .dc-hsrow[data-kind="empty"] { color: var(--muted); display: block; }
+  .dc-hsays { margin: 1.25rem 0 0; font-size: 0.9rem; line-height: 1.6; color: var(--muted); min-height: 1.2em; }
+  .dc-hsays[data-kind="bad"] { color: var(--hot); }
+  .dc-readout--hero[data-state="ok"] b { color: var(--calm); }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-hsts");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var MAXAGE = [0, 300, 86400, 7776000, 31536000, 63072000];
+  var MAXAGE_LABEL = ["0 — withdraw the policy", "300 s (5 minutes)", "86400 s (1 day)",
+    "7776000 s (90 days)", "31536000 s (1 year)", "63072000 s (2 years)"];
+  var DAY = 86400;
+  // Every count that meets a noun goes through this. "1 days" is content.
+  function plural(n, one, many) { return n + " " + (n === 1 ? one : many); }
+  var SITE = "example.test";
+  var EVIL = "uxdhbpahpdsf." + SITE;
+
+  function run(cfg) {
+    var maxAge = MAXAGE[cfg.maIdx];
+    var elapsed = cfg.days * DAY;
+    var store = [];
+    var log = [];
+    function add(tag, kind, text) { log.push({ tag: tag, kind: kind, text: text }); }
+
+    if (cfg.preload) {
+      store.push({ host: SITE, ttl: Infinity, inc: true, src: "preload list, compiled into the browser" });
+    }
+    var visited = cfg.scenario !== "bootstrap";
+    if (visited && maxAge > 0) {
+      var ttl = maxAge - elapsed;
+      store.push({
+        host: SITE, ttl: ttl, inc: cfg.inc,
+        src: "noted " + cfg.days + " day" + (cfg.days === 1 ? "" : "s") + " ago, on the last HTTPS response"
+      });
+      if (ttl <= 0) {
+        add("store", "bad",
+          "The entry for " + SITE + " was noted " + plural(cfg.days, "day", "days") + " ago with max-age=" + maxAge +
+          " s, so it expired " + plural(Math.ceil(-ttl / DAY), "day", "days") +
+          " ago. §8.1.1: the UA MUST evict all expired Known HSTS Hosts.");
+      }
+    } else if (visited && maxAge === 0) {
+      add("store", "none", "max-age=0 has been served all along, so no policy was ever noted for " + SITE + ".");
+    }
+
+    function live() { return store.filter(function (e) { return e.ttl > 0; }); }
+    function match(host) {
+      var sup = null, con = null;
+      live().forEach(function (e) {
+        if (e.host === host) con = e;
+        else if (host.length > e.host.length && host.slice(-(e.host.length + 1)) === "." + e.host && e.inc) sup = e;
+      });
+      if (sup) return { entry: sup, kind: "superdomain match with includeSubDomains asserted" };
+      if (con) return { entry: con, kind: "congruent match" };
+      return null;
+    }
+
+    var plaintext = 0, outcome = null, stopped = "—";
+
+    function navigate(host, scheme, attacker, badCert, carriesCookie) {
+      var m = match(host);
+      if (scheme === "http") {
+        if (m) {
+          add("upgrade", "ok",
+            "http://" + host + " — " + m.kind + " against " + m.entry.host + " (" + m.entry.src +
+            "). §8.3: the UA MUST replace the URI scheme with https before the load. Nothing leaves in plaintext.");
+          scheme = "https";
+        } else if (cfg.httpsFirst) {
+          add("upgrade", "warn",
+            "No HSTS entry matches " + host + ", but the browser's own setting attempts https:// first and warns " +
+            "before any plaintext load of a public site. This is browser policy, not RFC 6797, and it warns rather than blocks.");
+          if (cfg.click) {
+            add("user", "bad", "The user clicks through the warning. The plaintext request goes out after all.");
+          } else {
+            add("upgrade", "ok", "The user does not click through, so no plaintext request is sent.");
+            scheme = "https";
+          }
+        }
+      }
+
+      if (scheme === "http") {
+        plaintext++;
+        add("request", "bad", "GET http://" + host + "/ leaves the browser in clear text.");
+        if (attacker) {
+          add("attacker", "bad",
+            "The on-path attacker reads it, answers it, and strips the Strict-Transport-Security header from the " +
+            "response. §8.1: even if it survived, the UA MUST ignore an STS header received over insecure " +
+            "transport — so no policy is ever noted, and the next visit starts here again.");
+          outcome = "intercepted";
+          stopped = "nothing";
+        }
+        return false;
+      }
+
+      if (badCert) {
+        if (m) {
+          add("tls", "ok",
+            "Certificate error on a Known HSTS Host. §8.4: the UA MUST terminate the connection if there are " +
+            "any errors, “whether warning or fatal or any other error level”. §12.1: with no user recourse " +
+            "— there is no button to click.");
+          stopped = "TLS, no recourse";
+          outcome = carriesCookie ? "blocked" : "outage";
+          return false;
+        }
+        add("tls", "warn",
+          "Certificate error on a host with no HSTS policy, so §8.4 does not bind. The browser shows an " +
+          "interstitial with a proceed option.");
+        if (cfg.click) {
+          add("user", "bad", "The user clicks through.");
+          if (carriesCookie) {
+            outcome = "cookie";
+            stopped = "nothing";
+            add("cookie", "bad",
+              "The request carries the Secure-flagged domain cookie scoped to ." + SITE +
+              ", because cookie scope is the registrable domain and has nothing to do with origins. The attacker " +
+              "now holds it. This is §14.4 step by step.");
+          } else {
+            outcome = attacker ? "intercepted" : "override";
+            stopped = "nothing";
+          }
+        } else {
+          add("user", "ok", "The user backs out. Nothing is sent — and nothing loads either.");
+          outcome = outcome || (attacker ? "blocked" : "turnedback");
+          stopped = "the user";
+        }
+        return false;
+      }
+
+      add("request", "ok", "GET https://" + host + "/ completes with a valid certificate.");
+      return true;
+    }
+
+    function receiveHeader(host, ma) {
+      if (ma === undefined) ma = maxAge;
+      if (ma === 0) {
+        var idx = -1;
+        store.forEach(function (e, i) { if (e.host === host && e.src.indexOf("preload") === -1) idx = i; });
+        if (idx >= 0) {
+          store.splice(idx, 1);
+          add("policy", "ok",
+            "Strict-Transport-Security: max-age=0 — §6.1.1: a value of zero “signals the UA to cease " +
+            "regarding the host as a Known HSTS Host, including the includeSubDomains directive”. This browser's entry is gone.");
+        } else {
+          add("policy", "none", "max-age=0 received; there was no stored entry to remove.");
+        }
+        if (cfg.preload) {
+          add("policy", "bad",
+            "The preload entry is not stored state — it was compiled into the browser binary. No header can " +
+            "remove it. hstspreload.org: “Domains can be removed, but it takes months for a change to reach " +
+            "users with a Chrome update and we cannot make guarantees about other browsers.”");
+        }
+        return;
+      }
+      var existing = null;
+      store.forEach(function (e) { if (e.host === host && e.src.indexOf("preload") === -1) existing = e; });
+      if (existing) {
+        existing.ttl = ma;
+        existing.inc = cfg.inc;
+        existing.src = "refreshed just now";
+        add("policy", "ok",
+          "Strict-Transport-Security: max-age=" + ma + (cfg.inc ? "; includeSubDomains" : "") +
+          " — §11.2: each receipt updates the expiry. The clock restarts at " +
+          plural(Math.round(ma / DAY), "day", "days") + " from now, not from the first visit.");
+      } else {
+        store.push({ host: host, ttl: ma, inc: cfg.inc, src: "noted just now" });
+        add("policy", "ok",
+          "Strict-Transport-Security: max-age=" + ma + (cfg.inc ? "; includeSubDomains" : "") +
+          " — §8.1.1: the UA notes " + host + " as a Known HSTS Host for " +
+          plural(Math.round(ma / DAY), "day", "days") + ".");
+      }
+    }
+
+    if (cfg.scenario === "bootstrap") {
+      add("intent", "none",
+        "This browser profile has never seen " + SITE + ". The user follows an http:// link out of an email, " +
+        "on a network the attacker controls.");
+      if (cfg.preload) {
+        add("store", "ok",
+          SITE + " is on the browser's built-in preload list, so a policy exists before the first byte. §12.3 " +
+          "describes this as being pre-configured by the vendor “in a manner similar to how root CA certificates " +
+          "are embedded in browsers at the factory”.");
+      }
+      if (navigate(SITE, "http", true, false, false)) { receiveHeader(SITE); outcome = "clean"; stopped = "before the first byte"; }
+      if (!cfg.preload) {
+        add("note", "none",
+          "§14.6, the bootstrap MITM vulnerability: the very first interaction uses an insecure channel, and " +
+          "HSTS has nothing to say about it. The preload list exists because of this paragraph.");
+      }
+    }
+
+    if (cfg.scenario === "return") {
+      add("intent", "none",
+        "A returning user types the bare hostname " + cfg.days + " day" + (cfg.days === 1 ? "" : "s") +
+        " after their last HTTPS visit, which resolves to http://" + SITE + "/. The attacker is on this hop.");
+      if (navigate(SITE, "http", true, false, false)) { receiveHeader(SITE); outcome = "clean"; stopped = "before the first byte"; }
+    }
+
+    if (cfg.scenario === "cookie") {
+      add("intent", "none",
+        "The user holds a Secure-flagged cookie scoped to ." + SITE + ". The attacker has registered " + EVIL +
+        " in the DNS, pointed it at their own server, and caused the browser to load it over https.");
+      navigate(EVIL, "https", true, true, true);
+      if (!outcome) outcome = "blocked";
+    }
+
+    if (cfg.scenario === "certfail") {
+      add("intent", "none",
+        "The certificate for " + SITE + " expired this morning. There is no attacker anywhere. A user opens the site.");
+      navigate(SITE, "https", false, true, false);
+      if (!outcome) outcome = "clean";
+    }
+
+    if (cfg.scenario === "rollback") {
+      add("intent", "none",
+        "You are withdrawing HSTS from " + SITE + " and serving max-age=0 over HTTPS.");
+      if (navigate(SITE, "https", false, false, false)) receiveHeader(SITE, 0);
+      add("tail", maxAge > 0 || cfg.preload ? "warn" : "ok",
+        "That removed the policy from this browser, because this browser came and asked. Every client that does " +
+        "not return keeps enforcing the old max-age=" + maxAge + " s until it runs out — up to " +
+        plural(Math.round(maxAge / DAY), "more day", "more days") +
+        ". You cannot reach them. They have to come to you.");
+      outcome = cfg.preload ? "stillon" : (maxAge > 0 ? "tail" : "clean");
+      stopped = "—";
+    }
+
+    var rollbackDays;
+    if (cfg.preload) rollbackDays = "months, by browser release";
+    else if (maxAge === 0) rollbackDays = "nothing to undo";
+    else rollbackDays = "up to " + plural(Math.round(maxAge / DAY), "day", "days");
+
+    var pre = store.filter(function (e) { return e.host === SITE && e.ttl > 0 && e.src.indexOf("preload") >= 0; })[0];
+    var m2 = match(SITE);
+    var expiry;
+    if (pre) expiry = "never — preloaded";
+    else if (!m2) expiry = "no policy";
+    else if (m2.entry.ttl >= DAY) expiry = plural(Math.round(m2.entry.ttl / DAY), "day", "days");
+    else if (m2.entry.ttl >= 60) expiry = plural(Math.round(m2.entry.ttl / 60), "minute", "minutes");
+    else expiry = plural(Math.max(0, Math.round(m2.entry.ttl)), "second", "seconds");
+
+    var verdict;
+    if (outcome === "intercepted") verdict = "attacker read the traffic";
+    else if (outcome === "cookie") verdict = "domain cookie taken";
+    else if (outcome === "outage") verdict = "unreachable, no way in";
+    else if (outcome === "blocked") verdict = "attack blocked";
+    else if (outcome === "stillon") verdict = "still enforced everywhere";
+    else if (outcome === "tail") verdict = "removed here, not elsewhere";
+    else if (outcome === "override") verdict = "user overrode the warning";
+    else if (outcome === "turnedback") verdict = "user turned back";
+    else verdict = "nothing in plaintext";
+
+    return {
+      verdict: verdict, plaintext: plaintext, expiry: expiry, rollback: rollbackDays,
+      stopped: stopped, log: log, store: store.slice(), outcome: outcome
+    };
+  }
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  function el(name) { return root.querySelector('[data-in="' + name + '"]'); }
+  function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;"); }
+
+  function render() {
+    var cfg = {
+      maIdx: +el("ma").value,
+      inc: el("inc").checked,
+      preload: el("preload").checked,
+      httpsFirst: el("httpsFirst").checked,
+      click: el("click").checked,
+      days: +el("days").value,
+      scenario: root.querySelector('input[name="dc-hsts-sc"]:checked').value
+    };
+    var r = run(cfg);
+
+    out.mav.textContent = MAXAGE_LABEL[cfg.maIdx];
+    out.dv.textContent = cfg.days;
+    out.verdict.textContent = r.verdict;
+    out.plain.textContent = String(r.plaintext);
+    out.expiry.textContent = r.expiry;
+    out.rollback.textContent = r.rollback;
+    var good = r.outcome === "clean" || r.outcome === "blocked";
+    out.verdict.parentNode.setAttribute("data-state", good ? "ok" : "");
+
+    out.log.innerHTML = r.log.map(function (e) {
+      return '<div class="dc-hrow" data-kind="' + e.kind + '">' +
+        '<span class="dc-htag">' + esc(e.tag) + "</span>" +
+        '<span class="dc-htext">' + esc(e.text) + "</span></div>";
+    }).join("");
+    out.log.setAttribute("aria-label", "Browser decision log, " + r.log.length + " steps, outcome " + r.verdict);
+
+    var rows = r.store.filter(function (e) { return true; });
+    out.store.innerHTML = rows.length
+      ? rows.map(function (e) {
+          var dead = e.ttl <= 0;
+          var ttl = e.ttl === Infinity ? "never expires"
+            : dead ? "expired"
+            : e.ttl >= DAY ? Math.round(e.ttl / DAY) + " d left"
+            : e.ttl >= 60 ? Math.round(e.ttl / 60) + " min left"
+            : Math.round(e.ttl) + " s left";
+          return '<div class="dc-hsrow" data-kind="' + (dead ? "dead" : "live") + '">' +
+            "<b>" + esc(e.host) + "</b><b>" + ttl + "</b><b>" +
+            (e.inc ? "includeSubDomains" : "this host only") + "</b><span>" + esc(e.src) + "</span></div>";
+        }).join("")
+      : '<div class="dc-hsrow" data-kind="empty">empty — this browser has no policy for ' + SITE + "</div>";
+    out.store.setAttribute("aria-label",
+      rows.length ? plural(rows.length, "stored HSTS entry", "stored HSTS entries")
+                  : "the HSTS store is empty");
+
+    var says;
+    if (r.outcome === "intercepted") says = "One plaintext request was enough. Note what the log says about the response header: over an insecure connection the browser MUST ignore it, so the attacker does not even have to work to keep you unprotected.";
+    else if (r.outcome === "cookie") says = "No plaintext request was sent and the attacker still walked away with the session. HSTS on the apex did nothing here, because the apex is not what the browser was asked to load.";
+    else if (r.outcome === "outage") says = "This is the same rule that blocks the attacker, applied on a day when there is no attacker. You asked for no user recourse and you got it.";
+    else if (r.outcome === "tail") says = "The withdrawal reached exactly one browser: the one that made a request. Look at the rollback readout for the clients that did not.";
+    else if (r.outcome === "stillon") says = "The header removed the stored entry and changed nothing, because the entry that matters was shipped inside the browser.";
+    else if (r.outcome === "override") says = "Without a stored policy the certificate warning is advice, and advice gets clicked through.";
+    else if (r.outcome === "blocked") says = "Blocked before anything was sent. Now try it with includeSubDomains off.";
+    else says = "Nothing left the browser in clear text. Move the days slider past the max-age and watch that stop being true.";
+    out.effect.textContent = says;
+    out.effect.setAttribute("data-kind", good || !r.outcome ? "" : "bad");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+<section>
+  <h2>The first visit, and the two ways to survive it</h2>
+
+  <p>
+    Switch to <b>a returning user</b> and bring <b>max-age</b> back down to
+    <code>31536000</code> — one year — from the two years you left it on. Now the
+    slider matters: at one day since the last
+    visit, the store holds a live entry, §8.3 rewrites the scheme, and zero
+    plaintext requests are sent. Push <b>days</b> to 400 and the entry is gone —
+    §8.1.1 requires the browser to evict expired entries — and the attacker gets
+    the same plaintext request they got on day one.
+  </p>
+
+  <p>
+    That is the actual shape of the protection: a sliding window that starts over
+    on every visit. §11.2 spells out the two ways to run it. The
+    <q>constant value into the future</q> approach sends the same
+    <code>max-age</code> every time, and <q>each receipt of this header by a UA
+    will require the UA to update its notion of when it must delete its knowledge
+    of this Known HSTS Host</q>. The <q>fixed point in time</q> approach computes
+    a shrinking value per response. Almost everyone does the first, which means
+    a daily visitor is permanently covered and a once-a-year visitor is
+    permanently uncovered, whatever number you picked.
+  </p>
+
+  <p>
+    There are exactly two ways out of the first-visit hole, and they are not the
+    same kind of thing.
+  </p>
+
+  <p>
+    <b>The preload list.</b> Tick it and go back to the first-ever visit: zero
+    plaintext requests, because the policy was in the browser before the browser
+    ever heard of you. §12.3 describes this as vendor pre-configuration
+    <q>in a manner similar to how root CA certificates are embedded in browsers
+    at the factory</q>, and it is deliberately outside RFC 6797's protocol —
+    nothing you serve puts you on it. The submission requirements at
+    hstspreload.org are four, and only the last is about the header: serve a
+    valid certificate; redirect from HTTP to HTTPS on the same host if you are
+    listening on port 80; serve <em>all</em> subdomains over HTTPS; and serve, on
+    the base domain, an HSTS header carrying <code>max-age</code> of at least
+    <code>31536000</code>, <code>includeSubDomains</code>, and the
+    <code>preload</code> token. The third is the one that costs, and the site
+    closes the obvious escape hatch in a note: preloading <q>applies to all
+    subdomains, including internal subdomains that are not publicly
+    accessible.</q> Note also what the <code>preload</code> token is not: sending
+    it in your header does nothing by itself. It is a signal of
+    consent that the list operator reads, not a mechanism.
+  </p>
+
+  <p>
+    <b>The browser deciding for itself.</b> Untick <b>preload</b> again — leave
+    it on and the policy is already in the browser, so there is nothing left for
+    this to demonstrate — then tick <b>Browser warns before any
+    plaintext load of a public site</b>, still on the first-visit scenario. The
+    plaintext count drops to zero without any header from you at all. This is
+    Chrome's <q>Always Use Secure Connections</q>, which Google has said will
+    become the default for public sites in Chrome 154 in October 2026 — as of
+    today that is a scheduled change, not a shipped one, and it has been the
+    default in Incognito since Chrome 127. Read what it does carefully, because
+    it is the thing people get wrong: it <em>warns before</em> the first access to
+    a public site without HTTPS. It does not block. Tick <b>The user clicks
+    through security warnings</b> and the plaintext count goes back to 1. A
+    warning is not a policy; it is a question, and users answer questions
+    quickly.
+  </p>
+</section>
+<section>
+  <h2>includeSubDomains is not politeness</h2>
+
+  <p>
+    Switch to the third scenario, put <b>days</b> back to <b>1</b> so the policy
+    is live again, turn <b>includeSubDomains</b> off, and leave
+    <b>the user clicks through</b> on. The outcome is <b>domain cookie taken</b>,
+    with zero plaintext requests sent. Nothing was downgraded. The connection was
+    HTTPS throughout.
+  </p>
+
+  <p>
+    §14.4 of the RFC is titled <q>The Need for includeSubDomains</q> and gives
+    this attack in full, down to the invented hostname
+    <code>uxdhbpahpdsf.example.com</code> that the panel reuses. The reasoning is
+    a collision between two scoping rules. HSTS entries are scoped by hostname,
+    with subdomains covered only if you said so. Cookies are scoped by
+    registrable domain, always, and the <code>Secure</code> flag constrains the
+    <em>scheme</em>, not the host — see
+    [[sec-csrf-samesite-cookies|the way cookie scope works]] for why that is a
+    property of the cookie model rather than an oversight. So an attacker who can
+    put any name at all under your domain in the DNS gets a host that your
+    browser will happily send your domain cookie to, and that your HSTS policy
+    has never heard of.
+  </p>
+
+  <p>
+    Because that host is not a Known HSTS Host, §8.4 does not bind, and the
+    browser shows an ordinary certificate interstitial with a proceed button.
+    The RFC's own words: <q>Without the includeSubDomains directive, HSTS is
+    unable to protect such Secure-flagged domain cookies.</q>
+  </p>
+
+  <p>
+    Now turn <b>includeSubDomains</b> back on and run it again. The verdict flips
+    to <b>attack blocked</b> and the log points at §8.2's superdomain match:
+    <code>uxdhbpahpdsf.example.test</code> ends in <code>.example.test</code>,
+    the entry for <code>example.test</code> asserts <code>includeSubDomains</code>,
+    so the subdomain is a Known HSTS Host by inheritance. §8.4 now binds, the
+    certificate error terminates the connection, and §12.1 removes the button.
+    The user's willingness to click through has become irrelevant, which is the
+    entire design intent: <q>allowing user recourse such as clicking through
+    warning/error dialogs is a recipe for a man-in-the-middle attack.</q>
+  </p>
+
+  <p>
+    The cost of that directive is exact and worth stating: every name under your
+    domain, for the duration of the max-age, including ones that do not exist yet
+    and ones run by teams you have never met. §11.4.1 works through a case the
+    authors clearly had in front of them — a certificate authority at
+    <code>ca.example.com</code> whose certificates point at
+    <code>http://crl-and-ocsp.ca.example.com/</code> for revocation data. Assert
+    <code>includeSubDomains</code> on the parent and every HSTS-aware browser
+    that has visited the web application <q>would fail to retrieve CRLs and fail
+    to check OCSP for certificates, because these services are offered over plain
+    HTTP.</q> The RFC's list of fixes is short and none of them are small: serve
+    those subdomains over TLS too, move them to a different registrable domain,
+    or stop needing plain HTTP there at all. The <q>Support HSTS without
+    includeSubDomains</q> issue filed against self-hosted software is what this
+    looks like when the intranet finds out second.
+  </p>
+</section>
+<section>
+  <h2>The one-way door</h2>
+
+  <p>
+    Set the scenario to <b>your certificate expired this morning</b>, with a live
+    policy and no attacker anywhere. The outcome is <b>unreachable, no way in</b>
+    and the log stops at §8.4: the browser MUST terminate the connection on any
+    error, <q>whether warning or fatal or any other error level</q>, and §12.1
+    says to do it with no user recourse.
+  </p>
+
+  <p>
+    This is the same rule that blocked the attack in the previous section,
+    executing on a morning when there is no attacker. You did not misconfigure
+    anything. Nothing has failed except the certificate. The RFC is explicit that
+    this is the deal: <q>If a web application issues an HSTS Policy, then it is
+    implicitly opting into the no user recourse approach.</q> HSTS converts every
+    certificate problem from a degraded experience into a total outage, and it
+    does so for the exact duration you chose in your header.
+  </p>
+
+  <p>
+    Now try to get out of it. Switch to the last scenario, which serves
+    <code>max-age=0</code>. §6.1.1 is unambiguous — zero <q>signals the UA to
+    cease regarding the host as a Known HSTS Host, including the
+    includeSubDomains directive</q> — and the log shows the entry disappearing.
+    Then read the last line. That removal reached one browser: the one that made
+    a request. With the slider at <code>63072000</code>, the readout says the
+    withdrawal takes <b>up to 730 days</b>, because a client that does not come
+    back keeps enforcing the policy it already has. There is no push. There is no
+    revocation endpoint. It is the same structural problem as
+    [[sec-token-revocation|recalling a token you have already issued]], with the
+    same only-real-lever: the expiry you set before you needed it.
+  </p>
+
+  <p>
+    And the withdrawal requires a successful HTTPS response — which is precisely
+    what you do not have on the morning your certificate expired. The two
+    scenarios interlock. You cannot serve <code>max-age=0</code> over HTTP,
+    because §8.1 requires the browser to ignore an STS header that arrives
+    insecurely, and §7.2 requires the server not to send one there in the first
+    place.
+  </p>
+
+  <p>
+    Tick <b>preload</b> and run the rollback again. The stored entry still goes,
+    and the readout still says <b>still enforced everywhere</b>, because the
+    preload entry is not state — it is a table compiled into the browser binary.
+    hstspreload.org states the consequence in its own words:
+    <q>Be aware that inclusion in the preload list cannot easily be undone</q>,
+    and <q>Domains can be removed, but it takes months for a change to reach
+    users with a Chrome update and we cannot make guarantees about other
+    browsers.</q> The people who preloaded the entire <code>.dev</code>
+    top-level domain and broke every developer's local hostname overnight were
+    doing exactly what the list is for; that is what it feels like from the other
+    side.
+  </p>
+</section>
+<section>
+  <h2>Checking it in a real system</h2>
+
+  <p>
+    <b>1. Look at the store, not the header.</b> Your header is what you send;
+    the store is what is enforced, and they can differ by up to a year. Chrome
+    has kept a domain security policy page at
+    <code>chrome://net-internals/#hsts</code> across many releases: it lets you
+    query a single host and see the expiry and the
+    <code>includeSubDomains</code> flag that browser is actually holding, and
+    delete that one entry. That delete is the only fast fix for a machine that is
+    stuck, and it fixes exactly one machine.
+  </p>
+
+  <p>
+    <b>2. Check the header on a redirect, not just on the final page.</b> A very
+    common deployment serves <code>Strict-Transport-Security</code> from the
+    application and terminates TLS at a load balancer that answers
+    <code>http://</code> with a 301 of its own. The redirect response is the one
+    that matters least — §7.2 requires that an HSTS host MUST NOT include the
+    header over non-secure transport anyway — but the first
+    <em>HTTPS</em> response, including any HTTPS-to-HTTPS redirect, is where the
+    policy has to be. <code>curl -sI https://your.site/</code> and then
+    <code>curl -sI https://your.site/some/path/that/redirects</code>, and compare.
+  </p>
+
+  <p>
+    <b>3. Decide the max-age by asking how long an outage you will accept.</b>
+    That is the real meaning of the number. If your certificate renewal is
+    automated, monitored, and has a tested rollback, a year is a reasonable bet.
+    If it is a calendar reminder owned by someone who left, start at
+    <code>300</code>, confirm nothing broke, then <code>86400</code>, then
+    <code>7776000</code>, then a year. The RFC recommends this shape of caution
+    from the server side too: §11.2 advises implementers to default
+    <code>max-age</code> to zero in deployment tooling, so that enabling HSTS is
+    always a deliberate act.
+  </p>
+
+  <p>
+    <b>4. Enumerate your subdomains before asserting includeSubDomains, not
+    after.</b> Pull them from your DNS zone, not from memory. Every name that
+    answers on port 80 and is not ready to be HTTPS-only is an outage you are
+    scheduling. Then check whether anything you do not control can create names
+    under your domain — a wildcard record, a delegated zone, a hosting product
+    that hands customers <code>*.yourdomain</code> — because §14.4's attack needs
+    exactly one of those.
+  </p>
+
+  <p>
+    <b>5. Treat preload as a separate, larger decision.</b> It is the only way to
+    close the §14.6 hole for a first-time visitor, and it is the only part of
+    this you cannot undo on your own schedule. The four requirements are cheap;
+    the commitment is that every hostname under your domain must serve HTTPS for
+    as long as it takes a removal to propagate through browser releases. Submit
+    when HTTPS everywhere has been true and boring for a year, not when you are
+    trying to make it true.
+  </p>
+
+  <p>
+    <b>6. Never point a preloaded or includeSubDomains policy at a name you use
+    locally.</b> This is the failure behind <q>help I accidentally enabled HSTS
+    on localhost</q>: a browser that has noted <code>localhost</code>, or a
+    development domain covered by a superdomain rule, will refuse your
+    self-signed certificate with no way through, and the fix is a per-machine
+    delete in net-internals on every machine. Use a domain you own and can serve
+    real certificates for, and keep local development on a name no policy covers.
+  </p>
+
+  <div class="dc-quiz" id="dc-hsts-quiz">
+    <p class="dc-quiz-q">
+      You have served <code>max-age=63072000; includeSubDomains</code> for a
+      year. You are not on the preload list. Today you decide HSTS was a mistake
+      and deploy <code>max-age=0</code>. When is the policy gone?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-q="a">Immediately — the header is authoritative.</button>
+      <button type="button" data-q="b">Within a normal cache lifetime, a few hours at most.</button>
+      <button type="button" data-q="c">Per client, on that client's next HTTPS request to you — and never, for a client that stops visiting, until up to 730 days have passed.</button>
+      <button type="button" data-q="d">After a year, because that is how long the policy had already been stored.</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="fb" aria-live="polite"></p>
+  </div>
+</section>
+<section>
+  <h2>What HSTS is actually for</h2>
+
+  <p>
+    Read as a threat model rather than a header, HSTS is narrow and precise.
+    §2.3.1 lists what it addresses: passive network attackers reading traffic on
+    a shared link, active attackers downgrading a connection, and — the one
+    people forget — <q>Web Site Development and Deployment Bugs</q>. That third
+    one is your own site's stray <code>http://</code> subresource, and the RFC's
+    argument for why it is fatal is worth reading: a single insecurely loaded
+    stylesheet anywhere on the site lets an attacker script the login page,
+    because <q>a single insecure embedding anywhere on the overall site
+    compromises the security of their login page.</q> §2.3.2 lists what it does
+    not address: phishing, and malware or browser vulnerabilities.
+  </p>
+
+  <p>
+    Two further limits are named in the RFC and are the ones that decide whether
+    HSTS is the right control for your problem. §14.8 describes an attacker who
+    persuades a user to install a root certificate and then poisons DNS: the
+    connection is HTTPS, the certificate validates against a trust store the user
+    themselves damaged, and HSTS is satisfied. <q>This type of attack leverages
+    vectors that are outside of the scope of HSTS.</q> Anything that gives an
+    attacker a certificate your browser will accept walks straight past this
+    header, which is the gap that
+    [[sec-tls-chain-validation|the certificate path checks]] and
+    [[sec-certificate-pinning|pinning a key rather than trusting a name]]
+    address instead.
+  </p>
+
+  <p>
+    §14.3 names the other one, and it is the reason for a recurring support
+    ticket. A browser behind a TLS-inspecting corporate proxy sees certificate
+    warnings on every host, so an unknown site is never noted — the user stays
+    unprotected. But a host noted earlier, on a clean network, keeps its policy:
+    <q>Once the UA successfully connects to an unknown HSTS Host over error-free
+    secure transport, the host will be noted as a Known HSTS Host. This will
+    result in the failure of subsequent connection attempts from behind
+    interfering proxies.</q> A laptop that visited your site from home and then
+    joined a network that inspects TLS cannot reach you at all, and there is no
+    button. That is working as designed, and it is not a sentence anyone wants to
+    say to a customer.
+  </p>
+
+  <p>
+    The mechanism is one sentence long, and every consequence in this lesson
+    falls out of it: the browser stores a name and an expiry, and rewrites
+    schemes until that expiry passes. It is cheap, it works, and the two things
+    it costs you are the first visit and your ability to change your mind.
+  </p>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-hsts-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var fb = root.querySelector('[data-out="fb"]');
+  var TEXT = {
+    a: "No. The header only reaches a browser that makes a request. Nothing you deploy touches a store on a machine that does not contact you.",
+    b: "No. The HSTS store is not an HTTP cache and has no relationship to cache lifetimes. Its only clock is the max-age you previously sent.",
+    c: "Correct — and 730 days is 63072000 seconds, the number you chose. Run the rollback scenario in the panel with the slider at the top and preload unticked, as the question specifies: the entry vanishes from that one browser, and the time-to-withdraw readout still says up to 730 days.",
+    d: "No. The expiry restarts on every visit, so a year of serving it means the clock was reset to 730 days on the most recent visit, not counting down from the first."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("[data-q]"), function (b) {
+    b.addEventListener("click", function () {
+      var k = b.getAttribute("data-q");
+      Array.prototype.forEach.call(root.querySelectorAll("[data-q]"), function (o) { o.removeAttribute("data-state"); });
+      b.setAttribute("data-state", k === "c" ? "right" : "wrong");
+      fb.textContent = TEXT[k];
+    });
+  });
+})();
+</script>
+</section>

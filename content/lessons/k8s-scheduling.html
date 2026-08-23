@@ -1,0 +1,1091 @@
+<section>
+  <p class="dc-lede">
+    The scheduler has never looked at your CPU graphs. When it decides whether a
+    pod fits on a node it adds up the <code>requests</code> written in the specs
+    of the pods already on that node and subtracts the total from the node's
+    allocatable capacity. What those pods are actually doing with the CPU is not
+    an input. A node sitting at 12% utilisation can refuse every pod you send it.
+  </p>
+
+  <p>
+    That much most people know, or half-know. The part that surprises them is
+    what happens next. The scheduler places <em>one pod at a time</em>, and it
+    never revisits a decision. Each pod is filtered against every node, the
+    survivors are scored, and the winner is bound before the next pod is even
+    considered. The default scoring rule prefers the <em>emptiest</em> node — so
+    a batch of small pods spreads itself evenly across the cluster and leaves
+    every node holding an identical hole, each one slightly too small for the
+    large pod that comes next.
+  </p>
+
+  <p>
+    Below is the real thing: filtering with the actual reason strings from
+    <code>fit.go</code>, then scoring with the actual
+    <code>LeastAllocated</code> and <code>BalancedAllocation</code> formulas. The
+    default cluster is six 4-core nodes running eighteen web pods. Ten and a half
+    cores are unrequested and the whole cluster is running at 13% CPU. Now watch the
+    <b>indexer</b> — one pod asking for 2 CPUs — go Pending anyway. Then flip
+    <b>placement order</b> and watch it fit, with nothing else changed.
+  </p>
+
+  <div class="dc-sim" id="dc-sched">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">nodes in the cluster<b data-out="nodes">6</b></span>
+          <input type="range" min="1" max="12" value="6" step="1" data-in="nodes">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">cores per node<b data-out="cores">4</b></span>
+          <input type="range" min="1" max="32" value="4" step="1" data-in="cores">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">kubelet maxPods<b data-out="maxpods">110</b></span>
+          <input type="range" min="4" max="110" value="110" step="1" data-in="maxpods">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">web replicas<b data-out="reps">18</b></span>
+          <input type="range" min="0" max="36" value="18" step="1" data-in="reps">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">web requests.cpu<b data-out="webcpu">600m</b></span>
+          <input type="range" min="50" max="2000" value="600" step="50" data-in="webcpu">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">web requests.memory<b data-out="webmem">512Mi</b></span>
+          <input type="range" min="64" max="4096" value="512" step="64" data-in="webmem">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">indexer requests.cpu<b data-out="bigcpu">2000m</b></span>
+          <input type="range" min="250" max="8000" value="2000" step="250" data-in="bigcpu">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">indexer requests.memory<b data-out="bigmem">2048Mi</b></span>
+          <input type="range" min="256" max="16384" value="2048" step="256" data-in="bigmem">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">actual CPU used, as % of request<b data-out="usage">25%</b></span>
+          <input type="range" min="5" max="100" value="25" step="5" data-in="usage">
+        </label>
+      </div>
+
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">placement order</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-sched-order" value="weblast" checked> <span>18 web pods, then the indexer</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-sched-order" value="webfirst"> <span>the indexer, then 18 web pods</span></label>
+      </fieldset>
+
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">NodeResourcesFit scoringStrategy</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-sched-score" value="least" checked> <span>LeastAllocated — the default, prefers emptier nodes</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-sched-score" value="most"> <span>MostAllocated — prefers fuller nodes</span></label>
+      </fieldset>
+
+      <div class="dc-toggles">
+        <label class="dc-toggle"><input type="checkbox" data-in="reserved" checked> <span>kube-reserved + eviction threshold (250m, 1Gi)</span></label>
+        <label class="dc-toggle"><input type="checkbox" data-in="daemon" checked> <span>DaemonSets on every node (200m, 256Mi)</span></label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      Node memory is 4 GiB per core, the ratio of a general-purpose cloud
+      instance. Pods are placed strictly in the order shown, each one filtered
+      against every node and then scored, exactly as
+      <code>schedulePod</code> does it. Where several nodes tie on score the real
+      scheduler picks one at random; this model picks the lowest-numbered node so
+      that the picture is reproducible. The reservation and DaemonSet figures are
+      illustrative — yours come from your kubelet config and your cluster
+      add-ons.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="pending">—</b><span>pods Pending</span></div>
+      <div class="dc-readout"><b data-out="reqpct">—</b><span>of allocatable, requested</span></div>
+      <div class="dc-readout"><b data-out="usepct">—</b><span>cluster CPU actually used</span></div>
+      <div class="dc-readout"><b data-out="freetotal">—</b><span>unrequested CPU, cluster-wide</span></div>
+      <div class="dc-readout"><b data-out="freemax">—</b><span>largest free block on any node</span></div>
+      <div class="dc-readout"><b data-out="feasible">—</b><span>nodes that passed filtering</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Every node — CPU requested against capacity</figcaption>
+      <div class="dc-nodes" data-out="nodes-view" role="img" aria-label="cluster node occupancy"></div>
+      <p class="dc-caption">
+        The full width of each bar is the node's CPU <em>capacity</em>; the
+        vertical rule is <em>allocatable</em>, which is all the scheduler will
+        hand out. The thin bar underneath is what the pods are really using.
+        <span class="dc-swatch dc-swatch--held"></span> reserved for the kubelet and OS ·
+        <span class="dc-swatch dc-swatch--ds"></span> DaemonSet ·
+        <span class="dc-swatch dc-swatch--calm"></span> web pod ·
+        <span class="dc-swatch dc-swatch--big"></span> indexer pod ·
+        <span class="dc-swatch dc-swatch--warm"></span> actual usage.
+        A node name printed in <span class="dc-inline-hot">this colour</span> is one
+        that rejected the Pending pod, with its filter verdict beside it.
+      </p>
+    </figure>
+
+    <div class="dc-event" data-out="event" aria-live="polite"></div>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+  <p>
+    At the defaults the event reads
+    <code>0/6 nodes are available: 6 Insufficient cpu.</code> Every node has
+    1750m free and the indexer wants 2000m, so every node fails by 250
+    millicores — a quarter of a core — while 10,500m sits unclaimed across the
+    cluster and the machines are 13% busy. Now set placement order to
+    <b>the indexer, then 18 web pods</b>. Pending drops to zero. The pods are the
+    same, the nodes are the same, the arithmetic is the same; only the order in
+    which the scheduler saw them changed.
+  </p>
+
+<style>
+  .dc-sim .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-sim .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-sim .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+
+  .dc-swatch--held { background: var(--ink); opacity: 0.4; }
+  .dc-swatch--ds { background: var(--muted); opacity: 0.55; }
+  .dc-swatch--big { background: var(--ink); opacity: 0.75; }
+  .dc-caption .dc-inline-hot { color: var(--hot); }
+
+  .dc-nodes { display: flex; flex-direction: column; gap: 0.6rem; }
+  .dc-node {
+    display: grid;
+    grid-template-columns: minmax(6rem, 8rem) minmax(0, 1fr) minmax(9rem, 12rem);
+    gap: 0.5rem 0.9rem;
+    align-items: center;
+    font: 400 0.72rem/1.35 var(--mono);
+  }
+  .dc-node-name { color: var(--muted); }
+  .dc-node-name b { font-weight: 600; color: var(--ink); }
+  .dc-node-stack { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .dc-track { position: relative; height: 14px; background: var(--rule); display: flex; }
+  .dc-track--use { height: 5px; background: none; }
+  .dc-seg { height: 100%; background: var(--calm); box-shadow: inset -1px 0 0 var(--surface); }
+  .dc-seg[data-kind="held"] { background: var(--ink); opacity: 0.4; }
+  .dc-seg[data-kind="ds"] { background: var(--muted); opacity: 0.55; }
+  .dc-seg[data-kind="big"] { background: var(--ink); opacity: 0.75; }
+  .dc-seg[data-kind="use"] { background: var(--warm); box-shadow: none; }
+  .dc-allocmark { position: absolute; top: -2px; bottom: -2px; width: 1px; background: var(--ink); }
+  .dc-node-num { color: var(--muted); text-align: right; }
+  .dc-node-num b { font-weight: 600; color: var(--ink); }
+  .dc-node[data-kind="blocked"] .dc-node-name b { color: var(--hot); }
+  .dc-node[data-kind="blocked"] .dc-node-num b { color: var(--hot); }
+
+  .dc-event {
+    margin-top: 1.4rem;
+    border: 1px solid var(--rule);
+    padding: 0.8rem 0.9rem;
+    font: 400 0.76rem/1.6 var(--mono);
+    overflow-x: auto;
+  }
+  .dc-event[data-kind="bad"] { border-color: var(--hot); background: var(--hot-wash); }
+  .dc-event b { font-weight: 600; }
+  .dc-event-head {
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    font-size: 0.62rem;
+    color: var(--muted);
+    margin-bottom: 0.35rem;
+  }
+
+  .dc-log {
+    margin-top: 1.4rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="fit"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="reject"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="score"] .dc-log-tag { color: var(--muted); }
+  .dc-log-row[data-kind="bind"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="note"] .dc-log-tag { color: var(--warm); }
+  .dc-log b { font-weight: 600; }
+  .dc-log-win { color: var(--calm); }
+
+  @media (max-width: 640px) {
+    .dc-node { grid-template-columns: 1fr; }
+    .dc-node-num { text-align: left; }
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.2rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-sched");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  var radio = function (name, dflt) {
+    var r = root.querySelector('input[name="' + name + '"]:checked');
+    return r ? r.value : dflt;
+  };
+
+  var MAX_NODE_SCORE = 100;          // fwk.MaxNodeScore
+  var RESERVED_CPU = 250;            // illustrative kube-reserved + eviction threshold
+  var RESERVED_MEM = 1024;
+  var DS_CPU = 200;                  // illustrative DaemonSet footprint per node
+  var DS_MEM = 256;
+  var MEM_PER_CORE = 4096;           // MiB
+
+  function params() {
+    return {
+      nodes: +input("nodes").value,
+      cores: +input("cores").value,
+      maxPods: +input("maxpods").value,
+      reps: +input("reps").value,
+      webCpu: +input("webcpu").value,
+      webMem: +input("webmem").value,
+      bigCpu: +input("bigcpu").value,
+      bigMem: +input("bigmem").value,
+      usage: +input("usage").value,
+      order: radio("dc-sched-order", "weblast"),
+      strategy: radio("dc-sched-score", "least"),
+      reserved: input("reserved").checked,
+      daemon: input("daemon").checked
+    };
+  }
+
+  // --- the scheduler ---------------------------------------------------------
+
+  // leastRequestedScore: ((capacity - requested) * MaxNodeScore) / capacity,
+  // integer division, clamped to 0 when the request exceeds capacity.
+  function leastOne(requested, capacity) {
+    if (capacity === 0 || requested > capacity) return 0;
+    return Math.floor(((capacity - requested) * MAX_NODE_SCORE) / capacity);
+  }
+  // mostRequestedScore: (requested * MaxNodeScore) / capacity.
+  function mostOne(requested, capacity) {
+    if (capacity === 0 || requested > capacity) return 0;
+    return Math.floor((requested * MAX_NODE_SCORE) / capacity);
+  }
+  // cpu and memory both carry weight 1 by default, so the node score is their mean.
+  function fitScore(strategy, cpuReq, cpuCap, memReq, memCap) {
+    var f = strategy === "most" ? mostOne : leastOne;
+    return {
+      cpu: f(cpuReq, cpuCap),
+      mem: f(memReq, memCap),
+      total: Math.floor((f(cpuReq, cpuCap) + f(memReq, memCap)) / 2)
+    };
+  }
+  // balancedResourceScore with two resources: std = |fCpu - fMem| / 2.
+  function balancedOne(cpuReq, cpuCap, memReq, memCap) {
+    var fc = cpuCap ? Math.min(1, cpuReq / cpuCap) : 0;
+    var fm = memCap ? Math.min(1, memReq / memCap) : 0;
+    return Math.trunc((1 - Math.abs(fc - fm) / 2) * MAX_NODE_SCORE);
+  }
+  function balancedScore(node, pod) {
+    var withPod = balancedOne(node.reqCpu + pod.cpu, node.allocCpu, node.reqMem + pod.mem, node.allocMem);
+    var without = balancedOne(node.reqCpu, node.allocCpu, node.reqMem, node.allocMem);
+    return {
+      withPod: withPod, without: without,
+      total: MAX_NODE_SCORE / 2 + Math.floor((MAX_NODE_SCORE / 2 + withPod - without) / 2)
+    };
+  }
+
+  function fits(node, pod, maxPods) {
+    var bad = [];
+    if (node.pods.length + 1 > maxPods) {
+      bad.push({ reason: "Too many pods", unresolvable: false });
+    }
+    if (pod.cpu > 0 && pod.cpu > node.allocCpu - node.reqCpu) {
+      bad.push({ reason: "Insufficient cpu", unresolvable: pod.cpu > node.allocCpu });
+    }
+    if (pod.mem > 0 && pod.mem > node.allocMem - node.reqMem) {
+      bad.push({ reason: "Insufficient memory", unresolvable: pod.mem > node.allocMem });
+    }
+    return bad;
+  }
+
+  function simulate(p) {
+    var capCpu = p.cores * 1000;
+    var capMem = p.cores * MEM_PER_CORE;
+    var heldCpu = p.reserved ? RESERVED_CPU : 0;
+    var heldMem = p.reserved ? RESERVED_MEM : 0;
+
+    var nodes = [];
+    for (var i = 0; i < p.nodes; i++) {
+      var n = {
+        name: "node-" + (i < 9 ? "0" : "") + (i + 1),
+        capCpu: capCpu, capMem: capMem,
+        heldCpu: Math.min(heldCpu, capCpu), heldMem: Math.min(heldMem, capMem),
+        pods: []
+      };
+      n.allocCpu = n.capCpu - n.heldCpu;
+      n.allocMem = n.capMem - n.heldMem;
+      n.reqCpu = 0;
+      n.reqMem = 0;
+      if (p.daemon && DS_CPU <= n.allocCpu && DS_MEM <= n.allocMem) {
+        n.pods.push({ name: "ds", kind: "ds", cpu: DS_CPU, mem: DS_MEM });
+        n.reqCpu += DS_CPU;
+        n.reqMem += DS_MEM;
+      }
+      nodes.push(n);
+    }
+
+    var queue = [];
+    var web = [];
+    for (var w = 0; w < p.reps; w++) {
+      web.push({ name: "web-" + (w + 1), kind: "web", cpu: p.webCpu, mem: p.webMem });
+    }
+    var big = { name: "indexer-1", kind: "big", cpu: p.bigCpu, mem: p.bigMem };
+    if (p.order === "weblast") queue = web.concat([big]);
+    else queue = [big].concat(web);
+
+    var trace = [];      // one record per scheduling cycle
+    var pending = [];
+
+    queue.forEach(function (pod) {
+      var feasible = [], rejected = [];
+      nodes.forEach(function (n) {
+        var bad = fits(n, pod, p.maxPods);
+        if (bad.length === 0) feasible.push(n);
+        // Snapshot the node as it was at this instant — later pods will change it.
+        else rejected.push({
+          node: n, bad: bad,
+          reqCpu: n.reqCpu, reqMem: n.reqMem, podCount: n.pods.length,
+          freeCpu: n.allocCpu - n.reqCpu, freeMem: n.allocMem - n.reqMem
+        });
+      });
+
+      var scored = feasible.map(function (n) {
+        var f = fitScore(p.strategy, n.reqCpu + pod.cpu, n.allocCpu, n.reqMem + pod.mem, n.allocMem);
+        var b = balancedScore(n, pod);
+        return { node: n, fit: f, bal: b, total: f.total + b.total };
+      });
+      // Highest weighted sum wins; the real scheduler breaks ties at random.
+      var winner = null;
+      scored.forEach(function (s) { if (!winner || s.total > winner.total) winner = s; });
+
+      var record = {
+        pod: pod, feasible: feasible.length, rejected: rejected,
+        scored: scored, winner: winner, nNodes: nodes.length
+      };
+
+      if (winner) {
+        winner.node.pods.push(pod);
+        winner.node.reqCpu += pod.cpu;
+        winner.node.reqMem += pod.mem;
+        pod.node = winner.node.name;
+      } else {
+        pending.push(pod);
+      }
+      trace.push(record);
+    });
+
+    // The pod worth explaining is the first one that failed; if everything was
+    // placed, the last decision the scheduler made.
+    var focus = null;
+    for (var t = 0; t < trace.length; t++) {
+      if (!trace[t].winner) { focus = trace[t]; break; }
+    }
+    if (!focus) focus = trace.length ? trace[trace.length - 1] : null;
+
+    var totCap = 0, totAlloc = 0, totReq = 0, freeMax = 0, totFree = 0;
+    nodes.forEach(function (n) {
+      totCap += n.capCpu;
+      totAlloc += n.allocCpu;
+      totReq += n.reqCpu;
+      var free = n.allocCpu - n.reqCpu;
+      totFree += Math.max(0, free);
+      if (free > freeMax) freeMax = free;
+    });
+    var used = 0;
+    nodes.forEach(function (n) {
+      n.useCpu = 0;
+      n.pods.forEach(function (pd) { n.useCpu += (pd.cpu * p.usage) / 100; });
+      used += n.useCpu;
+    });
+
+    return {
+      p: p, nodes: nodes, pending: pending, focus: focus, trace: trace,
+      totCap: totCap, totAlloc: totAlloc, totReq: totReq, totFree: totFree, freeMax: freeMax,
+      used: used, placed: queue.length - pending.length, offered: queue.length
+    };
+  }
+
+  // --- rendering -------------------------------------------------------------
+
+  function m(v) { return Math.round(v) + "m"; }
+  function mib(v) {
+    return v >= 1024 ? (Math.round((v / 1024) * 10) / 10) + "Gi" : Math.round(v) + "Mi";
+  }
+  function pct(a, b) { return b ? Math.round((a / b) * 100) + "%" : "0%"; }
+
+  function nodesView(sim) {
+    var blocked = {};
+    if (sim.focus && !sim.focus.winner) {
+      sim.focus.rejected.forEach(function (r) { blocked[r.node.name] = r.bad; });
+    }
+    return sim.nodes.map(function (n) {
+      var segs = "";
+      if (n.heldCpu > 0) {
+        segs += '<div class="dc-seg" data-kind="held" style="width:' +
+          ((n.heldCpu / n.capCpu) * 100).toFixed(2) + '%" title="reserved ' + m(n.heldCpu) + '"></div>';
+      }
+      n.pods.forEach(function (pd) {
+        segs += '<div class="dc-seg" data-kind="' + (pd.kind === "web" ? "" : pd.kind) +
+          '" style="width:' + ((pd.cpu / n.capCpu) * 100).toFixed(2) + '%" title="' +
+          pd.name + " " + m(pd.cpu) + '"></div>';
+      });
+      var mark = '<div class="dc-allocmark" style="left:' +
+        ((n.allocCpu / n.capCpu) * 100).toFixed(2) + '%"></div>';
+      var use = '<div class="dc-seg" data-kind="use" style="width:' +
+        ((n.useCpu / n.capCpu) * 100).toFixed(2) + '%"></div>';
+      var bad = blocked[n.name];
+      return '<div class="dc-node"' + (bad ? ' data-kind="blocked"' : "") + '>' +
+        '<span class="dc-node-name"><b>' + n.name + "</b><br>" +
+          (n.capCpu / 1000) + " core · " + mib(n.capMem) + "</span>" +
+        '<span class="dc-node-stack">' +
+          '<span class="dc-track">' + segs + mark + "</span>" +
+          '<span class="dc-track dc-track--use">' + use + "</span>" +
+        "</span>" +
+        '<span class="dc-node-num"><b>' + m(n.reqCpu) + "</b> of " + m(n.allocCpu) +
+          " requested<br>" + m(n.useCpu) + " used · " + n.pods.length +
+          (n.pods.length === 1 ? " pod" : " pods") +
+          (bad ? "<br><b>" + bad.map(function (x) { return x.reason; }).join(", ") + "</b>" : "") +
+        "</span></div>";
+    }).join("");
+  }
+
+  // "0/6 nodes are available: 6 Insufficient cpu." — reasons are counted per
+  // node, formatted "<count> <reason>", then sorted as strings.
+  function fitErrorText(rec) {
+    var counts = {};
+    rec.rejected.forEach(function (r) {
+      var seen = {};
+      r.bad.forEach(function (b) {
+        if (seen[b.reason]) return;
+        seen[b.reason] = 1;
+        counts[b.reason] = (counts[b.reason] || 0) + 1;
+      });
+    });
+    var parts = Object.keys(counts).map(function (k) { return counts[k] + " " + k; }).sort();
+    return "0/" + rec.nNodes + " nodes are available: " + parts.join(", ") + ".";
+  }
+
+  function eventBlock(sim) {
+    var rec = sim.focus;
+    if (!rec) {
+      return '<div class="dc-event-head">events</div>No pods to place.';
+    }
+    if (rec.winner) {
+      return '<div class="dc-event-head">last scheduling decision</div>' +
+        "Normal &nbsp;Scheduled &nbsp;default-scheduler &nbsp;Successfully assigned <b>default/" +
+        rec.pod.name + "</b> to <b>" + rec.winner.node.name + "</b>" +
+        "<br>All " + sim.offered + " pods placed. Nothing is Pending.";
+    }
+    var unresolvable = rec.rejected.length > 0 && rec.rejected.every(function (r) {
+      return r.bad.some(function (b) { return b.unresolvable; });
+    });
+    return '<div class="dc-event-head">kubectl describe pod ' + rec.pod.name + "</div>" +
+      "Warning &nbsp;FailedScheduling &nbsp;default-scheduler<br>" +
+      "&nbsp;&nbsp;<b>" + fitErrorText(rec) + "</b>" +
+      " preemption: 0/" + rec.nNodes +
+      " nodes are available: " + rec.nNodes + " No preemption victims found for incoming pod." +
+      (unresolvable
+        ? "<br>&nbsp;&nbsp;Every rejection is <b>UnschedulableAndUnresolvable</b> — this pod does not fit an <em>empty</em> node of this size, so no eviction and no extra node of the same shape can ever help."
+        : "");
+  }
+
+  function log(sim) {
+    var rec = sim.focus;
+    var p = sim.p;
+    var rows = [];
+    if (!rec) return "";
+
+    rows.push({
+      kind: "note", tag: "pod",
+      text: "Explaining <b>" + rec.pod.name + "</b> — requests <b>" + m(rec.pod.cpu) +
+        "</b> cpu, <b>" + mib(rec.pod.mem) + "</b> memory. " +
+        (rec.winner
+          ? "This is the last pod the scheduler placed."
+          : "This is the first pod the scheduler could not place.") +
+        " It was pod <b>" + (sim.trace.indexOf(rec) + 1) + " of " + sim.offered +
+        "</b> in the queue; every pod before it is already bound and will not be moved." +
+        (sim.trace.indexOf(rec) < sim.trace.length - 1
+          ? " The figures below are the cluster as it stood at that moment; the bars above show it after the remaining " +
+            (sim.trace.length - 1 - sim.trace.indexOf(rec)) + " pods were placed around it."
+          : "")
+    });
+
+    var shown = 0;
+    rec.rejected.forEach(function (r) {
+      if (shown >= 6) return;
+      shown++;
+      rows.push({
+        kind: "reject", tag: "filter",
+        text: "<b>" + r.node.name + "</b> allocatable " + m(r.node.allocCpu) + " / " +
+          mib(r.node.allocMem) + ", already requested " + m(r.reqCpu) + " / " +
+          mib(r.reqMem) + " by " + r.podCount + " pods → free <b>" +
+          m(r.freeCpu) + " / " + mib(r.freeMem) + "</b>. Pod wants " + m(rec.pod.cpu) +
+          " / " + mib(rec.pod.mem) + ". <b>" +
+          r.bad.map(function (b) { return b.reason; }).join(", ") + "</b>" +
+          (r.bad.some(function (b) { return b.unresolvable; })
+            ? " — and marked <b>Unresolvable</b>, because the request is larger than this node's whole allocatable, so freeing pods would not help."
+            : " — short by " +
+              (r.bad.some(function (b) { return b.reason === "Insufficient cpu"; })
+                ? m(rec.pod.cpu - r.freeCpu) + " of cpu"
+                : mib(rec.pod.mem - r.freeMem) + " of memory") + ".")
+      });
+    });
+    if (rec.rejected.length > shown) {
+      rows.push({
+        kind: "reject", tag: "filter",
+        text: "…and <b>" + (rec.rejected.length - shown) + " more nodes</b> rejected for the same reasons."
+      });
+    }
+
+    if (rec.scored.length === 0) {
+      rows.push({
+        kind: "note", tag: "score",
+        text: "Scoring never ran. Filtering returned no feasible node, so there was nothing to rank — the pod goes to the unschedulable queue and is retried when a cluster event suggests something changed."
+      });
+    } else {
+      var ranked = rec.scored.slice().sort(function (a, b) { return b.total - a.total; });
+      ranked.slice(0, 6).forEach(function (s) {
+        var win = s === rec.winner;
+        rows.push({
+          kind: win ? "bind" : "score",
+          tag: win ? "winner" : "score",
+          text: "<b" + (win ? ' class="dc-log-win"' : "") + ">" + s.node.name + "</b> · " +
+            (p.strategy === "most" ? "MostAllocated" : "LeastAllocated") +
+            " cpu " + s.fit.cpu + ", mem " + s.fit.mem + " → <b>" + s.fit.total +
+            "</b> × weight 1 &nbsp;+&nbsp; BalancedAllocation " + s.bal.withPod +
+            " with the pod, " + s.bal.without + " without → <b>" + s.bal.total +
+            "</b> × weight 1 &nbsp;=&nbsp; <b>" + s.total + "</b>" +
+            (win ? " — highest, so the pod is bound here." : "")
+        });
+      });
+      if (rec.scored.length > 6) {
+        rows.push({
+          kind: "score", tag: "score",
+          text: "…" + (rec.scored.length - 6) + " further feasible nodes scored lower."
+        });
+      }
+    }
+
+    if (sim.pending.length > 0) {
+      rows.push({
+        kind: "note", tag: "result",
+        text: "<b>" + sim.pending.length + " of " + sim.offered +
+          " pods</b> are Pending, while <b>" + m(sim.totFree) +
+          "</b> of cpu is unrequested across the cluster and the largest single free block is <b>" +
+          m(sim.freeMax) + "</b>. Nothing here is a capacity problem; it is a placement problem."
+      });
+    } else {
+      rows.push({
+        kind: "bind", tag: "result",
+        text: "All <b>" + sim.offered + " pods</b> placed. " + m(sim.totFree) +
+          " of cpu still unrequested, largest free block " + m(sim.freeMax) + "."
+      });
+    }
+    return rows.map(function (r) {
+      return '<div class="dc-log-row" data-kind="' + r.kind + '"><span class="dc-log-tag">' +
+        r.tag + '</span><span>' + r.text + "</span></div>";
+    }).join("");
+  }
+
+  function render() {
+    var p = params();
+    var sim = simulate(p);
+
+    out.nodes.textContent = p.nodes;
+    out.cores.textContent = p.cores + " (" + mib(p.cores * MEM_PER_CORE) + ")";
+    out.maxpods.textContent = p.maxPods;
+    out.reps.textContent = p.reps;
+    out.webcpu.textContent = p.webCpu + "m";
+    out.webmem.textContent = mib(p.webMem);
+    out.bigcpu.textContent = p.bigCpu + "m";
+    out.bigmem.textContent = mib(p.bigMem);
+    out.usage.textContent = p.usage + "%";
+
+    out.pending.textContent = sim.pending.length;
+    out.reqpct.textContent = pct(sim.totReq, sim.totAlloc);
+    out.usepct.textContent = pct(sim.used, sim.totCap);
+    out.freetotal.textContent = m(sim.totFree);
+    out.freemax.textContent = m(sim.freeMax);
+    out.feasible.textContent = sim.focus
+      ? sim.focus.feasible + " of " + sim.focus.nNodes
+      : "—";
+
+    out.pending.parentNode.dataset.state = sim.pending.length > 0 ? "warn" : "";
+    out.feasible.parentNode.dataset.state =
+      sim.focus && sim.focus.feasible === 0 ? "warn" : "";
+
+    out["nodes-view"].innerHTML = nodesView(sim);
+    out["nodes-view"].setAttribute(
+      "aria-label",
+      sim.nodes.length + " nodes. " + sim.pending.length + " pods Pending. " +
+      m(sim.totFree) + " of cpu unrequested cluster-wide, largest free block " +
+      m(sim.freeMax) + ", cluster " + pct(sim.used, sim.totCap) + " busy."
+    );
+
+    out.event.innerHTML = eventBlock(sim);
+    out.event.dataset.kind = sim.pending.length > 0 ? "bad" : "";
+    out.log.innerHTML = log(sim);
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>The one control that does nothing</h2>
+
+  <p>
+    Drag <b>actual CPU used, as % of request</b> from 5 all the way to 100. The
+    usage bars grow, the "cluster CPU actually used" readout climbs from 3% to
+    53%, and <em>not one placement changes</em>. Pending stays where it was. The
+    same nodes pass and fail the same filters.
+  </p>
+
+  <p>
+    This is not a simplification in the model. The filter is nine lines of
+    <code>fitsRequest</code> in
+    <code>pkg/scheduler/framework/plugins/noderesources/fit.go</code>, and the
+    comparison it makes is:
+  </p>
+
+  <p><code>podRequest.MilliCPU &gt; nodeInfo.GetAllocatable().GetMilliCPU() − nodeInfo.GetRequested().GetMilliCPU()</code></p>
+
+  <p>
+    <code>GetRequested()</code> is a running sum the scheduler's cache maintains
+    by adding up <code>spec.containers[].resources.requests</code> for every pod
+    assigned to that node. There is no term in that expression for what any
+    process is doing. The kubelet does report usage, cAdvisor does export it,
+    Prometheus does store it — and the scheduler subscribes to none of it.
+  </p>
+
+  <p>
+    So a request is a <em>reservation</em>. Setting
+    <code>requests.cpu: 2</code> on a pod that peaks at 200 millicores removes
+    two whole cores from the cluster's schedulable pool for as long as that pod
+    exists, and the only place that shows up is here — as some other pod going
+    Pending. It does not show up on a utilisation dashboard, because from the
+    dashboard's point of view nothing happened.
+  </p>
+
+  <p>
+    The reverse mistake is just as common. A pod that requests 100m and uses
+    3 cores schedules onto anything, then flattens whatever it lands next to.
+    Requests are what the cluster plans with; [[k8s-cpu-limits-throttling|limits
+    are what the kernel enforces at runtime]], and the scheduler reads only the
+    first of the two. Raising a limit will never move a pod.
+  </p>
+</section>
+
+<section>
+  <h2>Filtering: what "allocatable" actually is</h2>
+
+  <p>
+    Set cores per node to 4 and untick both <b>kube-reserved</b> and
+    <b>DaemonSets</b>. Each node offers a clean 4000m. Tick them back on and the
+    same node offers 3550m — and 450m of that difference is invisible in
+    <code>kubectl get nodes</code>, which shows capacity.
+  </p>
+
+  <p>
+    Allocatable is defined by the kubelet, not the scheduler:
+  </p>
+
+  <p><code>Allocatable = Capacity − kube-reserved − system-reserved − eviction-threshold</code></p>
+
+  <p>
+    <code>kube-reserved</code> is set aside for the kubelet and the container
+    runtime, <code>system-reserved</code> for sshd and the rest of the OS, and
+    the eviction threshold — <code>evictionHard</code>, typically
+    <code>memory.available&lt;100Mi</code> or a percentage — is held back so that
+    the kubelet has room to act before the kernel does. The Kubernetes
+    documentation is blunt about the consequence: "the scheduler does not
+    over-subscribe Allocatable." Managed clusters set these for you on a sliding
+    scale, so a 4-core node and a 64-core node in the same cluster surrender
+    quite different fractions.
+  </p>
+
+  <p>
+    Then the DaemonSets get there first. A CNI agent, a log shipper, a node
+    exporter and a CSI driver are on every node before any of your workloads,
+    and their requests are in <code>GetRequested()</code> like anyone else's.
+    In the simulation that is a flat 200m and 256Mi; a real cluster with a
+    service mesh and a security agent can be several times that.
+  </p>
+
+  <p>
+    Two more filter rules are worth knowing because they produce error text that
+    looks nothing like a resource problem:
+  </p>
+
+  <ul>
+    <li><b><code>Too many pods</code></b>. Drag <b>kubelet maxPods</b> down to 4.
+      Nodes with capacity to spare start refusing pods on a pod <em>count</em>,
+      because <code>len(nodeInfo.GetPods()) + 1 &gt; allowedPodNumber</code> is
+      checked before any resource is. The kubelet default is 110. On AWS with the
+      VPC CNI the real ceiling is often lower and derived from how many IP
+      addresses the instance type can hold, which is why the number in your
+      cluster may be 29 or 58.</li>
+    <li><b><code>Unresolvable</code></b>. Push <b>indexer requests.cpu</b> above a
+      node's whole allocatable — 4000m against a 4-core node whose allocatable is
+      3750m — and the log switches from "short by 250m" to
+      <code>UnschedulableAndUnresolvable</code>. The distinction matters: a
+      resolvable failure means evicting something might help, so
+      [[k8s-pod-priority-preemption|preemption]] is worth attempting and the pod
+      is retried whenever a pod elsewhere is deleted. An unresolvable one means
+      no amount of freeing up will ever make this node work, and the
+      [[k8s-cluster-autoscaler|cluster autoscaler]] will report
+      <code>pod didn't trigger scale-up (it wouldn't fit if a new node is
+      added)</code> rather than buying you a machine.</li>
+  </ul>
+
+  <p>
+    The event line assembles itself from those verdicts. Every rejected node
+    contributes its reasons, the reasons are counted, each count is formatted as
+    <code>"&lt;n&gt; &lt;reason&gt;"</code>, and the strings are sorted — sorted
+    as <em>strings</em>, which is why you sometimes see
+    <code>10 Insufficient memory</code> listed before
+    <code>9 Insufficient cpu</code>. So in
+    <code>0/12 nodes are available: 3 Insufficient cpu, 9 Insufficient
+    memory.</code> the numbers are counts of <b>nodes</b>, not of cores or
+    gigabytes. That is the single most common misreading of this message, and it
+    matters because the two counts tell you whether you have one problem or two.
+  </p>
+</section>
+
+<section>
+  <h2>Scoring: the default rule spreads, and spreading is what fragments</h2>
+
+  <p>
+    Filtering says which nodes <em>can</em> hold the pod. Scoring picks. Every
+    scoring plugin returns 0–100 for each feasible node, the scheduler multiplies
+    by that plugin's weight and sums, and the highest total wins. Two of the
+    default plugins respond to resource requests, and both are in the log:
+  </p>
+
+  <ul>
+    <li><b><code>NodeResourcesFit</code></b>, weight 1. Its default strategy is
+      <code>LeastAllocated</code>, and the score for one resource is
+      <code>((allocatable − requested) × 100) / allocatable</code> with the
+      incoming pod's request already added in. CPU and memory each carry weight 1,
+      so the plugin's score is their mean. <b>More free space scores higher.</b></li>
+    <li><b><code>NodeResourcesBalancedAllocation</code></b>, weight 1. It measures
+      how far apart the CPU fraction and the memory fraction are:
+      <code>(1 − |fCPU − fMem| / 2) × 100</code>, computed with and without the
+      pod, then recombined so the result sits between 50 and 100. It rewards a
+      pod that makes the node's two dimensions more even. It is why a
+      CPU-heavy pod is nudged towards a node that is already memory-heavy.</li>
+  </ul>
+
+  <p>
+    The others contribute nothing here. <code>ImageLocality</code> scores 0 on
+    every node when nobody has pulled the image. <code>TaintToleration</code>
+    (weight 3), <code>NodeAffinity</code> (weight 2) and
+    <code>InterPodAffinity</code> (weight 2) return the same value on every node
+    when the pod declares no preferences, and a constant cannot break a tie. What
+    is left, at the defaults, is a rule that says: <em>put the pod on the
+    emptiest node.</em>
+  </p>
+
+  <p>
+    Now follow what that does over eighteen pods. Pod 1 sees six identical nodes
+    and lands somewhere. Pod 2 sees five nodes at 200m and one at 800m, so it
+    avoids the one that just got a pod. By pod 18 the cluster is perfectly
+    level — three web pods on every node, 1750m free on every node, and not one
+    node with room for a 2000m pod. The scheduler did not fail. It did exactly
+    what it was configured to do, eighteen times in a row, and the outcome nobody
+    asked for is the sum of eighteen locally correct decisions.
+  </p>
+
+  <p>
+    Two things about the algorithm make this permanent rather than temporary.
+    <b>It is greedy</b>: each pod is bound before the next is looked at, and the
+    scheduler has no idea the indexer is coming. <b>There is no backtracking</b>:
+    once <code>web-4</code> is on <code>node-01</code> the scheduler will not
+    move it to make room, not now and not in an hour. Nothing in core Kubernetes
+    ever re-packs a running cluster. Rescheduling is a separate,
+    non-default component (the <code>descheduler</code>) that works by
+    <em>evicting</em> pods so the scheduler gets another go.
+  </p>
+
+  <p>
+    Switch <b>scoringStrategy</b> to <code>MostAllocated</code> and watch the
+    picture invert. The web pods pile onto <code>node-01</code> until it is full,
+    then <code>node-02</code>, and two nodes are left almost empty — so the
+    indexer fits, and Pending goes to zero. That is a real, supported setting:
+  </p>
+
+  <pre><code>apiVersion: kubescheduler.config.k8s.io/v1
+kind: KubeSchedulerConfiguration
+profiles:
+  - schedulerName: default-scheduler
+    pluginConfig:
+      - name: NodeResourcesFit
+        args:
+          scoringStrategy:
+            type: MostAllocated</code></pre>
+
+  <p>
+    It is also a trade, not an upgrade — see the next section.
+  </p>
+
+  <p>
+    One caveat about the model. Real clusters also run
+    <code>PodTopologySpread</code> with built-in default constraints —
+    <code>maxSkew: 3</code> across <code>kubernetes.io/hostname</code> and
+    <code>maxSkew: 5</code> across <code>topology.kubernetes.io/zone</code>, both
+    <code>ScheduleAnyway</code> — which adds another spreading pressure for pods
+    that belong to the same [[k8s-deployments-replicasets|ReplicaSet]]. It only
+    scores nodes that carry those labels, and it is a soft preference rather than
+    a filter, so it changes which node wins a close call without changing
+    anything about the arithmetic above. The simulation leaves it out so that the
+    two resource plugins are legible on their own.
+  </p>
+</section>
+
+<section>
+  <h2>Where each fix stops working</h2>
+
+  <p>
+    <b>Add nodes.</b> Take nodes from 6 to 8 with everything else at the
+    defaults. The indexer schedules — but not because the cluster gained
+    capacity. It schedules because eighteen pods no longer divide evenly, so two
+    nodes end up with two web pods instead of three and one of them has a big
+    enough hole. Go to 9 nodes and it still works; go to 12 and it works with
+    room to spare. This is the fix everyone reaches for and it does work,
+    which is exactly the problem: it works by accident, at the price of a
+    permanently over-provisioned cluster, and the next uneven workload puts you
+    back where you started.
+  </p>
+
+  <p>
+    <b>Use bigger nodes.</b> Take cores per node from 4 to 8 and leave the node
+    count at 6. Now each node holds more web pods and the leftover hole is
+    bigger, so the indexer fits easily. Bigger nodes genuinely do reduce
+    fragmentation, because the wasted remainder is a smaller fraction of a large
+    node than of a small one. The boundary is visible from the other end: drag
+    cores down to 2. Allocatable collapses to 1750m, seven pods go Pending
+    instead of one, and the 2000m indexer is now <code>Unresolvable</code> on
+    every node in the cluster — no number of 2-core nodes will ever hold it. Somewhere between those two is your real constraint,
+    and it is the ratio of your largest pod to your node size — not your total
+    core count.
+  </p>
+
+  <p>
+    <b>Switch to MostAllocated.</b> It fixes fragmentation and it costs you two
+    things. Packing pods tightly onto a few nodes means every node failure takes
+    down a larger share of every workload, and it means the nodes that are full
+    are <em>really</em> full — so a pod that bursts above its request has no
+    slack on the machine to burst into, and its neighbours feel it. Bin-packing
+    is the right default for batch and the wrong default for latency-sensitive
+    services, which is why the shipped default is the other one.
+  </p>
+
+  <p>
+    <b>Let the autoscaler handle it.</b> The
+    [[k8s-cluster-autoscaler|cluster autoscaler]] watches for Pending pods and
+    adds nodes, and for the default case here it would work. Set indexer CPU to
+    3600m against 4-core nodes and it stops working, in the specific way the
+    logs describe: the autoscaler runs the same filter against a
+    <em>simulated</em> new node of each node group's shape, sees the pod fail
+    there too, and emits
+    <code>pod didn't trigger scale-up (it wouldn't fit if a new node is
+    added)</code>. It is a scheduler simulation, not a capacity oracle, so
+    anything that fails on an empty node of your largest shape will sit Pending
+    forever while the autoscaler declines to act.
+  </p>
+
+  <p>
+    <b>Preempt something.</b> Give the indexer a higher
+    <code>priorityClassName</code> and the <code>postFilter</code> phase will
+    look for a set of lower-priority pods whose removal would make one node
+    feasible. This is the only mechanism in core Kubernetes that can undo
+    fragmentation on demand — and it is not free: the victims are deleted with
+    their <code>terminationGracePeriodSeconds</code> honoured, and they then go
+    back into the queue and may fragment the cluster somewhere else. Note also
+    what the event says when there is nothing to take:
+    <code>0/6 nodes are available: 6 No preemption victims found for incoming
+    pod.</code>
+  </p>
+
+  <p>
+    <b>Shrink the requests.</b> Drop <b>web requests.cpu</b> from 600m to 500m
+    and everything fits with room over. This is usually the correct fix and it is
+    the one with the sharpest boundary, because you are now trading a scheduling
+    problem for a runtime one. The request is also the pod's weight under
+    contention and its floor under
+    [[k8s-qos-classes|node-pressure eviction]] — cut it below what the pod
+    actually needs and you have moved the failure from "Pending, obvious, at
+    deploy time" to "slow and evicted first, at 3 a.m." Right-sizing means
+    measuring the p95 of real usage and requesting that, not requesting
+    whatever makes the scheduler stop complaining.
+  </p>
+</section>
+
+<section>
+  <h2>Reading it on a real cluster</h2>
+
+  <p>
+    The single most useful command is the bottom of
+    <code>kubectl describe node</code>. It prints exactly the numbers the filter
+    uses, and nothing else does:
+  </p>
+
+  <pre><code>Capacity:
+  cpu:                4
+  memory:             16374624Ki
+  pods:               110
+Allocatable:
+  cpu:                3920m
+  memory:             15360Mi
+  pods:               110
+...
+Allocated resources:
+  (Total limits may be over 100 percent, i.e., overcommitted.)
+  Resource   Requests     Limits
+  cpu        2000m (51%)  4 (102%)
+  memory     1792Mi (11%) 6Gi (40%)</code></pre>
+
+  <p>
+    Three things to read there. <b>Capacity versus Allocatable</b> is your
+    reservation overhead. The <b>Requests</b> column is the number the scheduler
+    subtracts — if it says 51% then 49% of allocatable is schedulable, whatever
+    <code>top</code> says. And the parenthetical warning that limits may exceed
+    100% is the giveaway that limits are not a scheduling input: the API server
+    will happily accept a node's worth of limits three times over, because
+    nothing ever adds them up for placement.
+  </p>
+
+  <p>
+    To find fragmentation across the whole cluster rather than one node at a
+    time, the quantity you want is the largest free block, not the total:
+  </p>
+
+  <pre><code>kubectl get nodes -o json | jq -r '
+  .items[] | [.metadata.name, .status.allocatable.cpu] | @tsv'
+
+kubectl describe nodes | grep -A5 "Allocated resources"</code></pre>
+
+  <p>
+    If total free CPU is comfortable and the largest single free block is smaller
+    than your biggest pod, you have this problem and adding nodes is treating a
+    symptom.
+  </p>
+
+  <p>
+    For a specific Pending pod, the event is authoritative and it expires:
+  </p>
+
+  <pre><code>kubectl get events --field-selector reason=FailedScheduling --sort-by=.lastTimestamp
+kubectl describe pod &lt;name&gt; | sed -n '/Events:/,$p'</code></pre>
+
+  <p>
+    Read the histogram before doing anything. <code>12 Insufficient cpu</code>
+    on a twelve-node cluster is a uniform problem — every node is equally full,
+    which is the fragmentation signature. <code>2 Insufficient cpu, 10 node(s)
+    had untolerated taint</code> is a completely different bug and no amount of
+    CPU will fix ten of those nodes.
+  </p>
+
+  <p>
+    On the scheduler itself, two metrics are worth an alert.
+    <code>scheduler_pending_pods</code> is split by queue, and the
+    <code>unschedulable</code> queue growing while <code>active</code> stays flat
+    means pods are being parked rather than churned.
+    <code>scheduler_pod_scheduling_attempts</code> is a histogram — a long tail
+    there means pods are being retried repeatedly, which is what fragmentation
+    plus an autoscaler that cannot help looks like from the control plane.
+    <code>scheduler_schedule_attempts_total{result="unschedulable"}</code>
+    separates "could not place" from <code>result="error"</code>, which is a
+    different and much rarer problem.
+  </p>
+
+  <p>
+    One scaling note that surprises people running large clusters: above roughly
+    100 nodes the scheduler stops looking at all of them. The
+    <code>percentageOfNodesToScore</code> setting defaults to a value computed
+    from cluster size, with a hard floor of 5%, and the scheduler stops filtering
+    as soon as it has found enough feasible nodes to score. So on a 5,000-node
+    cluster the "best" node the scheduler picks is the best of a sample, and two
+    identical pods can land very differently. Below 100 nodes every node is
+    always considered and this setting does nothing.
+  </p>
+
+  <div class="dc-quiz" id="dc-sched-quiz">
+    <p class="dc-quiz-q">
+      A 20-node cluster averages 18% CPU utilisation. A Deployment with one
+      replica requesting <code>cpu: 2</code> has been Pending for an hour with
+      <code>0/20 nodes are available: 20 Insufficient cpu.</code> Every node is a
+      4-core machine and reports <code>cpu 3400m (89%)</code> in its Requests
+      column. What is the most likely thing to actually change the outcome?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="nodes">Add four more nodes — the cluster is clearly short of CPU</button>
+      <button type="button" data-choice="limits">Lower the CPU limits on the existing pods, freeing up capacity</button>
+      <button type="button" data-choice="requests" data-correct="1">Right-size the requests of the pods already running — they are reserving 89% and using 18%</button>
+      <button type="button" data-choice="wait">Wait — the scheduler will rebalance the existing pods to make room</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: what happens to that pod once it lands —
+    [[k8s-cpu-limits-throttling|the request becomes a scheduling weight and the
+    limit becomes a hard quota]], and
+    [[k8s-memory-limits-oomkill|why the memory limit kills instead of
+    throttling]].
+  </p>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-sched-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    nodes: "This will probably work, and it is the wrong lesson to learn. Four more nodes at 89% requested and 18% used means you have now bought sixteen cores to run about three cores of work. The cluster is not short of CPU — it is short of unreserved CPU, and that is a number you set in your own YAML.",
+    limits: "Limits are not read by the scheduler at all. You can set every limit in the cluster to zero and not one byte of the Requests column will change. Limits become a CFS quota on the node after placement; requests are what placement uses.",
+    requests: "Right. 89% requested against 18% used means the requests are roughly five times the real demand. Bringing them down to something near the observed p95 returns most of the cluster to the schedulable pool without buying anything. Do it by measuring, not by guessing — the request is also the pod's weight under contention and its protection from eviction, so cutting it too far moves the failure to runtime.",
+    wait: "Nothing in core Kubernetes rebalances a running cluster. Placement is greedy and final; a bound pod stays where it is until something deletes it. The only components that move pods are preemption (which needs a priority difference) and the descheduler (which is a separate project and not installed by default)."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>
+
+</section>

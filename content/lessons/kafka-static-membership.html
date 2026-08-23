@@ -1,0 +1,783 @@
+<section>
+  <p class="dc-lede">
+    Setting <code>group.instance.id</code> does not stop your
+    [[kafka-consumer-groups|consumer group]]
+    [[kafka-consumer-rebalancing|rebalancing]]. It stops exactly one thing: a
+    static consumer does not send LeaveGroup when it closes, so
+    [[kafka-group-coordinator|the coordinator]] keeps its slot and its exact
+    partition assignment reserved until <code>session.timeout.ms</code> runs out.
+    A restart that finishes inside that window costs no rebalance. It costs
+    something else instead, and the something else is not free.
+  </p>
+
+  <p>
+    What it costs is this: nobody takes over those partitions while the consumer
+    is away. A dynamic consumer that leaves hands its partitions to the survivors
+    within a rebalance and they keep being read. A static consumer that leaves
+    takes its partitions with it. They are reserved, unowned and unread for the
+    whole restart.
+  </p>
+
+  <p>
+    Below is a six-consumer group on 24 partitions doing a rolling restart, one
+    pod at a time, each pod down for 40 seconds. The group is static and
+    <code>session.timeout.ms</code> is Kafka's default of 45 seconds, so every
+    restart finishes inside the window and the rebalance count is zero. Switch
+    <b>membership</b> to <b>dynamic</b> and watch the rebalance count go to 12
+    while the hero number goes <em>down</em>. Then drag <b>restart time per
+    consumer</b> to 5 seconds and switch back and forth again.
+  </p>
+
+  <div class="dc-sim" id="dc-kstatic">
+    <div class="dc-controls">
+      <fieldset class="dc-ks-fs">
+        <legend class="dc-ctl-label">membership</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-ks-mode" value="static" checked> <span><code>group.instance.id</code> is set — static</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-ks-mode" value="dynamic"> <span>unset — dynamic, the default</span></label>
+      </fieldset>
+
+      <fieldset class="dc-ks-fs">
+        <legend class="dc-ctl-label">what happens at t=0</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-ks-event" value="roll" checked> <span>rolling restart of every consumer</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-ks-event" value="crash"> <span>one consumer is SIGKILLed, comes back later</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-ks-event" value="scaledown"> <span>one consumer is shut down for good</span></label>
+      </fieldset>
+
+      <div class="dc-ks-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">restart time per consumer<b data-out="down">40s</b></span>
+          <input type="range" min="1" max="300" value="40" step="1" data-in="down">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">session.timeout.ms<b data-out="sess">45s</b></span>
+          <input type="range" min="6" max="600" value="45" step="1" data-in="sess">
+        </label>
+      </div>
+
+      <div class="dc-ks-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">consumers<b data-out="members">6</b></span>
+          <input type="range" min="2" max="12" value="6" step="1" data-in="members">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">partitions<b data-out="parts">24</b></span>
+          <input type="range" min="4" max="48" value="24" step="1" data-in="parts">
+        </label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      A partition is drawn black whenever no consumer is fetching from it. The
+      group runs the classic protocol with an eager assignor, so a rebalance stops
+      every member: <code>heartbeat.interval.ms</code> is Kafka's 3000 ms default,
+      and the 50 ms a healthy consumer takes to return from <code>poll()</code>
+      plus the 20 ms for the leader's assignment and the SyncGroup round trip are
+      illustrative constants, chosen so the picture is reproducible. Heartbeats are
+      spread evenly across the interval for the same reason. The three cost figures
+      on the right are recomputed for all three events at every setting, so you can
+      watch one improve while another gets worse.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="dark">—</b><span>partition-seconds with no consumer</span></div>
+      <div class="dc-readout"><b data-out="rebalances">—</b><span>rebalances triggered</span></div>
+      <div class="dc-readout"><b data-out="worst">—</b><span>worst single partition</span></div>
+      <div class="dc-readout"><b data-out="cRoll">—</b><span>cost: rolling restart</span></div>
+      <div class="dc-readout"><b data-out="cCrash">—</b><span>cost: one crash</span></div>
+      <div class="dc-readout"><b data-out="cScale">—</b><span>cost: one scale-down</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Every partition, from the event until the group settles</figcaption>
+      <div class="dc-gantt" data-out="gantt" role="img" aria-label="per-partition consumption timeline"></div>
+      <p class="dc-caption">
+        One row per partition, grouped by the consumer that owned it at t=0.
+        <span class="dc-swatch dc-swatch--calm"></span> being fetched ·
+        <span class="dc-swatch dc-swatch--hot"></span> nobody fetching.
+        The time axis is scaled to the whole run, so its length changes with the
+        controls; compare the numbers above, not the widths.
+      </p>
+    </figure>
+
+    <div class="dc-ks-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+<style>
+  .dc-sim .dc-ks-fs { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-sim .dc-ks-fs legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-sim .dc-ks-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+
+  .dc-ks-code {
+    border: 1px solid var(--rule);
+    background: var(--surface);
+    padding: 0.7rem 0.85rem;
+    overflow-x: auto;
+    font-size: 0.78rem;
+    line-height: 1.55;
+  }
+  .dc-ks-code code { background: none; padding: 0; font-size: inherit; }
+
+  .dc-sim .dc-ks-row { display: grid; grid-template-columns: 5.6rem minmax(0, 1fr); gap: 0.6rem; align-items: center; }
+  .dc-sim .dc-ks-row + .dc-ks-row { margin-top: 2px; }
+  .dc-sim .dc-ks-rowlabel { font: 400 0.66rem/1 var(--mono); color: var(--muted); text-align: right; }
+  .dc-sim .dc-ks-row[data-kind="head"] .dc-ks-rowlabel { color: var(--ink); font-weight: 600; }
+  .dc-sim .dc-ks-gap { height: 5px; }
+
+  .dc-ks-log {
+    margin-top: 1.4rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-ks-log .dc-ks-logrow {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.45rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-ks-log .dc-ks-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+    color: var(--muted);
+  }
+  .dc-ks-log .dc-ks-logrow[data-kind="rebalance"] .dc-ks-tag { color: var(--hot); }
+  .dc-ks-log .dc-ks-logrow[data-kind="expire"] .dc-ks-tag { color: var(--hot); }
+  .dc-ks-log .dc-ks-logrow[data-kind="hold"] .dc-ks-tag { color: var(--warm); }
+  .dc-ks-log .dc-ks-logrow[data-kind="quiet"] .dc-ks-tag { color: var(--calm); }
+  .dc-ks-log .dc-ks-logrow[data-kind="note"] .dc-ks-tag { color: var(--muted); }
+  .dc-ks-log b { font-weight: 600; }
+
+  @media (max-width: 640px) {
+    .dc-sim .dc-ks-row { grid-template-columns: 3.4rem minmax(0, 1fr); }
+    .dc-ks-log .dc-ks-logrow { grid-template-columns: 1fr; gap: 0.2rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-kstatic");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  var radio = function (name, dflt) {
+    var r = root.querySelector('input[name="' + name + '"]:checked');
+    return r ? r.value : dflt;
+  };
+
+  var HB = 3000;         // heartbeat.interval.ms default
+  var POLL = 50;         // a healthy consumer's time back from poll()
+  var SYNC = 20;         // leader computes the assignment + SyncGroup round trip
+
+  // Every count that meets a noun goes through here. "1 partitions" and
+  // "1 rebalances" are reachable at ordinary settings and are read aloud.
+  function plural(n, one, many) { return n + " " + (n === 1 ? one : many); }
+
+  function fmt(ms) {
+    if (ms >= 10000) return (ms / 1000).toFixed(1) + "s";
+    if (ms >= 1000) return (ms / 1000).toFixed(2) + "s";
+    return Math.round(ms) + "ms";
+  }
+
+  // Contiguous block assignment, the shape RangeAssignor produces for one topic.
+  function assign(live, P) {
+    var n = live.length, res = {}, per = Math.floor(P / n), extra = P % n, start = 0;
+    for (var i = 0; i < n; i++) {
+      var len = per + (i < extra ? 1 : 0), set = [];
+      for (var k = 0; k < len; k++) set.push(start + k);
+      start += len;
+      res[live[i]] = set;
+    }
+    return res;
+  }
+
+  function firstTickAfter(t, interval, phase) {
+    var k = Math.floor((t - phase) / interval) + 1;
+    if (k < 0) k = 0;
+    return phase + k * interval;
+  }
+
+  function run(p, event, mode) {
+    var M = p.members, P = p.partitions;
+    var phase = [], i;
+    for (i = 0; i < M; i++) phase.push(Math.round(HB * (i + 1) / (M + 1)));
+
+    var dark = [], owner = [], darkSince = [];
+    for (i = 0; i < P; i++) { dark.push([]); owner.push(-1); darkSince.push(-1); }
+    var cur = assign(function () { var a = []; for (var j = 0; j < M; j++) a.push(j); return a; }(), P);
+    for (var m in cur) cur[m].forEach(function (x) { owner[x] = +m; });
+    var initialOwner = owner.slice();
+
+    var log = [], rebalances = 0;
+
+    var goDark = function (part, at) { if (darkSince[part] < 0) darkSince[part] = at; };
+    var goLive = function (part, at) {
+      if (darkSince[part] >= 0 && at > darkSince[part]) dark[part].push([darkSince[part], at]);
+      darkSince[part] = -1;
+    };
+
+    // An eager rebalance: every live member is blocked inside poll() from the
+    // moment it sends JoinGroup until SyncGroup returns.
+    function rebalance(start, live, why) {
+      rebalances++;
+      var join = {}, T = 0;
+      live.forEach(function (mm) {
+        var learn = firstTickAfter(start, HB, phase[mm]);
+        join[mm] = learn + POLL;
+        if (join[mm] > T) T = join[mm];
+      });
+      var complete = T + SYNC + POLL;
+      live.forEach(function (mm) {
+        (cur[mm] || []).forEach(function (x) { goDark(x, join[mm]); });
+      });
+      // New assignment: every partition goes to some live member.
+      cur = assign(live.slice().sort(function (a, b) { return a - b; }), P);
+      for (var k = 0; k < P; k++) owner[k] = -1;
+      live.forEach(function (mm) { cur[mm].forEach(function (x) { owner[x] = mm; }); });
+      for (k = 0; k < P; k++) if (owner[k] >= 0) goLive(k, complete);
+      log.push({ kind: "rebalance", text: "rebalance at " + fmt(start) + " (" + why + "): the coordinator holds the group until the last member joins at " + fmt(T) + ", so all " + plural(P, "partition stops", "partitions stop") + " being fetched, including the " + (P - (cur[live[0]] || []).length) + " that were never going to move. Settled at " + fmt(complete) + "." });
+      return complete;
+    }
+
+    var all = function () { var a = []; for (var j = 0; j < M; j++) a.push(j); return a; };
+    var without = function (x) { return all().filter(function (j) { return j !== x; }); };
+    var t = 0, horizon = 0;
+
+    if (event === "roll") {
+      for (var r = 0; r < M; r++) {
+        var leaveAt = t;
+        var mine = (cur[r] || []).slice();
+        if (mode === "dynamic") {
+          mine.forEach(function (x) { goDark(x, leaveAt); });
+          log.push({ kind: "note", text: "consumer-" + r + " closes at " + fmt(leaveAt) + ". It is dynamic, so it sends LeaveGroup and the coordinator removes it immediately." });
+          t = rebalance(leaveAt, without(r), "consumer-" + r + " left");
+          var back = Math.max(leaveAt + p.downMs, t);
+          t = rebalance(back, all(), "consumer-" + r + " rejoined");
+        } else if (p.downMs <= p.sessionMs) {
+          mine.forEach(function (x) { goDark(x, leaveAt); owner[x] = -1; });
+          log.push({ kind: "quiet", text: "consumer-" + r + " closes at " + fmt(leaveAt) + ". shouldSendLeaveGroupRequest is false for a static member, so no LeaveGroup is sent and no rebalance happens. Its " + plural(mine.length, "partition is", "partitions are") + " reserved for it and read by nobody for " + fmt(p.downMs) + "." });
+          t = leaveAt + p.downMs + POLL;
+          mine.forEach(function (x) { owner[x] = r; goLive(x, t); });
+        } else {
+          mine.forEach(function (x) { goDark(x, leaveAt); owner[x] = -1; });
+          var expire = leaveAt + p.sessionMs;
+          log.push({ kind: "expire", text: "consumer-" + r + " closes at " + fmt(leaveAt) + " and does not come back within session.timeout.ms. Its slot is held until " + fmt(expire) + " — dark the whole time — and then the coordinator gives up on it." });
+          t = rebalance(expire, without(r), "static member session expired");
+          var back2 = Math.max(leaveAt + p.downMs, t);
+          t = rebalance(back2, all(), "consumer-" + r + " rejoined as a new member");
+        }
+      }
+      horizon = t;
+    } else if (event === "crash") {
+      var victim = 0;
+      var mine0 = (cur[victim] || []).slice();
+      mine0.forEach(function (x) { goDark(x, 0); owner[x] = -1; });
+      log.push({ kind: "note", text: "consumer-0 is SIGKILLed at t=0. There is no close() and therefore no LeaveGroup either way, so " + (mode === "static" ? "static membership changes nothing here" : "the coordinator learns about it the same way it always does") + ": it waits for the session timeout." });
+      var exp = p.sessionMs;
+      log.push({ kind: "expire", text: "its " + plural(mine0.length, "partition is", "partitions are") + " unowned from t=0 until the session timer fires at " + fmt(exp) + ". This number is session.timeout.ms and nothing else." });
+      t = rebalance(exp, without(victim), "consumer-0 session expired");
+      var back3 = Math.max(p.downMs, t);
+      t = rebalance(back3, all(), "consumer-0 came back");
+      horizon = t;
+    } else {
+      var gone = M - 1;
+      var mine1 = (cur[gone] || []).slice();
+      mine1.forEach(function (x) { goDark(x, 0); owner[x] = -1; });
+      if (mode === "dynamic") {
+        log.push({ kind: "note", text: "consumer-" + gone + " is shut down for good at t=0. It is dynamic, so close() sends LeaveGroup and the coordinator rebalances at once." });
+        t = rebalance(0, without(gone), "consumer-" + gone + " left permanently");
+      } else {
+        log.push({ kind: "hold", text: "consumer-" + gone + " is shut down for good at t=0 — but a static member's close() sends no LeaveGroup. The coordinator has no way to know the difference between this and a restart, so it holds the slot for the full session.timeout.ms." });
+        t = rebalance(p.sessionMs, without(gone), "static member session expired");
+        log.push({ kind: "hold", text: "close(CloseOptions.groupMembershipOperation(LEAVE_GROUP)) would have sent the LeaveGroup, so that rebalance would have started at t=0 instead of " + fmt(p.sessionMs) + ". Admin.removeMembersFromConsumerGroup does the same from outside the process." });
+      }
+      horizon = t;
+    }
+
+    for (i = 0; i < P; i++) goLive(i, horizon);
+
+    var total = 0, worst = 0, quiet = 0, perPart = [];
+    for (i = 0; i < P; i++) {
+      var iv = dark[i].slice().sort(function (a, b) { return a[0] - b[0]; });
+      var merged = [];
+      iv.forEach(function (x) {
+        if (merged.length && x[0] <= merged[merged.length - 1][1]) {
+          if (x[1] > merged[merged.length - 1][1]) merged[merged.length - 1][1] = x[1];
+        } else merged.push([x[0], x[1]]);
+      });
+      var s = 0;
+      merged.forEach(function (x) { s += x[1] - x[0]; });
+      total += s;
+      if (s > worst) worst = s;
+      if (s === 0) quiet++;
+      perPart.push({ part: i, intervals: merged, total: s, owner: initialOwner[i] });
+    }
+    return { total: total, worst: worst, quiet: quiet, rebalances: rebalances, log: log, perPart: perPart, horizon: horizon };
+  }
+
+  function params() {
+    return {
+      members: +input("members").value,
+      partitions: +input("parts").value,
+      downMs: +input("down").value * 1000,
+      sessionMs: +input("sess").value * 1000,
+      mode: radio("dc-ks-mode", "static"),
+      event: radio("dc-ks-event", "roll")
+    };
+  }
+
+  function render() {
+    var p = params();
+    out.down.textContent = (p.downMs / 1000) + "s";
+    out.sess.textContent = (p.sessionMs / 1000) + "s";
+    out.members.textContent = String(p.members);
+    out.parts.textContent = String(p.partitions);
+
+    var r = run(p, p.event, p.mode);
+    out.dark.textContent = (r.total / 1000).toFixed(1);
+    out.rebalances.textContent = String(r.rebalances);
+    out.worst.textContent = fmt(r.worst);
+    out.cRoll.textContent = (run(p, "roll", p.mode).total / 1000).toFixed(1) + "s";
+    out.cCrash.textContent = (run(p, "crash", p.mode).total / 1000).toFixed(1) + "s";
+    out.cScale.textContent = (run(p, "scaledown", p.mode).total / 1000).toFixed(1) + "s";
+
+    var span = Math.max(r.horizon, 1);
+    var html = "", last = null;
+    r.perPart.forEach(function (pp) {
+      if (pp.owner !== last) {
+        if (last !== null) html += '<div class="dc-ks-gap"></div>';
+        last = pp.owner;
+        html += '<div class="dc-ks-row" data-kind="head"><span class="dc-ks-rowlabel">consumer-' + pp.owner + '</span><span></span></div>';
+      }
+      var lane = '<div class="dc-lane"><span class="dc-slice" style="left:0;width:100%"></span>';
+      pp.intervals.forEach(function (iv) {
+        var l = Math.max(0, iv[0] / span) * 100;
+        var w = Math.max(0.4, (Math.min(iv[1], span) - iv[0]) / span * 100);
+        lane += '<span class="dc-slice" data-kind="max" style="left:' + l.toFixed(3) + '%;width:' + w.toFixed(3) + '%"></span>';
+      });
+      lane += "</div>";
+      html += '<div class="dc-ks-row"><span class="dc-ks-rowlabel">p' + pp.part + "</span>" + lane + "</div>";
+    });
+    out.gantt.innerHTML = html;
+    out.gantt.setAttribute(
+      "aria-label",
+      plural(p.partitions, "partition", "partitions") + " over " + fmt(r.horizon) + "; " +
+      plural(r.rebalances, "rebalance", "rebalances") + "; " +
+      plural(r.quiet, "partition", "partitions") + " never stopped being fetched; total " +
+      (r.total / 1000).toFixed(1) + " partition-seconds with no consumer"
+    );
+
+    var logHtml = "";
+    r.log.forEach(function (l) {
+      logHtml += '<div class="dc-ks-logrow" data-kind="' + l.kind + '"><span class="dc-ks-tag">' +
+        l.kind + '</span><span>' + l.text + "</span></div>";
+    });
+    out.log.innerHTML = logHtml;
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (el) {
+    el.addEventListener("input", render);
+    el.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>The number that moved, and the number that did not</h2>
+
+  <p>
+    At the settings it loads with, the static group reports <b>961.2</b>
+    partition-seconds with no consumer and <b>0</b> rebalances. The same rolling
+    restart with <code>group.instance.id</code> unset reports <b>405.5</b>
+    partition-seconds and <b>12</b> rebalances. Static membership eliminated every
+    rebalance and more than doubled the amount of time partitions spent unread.
+  </p>
+
+  <p>
+    The arithmetic is simple once you see where the time goes. Each of the six
+    consumers owns four partitions. When a static consumer closes, those four
+    partitions are held for it and nobody reads them for the full 40 seconds:
+    six consumers × four partitions × 40 seconds ≈ 960 partition-seconds, which is
+    the whole number. When a dynamic consumer closes, its four partitions are
+    handed to the other five within about three seconds and are read for the rest
+    of the 40. What the dynamic group pays instead is twelve group-wide barriers —
+    one when each consumer leaves and one when each comes back — each stopping all
+    24 partitions for the length of the slowest member's rejoin.
+  </p>
+
+  <p>
+    So the trade has a crossover, and you can find it with the slider. Drag
+    <b>restart time per consumer</b> down and switch between the two settings at
+    each step. Static membership wins at 16 seconds (385.2 against 405.5) and
+    loses at 17 (409.2 against 395.7). Below about 17 seconds of restart time the
+    partitions come back before the rebalances would have finished; above it, the
+    reserved-and-unread window is the larger cost. At 5 seconds static membership
+    is more than three times better — <b>121.2</b> against <b>395.7</b>. At 40
+    seconds it is more than twice as bad.
+  </p>
+
+  <p>
+    One honest caveat about the dynamic figure: it bounces between roughly 367 and
+    406 as you move the restart-time slider, because whether a member's next
+    heartbeat lands just before or just after a rebalance starts shifts that
+    barrier by up to <code>heartbeat.interval.ms</code>. The model spreads
+    heartbeat phases evenly so the picture is reproducible; on a real cluster the
+    phases are arbitrary and that variation is noise. The trend is what matters:
+    the dynamic cost barely depends on how long a pod takes to restart, and the
+    static cost is directly proportional to it.
+  </p>
+
+  <p>
+    And one thing partition-seconds does not capture, which is usually the actual
+    reason to turn static membership on. A rebalance under an eager assignor
+    revokes and reassigns partitions, and if your consumer holds per-partition
+    state — a Kafka Streams task with a RocksDB store, an open output file, a
+    warmed cache — that state is destroyed and rebuilt.
+    Twelve rebalances can mean twelve rounds of state restoration that cost far
+    more than the 405 seconds of measured downtime. If that is your situation,
+    static membership is the right call and this simulation is measuring the wrong
+    thing for you. If your consumers are stateless, it very likely is not.
+  </p>
+</section>
+
+<section>
+  <h2>The one line that does all of it</h2>
+
+  <p>
+    All of static membership on the client side is
+    <code>AbstractCoordinator.shouldSendLeaveGroupRequest</code>:
+  </p>
+
+  <pre class="dc-ks-code"><code>private boolean shouldSendLeaveGroupRequest(CloseOptions.GroupMembershipOperation membershipOperation) {
+    if (!coordinatorUnknown() &amp;&amp; state != MemberState.UNJOINED &amp;&amp; generation.hasMemberId()) {
+        return membershipOperation == LEAVE_GROUP || (isDynamicMember() &amp;&amp; membershipOperation == DEFAULT);
+    } else {
+        return false;
+    }
+}</code></pre>
+
+  <p>
+    <code>isDynamicMember()</code> is true when <code>group.instance.id</code> is
+    unset. That is the entire difference. A dynamic consumer closing normally
+    sends LeaveGroup and the coordinator removes it that instant; a static
+    consumer closing normally sends nothing at all, and the coordinator finds out
+    only when the session timer fires.
+  </p>
+
+  <p>
+    Which means the coordinator cannot distinguish a restart from a permanent
+    shutdown, because in both cases it receives exactly the same thing: silence.
+    Everything else in this lesson follows from that.
+  </p>
+
+  <p>
+    On the broker side the corresponding piece is a map from
+    <code>group.instance.id</code> to the current member id. When a static member
+    comes back it presents its instance id, the coordinator looks up the old
+    entry, swaps in the new member id, hands back the identical assignment and
+    does not touch the group epoch. Under the classic protocol that is a JoinGroup
+    that does not trigger a rebalance. Under
+    [[kafka-kip-848-rebalance-protocol|the KIP-848 protocol]] the same idea is
+    encoded in the wire format:
+    <code>ConsumerGroupHeartbeatRequest.MemberEpoch</code> is documented as "0 to
+    join the group; -1 to leave the group; <b>-2 to indicate that the static
+    member will rejoin</b>", and the coordinator's handler for -2 logs
+    <code>Static member … temporarily left the consumer group</code> and keeps the
+    assignment, resetting the partition epochs to zero so the returning process
+    can pick them straight back up.
+  </p>
+
+  <p>
+    A consequence people trip over: the instance id must be genuinely stable and
+    genuinely unique. Two processes claiming the same
+    <code>group.instance.id</code> is not a merge; the older one is thrown out
+    with <code>FENCED_INSTANCE_ID</code>
+    (<code>org.apache.kafka.common.errors.FencedInstanceIdException</code>), and
+    under the new protocol a heartbeat that arrives while the id is still held
+    gets <code>UNRELEASED_INSTANCE_ID</code>. This is exactly what a deploy that
+    starts the new pod before the old one has exited produces, so a Kubernetes
+    Deployment with the default <code>RollingUpdate</code> strategy and a
+    <code>maxSurge</code> above zero will fence itself. Static membership wants a
+    StatefulSet, or a Deployment with
+    <code>strategy.type: Recreate</code>, and the instance id has to come from the
+    pod's ordinal or hostname rather than being generated at startup.
+  </p>
+</section>
+
+<section>
+  <h2>Two events static membership does not help, and one it makes worse</h2>
+
+  <p>
+    <b>A crash.</b> Switch <b>what happens at t=0</b> to <code>one consumer is
+    SIGKILLed</code>. Static reports <b>232.4</b> partition-seconds and a worst
+    single partition of <b>49.5 s</b>. Now switch <b>membership</b> to dynamic. The
+    number does not move: <b>232.4</b>, identically. There is no
+    <code>close()</code> in a SIGKILL and therefore no LeaveGroup either way, so
+    both groups learn about the death the same way — the session timer fires and
+    the coordinator removes the member. Static membership does nothing for the
+    case people most want it to help with.
+  </p>
+
+  <p>
+    It does something worse than nothing, though, because of what you had to do to
+    make the deploy work. Put <b>membership</b> back to static and <b>what happens
+    at t=0</b> back to the rolling restart, then set <b>restart time per
+    consumer</b> to 90 seconds, leaving <code>session.timeout.ms</code> at 45.
+    Rebalances jump from 0 to
+    <b>12</b> and the rolling restart costs <b>1447.7</b> partition-seconds,
+    because every pod now outstays its slot: the coordinator holds its partitions
+    dark for 45 seconds, gives up, rebalances the whole group, and then rebalances
+    again when the pod finally returns as a brand-new member. That is the worst of
+    both designs.
+  </p>
+
+  <p>
+    The documented fix is to raise <code>session.timeout.ms</code> above the
+    restart time, and the broker will let you: <code>group.max.session.timeout.ms</code>
+    defaults to 1800000, thirty minutes. Drag it to 300 seconds and the rolling
+    restart is back to zero rebalances.
+  </p>
+
+  <p>
+    Look at the hero number while you do it. It goes from <b>1447.7</b> to
+    <b>2161.2</b> partition-seconds. Removing the rebalances made the deploy
+    <em>worse</em>, because the rebalances were the only thing that was giving
+    those partitions to anybody: at a 45-second timeout the group gave up on each
+    pod after 45 seconds and the survivors read its partitions for the remaining
+    45, and now nobody reads them for the whole 90. Six consumers × four
+    partitions × 90 seconds is 2160, which is the number. Then look at the other
+    two figures.
+  </p>
+
+  <p>
+    <b>Cost of one crash</b> goes from 232.4 to <b>1252.4</b> partition-seconds.
+    Switch <b>what happens at t=0</b> to the SIGKILL to see it on the chart, and
+    the worst single partition reads <b>304.5 s</b>. Five minutes of a partition
+    with nobody reading it, after a process that is already dead. The
+    <code>session.timeout.ms</code> you raised to cover a slow deploy is the same
+    number that decides how long a dead consumer's partitions stay unowned. There
+    is no second knob. Kafka detects a departed member exactly one way, and static
+    membership works by making that detection slower on purpose.
+  </p>
+
+  <p>
+    <b>Cost of one scale-down</b> goes from 207.6 to <b>1227.6</b>. Switch the
+    event to <code>one consumer is shut down for good</code> and read the log: the
+    consumer closed cleanly, it sent no LeaveGroup because it is static, and the
+    coordinator held its four partitions for the whole session timeout before
+    reassigning them. A dynamic group does the same scale-down for <b>27.6</b>
+    partition-seconds with a worst partition of <b>2.26 s</b>. Removing a replica
+    from a static consumer group is, by default, a multi-minute partial outage.
+  </p>
+
+  <p>
+    That one has a proper fix rather than a trade-off. Since KIP-1092 the consumer
+    can be told to leave on the way out:
+  </p>
+
+  <pre class="dc-ks-code"><code>consumer.close(CloseOptions.groupMembershipOperation(
+        CloseOptions.GroupMembershipOperation.LEAVE_GROUP));</code></pre>
+
+  <p>
+    The enum has three values — <code>LEAVE_GROUP</code>,
+    <code>REMAIN_IN_GROUP</code> and <code>DEFAULT</code> — and
+    <code>DEFAULT</code> is documented as applying the default behavior — "For
+    <b>static members</b>: The consumer will remain in the group" and "For
+    <b>dynamic members</b>: The consumer will leave the group" — which is the
+    behaviour everything above describes. Wire
+    <code>LEAVE_GROUP</code> to your scale-down path and nothing else, or do it
+    from outside the process with
+    <code>Admin.removeMembersFromConsumerGroup</code>, which takes the instance ids
+    directly. What you must not do is use <code>LEAVE_GROUP</code> in your normal
+    shutdown hook, because then every restart sends a LeaveGroup and you have
+    turned static membership off while keeping all of its costs.
+  </p>
+</section>
+
+<section>
+  <h2>What the new protocol does to this decision</h2>
+
+  <p>
+    If you are on <code>group.protocol=consumer</code>, or planning to be, two
+    things change and one of them will stop your application from starting.
+  </p>
+
+  <p>
+    <b>You cannot set <code>session.timeout.ms</code> at all.</b> It is in
+    <code>CONSUMER_PROTOCOL_UNSUPPORTED_CONFIGS</code> alongside
+    <code>heartbeat.interval.ms</code> and
+    <code>partition.assignment.strategy</code>, and
+    <code>checkUnsupportedConfigsPostProcess</code> does not warn, it throws:
+  </p>
+
+  <pre class="dc-ks-code"><code>throw new ConfigException(String.join(", ", invalidConfigs) +
+        " cannot be set when " + GROUP_PROTOCOL_CONFIG + "=" + groupProtocol.name());</code></pre>
+
+  <p>
+    A service that has been carrying <code>session.timeout.ms=300000</code> for
+    three years to make static membership work will fail at construction with
+    <code>session.timeout.ms cannot be set when group.protocol=CONSUMER</code> the
+    moment somebody flips the protocol. Remove it first, then flip.
+  </p>
+
+  <p>
+    <b>The timeout becomes the broker's, and it is much smaller.</b> Under the new
+    protocol the coordinator tells the member what session timeout to use:
+    <code>group.consumer.session.timeout.ms</code>, default 45000, clamped between
+    <code>group.consumer.min.session.timeout.ms</code> (45000) and
+    <code>group.consumer.max.session.timeout.ms</code> (60000). The value itself
+    is not stuck cluster-wide — since group configs arrived it can be set on one
+    group, as <code>consumer.session.timeout.ms</code> via
+    <code>kafka-configs.sh --entity-type groups --entity-name orders</code>, and
+    <code>GroupConfig.validateValues</code> checks it against the same 45000 and
+    60000 bounds. What is cluster-wide is the ceiling: raising 60 seconds means
+    raising <code>group.consumer.max.session.timeout.ms</code> on the brokers, for
+    every group. Either way it is the operator's config and not yours. If your pods take
+    ninety seconds to restart, static membership under KIP-848 will not cover them
+    and there is nothing you can put in your own configuration to change that.
+  </p>
+
+  <p>
+    The good news is that this matters much less than it sounds, because the
+    reason you wanted static membership has largely gone. Under the new protocol a
+    consumer joining or leaving does not stop the group: the coordinator publishes
+    a new target assignment and each member walks to it on its own heartbeat, so
+    the twelve barriers in the dynamic run above become a handful of partition
+    handovers that nobody else waits for. Run the numbers for your own group
+    before you carry <code>group.instance.id</code> forward. If your consumers are
+    stateless, the honest answer on the new protocol is usually to drop static
+    membership and take the faster failure detection back.
+  </p>
+</section>
+
+<section>
+  <h2>Reading it on a real cluster</h2>
+
+  <p>
+    <b>Confirm the group is actually static.</b> Look for the
+    <code>GROUP-INSTANCE-ID</code> column. It is not a column that is sometimes
+    blank: <code>ConsumerGroupCommand</code> sets
+    <code>includeGroupInstanceId</code> only if at least one member reports a
+    non-empty instance id, and prints a narrower table without the column at all
+    otherwise. Present means static; absent means your
+    <code>group.instance.id</code> never reached the client.
+  </p>
+
+  <pre class="dc-ks-code"><code>$ kafka-consumer-groups.sh --bootstrap-server broker:9092 \
+      --describe --group orders --members
+GROUP   CONSUMER-ID                    GROUP-INSTANCE-ID  HOST       CLIENT-ID          #PARTITIONS
+orders  orders-3-a1b2c3d4-...          orders-3           /10.0.1.7  consumer-orders-3  4</code></pre>
+
+  <p>
+    Do not try to read it off the consumer id instead. Under the classic protocol
+    <code>ClassicGroup.generateMemberId</code> is
+    <code>groupInstanceId.map(s -&gt; s + "-" + UUID.randomUUID()).orElseGet(() -&gt;
+    clientId + "-" + UUID.randomUUID())</code>: a static member's id is its
+    instance id plus a UUID, and a dynamic member's is its <em>client id</em> plus
+    a UUID. Neither is a bare UUID, and if your client id and instance id are the
+    same string — which they usually are, both being the pod name — the two are
+    indistinguishable. The column is the answer; the consumer id is not.
+  </p>
+
+  <p>
+    When the column is missing, the usual cause is setting the config on the wrong
+    client or letting an empty string through, which
+    <code>ConfigDef.NonEmptyString</code> rejects on
+    <code>group.instance.id</code> but a templating system happily produces.
+  </p>
+
+  <p>
+    <b>Watch for the log line that says it worked.</b> On the broker, a static
+    restart writes
+    <code>Static member … with instance id … temporarily left the consumer
+    group</code> and, on return, a line recording that the instance id was
+    remapped to a new member id. If you see neither of those on a deploy but you
+    do see the group entering <code>PreparingRebalance</code>, the restart took
+    longer than the session timeout and you are paying for static membership
+    without receiving it.
+  </p>
+
+  <p>
+    <b>Measure per-partition lag, not group lag.</b> This is the diagnostic that
+    makes the whole trade visible, and it is the reason the cost is usually
+    invisible on a dashboard. During a static restart, four partitions out of 24
+    have no consumer and their lag climbs; the other twenty are fine. A
+    group-level average or a total-lag graph shows a gentle bump. The
+    [[kafka-consumer-lag|per-partition <code>records-lag</code>]], or the max
+    across partitions, shows a 40-second cliff on exactly the partitions of the
+    pod you restarted. Alert on the max, never the mean.
+  </p>
+
+  <p>
+    <b>Set <code>session.timeout.ms</code> from a measurement, not a guess.</b>
+    The number you want is the p99 of your pod's full restart: SIGTERM to
+    first successful poll, including image pull on a cold node, JVM start, and
+    whatever your readiness gate does. Add margin, then accept that number as your
+    crash-detection time, because that is what you have chosen. If the answer is
+    uncomfortable, the fix is a faster startup, not a longer timeout.
+  </p>
+
+  <p>
+    <b>Give scale-down its own path.</b> Whatever removes a replica — a
+    <code>kubectl scale</code>, a KEDA scaler, an autoscaler — must either call
+    <code>close</code> with <code>LEAVE_GROUP</code> or follow up with
+    <code>Admin.removeMembersFromConsumerGroup</code>. Without it, every scale-down
+    is a session timeout of partial outage, and if something scales your group up
+    and down repeatedly you have built a machine for generating them.
+  </p>
+
+  <div class="dc-quiz" id="dc-kstatic-quiz">
+    <p class="dc-quiz-q">
+      A team sets <code>group.instance.id</code> on a stateless consumer group of
+      six pods and raises <code>session.timeout.ms</code> to 300000 because pods
+      take about 90 seconds to restart. Deploys stop causing rebalances. Two weeks
+      later a node fails and one pod is killed. What do they see?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="fast">Nothing unusual — the coordinator notices the missing heartbeats within <code>heartbeat.interval.ms</code> and reassigns</button>
+      <button type="button" data-choice="slow" data-correct="1">A sixth of the partitions have no consumer for five minutes, then a rebalance</button>
+      <button type="button" data-choice="fenced"><code>FencedInstanceIdException</code> on the replacement pod</button>
+      <button type="button" data-choice="never">Nothing — the partitions are permanently stranded until an operator intervenes</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: the protocol change that attacks the same problem from the other end and
+    makes most of this trade-off unnecessary —
+    [[kafka-kip-848-rebalance-protocol|a rebalance that is not a barrier, so a
+    consumer joining or leaving stops nobody]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-kstatic-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    fast: "heartbeat.interval.ms is how often the consumer sends a heartbeat, not how long the coordinator waits before giving up. The coordinator's patience is session.timeout.ms, which this team set to 300000. Missing heartbeats do not trigger anything until that timer fires.",
+    slow: "Right, and it is the direct cost of the deploy fix. Four of the 24 partitions sit unowned for the full 300 seconds before the session timer fires and the group rebalances. The simulation puts that at 1252.4 partition-seconds against 232.4 at the default 45-second timeout. The pods being stateless is what makes this a bad trade: they had nothing to rebuild, so the rebalances they eliminated were cheap and the detection delay they bought was not.",
+    fenced: "FENCED_INSTANCE_ID happens when two live processes claim the same group.instance.id — a deploy that starts the new pod before the old one exits, typically. A node failure leaves no process holding the id, so the replacement pod claims it cleanly. It just cannot claim it until the coordinator has released it, which takes the session timeout.",
+    never: "The partitions are not stranded. The session timer is running from the moment the last heartbeat arrived, and when it fires the coordinator fences the member and rebalances without any operator action. The problem is only how long that takes."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

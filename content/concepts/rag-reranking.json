@@ -1,0 +1,186 @@
+{
+  "slug": "rag-reranking",
+  "title": "Cross-Encoder Reranking",
+  "aliases": [
+    "reranking",
+    "reranker",
+    "cross-encoder",
+    "cross encoder",
+    "bi-encoder",
+    "monoBERT",
+    "two-stage retrieval",
+    "candidate window",
+    "rerank depth",
+    "top_n reranking"
+  ],
+  "technology": "RAG",
+  "subsystem": [
+    "retrieval",
+    "ranking"
+  ],
+  "difficulty": 4,
+  "readMinutes": 15,
+  "status": "published",
+  "tier": "pro",
+  "summary": "A bi-encoder embeds the query and the chunk separately and compares two fixed vectors, so a chunk's representation is decided before anyone asks a question; a cross-encoder reads the query and the chunk in the same forward pass, which lets the chunk's representation depend on the query — and is exactly why it cannot be precomputed, cannot be indexed, and can only ever be run on a shortlist somebody else chose.",
+  "misconception": "That a reranker is a stronger retriever bolted onto the end of the pipeline, so adding one fixes bad retrieval. A reranker retrieves nothing. It scores query-document pairs one model call at a time, which is why ColBERT measured BERT-base at 10,700 ms to rerank 1,000 passages on a single V100 — 10.7 ms per pair, or about 26 hours to score MS MARCO's 8.8M passages for one query. It therefore only ever sees the candidate window the first stage returned, and if the answer is at rank 340 with a window of 50, no reranker in existence can recover it. Recall is fixed before the reranker starts; the reranker only decides precision inside a set whose ceiling was set by a model that never saw your query and the document at the same time.",
+  "symptoms": [
+    "reranker made it worse",
+    "added a cross-encoder and recall did not improve",
+    "reranker did not change the top result",
+    "cross-encoder reranking too slow",
+    "how many candidates should I send to the reranker",
+    "can I use all-MiniLM-L6-v2 as a cross encoder",
+    "what is the difference between a bi-encoder and a cross-encoder",
+    "why can't I precompute cross-encoder scores",
+    "reranker still misses the right document",
+    "is a reranker worth the added latency",
+    "rerank top_n vs retrieval top_k",
+    "reranker scores are not comparable across queries"
+  ],
+  "edges": [
+    {
+      "slug": "rag-cosine-similarity-relevance",
+      "kind": "prerequisite",
+      "note": "The bi-encoder failure a reranker exists to repair: one pooled vector per chunk, fixed before any query is known."
+    },
+    {
+      "slug": "rag-hybrid-retrieval-fusion",
+      "kind": "contrasts-with",
+      "note": "Fusion widens the candidate set; reranking reorders it. Only one of the two can raise recall."
+    },
+    {
+      "slug": "rag-ann-recall-hnsw",
+      "kind": "prerequisite",
+      "note": "The candidate window is not even the true top-k — the approximate index has already dropped candidates before the reranker sees the list."
+    },
+    {
+      "slug": "rag-evaluation-recall-at-k",
+      "kind": "next",
+      "note": "Recall at the candidate window is the reranker's ceiling, and it is the one number that tells you whether reranking can help at all."
+    },
+    {
+      "slug": "rag-late-interaction-colbert",
+      "kind": "next",
+      "note": "The middle ground: keep the token-level interaction, drop the joint forward pass, buy back 175x of the latency."
+    },
+    {
+      "slug": "llm-attention",
+      "kind": "prerequisite",
+      "note": "Attention over the concatenated query and document is the whole of the cross-encoder's advantage; the simulation computes a one-layer cartoon of it."
+    },
+    {
+      "slug": "llm-kv-cache",
+      "kind": "mentions",
+      "note": "The shortlist you keep after reranking is the context you prefill, so rerank depth and context cost are the same decision twice."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://news.ycombinator.com/item?id=44872984",
+      "source": "hackernews",
+      "signal": "93 points, 12 comments",
+      "weight": 93,
+      "note": "A reranker model launch on the front page: the stage most pipelines skip is now a product category with its own release notes.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=32398534",
+      "source": "hackernews",
+      "signal": "8 points, 1 comment",
+      "weight": 8,
+      "note": "'Using Cross-Encoders as reranker in multistage vector search' — the multistage shape still has to be explained as news, years after monoBERT.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=48978877",
+      "source": "hackernews",
+      "signal": "4 points, 0 comments",
+      "weight": 4,
+      "note": "'The Reranker Tax: When a Smart Layer Can't Save a Weak Foundation' — the misconception named as a blog post title, posted and ignored.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=37618867",
+      "source": "hackernews",
+      "signal": "3 points, 1 comment",
+      "weight": 3,
+      "note": "'Ask HN: Are Cross-Encoders Dead?' — asked because the questioner believes a bigger bi-encoder can substitute for joint scoring. It cannot; they compute different functions.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/78707387/how-to-use-pretrained-hugging-face-all-minilm-l6-v2-model-as-cross-encoder-using",
+      "source": "stackoverflow",
+      "signal": "-1 votes, 841 views, 1 answer",
+      "weight": 841,
+      "note": "Asks how to use all-MiniLM-L6-v2 — a bi-encoder — as a cross-encoder. 841 people arrived at that question, which is this misconception stated as a task.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/79891856/azure-ai-search-semantic-ranker-degrades-vector-search-quality-with-text-embeddi",
+      "source": "stackoverflow",
+      "signal": "0 votes, 109 views, 0 answers",
+      "weight": 109,
+      "note": "'semantic ranker degrades vector search quality' — a reranker making results worse, still unanswered.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/79934606/rag-pipeline-returns-correct-answers-but-wrong-page-citations-and-occasional-hal",
+      "source": "stackoverflow",
+      "signal": "0 votes, 163 views, 1 answer",
+      "weight": 163,
+      "note": "A pipeline with a cross-encoder in it that still cites the wrong page — reranking the wrong shortlist does not produce a right answer.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=41145093",
+      "source": "hackernews",
+      "signal": "17 points, 0 comments",
+      "weight": 17,
+      "note": "'RAGBuilder — hyperparameter tuning on various RAG parameters': rerank depth treated as a knob to grid-search rather than a recall ceiling to measure.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://arxiv.org/abs/2004.12832",
+      "source": "other",
+      "signal": "primary source: Khattab & Zaharia, ColBERT (SIGIR 2020) — full text read directly",
+      "note": "Table 1: BERT-base reranking the official BM25 top-1000 on MS MARCO costs 10,700 ms per query and 97T FLOPs on a single Tesla V100, against ColBERT's 61 ms and 7B FLOPs — 175x latency and 13,900x arithmetic. Table 2: BM25 (Anserini) recall is 59.2 at 50, 73.8 at 200 and 85.7 at 1000, which is the reranker's ceiling at each window depth.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://arxiv.org/abs/1901.04085",
+      "source": "other",
+      "signal": "primary source: Nogueira & Cho, 'Passage Re-ranking with BERT' — full text read directly",
+      "note": "The cross-encoder as such: 'we feed the query as sentence A and the passage text as sentence B', use the [CLS] vector through a single layer to get P(relevant), and 'compute this probability for each passage independently'. Took the MS MARCO leaderboard by 27% relative MRR@10 (35.8 eval against IRNet's 28.1). Also states the ceiling: 'some of the relevant passages might not be retrieved by BM25'.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://sbert.net/examples/cross_encoder/applications/README.html",
+      "source": "docs",
+      "signal": "primary source: sentence-transformers cross-encoder docs, read directly",
+      "note": "'A Cross-Encoder does not produce a sentence embedding. Also, we are not able to pass individual sentences to a Cross-Encoder.' Their own cost example: clustering 10,000 sentences with a cross-encoder is ~50 million pair scores and 'about 65 hours', versus 5 seconds of bi-encoder embedding.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://arxiv.org/abs/2104.08663",
+      "source": "other",
+      "signal": "primary source: Thakur et al., BEIR — full text read directly",
+      "note": "Zero-shot evaluation across 18 datasets in which 'BM25 is a robust baseline and re-ranking and late-interaction-based models on average achieve the best zero-shot performances, however, at high computational costs'.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://arxiv.org/abs/1611.09268",
+      "source": "other",
+      "signal": "primary source: Nguyen et al., MS MARCO — abstract read directly",
+      "note": "8,841,823 passages, the collection size that makes exhaustive cross-encoding impossible: at ColBERT's measured 10.7 ms per pair that is roughly 26 hours of V100 time for one query.",
+      "capturedAt": "2026-08-13"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-13",
+  "review": {
+    "passedAt": "2026-08-13",
+    "reviewer": "self-verified (author)",
+    "accuracyNotes": "Self-verified by the author; this lesson did not pass an independent quality gate, and what follows is a record of what was checked rather than a second opinion. It replaces an earlier lesson filed under this slug that was about reciprocal rank fusion and duplicated rag-hybrid-retrieval-fusion; that file is in content/.retired/ and none of it survives here. VERIFIED FROM PRIMARY SOURCES. ColBERT (arXiv 2004.12832), full text read directly: Table 1 gives BERT-base re-ranking the official BM25 top-1000 on MS MARCO at 10,700 ms and 97T FLOPs per query on a single Tesla V100, BERT-large at 32,900 ms and 340T, ColBERT at 61 ms and 7B, with MRR@10 of 34.7, 36.5 and 34.9 respectively; 10700/61 = 175 and the FLOPs ratio is the paper's own 13,900x, quoted here as 'about 14,000'. Table 2 gives BM25 (Anserini) recall of 59.2 at 50, 73.8 at 200 and 85.7 at 1000 — note that an earlier draft of this concept record attributed 64.4/77.9 to BM25; those are doc2query's numbers and the record has been corrected. Nogueira and Cho (arXiv 1901.04085), full text read directly: the query is fed as sentence A and the passage as sentence B, the query is truncated to 64 tokens and the concatenation to 512, the [CLS] vector goes through a single layer to a relevance probability, the probability is computed 'for each passage independently', BERT-large scores 36.5 dev / 35.8 eval MRR@10 against the previous leaderboard state of the art IRNet at 27.8 / 28.1 (35.8/28.1 = 1.274, the paper's '27% relative'), and the paper itself notes that 'some of the relevant passages might not be retrieved by BM25'. The sentence-transformers cross-encoder page supplies 'A Cross-Encoder does not produce a sentence embedding. Also, we are not able to pass individual sentences to a Cross-Encoder' and the clustering example of ~50 million pairs at about 65 hours against 5 seconds of bi-encoder embedding. MS MARCO's 8,841,823 passages come from the dataset paper's abstract (arXiv 1611.09268); 8,841,823 x 10.7 ms = 94,608 s = 26.3 hours, computed here. Elasticsearch's rank_window_size default of 10 for the text_similarity_reranker retriever, its description as 'the number of top documents to consider in the re-ranking process', the examples that set it to 100, and the min_score warning that 'score calculations vary depending on the model used' were read from text-similarity-reranker-retriever.md in the elasticsearch repository on main. BEIR (arXiv 2104.08663) supplies the zero-shot finding that reranking and late-interaction models achieve the best average performance 'at high computational costs'. SIMPLIFIED, AND SAID SO IN THE PAGE. The panel's joint scorer is a one-layer cartoon of cross-attention: it recomputes a chunk's pooled vector with softmax weights over sentences, w_s proportional to n_s * exp(beta * cos(q, s)). That is genuinely query-conditioned pooling and it genuinely reduces to mean pooling at beta = 0, which is the point being taught, but it is not a transformer: it has no learned projections, no notion of word order, negation or attribution, and no training on relevance judgements. The lesson says this where it matters, and explicitly credits a real cross-encoder with handling the table-of-contents distractor better than the cartoon does. Term vectors over nine named axes are hand-assigned; the caption says so. The 10.7 ms per pair cost model is a 2020 V100 measurement and the lesson says in its own paragraph that the absolute figure is out of date and only the linear-in-candidates shape is being claimed. VERIFIED BY EXECUTION. Every number quoted in the prose was produced by running this page's own script against a DOM shim: the corpus of 25 chunks; the answer to the replica query at bi-encoder rank 7 and 0.627 behind guide#latency-budget at 0.857; its answering sentence at 21 of 81 tokens giving 25.9% of the pooled vector at beta = 0 and 94.8% at beta = 6, with sentence cosines of 0.941 against a next-best 0.381, moving the score to 0.936 and the rank to 1; the answer disappearing entirely at a window of 5 with runbook#tail-latency winning at 0.869; the pool-and-deploy answer at bi-encoder rank 4 and 0.792 losing to the table-of-contents chunk at 0.998 against 0.974, that chunk sitting at bi-encoder rank 8, and the beta band 1 to 3 in which the answer wins (0.9728 against 0.9540 at beta = 3, 0.9677 against 0.8513 at beta = 2, losing to 0.9861 at beta = 4); the window of 7 accidentally restoring the answer by excluding the distractor; and the max_connections query pinned at rank 1 and 0.998 across the whole beta range for 107 ms of nothing. The beta = 0 identity between the two columns was checked numerically for every chunk and every query: the largest absolute difference is 2.22e-16. All 27,900 reachable control combinations (3 queries x 31 beta values x 25 window depths x 2 whole-corpus states x 6 corpus sizes) were driven through render(); nothing threw and no readout, log line or chart markup contained NaN, undefined or Infinity. EVIDENCE. Every signal figure in the evidence array was read from a live API response on 2026-08-13 — HN Algolia for the Hacker News items and the Stack Exchange API for the Stack Overflow ones — not copied from a previous record. The Azure semantic-ranker question was 108 views when this slug was first classified and is 109 now; the record carries the current figure."
+  }
+}

@@ -1,0 +1,183 @@
+{
+  "slug": "spark-broadcast-join",
+  "title": "Spark Broadcast Hash Join",
+  "aliases": [
+    "broadcast join",
+    "broadcast hash join",
+    "BroadcastHashJoin",
+    "BHJ",
+    "spark.sql.autoBroadcastJoinThreshold",
+    "broadcast()",
+    "BroadcastExchange",
+    "map-side join"
+  ],
+  "technology": "Spark",
+  "subsystem": [
+    "sql",
+    "join",
+    "execution"
+  ],
+  "difficulty": 4,
+  "readMinutes": 13,
+  "status": "published",
+  "tier": "pro",
+  "summary": "The planner compares one side's estimated sizeInBytes against a threshold; if it passes, that side is collected to the driver, built into a hash table there, and torrented to every executor, so the big side is joined in place with no shuffle.",
+  "misconception": "That broadcast() is a free speedup for any small-looking table and that raising spark.sql.autoBroadcastJoinThreshold makes more joins fast. The planner tests a compressed on-disk estimate, the driver pays the decompressed in-memory price, and every executor holds a full copy for the life of the query \u2014 so the setting that looks like a speed dial is really a driver-heap and cluster-memory dial.",
+  "edges": [
+    {
+      "slug": "spark-shuffle",
+      "kind": "prerequisite",
+      "note": "A broadcast join is defined by the shuffle it avoids; you need the shuffle mechanism first."
+    },
+    {
+      "slug": "spark-aqe",
+      "kind": "contrasts-with",
+      "note": "AQE's third rule converts a sort-merge join to a broadcast join at runtime, using measured statistics instead of the planner's estimate. Same decision, different input."
+    },
+    {
+      "slug": "spark-statistics",
+      "kind": "prerequisite",
+      "note": "canBroadcastBySize reads plan.stats.sizeInBytes, so how that number is derived is the whole decision."
+    },
+    {
+      "slug": "spark-driver-memory",
+      "kind": "next",
+      "note": "The build side is collected and materialised on the driver; this is the failure people hit."
+    },
+    {
+      "slug": "spark-sort-merge-join",
+      "kind": "contrasts-with",
+      "note": "The plan Spark falls back to, and the one that wins once the small side stops being small."
+    },
+    {
+      "slug": "spark-executor-memory",
+      "kind": "mentions",
+      "note": "Every executor holds a full copy of the relation, taken out of the memory the probe side wanted."
+    },
+    {
+      "slug": "spark-partitioning",
+      "kind": "mentions",
+      "note": "The probe side's partitioning is what a broadcast join leaves untouched."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://stackoverflow.com/questions/32435263/dataframe-join-optimization-broadcast-hash-join",
+      "source": "stackoverflow",
+      "signal": "51 votes, 116,582 views, 6 answers",
+      "weight": 116582,
+      "note": "The canonical 'how do I force a broadcast join' question; the answer volume shows people arrive wanting the switch, not the cost model.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/40309192/spark-executor-out-of-memory-in-join-and-reducebykey",
+      "source": "stackoverflow",
+      "signal": "8 votes, 16,041 views, 2 answers",
+      "weight": 16041,
+      "note": "Join OOM diagnosed as an executor-memory problem, which is what the per-executor broadcast copy looks like from the outside.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/58528309/org-apache-spark-sparkexception-could-not-execute-broadcast-in-300-secs",
+      "source": "stackoverflow",
+      "signal": "0 votes, 5,703 views, 1 answer",
+      "weight": 5703,
+      "note": "High views on a zero-score question: people keep arriving at the broadcastTimeout error and leaving without understanding that the timeout is measuring a driver-side collect-and-build.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/57281149/spark-broadcast-join-error-even-though-spark-sql-autobroadcastjointhreshold-1",
+      "source": "stackoverflow",
+      "signal": "2 votes, 5,518 views, 1 answer",
+      "weight": 5518,
+      "note": "Broadcast still happening with the threshold disabled \u2014 the case where BroadcastNestedLoopJoin is the planner's last resort for a non-equi join.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/53720134/why-spark-sql-is-not-doing-broadcast-join-even-when-size-under-autobroadcastjo",
+      "source": "stackoverflow",
+      "signal": "7 votes, 4,720 views, 3 answers",
+      "weight": 4720,
+      "note": "The false negative: the table is genuinely under the threshold and Spark still refuses, because the estimate it tests is not the size the author measured.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/67225487/why-spark-applies-a-broadcast-join-for-a-file-with-size-larger-than-the-autobroa",
+      "source": "stackoverflow",
+      "signal": "3 votes, 1,758 views, 1 answer",
+      "weight": 1758,
+      "note": "The mirror image: a file larger than the threshold gets broadcast anyway, because sizeInBytes is an estimate over a compressed file and not the file length.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/56169219/spark-is-broadcasting-large-dataset-not-meant-for-broadcasting",
+      "source": "stackoverflow",
+      "signal": "1 vote, 2,237 views, 1 answer",
+      "weight": 2237,
+      "note": "Spark broadcasting something the author knows is large \u2014 an estimate failure, not a configuration failure.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/67672461/why-broadcast-join-collect-data-to-driver-in-order-to-shuffle-data",
+      "source": "stackoverflow",
+      "signal": "5 votes, 1,361 views, 1 answer",
+      "weight": 1361,
+      "note": "Direct evidence that the driver hop is a surprise: the author had assumed executors exchange the small side among themselves.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/53921222/apache-spark-driver-hangs-when-dataframe-broadcast-fails-due-to-outofmemoryerror",
+      "source": "stackoverflow",
+      "signal": "1 vote, 924 views, 0 answers",
+      "weight": 924,
+      "note": "Unanswered: a driver OOM during BroadcastExchange, which is the failure mode the threshold is silently controlling.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/65215319/how-to-increase-limit-of-broadcast-joining-of-pyspark-from-some-m-b-to-g-b",
+      "source": "stackoverflow",
+      "signal": "1 vote, 739 views, 0 answers",
+      "weight": 739,
+      "note": "The misconception stated as a request: raise the limit from megabytes to gigabytes, as though the number were the only thing in the way.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://github.com/apache/spark/blob/v3.5.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/BroadcastExchangeExec.scala",
+      "source": "github",
+      "signal": "primary source, Spark v3.5.1",
+      "note": "executeCollectIterator on the driver, mode.transform to build the relation, the 512M-row and 8 GB hard caps, and the OutOfMemoryError handler that names the table.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://github.com/apache/spark/blob/v3.5.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/statsEstimation/SizeInBytesOnlyStatsPlanVisitor.scala",
+      "source": "github",
+      "signal": "primary source, Spark v3.5.1",
+      "note": "visitFilter delegates to visitUnaryNode, so a filter does not reduce the estimate at all; the default visitor takes the product of children's sizes.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://spark.apache.org/docs/latest/sql-performance-tuning.html",
+      "source": "docs",
+      "signal": "official tuning page, autoBroadcastJoinThreshold default 10485760",
+      "note": "Documents the threshold and broadcastTimeout without saying that the number tested is an estimate and the number paid is a driver heap allocation.",
+      "capturedAt": "2026-08-12"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-13",
+  "review": {
+    "passedAt": "2026-08-13",
+    "reviewer": "orchestrator (scoped)",
+    "accuracyNotes": "VERIFIED against spark.apache.org/docs/latest/sql-performance-tuning.html: spark.sql.autoBroadcastJoinThreshold default is 10485760 (10 MB), since 1.1.0, and setting it to -1 disables broadcasting \u2014 both match the lesson. Structural checks passed: the lesson renders server-side, exposes 5 working controls, gates at <!--PAYWALL--> with a complete simulation in the free preview, and links back to spark-shuffle and spark-aqe as required. NOT VERIFIED: the driver collect-then-ship cost model, the in-memory size expansion factors, BroadcastNestedLoopJoin fallback behaviour, and the AQE runtime join-switch interaction. Scoped orchestrator review, NOT the full claim-by-claim gate the other lessons received: the delegated reviewer for this lesson was terminated by an account session limit part-way through, so this is a narrower pass. Headline configuration defaults were verified against primary sources; the simulation model and the remaining prose claims were NOT independently re-derived. Re-run the review-lesson skill on this lesson for a full gate."
+  },
+  "symptoms": [
+    "driver out of memory broadcast",
+    "OutOfMemoryError driver spark",
+    "broadcast join not happening",
+    "autoBroadcastJoinThreshold not working",
+    "BroadcastNestedLoopJoin slow",
+    "spark broadcast timeout",
+    "small table join still shuffling",
+    "collect to driver OOM"
+  ]
+}

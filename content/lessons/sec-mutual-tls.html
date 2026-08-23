@@ -1,0 +1,823 @@
+<section>
+  <p class="dc-lede">
+    Mutual TLS — mTLS, where the server demands a certificate from the client
+    as well as presenting one of its own — is sold as authentication for
+    service-to-service calls. What the handshake actually establishes is that
+    the peer holds the private key for a certificate that chains to something
+    in your trust file. Which peer, out of everything that trust file admits,
+    is a question TLS never asks.
+  </p>
+
+  <p>
+    That is not an implementation gap. RFC 8446, the TLS 1.3 specification,
+    says it in §4.4.2.4: "In general, detailed certificate validation
+    procedures are out of scope for TLS." There is a whole separate standard
+    for checking that a <em>server</em> certificate names the host you dialled
+    — RFC 9525 — and there is no counterpart for clients, because there is no
+    equivalent of a hostname on the client side. The name in a client
+    certificate means whatever your application decides it means, and if your
+    application decides nothing, it means nothing.
+  </p>
+
+  <p>
+    The panel below is one nginx server in front of a payments API. Eleven
+    peers open a connection and POST to <code>/transfer</code>, a route only
+    the payments service is supposed to reach. Nine of them are things you
+    would recognise from a real estate: other workloads, a web server
+    presenting the wrong certificate, an employee laptop, a build runner, an
+    attacker with a free public certificate. For each one the panel runs
+    OpenSSL's chain check, then nginx's own gate, then whatever your handler
+    checks, and prints which of the three decided.
+  </p>
+
+  <p>
+    Start with the defaults. <code>ssl_verify_client on</code>, your internal
+    issuing CA in <code>ssl_client_certificate</code>, and a handler that
+    treats a request arriving at all as authorisation. Eight of the eleven get
+    a 400 at the door. Two of the three that get through are not the payments
+    service. Now change <b>only the trust file</b> to your internal root — the
+    same PKI, one level up. It becomes four.
+  </p>
+
+  <div class="dc-sim" id="dc-mtls">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label"><code>ssl_verify_client</code></span>
+          <select data-in="mode" aria-label="nginx ssl_verify_client mode">
+            <option value="off">off — no certificate is requested</option>
+            <option value="optional">optional — request it, verify it if sent</option>
+            <option value="optional_no_ca">optional_no_ca — request it, do not require a trusted issuer</option>
+            <option value="on" selected>on — a verified certificate is required</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">what you put in <code>ssl_client_certificate</code></span>
+          <select data-in="store" aria-label="Contents of the client trust file">
+            <option value="issuing" selected>internal-issuing-ca.pem — the one CA that signs workload certificates</option>
+            <option value="root">internal-root.pem — the root above every internal CA</option>
+            <option value="bundle">internal-root.pem plus /etc/ssl/certs/ca-certificates.crt</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label"><code>ssl_verify_depth</code> <b data-out="depthv">1</b></span>
+          <input type="range" data-in="depth" min="1" max="4" step="1" value="1"
+                 aria-label="ssl_verify_depth, the number of intermediate certificates allowed">
+          <span class="dc-mini">nginx defaults to 1. OpenSSL counts intermediates only — neither the leaf nor the root counts against it.</span>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">what your handler checks before it moves money</span>
+          <select data-in="check" aria-label="Application-level authorization check">
+            <option value="none" selected>nothing — the request arriving is the authorisation</option>
+            <option value="verify">$ssl_client_verify must be SUCCESS</option>
+            <option value="cn">…and the CN in $ssl_client_s_dn must be on an allowlist</option>
+            <option value="uri">…and the URI subjectAltName must equal one expected SPIFFE ID</option>
+            <option value="uripin">…and $ssl_client_i_dn must be the internal issuing CA</option>
+          </select>
+        </label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      SPIFFE ID is the Secure Production Identity Framework For Everyone's name
+      for a workload identity written into a certificate as a URI
+      subjectAltName, like
+      <code>spiffe://prod.internal.test/ns/pay/sa/payments-api</code>. nginx
+      exposes the subject and issuer distinguished names as variables but not
+      the subjectAltName, so reading that one means passing
+      <code>$ssl_client_escaped_cert</code> upstream and parsing it yourself.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="imp">—</b><span>peers that reach /transfer and are not the payments service</span></div>
+      <div class="dc-readout"><b data-out="broke">—</b><span>legitimate callers refused</span></div>
+      <div class="dc-readout"><b data-out="succ">—</b><span>$ssl_client_verify = SUCCESS</span></div>
+      <div class="dc-readout"><b data-out="refused">—</b><span>refused by nginx with a 400</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Eleven peers, one trust file</figcaption>
+      <div class="dc-rows" data-out="rows" role="table"
+           aria-label="Per-peer outcome: what OpenSSL decided, what nginx did with it, and what the application did next"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--hot"></span> reached <code>/transfer</code> and should not have ·
+        <span class="dc-swatch dc-swatch--warm"></span> a legitimate caller refused ·
+        <span class="dc-swatch dc-swatch--calm"></span> the intended outcome.
+        Chain building, the depth limit and the purpose check are modelled as
+        OpenSSL implements them; revocation and certificate lifetimes are not
+        simulated here.
+      </p>
+    </figure>
+
+    <p class="dc-verdict" data-out="verdict" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Two results from that panel are worth sitting with. The first is that the
+    trust file is the entire membership decision, and it is a file path in a
+    config, not a security review. The second is what happens when you select
+    <b>$ssl_client_verify must be SUCCESS</b> — the check almost every team
+    writes first. The hero number does not move. It is a true statement about
+    every certificate that got this far, which is exactly why it separates
+    nobody from anybody.
+  </p>
+
+<style>
+  .dc-stack { display: flex; flex-direction: column; gap: 1rem; }
+  .dc-sim select {
+    width: 100%;
+    font: inherit;
+    font-size: 0.85rem;
+    padding: 0.35rem 0.4rem;
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+  }
+  .dc-mini {
+    display: block;
+    margin-top: 0.35rem;
+    font: 400 0.72rem/1.4 var(--mono);
+    color: var(--muted);
+  }
+  .dc-rows { border-top: 1px solid var(--rule); }
+  .dc-row {
+    display: grid;
+    grid-template-columns: 2.4rem minmax(0, 1.05fr) minmax(0, 1.35fr) 6.2rem;
+    gap: 0.5rem 0.9rem;
+    align-items: baseline;
+    padding: 0.6rem 0.5rem;
+    border-bottom: 1px solid var(--rule);
+    font-size: 0.84rem;
+    line-height: 1.5;
+  }
+  .dc-row[data-verdict="open"] { background: var(--hot-wash); }
+  .dc-row[data-verdict="broke"] { background: var(--warm-wash); }
+  .dc-rid { font: 600 0.66rem/1.6 var(--mono); color: var(--muted); letter-spacing: 0.05em; }
+  .dc-row[data-verdict="open"] .dc-rid { color: var(--hot); }
+  .dc-row[data-verdict="broke"] .dc-rid { color: var(--warm); }
+  .dc-who code { white-space: normal; }
+  .dc-why { color: var(--muted); font-size: 0.8rem; }
+  .dc-why b { color: var(--ink); font-weight: 600; }
+  .dc-why code { white-space: normal; }
+  .dc-out {
+    font: 600 0.66rem/1.6 var(--mono);
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    text-align: right;
+    color: var(--calm);
+  }
+  .dc-row[data-verdict="open"] .dc-out { color: var(--hot); }
+  .dc-row[data-verdict="broke"] .dc-out { color: var(--warm); }
+  .dc-verdict { margin: 1.25rem 0 0; font-size: 0.9rem; line-height: 1.6; min-height: 1.2em; }
+  .dc-verdict[data-kind="bad"] { color: var(--hot); }
+  .dc-verdict[data-kind="warn"] { color: var(--warm); }
+  .dc-verdict[data-kind="ok"] { color: var(--muted); }
+  .dc-readout--hero[data-state="ok"] b { color: var(--calm); }
+  .dc-readout[data-state="warn"] b { color: var(--warm); }
+  @media (max-width: 720px) {
+    .dc-row { grid-template-columns: 2.2rem minmax(0, 1fr) 5.2rem; }
+    .dc-why { grid-column: 2 / span 2; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-mtls");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var EXPECT_CN = "payments-api";
+  var EXPECT_URI = "spiffe://prod.internal.test/ns/pay/sa/payments-api";
+  var INTERNAL_ISSUER = "CN=Internal Issuing CA,O=Example,C=GB";
+
+  // Each peer is a certificate plus where it chains to. "anchor" names the
+  // trust anchor its path ends at; "inter" is how many intermediates lie
+  // between the leaf and that anchor.
+  var PEERS = [
+    { id: "C1", role: "intended",
+      who: "The payments service. The one caller allowed to POST <code>/transfer</code>.",
+      anchor: "issuing", inter: 0, cn: "payments-api", uri: EXPECT_URI,
+      issuer: INTERNAL_ISSUER, eku: ["clientAuth"], selfSigned: false, present: true },
+    { id: "C2", role: "peer",
+      who: "The metrics scraper. A real workload, with a real certificate, from your own CA.",
+      anchor: "issuing", inter: 0, cn: "metrics-scraper", uri: "spiffe://prod.internal.test/ns/obs/sa/metrics-scraper",
+      issuer: INTERNAL_ISSUER, eku: ["clientAuth"], selfSigned: false, present: true },
+    { id: "C3", role: "must-connect",
+      who: "The edge proxy. Same fleet, but issued under a regional CA, so its chain carries two intermediates.",
+      anchor: "issuing2", inter: 2, cn: "edge-proxy", uri: "spiffe://prod.internal.test/ns/edge/sa/edge-proxy",
+      issuer: "CN=Regional Issuing CA,O=Example,C=GB", eku: ["clientAuth"], selfSigned: false, present: true },
+    { id: "C4", role: "peer",
+      who: "The checkout web server, offering its own <em>server</em> certificate as a client certificate.",
+      anchor: "issuing", inter: 0, cn: "checkout.internal.test", uri: null,
+      issuer: INTERNAL_ISSUER, eku: ["serverAuth"], selfSigned: false, present: true },
+    { id: "C5", role: "outsider",
+      who: "An employee laptop with a device certificate from the corporate device CA.",
+      anchor: "device", inter: 1, cn: "k.kumar@corp.test", uri: null,
+      issuer: "CN=Corp Device CA,O=Example,C=GB", eku: ["clientAuth", "emailProtection"], selfSigned: false, present: true },
+    { id: "C6", role: "attacker",
+      who: "A free publicly-trusted certificate for a domain the attacker registered this morning.",
+      anchor: "public", inter: 1, cn: "shop.attacker.test", uri: null,
+      issuer: "CN=Public DV Intermediate,O=A Public CA", eku: ["serverAuth"], selfSigned: false, present: true },
+    { id: "C7", role: "attacker",
+      who: "A certificate the attacker generated, with your expected subject and your expected SPIFFE ID written into it.",
+      anchor: "none", inter: 0, cn: "payments-api", uri: EXPECT_URI,
+      issuer: "CN=payments-api", eku: ["clientAuth"], selfSigned: true, present: true },
+    { id: "C8", role: "attacker",
+      who: "A plain HTTPS client that sends no certificate at all.",
+      anchor: "none", inter: 0, cn: null, uri: null, issuer: null, eku: [], selfSigned: false, present: false },
+    { id: "C9", role: "attacker",
+      who: "The payments service's own private key, lifted out of a core dump and replayed from the attacker's host.",
+      anchor: "issuing", inter: 0, cn: "payments-api", uri: EXPECT_URI,
+      issuer: INTERNAL_ISSUER, eku: ["clientAuth"], selfSigned: false, present: true },
+    { id: "C10", role: "attacker",
+      who: "A build runner holding a certificate from a decommissioned staging CA that somebody once installed into the operating system trust store — and that CA will mint any SPIFFE ID you ask it for.",
+      anchor: "osbundle", inter: 0, cn: "staging-runner", uri: EXPECT_URI,
+      issuer: "CN=Staging CA 2021,O=Example,C=GB", eku: ["clientAuth"], selfSigned: false, present: true },
+    { id: "C11", role: "attacker",
+      who: "A certificate ordered from the corporate self-service portal, with <code>payments-api</code> typed into the common-name box.",
+      anchor: "device", inter: 1, cn: "payments-api", uri: null,
+      issuer: "CN=Corp Device CA,O=Example,C=GB", eku: ["clientAuth"], selfSigned: false, present: true }
+  ];
+
+  var STORES = {
+    issuing: { anchors: ["issuing"], label: "internal-issuing-ca.pem" },
+    root: { anchors: ["issuing", "issuing2", "device"], label: "internal-root.pem" },
+    bundle: { anchors: ["issuing", "issuing2", "device", "public", "osbundle"], label: "the root plus the OS bundle" }
+  };
+
+  // What OpenSSL decides, in the order it decides it. The result is the
+  // string nginx exposes as $ssl_client_verify.
+  function tlsLayer(p, mode, store, depth) {
+    if (mode === "off") {
+      return ["NONE", "No CertificateRequest is sent, so the peer never offers a certificate and nothing is validated."];
+    }
+    if (!p.present) {
+      return ["NONE", "An empty Certificate message. RFC 8446 &sect;4.4.2 requires exactly that when the client has nothing suitable."];
+    }
+    var anchors = STORES[store].anchors;
+    if (p.selfSigned) {
+      return ["FAILED:self signed certificate",
+        "The path terminates at the certificate itself. <code>X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT</code>."];
+    }
+    if (anchors.indexOf(p.anchor) === -1) {
+      return ["FAILED:unable to get local issuer certificate",
+        "<b>No path to anything in this trust file.</b> <code>X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY</code>."];
+    }
+    if (p.inter > depth) {
+      return ["FAILED:certificate chain too long",
+        "The chain carries " + p.inter + " intermediates and <code>ssl_verify_depth</code> is " + depth +
+        ". <code>X509_V_ERR_CERT_CHAIN_TOO_LONG</code>."];
+    }
+    if (p.eku.length && p.eku.indexOf("clientAuth") === -1) {
+      return ["FAILED:unsupported certificate purpose",
+        "The chain builds. But the certificate carries an extendedKeyUsage without <code>id-kp-clientAuth</code>, and OpenSSL applies the <b>ssl_client</b> purpose on a server. <code>X509_V_ERR_INVALID_PURPOSE</code>."];
+    }
+    return ["SUCCESS", "<b>Chain built</b> to " + STORES[store].label + " through " + p.inter + " intermediate" +
+      (p.inter === 1 ? "" : "s") + ", within depth " + depth + ", with <code>id-kp-clientAuth</code> present."];
+  }
+
+  // nginx runs its gate at request time, not at handshake time. The five
+  // errors optional_no_ca waives are the ones in ngx_ssl_verify_error_optional.
+  var WAIVED = ["FAILED:self signed certificate", "FAILED:unable to get local issuer certificate"];
+
+  function nginxGate(verify, mode) {
+    if (mode === "off") return [true, null, "nginx asks for nothing and checks nothing."];
+    if (verify === "SUCCESS") return [true, null, "nginx passes the request to the handler."];
+    if (verify === "NONE") {
+      if (mode === "on") return [false, 496, "<code>client sent no required SSL certificate</code> &rarr; error 496, served as <b>400</b>."];
+      return [true, null, "<code>optional</code> does not require a certificate, so the request is served with <code>$ssl_client_verify=NONE</code>."];
+    }
+    if (mode === "optional_no_ca" && WAIVED.indexOf(verify) !== -1) {
+      return [true, null, "<b><code>optional_no_ca</code> waives this exact error</b>, so nginx serves the request with <code>$ssl_client_verify=" + verify + "</code>."];
+    }
+    return [false, 495, "<code>client SSL certificate verify error</code> &rarr; error 495, served as <b>400</b>."];
+  }
+
+  function appGate(p, verify, check) {
+    if (check === "none") {
+      return [true, "The handler reads no certificate variable. Reaching it <em>is</em> the authorisation."];
+    }
+    if (verify !== "SUCCESS") {
+      return [false, "<code>$ssl_client_verify</code> is <code>" + verify + "</code>. Refused, 403."];
+    }
+    if (check === "verify") {
+      return [true, "<code>$ssl_client_verify=SUCCESS</code> — <b>true of every certificate this trust file accepts</b>."];
+    }
+    if (check === "cn") {
+      var okCn = p.cn === EXPECT_CN;
+      return [okCn, okCn
+        ? "<code>$ssl_client_s_dn</code> holds <code>CN=" + p.cn + "</code>, which is on the allowlist."
+        : "<code>$ssl_client_s_dn</code> holds <code>CN=" + p.cn + "</code>. Not on the allowlist. Refused, 403."];
+    }
+    if (check === "uri") {
+      var okU = p.uri === EXPECT_URI;
+      return [okU, okU
+        ? "The URI subjectAltName equals the expected SPIFFE ID."
+        : (p.uri
+            ? "The URI subjectAltName is <code>" + p.uri + "</code>. Refused, 403."
+            : "There is no URI subjectAltName to compare. Refused, 403.")];
+    }
+    var okU2 = p.uri === EXPECT_URI;
+    if (!okU2) {
+      return [false, p.uri
+        ? "The URI subjectAltName is <code>" + p.uri + "</code>. Refused, 403."
+        : "There is no URI subjectAltName to compare. Refused, 403."];
+    }
+    var okI = p.issuer === INTERNAL_ISSUER;
+    return [okI, okI
+      ? "URI subjectAltName matches, and <code>$ssl_client_i_dn</code> is the internal issuing CA."
+      : "URI subjectAltName matches — but <code>$ssl_client_i_dn</code> is <code>" + p.issuer + "</code>. <b>A different CA minted the same identity.</b> Refused, 403."];
+  }
+
+  function model(mode, store, depth, check) {
+    var rows = PEERS.map(function (p) {
+      var t = tlsLayer(p, mode, store, depth);
+      var g = nginxGate(t[0], mode);
+      var a = g[0] ? appGate(p, t[0], check) : [false, null];
+      var reaches = g[0] && a[0];
+      var verdict;
+      if (p.role === "intended") verdict = reaches ? "ok" : "broke";
+      else if (p.role === "must-connect") verdict = g[0] ? "ok" : "broke";
+      else verdict = reaches ? "open" : "held";
+      var label;
+      if (!g[0]) label = "400 at nginx";
+      else if (!reaches) label = "403 at app";
+      else label = "transfers";
+      return {
+        id: p.id, who: p.who, verify: t[0], verdict: verdict, label: label,
+        why: t[1] + " " + g[2] + (a[1] ? " " + a[1] : "")
+      };
+    });
+    return {
+      rows: rows,
+      imp: rows.filter(function (r) { return r.verdict === "open"; }).length,
+      broke: rows.filter(function (r) { return r.verdict === "broke"; }).length,
+      succ: rows.filter(function (r) { return r.verify === "SUCCESS"; }).length,
+      refused: rows.filter(function (r) { return r.label === "400 at nginx"; }).length
+    };
+  }
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (n) { return root.querySelector('[data-in="' + n + '"]'); };
+
+  function render() {
+    var mode = input("mode").value;
+    var store = input("store").value;
+    var depth = Number(input("depth").value);
+    var check = input("check").value;
+    var m = model(mode, store, depth, check);
+
+    out.depthv.textContent = depth;
+    out.imp.textContent = m.imp;
+    out.broke.textContent = m.broke;
+    out.succ.textContent = m.succ + " of 11";
+    out.refused.textContent = m.refused;
+    out.imp.parentNode.dataset.state = m.imp === 0 ? "ok" : "bad";
+    out.broke.parentNode.dataset.state = m.broke === 0 ? "" : "warn";
+
+    out.rows.innerHTML = m.rows.map(function (r) {
+      return '<div class="dc-row" data-verdict="' + r.verdict + '" role="row">' +
+        '<span class="dc-rid" role="cell">' + r.id + "</span>" +
+        '<span class="dc-who" role="cell">' + r.who + "</span>" +
+        '<span class="dc-why" role="cell">' + r.why + "</span>" +
+        '<span class="dc-out" role="cell">' + r.label + "</span>" +
+        "</div>";
+    }).join("");
+
+    var v = out.verdict;
+    if (m.imp === 0 && m.broke === 0) {
+      v.dataset.kind = "ok";
+      v.innerHTML = "Only the payments service moves money, and every legitimate caller still connects. " +
+        "Note where that was decided: not in the handshake, which said <code>SUCCESS</code> to " + m.succ +
+        " of the eleven, but in four lines of handler code.";
+    } else if (m.imp > 0) {
+      var tail;
+      if (mode === "off") {
+        tail = " <code>ssl_verify_client off</code> means no CertificateRequest is sent at all, so nothing above the TCP connection tells any of these peers apart.";
+      } else if (mode === "on") {
+        tail = " mTLS is switched on and configured correctly for all of them.";
+      } else {
+        tail = " mTLS is switched on, in a mode that serves the request whether or not the certificate verified, so the whole decision was left to the handler.";
+      }
+      v.dataset.kind = "bad";
+      v.innerHTML = m.imp + " peer" + (m.imp === 1 ? "" : "s") + " other than the payments service reached <code>/transfer</code>" +
+        (m.broke ? ", and " + m.broke + " legitimate caller" + (m.broke === 1 ? " was" : "s were") + " refused at the same time" : "") +
+        "." + tail;
+    } else {
+      v.dataset.kind = "warn";
+      v.innerHTML = "Nothing gets through that should not — but " + m.broke + " legitimate caller" +
+        (m.broke === 1 ? " is" : "s are") + " being refused, which is the outage half of this control.";
+    }
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>What the handshake proves, sentence by sentence</h2>
+
+  <p>
+    The client-authentication half of TLS 1.3 is four messages and about a page
+    of specification. Reading it is the fastest way to see how little it
+    promises.
+  </p>
+
+  <p>
+    The server sends <b>CertificateRequest</b>. RFC 8446 §4.3.2 lets it carry a
+    <code>certificate_authorities</code> extension — a list of distinguished
+    names the server would like the client to chain to — and that list is
+    advisory. §4.4.2.3 says only that "at least one of the certificates in the
+    certificate chain <em>SHOULD</em> be issued by one of the listed CAs".
+    Lowercase should, in a specification where the word is defined to mean
+    there may be valid reasons to ignore it.
+  </p>
+
+  <p>
+    The client sends <b>Certificate</b> and <b>CertificateVerify</b>. The
+    second is a signature over the handshake transcript with the private key
+    matching the first, and it is the only unforgeable thing in the four
+    messages: it proves possession of a key. §4.4.2 also requires that a client with
+    nothing suitable send a Certificate message containing no certificates at
+    all, which is why "no certificate" is a normal outcome rather than an error
+    — row C8 in the panel.
+  </p>
+
+  <p>
+    The server then decides. §4.4.2.4 is worth quoting exactly, because it is
+    where the responsibility is handed back to you: "if some aspect of the
+    certificate chain was unacceptable (e.g., it was not signed by a known,
+    trusted CA), the server <em>MAY</em> at its discretion either continue the
+    handshake (considering the client unauthenticated) or abort the handshake."
+    Both are conforming. <code>ssl_verify_client optional_no_ca</code> is nginx
+    choosing the first one.
+  </p>
+
+  <p>
+    Nowhere in those four messages is there a field for "the identity I
+    expected". For servers there is a whole standard about that comparison —
+    RFC 9525, which tells a client to build its list of acceptable names
+    independently of what the server presents. For clients there is nothing, and
+    RFC 9525 says so itself: §1.4.2 puts "client or end-user identities" on its
+    out-of-scope list, noting that "certificates representing client identities
+    … are beyond the scope of this document". There is no protocol-level notion
+    of what a client is called. That is the gap the rest of this lesson lives
+    in.
+  </p>
+
+  <p>
+    One consequence worth knowing before you debug an mTLS problem: in TLS 1.3
+    the client's Certificate message is encrypted. It travels inside the handshake encryption, where TLS 1.2 sent it in the
+    clear. A packet capture will not show you which certificate a client
+    offered, and a network appliance that used to log client subjects no longer
+    can. Related: renegotiation-based client authentication is gone. A server
+    that wants to demand a certificate part-way through a connection must use
+    post-handshake authentication, and §4.6.2 permits that only "when the client
+    has sent the <code>post_handshake_auth</code> extension" — a ClientHello
+    extension, which §4.2.6 backs with "servers MUST NOT send a post-handshake
+    CertificateRequest to clients which do not offer this extension". OpenSSL
+    does not send it unless the application calls
+    <code>SSL_set_post_handshake_auth</code>. "Ask for a certificate only on
+    the admin routes" is a TLS 1.2 pattern that quietly stopped working.
+  </p>
+</section>
+
+<section>
+  <h2>The trust file is the membership list</h2>
+
+  <p>
+    Move the trust-file control through its three values with everything else
+    at its default. The hero number goes 2, 4, 5. Your application did not
+    change. Your certificates did not change. A file path did.
+  </p>
+
+  <p>
+    This is the part that surprises people, so state it plainly: in
+    <code>ssl_client_certificate</code> you are not listing <em>clients</em>.
+    You are listing <em>issuers</em>, and you are accepting everything each of
+    them has ever signed or will ever sign. Pointing it at your internal root
+    instead of the specific issuing CA admits every other CA underneath that
+    root — including the corporate device CA that hands a certificate to every
+    laptop in the company (rows C5 and C11). Pointing it at
+    <code>/etc/ssl/certs/ca-certificates.crt</code>, which people do because
+    that is the path they know, admits everything the operating system trusts
+    plus whatever anyone has ever dropped in with
+    <code>update-ca-certificates</code> (row C10).
+  </p>
+
+  <p>
+    There is a second, easier-to-miss effect. nginx's documentation notes that
+    the certificates in <code>ssl_client_certificate</code> "will be sent to
+    clients" — the names go out in the CertificateRequest as the
+    <code>certificate_authorities</code> list. Pasting a system bundle in there
+    means a few hundred distinguished names in every handshake. RFC 8446's
+    implementation-pitfalls appendix, C.3, asks implementers whether they
+    fragment oversized handshake messages, and notes that "in particular, the
+    Certificate and CertificateRequest handshake messages can be large enough to
+    require fragmentation". nginx says the same thing from its own side: the
+    certificates in <code>ssl_client_certificate</code> are sent, and "if this
+    is not desired, the <code>ssl_trusted_certificate</code> directive can be
+    used". That is the same trust file without the advertisement, which is what
+    you usually want.
+  </p>
+
+  <p>
+    Now leave the trust file on <code>internal-root.pem</code> and move
+    <code>ssl_verify_depth</code> between 1 and 2. Row C3 — a real workload in
+    your own fleet, issued under a regional CA so its chain carries two
+    intermediates — flips between <em>400 at nginx</em> and a completed
+    handshake. At depth 1 the error is
+    <code>X509_V_ERR_CERT_CHAIN_TOO_LONG</code>, raised before the subject is
+    ever looked at. This is the "works from my laptop, fails from the new
+    region" ticket. The depth counts <em>intermediates only</em>: OpenSSL's own
+    documentation says it is "a limit on the number of certificates between the
+    end-entity and trust-anchor certificates" and that "neither the end-entity
+    nor the trust-anchor certificates count against depth". So depth 1 means
+    one intermediate, which is fine for a flat internal CA and wrong for
+    every two-tier PKI. nginx picked 1 as its default; OpenSSL's own default is
+    100.
+  </p>
+
+  <p>
+    Row C4 shows the one identity check the stack does perform for you, and
+    almost nobody knows it is there. The checkout web server presents a
+    perfectly valid certificate from your own CA, and it is rejected with
+    <code>X509_V_ERR_INVALID_PURPOSE</code>. OpenSSL's TLS code calls
+    <code>X509_STORE_CTX_set_default(ctx, s-&gt;server ? "ssl_client" :
+    "ssl_server")</code>, which installs
+    <code>check_purpose_ssl_client</code>, which rejects a certificate whose
+    extendedKeyUsage extension is present and does not contain
+    <code>id-kp-clientAuth</code>. Note the condition carefully: <b>present
+    and</b>. A certificate with no extendedKeyUsage extension at all sails
+    through, because the macro that decides this,
+    <code>xku_reject</code>, tests the extension flag first.
+  </p>
+
+  <p>
+    That check is also the reason row C6 fails today and did not fail last
+    year. Let's Encrypt removed <code>id-kp-clientAuth</code> from its default
+    profile on 11 February 2026 and stopped issuing it entirely on 8 July 2026,
+    following Chrome's root-program requirement to split client and server
+    authentication into separate PKIs. If you have ever used a publicly-trusted
+    certificate as a client certificate, that is why it stopped working, and
+    the error you got was <code>unsupported certificate purpose</code> rather
+    than anything about expiry or trust.
+  </p>
+</section>
+
+<section>
+  <h2>The check that rejects nobody</h2>
+
+  <p>
+    Set the trust file to the root plus the OS bundle and leave the handler
+    checking nothing: six peers reach <code>/transfer</code>, five of which
+    should not. Now select <b>$ssl_client_verify must be SUCCESS</b>. The
+    number stays at five.
+  </p>
+
+  <p>
+    That is not a bug in the simulation. <code>$ssl_client_verify</code> is
+    nginx reporting <code>SSL_get_verify_result()</code>, and by the time a
+    request reaches your handler under <code>ssl_verify_client on</code>, nginx
+    has already refused everything for which that value is not
+    <code>SUCCESS</code>. Reading it in the application re-asks a question the
+    proxy answered. It feels like authorisation because it mentions a
+    certificate; it is a tautology.
+  </p>
+
+  <p>
+    It is not entirely useless — under <code>optional</code> it is the only
+    thing separating an authenticated caller from an anonymous one, and if your
+    handler can be reached by any path that does not go through the mTLS
+    listener, it is a real check. But it is a check for <em>whether</em>, never
+    for <em>who</em>.
+  </p>
+
+  <p>
+    Walk down the remaining options and watch which row each one catches.
+  </p>
+
+  <ul>
+    <li>
+      <b>CN allowlist.</b> Catches the metrics scraper and the employee laptop.
+      Misses row C11: a certificate from the corporate self-service portal with
+      <code>payments-api</code> typed into the common-name box. The common name
+      is a free-text field. Whether an attacker can choose it depends entirely
+      on your CA's enrolment policy, and enrolment policy is not visible from
+      the certificate. This is why RFC 9525 §1.3 tells implementers not to
+      check domain-name-like strings in the common name at all, and why Istio
+      stopped putting the identity there — see the four years of comments on
+      <code>istio/istio#42114</code> from people whose authorisation rules broke
+      when it did.
+    </li>
+    <li>
+      <b>URI subjectAltName equals the expected SPIFFE ID.</b> Catches C11 as
+      well, because a subjectAltName of type URI is a structured field your CA
+      controls. Misses row C10: the decommissioned staging CA in the OS bundle
+      will mint <em>any</em> SPIFFE ID you ask it for, including a production
+      one. A name is only as trustworthy as the narrowest authority that can
+      issue it.
+    </li>
+    <li>
+      <b>…and the issuer must be the internal issuing CA.</b> Catches C10. This
+      is the pairing that actually works — a name, and the specific authority
+      allowed to assert that name. Envoy's configuration reference states the
+      same rule as an admonition on its SAN matcher: subject alternative names
+      "are easily spoofable and verifying only them is insecure, therefore this
+      option must be used together with <code>trusted_ca</code>."
+    </li>
+  </ul>
+
+  <p>
+    With all three on, one impostor is left, and no further certificate check
+    will remove it.
+  </p>
+</section>
+
+<section>
+  <h2>Where the certificate stops helping</h2>
+
+  <p>
+    Row C9 is the payments service's own certificate and own private key,
+    presented from a host that is not the payments service. Every check in the
+    panel passes it, at every setting, because every check is a statement about
+    the certificate and the certificate is genuine.
+  </p>
+
+  <p>
+    This is the boundary of the mechanism, not a gap in your configuration. A
+    TLS client certificate is a bearer credential with a slow expiry. It proves
+    possession of a key, and possession is exactly what an attacker acquires
+    from a leaked volume mount, a core dump, a debug endpoint, a compromised
+    sidecar, or a backup of <code>/etc/ssl/private</code>. mTLS is often chosen
+    <em>because</em> it is supposed to be better than a shared secret, and
+    against network interception it is. Against a host compromise it is a
+    secret in a file.
+  </p>
+
+  <p>
+    What actually shrinks that window is lifetime and binding, not more
+    checking. Short-lived certificates — the SPIFFE model issues them in hours,
+    not years — mean a stolen key stops working on its own, which matters
+    because revocation for private PKI is usually theoretical. If your
+    certificates last a year, you are relying on a certificate revocation list
+    or an OCSP responder that your proxy may well be configured to soft-fail
+    on; the same freshness problem that makes
+    [[sec-token-revocation|bearer-token revocation hard]] applies here, with a
+    worse tooling story. Binding the key to hardware — a Trusted Platform
+    Module, or a cloud instance identity — means the key cannot be copied out
+    at all, which is the only thing that closes row C9.
+  </p>
+
+  <p>
+    There is also a boundary in the other direction, and it is where most mTLS
+    outages come from. Every setting that makes the hero number smaller also
+    makes the "legitimate callers refused" number twitchy. The handshake is the
+    hard part of a deployment: a certificate that renews at 03:00 with a new
+    chain, a new region whose CA sits one level deeper, a proxy that terminates
+    TLS and forwards a header your handler trusts unconditionally. That last
+    one deserves saying out loud — if your application reads
+    <code>X-Client-Cert</code> or <code>X-SSL-Client-S-DN</code> from a request,
+    then anyone who can reach the application without going through the proxy
+    can set it. The header is a claim; the connection is the evidence.
+  </p>
+</section>
+
+<section>
+  <h2>Checking your own deployment</h2>
+
+  <p>
+    Every question below is answerable in a terminal today, without a scanner
+    and without a pen test.
+  </p>
+
+  <ul>
+    <li>
+      <b>Print your actual membership list.</b>
+      <code>openssl crl2pkcs7 -nocrl -certfile "$(nginx -T 2>/dev/null | awk '/ssl_client_certificate/{print $2}' | tr -d ';')" | openssl pkcs7 -print_certs -noout</code>
+      gives you one line per issuer that can authenticate a client. If that
+      output is longer than the number of CAs you can name from memory, you do
+      not know who your callers are. Anything with a public CA's name in it is
+      a finding on its own.
+    </li>
+    <li>
+      <b>Grep your handlers for the tautology.</b> Search for
+      <code>ssl_client_verify</code>, <code>SSL_CLIENT_VERIFY</code>,
+      <code>verified_chains</code>, <code>peerCertificates != null</code>. Every
+      hit that is not followed by a comparison against a specific name is a
+      route that accepts your whole trust file.
+    </li>
+    <li>
+      <b>Test it with a certificate you own.</b> Take any other workload's
+      certificate and key — a staging service, a metrics agent, anything from
+      the same CA — and run
+      <code>curl --cert other.pem --key other.key https://api.internal.test/transfer</code>.
+      If you get anything other than a 403, the panel's default configuration is
+      your configuration. This is a five-minute test and it is the only one
+      that settles the argument.
+    </li>
+    <li>
+      <b>Find out whether your CA lets a requester choose the subject.</b> Ask
+      for a certificate with <code>CN=payments-api</code> from whatever
+      enrolment path a developer or a laptop uses. If it issues, every CN-based
+      allowlist in your estate is decoration. Certificate-management services
+      differ enormously here, and the answer is a policy setting, not a property
+      of X.509.
+    </li>
+    <li>
+      <b>Log the issuer, not just the subject.</b> Add
+      <code>$ssl_client_i_dn</code> to your access log format alongside
+      <code>$ssl_client_s_dn</code>. One week of that tells you which CAs are
+      actually presenting certificates to you, which is almost never the list
+      you expected, and it is the data you need before you can narrow the trust
+      file without an outage.
+    </li>
+    <li>
+      <b>Count the chain before you set the depth.</b>
+      <code>openssl s_client -connect host:443 -cert c.pem -key k.key -showcerts</code>
+      from a caller prints the chain it offers. Intermediates between the leaf
+      and your trust anchor must be at most <code>ssl_verify_depth</code>, and
+      the default of 1 is one.
+    </li>
+    <li>
+      <b>Check the purpose on every certificate you use as a client
+      certificate.</b>
+      <code>openssl x509 -in c.pem -noout -ext extendedKeyUsage</code>. If it
+      prints an extension that does not include <code>TLS Web Client
+      Authentication</code>, that certificate stopped working as a client
+      certificate — or will, at its next renewal.
+    </li>
+    <li>
+      <b>Confirm the proxy is unavoidable.</b> From a pod in the same namespace,
+      call the application's port directly, bypassing the mTLS listener, with a
+      forged <code>X-Client-Cert</code> header. If that works, mTLS is a
+      decoration on one network path.
+    </li>
+  </ul>
+
+  <div class="dc-quiz" id="dc-mtls-quiz">
+    <p class="dc-quiz-q">
+      Your service mesh issues every workload a certificate from one internal
+      CA. <code>ssl_verify_client</code> is <code>on</code>, that CA is the only
+      entry in <code>ssl_client_certificate</code>, and your handler checks that
+      <code>$ssl_client_verify</code> is <code>SUCCESS</code>. Which of these
+      reaches <code>/transfer</code>?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="any" data-correct="1">Any workload in the mesh, including the one that only scrapes metrics</button>
+      <button type="button" data-choice="self">An attacker presenting a self-signed certificate with the right common name</button>
+      <button type="button" data-choice="public">An attacker with a publicly-trusted certificate for a domain they own</button>
+      <button type="button" data-choice="none">Only the payments service — that is what mTLS is for</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    The same distinction between "the credential verifies" and "this principal
+    may do this" is the whole content of
+    [[sec-jwt-validation|what a JSON Web Token signature check does and does
+    not establish]], and the client-side mirror image of this lesson — a client
+    deciding to trust fewer issuers than its operating system does — is
+    [[sec-certificate-pinning|certificate pinning, and why pinning the wrong
+    field breaks at renewal]]. If any part of the chain-building above was new,
+    [[sec-tls-chain-validation|the four separate checks behind "the certificate
+    is valid"]] is the lesson underneath this one.
+  </p>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-mtls-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var fb = root.querySelector('[data-out="feedback"]');
+  var NOTE = {
+    any: "Correct, and it is the default state of most mTLS deployments. Every workload holds a certificate that chains to the one CA in the trust file, so every workload's handshake ends in SUCCESS. The check on $ssl_client_verify re-asks a question nginx already answered before the request reached you, so it separates nobody from anybody.",
+    self: "No. A self-signed certificate has no path to the CA in the trust file, so OpenSSL raises X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT and nginx returns 400 under ssl_verify_client on. It would get through under optional_no_ca, which waives exactly that error — try that setting in the panel with the handler checking nothing, and watch row C7 flip to "transfers". Any handler check at all stops it again, because $ssl_client_verify is not SUCCESS.",
+    public: "Not any more, and for a reason unrelated to your trust file: a publicly-trusted certificate has no path to your internal CA. Even if it did, since 8 July 2026 it carries no id-kp-clientAuth, so OpenSSL's ssl_client purpose check rejects it with X509_V_ERR_INVALID_PURPOSE.",
+    none: "That is the belief this lesson exists to break. The handshake proves the peer holds a key for a certificate your trust file admits. It never compares that certificate to the identity this route expects, because TLS has no notion of what a client is called."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("[data-choice]"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("[data-choice]"), function (o) {
+        o.dataset.state = o.hasAttribute("data-correct") ? "right" : (o === b ? "wrong" : "");
+      });
+      if (b.hasAttribute("data-correct")) b.dataset.state = "right";
+      fb.textContent = NOTE[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>
+</section>

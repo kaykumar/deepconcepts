@@ -1,0 +1,174 @@
+{
+  "slug": "k8s-scheduling",
+  "title": "How kube-scheduler Places a Pod",
+  "aliases": [
+    "kube-scheduler",
+    "filtering and scoring",
+    "scheduler predicates",
+    "scheduler priorities",
+    "NodeResourcesFit",
+    "LeastAllocated",
+    "MostAllocated",
+    "NodeResourcesBalancedAllocation",
+    "Insufficient cpu",
+    "FailedScheduling",
+    "0/12 nodes are available",
+    "node allocatable",
+    "pod stuck in Pending"
+  ],
+  "technology": "Kubernetes",
+  "subsystem": [
+    "control plane",
+    "scheduling"
+  ],
+  "difficulty": 4,
+  "readMinutes": 15,
+  "status": "published",
+  "tier": "pro",
+  "summary": "The scheduler places one pod at a time in two phases — filter every node down to those that can hold the pod, then score the survivors and bind to the highest — and the only resource number in either phase is the sum of the pods' requests, never what the node is actually using.",
+  "misconception": "That a pod goes Pending because the cluster is out of capacity, so the fix is a bigger or extra node. The scheduler never reads utilisation: it compares the pod's requests against allocatable minus the sum of every already-placed pod's requests, so a node running at 12% CPU can be 100% requested and refuse everything. Worse, because placement is greedy and per-pod with no backtracking, the default LeastAllocated scoring spreads small pods evenly and leaves every node with a hole too small for the next big one — the cluster has the CPU free, just never in one place.",
+  "edges": [
+    {
+      "slug": "k8s-cpu-limits-throttling",
+      "kind": "next",
+      "note": "Once the pod is placed, the request becomes cpu.weight and the limit becomes a CFS quota. The limit is invisible to everything in this lesson."
+    },
+    {
+      "slug": "k8s-qos-classes",
+      "kind": "next",
+      "note": "Requests versus limits decide the QoS class, which decides who gets evicted when a node the scheduler filled goes under pressure."
+    },
+    {
+      "slug": "k8s-memory-limits-oomkill",
+      "kind": "mentions",
+      "note": "Memory is filtered on requests too, so a node can accept a pod whose real footprint will get it OOMKilled."
+    },
+    {
+      "slug": "k8s-hpa",
+      "kind": "mentions",
+      "note": "The HPA adds replicas that the scheduler may have nowhere to put; Pending replicas are the usual outcome of scaling into a fragmented cluster."
+    },
+    {
+      "slug": "k8s-cluster-autoscaler",
+      "kind": "next",
+      "note": "The autoscaler exists precisely because the scheduler cannot create capacity, and it simulates the same filter phase to decide whether a new node would help."
+    },
+    {
+      "slug": "k8s-pod-priority-preemption",
+      "kind": "next",
+      "note": "Preemption is the postFilter phase: when filtering finds no node, the scheduler asks whether evicting lower-priority pods would create one."
+    },
+    {
+      "slug": "spark-partitioning",
+      "kind": "mentions",
+      "note": "The same greedy bin-packing failure — units that fit individually but not in the order they arrive."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://stackoverflow.com/questions/38869673/pod-in-pending-state-due-to-insufficient-cpu",
+      "source": "stackoverflow",
+      "signal": "49 votes, 116,488 views, 5 answers",
+      "weight": 116488,
+      "note": "The canonical question, and every answer is about finding more CPU rather than about the request arithmetic that produced the message.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/54314246/kubernetes-reports-pod-didnt-trigger-scale-up-it-wouldnt-fit-if-a-new-node-i",
+      "source": "stackoverflow",
+      "signal": "14 votes, 45,105 views, 3 answers",
+      "weight": 45105,
+      "note": "\"pod didn't trigger scale-up (it wouldn't fit if a new node is added)\" — a whole extra node would not help, which only makes sense once you know filtering is per-node and not cluster-wide.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/62445985/failedscheduling-unknown-default-scheduler-0-1-nodes-are-available-1-nodes",
+      "source": "stackoverflow",
+      "signal": "9 votes, 28,356 views, 2 answers",
+      "weight": 28356,
+      "note": "People paste the FailedScheduling event verbatim without being able to read it — the counts in that string are the per-filter histogram.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/43459209/when-a-pod-cant-be-scheduled-what-does-the-3-in-insufficient-cpu-3-refer-t",
+      "source": "stackoverflow",
+      "signal": "22 votes, 27,606 views, 2 answers",
+      "weight": 27606,
+      "note": "Twenty-seven thousand people arriving unsure whether the number after \"Insufficient cpu\" is a node count or a CPU count. It is a node count.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/45573825/pod-will-not-start-due-to-no-nodes-are-available-that-match-all-of-the-followin",
+      "source": "stackoverflow",
+      "signal": "13 votes, 22,239 views, 3 answers",
+      "weight": 22239,
+      "note": "The pre-1.18 wording of the same event. The confusion survived a rewrite of the message, so the message is not the problem.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/50645727/how-to-diagnose-a-stuck-kubernetes-rollout-deployment",
+      "source": "stackoverflow",
+      "signal": "13 votes, 20,500 views, 2 answers",
+      "weight": 20500,
+      "note": "A rollout that stops halfway is the commonest presentation of fragmentation: the first replicas are placed, the last one cannot be.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/kubernetes/kubernetes/issues/124282",
+      "source": "github",
+      "signal": "16 comments, closed, opened 2024-04-11",
+      "weight": 16,
+      "note": "\"Scheduler still counts InitContainer resource requests after a pod finishes initialization\" — even contributors are surprised by which requests are summed into a node's total.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://kubernetes.io/docs/concepts/scheduling-eviction/kube-scheduler/",
+      "source": "docs",
+      "signal": "official description of the two-phase placement",
+      "note": "Names filtering and scoring and says feasible nodes are ranked, but never states that the resource comparison uses requests rather than usage.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/kubernetes/kubernetes/blob/master/pkg/scheduler/framework/plugins/noderesources/fit.go",
+      "source": "github",
+      "signal": "primary source for the filter arithmetic and every reason string",
+      "note": "fitsRequest compares the pod request against GetAllocatable() minus GetRequested(); the strings \"Insufficient cpu\", \"Insufficient memory\" and \"Too many pods\" are literals in this file.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/kubernetes/kubernetes/blob/master/pkg/scheduler/framework/plugins/noderesources/least_allocated.go",
+      "source": "github",
+      "signal": "primary source for the default scoring formula",
+      "note": "leastRequestedScore is ((capacity - requested) * 100) / capacity, averaged over cpu and memory with equal weight — this is why the default scheduler spreads.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://kubernetes.io/docs/tasks/administer-cluster/reserve-compute-resources/",
+      "source": "docs",
+      "signal": "official reference for node allocatable",
+      "note": "\"The scheduler does not over-subscribe Allocatable\" — allocatable is capacity minus kube-reserved, system-reserved and the eviction threshold, which is why a 16-core node never offers 16000m.",
+      "capturedAt": "2026-08-13"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "symptoms": [
+    "pod stuck in Pending",
+    "0/12 nodes are available: 12 Insufficient cpu",
+    "FailedScheduling default-scheduler",
+    "0/3 nodes are available: 1 Insufficient memory, 2 Insufficient cpu",
+    "pod didn't trigger scale-up (it wouldn't fit if a new node is added)",
+    "node shows 20% cpu but no pods can be scheduled",
+    "deployment stuck at 4/5 replicas",
+    "kubectl describe node allocatable less than capacity",
+    "Too many pods node limit 110",
+    "cluster has free cpu but pod won't schedule",
+    "why did my pod land on that node",
+    "scheduler ignores actual cpu usage"
+  ],
+  "publishedAt": "2026-08-13",
+  "review": {
+    "passedAt": "2026-08-13",
+    "reviewer": "self-verified (author)",
+    "accuracyNotes": "VERIFIED against primary sources read during authoring. Filter arithmetic and every reason string come from pkg/scheduler/framework/plugins/noderesources/fit.go at master: fitsRequest compares podRequest.MilliCPU against GetAllocatable().GetMilliCPU() - GetRequested().GetMilliCPU(); the literals \"Insufficient cpu\", \"Insufficient memory\", \"Too many pods\" and the allowedPodNumber check ordering are as quoted. Unresolvable is set only when the request exceeds the node's whole allocatable, and is NOT set for \"Too many pods\" - the simulation follows this. The FailedScheduling text is assembled by FitError.Error() in pkg/scheduler/framework/types.go: \"0/%v nodes are available\" plus per-reason counts formatted \"<count> <reason>\" and sorted with sort.Strings, which is why the counts can appear out of numeric order; the lesson says so. LeastAllocated is ((capacity-requested)*100)/capacity per resource with integer division, averaged over equally weighted cpu and memory (least_allocated.go). BalancedAllocation is (1-|fCpu-fMem|/2)*100 computed with and without the pod and recombined as MaxNodeScore/2 + (MaxNodeScore/2 + with - without)/2 (balanced_allocation.go). Default plugin weights quoted from pkg/scheduler/apis/config/v1/default_plugins.go: TaintToleration 3, NodeAffinity 2, PodTopologySpread 2, InterPodAffinity 2, NodeResourcesFit 1, NodeResourcesBalancedAllocation 1, ImageLocality 1. maxPods default 110 from the kubelet command-line reference. Allocatable = Capacity - kube-reserved - system-reserved - eviction-threshold and \"the scheduler does not over-subscribe Allocatable\" from the reserve-compute-resources task page. PodTopologySpread built-in defaults (maxSkew 3 on kubernetes.io/hostname, maxSkew 5 on topology.kubernetes.io/zone, both ScheduleAnyway, stable since 1.24) and percentageOfNodesToScore's 5% floor / 100-node threshold from their respective concept pages. NOT INDEPENDENTLY VERIFIED: the exact wording of the cluster-autoscaler's \"pod didn't trigger scale-up\" message is quoted from the Stack Overflow question in the evidence list rather than from autoscaler source; the AWS VPC CNI per-instance pod ceilings (29, 58) are cited as examples, not looked up per instance type; the kube-reserved (250m/1Gi) and DaemonSet (200m/256Mi) figures are explicitly labelled illustrative in the simulation's help text. The model omits PodTopologySpread, preemption and percentageOfNodesToScore sampling, and says so in prose. Simulation behaviour was executed headlessly across the full range of every control: defaults give 1 Pending with 10500m free; flipping placement order or scoringStrategy takes it to 0; 8 or more nodes, 8 cores, or a 500m web request all take it to 0; 2 cores produces 7 Pending and an Unresolvable indexer; maxPods 4 produces \"6 Insufficient cpu, 6 Too many pods\"; the usage slider changes only the usage readouts, which is the lesson's central demonstration."
+  }
+}

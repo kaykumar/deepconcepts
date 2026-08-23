@@ -1,0 +1,166 @@
+{
+  "slug": "databricks-transaction-log",
+  "title": "The Delta Transaction Log",
+  "aliases": [
+    "_delta_log",
+    "delta log",
+    "delta checkpoint",
+    "_last_checkpoint",
+    "delta.checkpointInterval",
+    "delta.logRetentionDuration",
+    "snapshot reconstruction",
+    "delta log replay"
+  ],
+  "technology": "Databricks",
+  "subsystem": [
+    "delta lake",
+    "transaction log",
+    "metadata"
+  ],
+  "difficulty": 4,
+  "readMinutes": 16,
+  "status": "published",
+  "tier": "free",
+  "summary": "A Delta table's contents are defined by the add and remove actions in _delta_log, not by which Parquet files exist on storage, and opening the table means paying for a directory listing, one checkpoint whose width is the live file count, and one HTTP GET per JSON commit written since that checkpoint.",
+  "misconception": "That _delta_log is an audit journal beside the real table, so a Parquet file dropped into the directory becomes queryable and a deleted one disappears. The log is the table: a file with no add action is invisible no matter how much data it holds, and a removed file sits on storage until VACUUM. The second half of the misconception is that checkpoints make reading the log free \u2014 they only shorten the tail of JSON commits, while the checkpoint itself carries one row per live file, so a table with millions of small files pays seconds of metadata time before any data is read.",
+  "symptoms": [
+    "the first query against a Delta table takes 30 seconds before any data is scanned",
+    "_delta_log has tens of thousands of json files",
+    "listing _delta_log is slow on S3",
+    "checkpoint.parquet is several gigabytes",
+    "Cannot time travel Delta table to version 1. Available versions: [10, 22]",
+    "is not a Delta table. no transaction log present",
+    "can I delete old files from _delta_log",
+    "I copied the parquet files but the new table is empty",
+    "Spark still reads parquet files I deleted from the directory",
+    "DESCRIBE HISTORY only goes back 30 days",
+    "delta table metadata query slow with many small files",
+    "why does my streaming table get slower to open every week"
+  ],
+  "edges": [
+    {
+      "slug": "databricks-delta-small-files",
+      "kind": "next",
+      "note": "Checkpoint width is the live file count, so the small-file problem is a metadata problem before it is a scan problem."
+    },
+    {
+      "slug": "databricks-delta-concurrency",
+      "kind": "next",
+      "note": "Conflict detection replays the winner's commit JSON, so it is log replay under another name."
+    },
+    {
+      "slug": "databricks-zorder-data-skipping",
+      "kind": "next",
+      "note": "The per-file statistics that drive skipping are a field of the add action, and they are what makes the log wide."
+    },
+    {
+      "slug": "databricks-deletion-vectors",
+      "kind": "mentions",
+      "note": "A logical file's identity is (path, deletionVector.uniqueId), which is a log-replay rule before it is a delete feature."
+    },
+    {
+      "slug": "databricks-liquid-clustering",
+      "kind": "mentions",
+      "note": "Clustering keys are stored in a domainMetadata action, which is reconciled by the same latest-wins rules."
+    },
+    {
+      "slug": "postgres-mvcc-vacuum",
+      "kind": "contrasts-with",
+      "note": "Tombstones plus a later reclamation pass, with the same retention-versus-space trade, in a system with real page-level storage."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://stackoverflow.com/questions/73337453/how-to-clean-up-extremely-large-delta-log-checkpoints-and-many-small-files",
+      "source": "stackoverflow",
+      "signal": "4 votes, 1,716 views, 0 answers",
+      "weight": 1716,
+      "note": "The exact failure this lesson explains \u2014 a checkpoint that grew with the file count \u2014 asked plainly and never answered.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/62907672/databricks-converting-parquet-table-to-delta-table",
+      "source": "stackoverflow",
+      "signal": "2 votes, 7,274 views, 2 answers, accepted",
+      "weight": 7274,
+      "note": "The most-viewed version of 'why are my Parquet files not in the table' \u2014 the log has no add actions for them, and CONVERT TO DELTA is the command that writes them.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/76317006/databricks-delta-lake-table-history-error-analysisexception-cannot-time-travel",
+      "source": "stackoverflow",
+      "signal": "2 votes, 1,364 views, 1 answer, accepted",
+      "weight": 1364,
+      "note": "'Available versions: [10, 22]' is metadata cleanup seen from the outside; the asker reads it as data loss.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/68989397/spark-sql-databricks-transaction-log-error-after-optimize",
+      "source": "stackoverflow",
+      "signal": "0 votes, 2,129 views, 1 answer, not accepted",
+      "weight": 2129,
+      "note": "High views for an unaccepted answer: people hit log errors after OPTIMIZE and have no model of what the log contains.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/72573135/python-azure-databricks-create-delta-table-exception-no-transaction-log-present",
+      "source": "stackoverflow",
+      "signal": "1 vote, 2,043 views, 2 answers, accepted",
+      "weight": 2043,
+      "note": "'No transaction log present' is the error you get when you treat a Parquet directory as a Delta table, which is the misconception stated as an exception.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/delta-io/delta/issues/1793",
+      "source": "github",
+      "signal": "closed issue opened 2023-05-25, 4 comments, 3 reactions",
+      "weight": 30,
+      "note": "The V2 checkpoint proposal; its motivation section is the primary statement that classic checkpoints do not scale with file count.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/delta-io/delta/issues/1727",
+      "source": "github",
+      "signal": "closed issue opened 2023-04-29, 12 comments, 0 reactions",
+      "weight": 12,
+      "note": "A request for the multi-part checkpoint rules to be written down, which shows that even implementers could not derive snapshot reconstruction from the spec as it stood.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/delta-io/delta/blob/master/PROTOCOL.md",
+      "source": "docs",
+      "signal": "the Delta transaction log protocol itself",
+      "note": "Primary source for the file naming scheme, the Action Reconciliation rules, the _last_checkpoint rationale ('often contain many (e.g. 10,000+) files. Listing such a large directory can be prohibitively expensive'), metadata cleanup, and V2 checkpoints with sidecars.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/delta-io/delta/blob/master/spark/src/main/scala/org/apache/spark/sql/delta/SnapshotManagement.scala",
+      "source": "github",
+      "signal": "primary implementation of log segment construction",
+      "note": "listFrom(startVersion) issues a lexicographic listing of _delta_log from the padded version prefix; when no checkpoint is known the fallback lists from version 0.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/delta-io/delta/blob/master/spark/src/main/scala/org/apache/spark/sql/delta/DeltaConfig.scala",
+      "source": "github",
+      "signal": "primary source of the retention and checkpoint defaults",
+      "note": "checkpointInterval defaults to 10, logRetentionDuration to 30 days, deletedFileRetentionDuration to 1 week, and the two retentions are validated against each other.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=45920881",
+      "source": "hackernews",
+      "signal": "263 points, 107 comments, posted 2025-11-13",
+      "weight": 263,
+      "note": "A 650 GB Delta-on-S3 engine comparison; the comment thread is largely about metadata and listing cost rather than scan speed, which is where the surprise lives.",
+      "capturedAt": "2026-08-13"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-13",
+  "review": {
+    "passedAt": "2026-08-13",
+    "reviewer": "self-verified (author)",
+    "accuracyNotes": "Self-verified by the author; no independent quality gate ran on this lesson. VERIFIED AGAINST PRIMARY SOURCES: (1) delta-io/delta master PROTOCOL.md \u2014 the 20-digit zero-padded commit naming and the stated reason for it; the action list; the Action Reconciliation section, from which the four reconciliation rules and the (path, deletionVector.uniqueId) logical-file identity are taken; the Checkpoints section, including that a checkpoint holds all live adds plus unexpired remove tombstones plus protocol, metaData, txn and domainMetadata, and that checkpoints must not preserve commitInfo; the Last Checkpoint File section, whose sentence 'The Delta transaction log will often contain many (e.g. 10,000+) files. Listing such a large directory can be prohibitively expensive.' is quoted in the lesson; the Sidecar Files and V2 checkpoint sections; the Log Compaction Files naming scheme <x>.<y>.compacted.json; and the Metadata Cleanup procedure, including the requirement to keep a checkpoint at the oldest retained version. (2) SnapshotManagement.scala on master \u2014 listFrom(startVersion) calls store.listFrom(listingPrefix(logPath, startVersion)), and the no-checkpoint branch of getLogSegmentFrom lists with startVersion = 0. (3) DeltaConfig.scala on master \u2014 checkpointInterval defaults to 10, logRetentionDuration to 'interval 30 days', deletedFileRetentionDuration to 'interval 1 week', dataSkippingNumIndexedCols to 32, checkpointPolicy to classic; the same file contains the require() that logRetentionDuration >= deletedFileRetentionDuration, which is the validation the lesson describes. (4) docs.databricks.com/aws/en/delta/clustering for the statement that tables created with clustering on DBR 14.3 LTS and above use checkpoint V2 by default. DELIBERATE SIMPLIFICATIONS, stated in the panel's own help text: all latencies are representative object-store figures and not a benchmark \u2014 one listing page at 60 ms for 1,000 keys, a small GET at 25 ms with 8-way parallelism, a checkpoint scan at 2 million rows per second, a pointer read at 20 ms. The modelled table is append-only, so remove tombstones are described in prose but are not part of the simulated checkpoint width; a MERGE-heavy table would be wider. Commit rate is modelled as constant, live file count as commits times files per commit with no compaction, and 'commits since the last checkpoint' is exposed directly as a control rather than derived from delta.checkpointInterval, because with a constant rate the derived value would be a constant. The quiz's 31-second figure is illustrative. TESTING: the simulation script was executed under a DOM shim across all 2,880 combinations of the six controls with zero exceptions and no NaN, undefined, null or Infinity in any rendered output; every number quoted in the prose (203 ms, 12 round trips, 10 objects, 3.0 s, 58 round trips, 47,521 objects, 1.7 s, 503 round trips, 2.8 s, 5,184,003 checkpoint rows, 142,561 objects, 8.8 s) was read back from that harness."
+  }
+}

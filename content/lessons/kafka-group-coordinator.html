@@ -1,0 +1,1124 @@
+<section>
+  <p class="dc-lede">
+    There is no cluster-wide service that decides which consumer reads which
+    partition. There is one broker, picked by hashing the characters of your
+    group's name, and under the protocol Kafka still ships as the default that
+    broker does not compute an assignment at all.
+  </p>
+
+  <p>
+    The group coordinator is the broker that holds membership and committed
+    offsets for one [[kafka-consumer-groups|consumer group]]. Two questions
+    about it have answers most people have never had to give: <em>which</em>
+    broker is it, and <em>what</em> does it decide. The first answer is a hash
+    of the group id. The second answer, for the classic protocol, is: almost
+    nothing.
+  </p>
+
+  <p>
+    Start with the first. A consumer that wants to join a group sends a
+    <code>FindCoordinator</code> request naming the group. Any broker can answer
+    it, and every broker computes the same three lines. The panel below runs
+    those lines. Type a group name you actually use.
+  </p>
+
+  <div class="dc-sim" id="dc-coord">
+    <div class="dc-controls">
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">group.id<b data-out="gname">orders-service</b></span>
+        <input type="text" data-in="group" value="orders-service" spellcheck="false" aria-label="group.id">
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">brokers in cluster<b data-out="bout">3</b></span>
+        <input type="range" min="1" max="12" value="3" step="1" data-in="brokers">
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">offsets.topic.num.partitions<b data-out="pout">50</b></span>
+        <input type="range" min="1" max="100" value="50" step="1" data-in="parts">
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">offsets.topic.replication.factor<b data-out="rout">3</b></span>
+        <input type="range" min="1" max="5" value="3" step="1" data-in="rf">
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">take a broker offline<b data-out="dout">none</b></span>
+        <select data-in="down" aria-label="take a broker offline">
+          <option value="-1" selected>none — all brokers up</option>
+        </select>
+      </label>
+    </div>
+
+    <p class="dc-help">
+      Twenty-four realistic group names are already in the cluster; whatever you
+      type is added to them. Nothing here is random — every number below comes
+      from <code>Utils.abs(groupId.hashCode()) % offsets.topic.num.partitions</code>
+      and the leadership of the partition it lands on.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="coord">—</b><span>coordinator for your group</span></div>
+      <div class="dc-readout"><b data-out="part">—</b><span>__consumer_offsets partition</span></div>
+      <div class="dc-readout"><b data-out="busy">—</b><span>groups on the busiest broker</span></div>
+      <div class="dc-readout"><b data-out="orph">—</b><span>groups with no coordinator</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Groups coordinated per broker</figcaption>
+      <div class="dc-bars" data-out="bars" role="img" aria-label="groups coordinated per broker"></div>
+      <div class="dc-axis" data-out="axis"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--hot"></span> the broker coordinating
+        the most groups. An even split would give every broker the same bar.
+        Group ids are hashed, not dealt out, so they never do.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption data-out="mapcap">__consumer_offsets — which broker leads each partition</figcaption>
+      <div class="dc-map" data-out="map" role="img" aria-label="partition to broker map"></div>
+      <p class="dc-caption">
+        One cell per partition of <code>__consumer_offsets</code>, labelled with
+        the broker that leads it. The outlined cell is the partition your group
+        hashes to. <span class="dc-swatch dc-swatch--hot"></span> means the
+        partition has no leader, so every group hashing to it is frozen.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      The hash is exact — it is Java's <code>String.hashCode</code> and it is
+      what your brokers compute. Which broker leads which partition is a
+      deterministic round-robin stand-in, because a real KRaft controller places
+      replicas with a randomised striped placer; your partition-to-broker map
+      will differ. The partition number will not.
+    </p>
+  </div>
+
+  <p>
+    At the defaults, <code>orders-service</code> hashes to 23943117, which is
+    partition 17 of 50, which broker 2 leads. That is the entire coordinator
+    election. Now change the group name to <code>orders-service-v2</code>: the
+    hash becomes 324874364 and the partition becomes 14. Change it again to
+    <code>orders-service-v3</code> and the hash goes up by exactly one, the
+    partition goes to 15, and the coordinator moves to <strong>broker 0</strong>.
+    One character in a name your deployment tool generated moved your group to a
+    different machine.
+  </p>
+
+  <p>
+    Look at the bar chart while you do it. Twenty-four groups across three
+    brokers should be eight each. It is 10, 6 and 8. Drag <b>brokers in
+    cluster</b> to 9 and it gets worse, not better: brokers 2 and 6 coordinate
+    five groups each and <strong>broker 7 coordinates none at all</strong>. You
+    added six machines and the group traffic did not spread, because nothing in
+    this mechanism is trying to balance anything. It is a modulo.
+  </p>
+<style>
+  #dc-coord .dc-ctl input[type="text"] {
+    width: 100%;
+    font: 400 0.9rem/1.4 var(--mono);
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.4rem 0.55rem;
+  }
+  #dc-coord .dc-ctl input[type="text"]:focus { border-color: var(--hot); outline: none; }
+  #dc-coord .dc-ctl select {
+    width: 100%;
+    font: 400 0.82rem/1.4 var(--mono);
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.4rem 0.5rem;
+  }
+  .dc-src { overflow-x: auto; border-left: 2px solid var(--rule); padding-left: 0.9rem; margin: 0 0 1.1rem; }
+  .dc-src code { white-space: pre; background: none; border: 0; padding: 0; }
+  #dc-coord .dc-axis {
+    display: flex;
+    gap: 2px;
+    font: 500 0.58rem/1 var(--mono);
+    color: var(--muted);
+    padding-top: 0.3rem;
+  }
+  #dc-coord .dc-axis span { flex: 1 1 0; text-align: center; }
+  #dc-coord .dc-map {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(2.05rem, 1fr));
+    gap: 2px;
+  }
+  #dc-coord .dc-mapcell {
+    background: var(--calm-wash);
+    border: 1px solid var(--rule);
+    font: 500 0.6rem/1 var(--mono);
+    color: var(--muted);
+    padding: 0.3rem 0.1rem 0.25rem;
+    text-align: center;
+  }
+  #dc-coord .dc-mapcell i { display: block; font-style: normal; color: var(--ink); font-size: 0.7rem; }
+  #dc-coord .dc-mapcell[data-kind="mine"] { outline: 2px solid var(--ink); outline-offset: -1px; }
+  #dc-coord .dc-mapcell[data-kind="dead"] { background: var(--hot); border-color: var(--hot); }
+  #dc-coord .dc-mapcell[data-kind="dead"] i,
+  #dc-coord .dc-mapcell[data-kind="dead"] { color: var(--surface); }
+  #dc-coord .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.76rem/1.55 var(--mono);
+  }
+  #dc-coord .dc-log-row {
+    display: grid;
+    grid-template-columns: 9.5rem 1fr;
+    gap: 0.7rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  #dc-coord .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    font-size: 0.62rem;
+    padding-top: 0.2rem;
+    color: var(--muted);
+  }
+  #dc-coord .dc-log-row[data-kind="bad"] .dc-log-tag { color: var(--hot); }
+  #dc-coord .dc-log-row[data-kind="move"] .dc-log-tag { color: var(--warm); }
+  #dc-coord .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  #dc-coord .dc-log b { font-weight: 600; }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-coord");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var GROUPS = [
+    "orders-service", "orders-service-v2", "payments-etl", "payments-etl-dlq",
+    "search-indexer", "search-indexer-canary", "fraud-scoring", "fraud-scoring-shadow",
+    "billing-reconcile", "clickstream-agg", "clickstream-agg-eu", "audit-sink",
+    "notifications", "notifications-retry", "inventory-sync", "inventory-sync-v3",
+    "ml-features", "ml-features-backfill", "cdc-postgres-users", "cdc-postgres-orders",
+    "metrics-rollup", "session-tracker", "recs-online", "recs-batch"
+  ];
+
+  // java.lang.String.hashCode, exactly: h = 31*h + c, wrapping at 32 bits.
+  function javaHash(s) {
+    var h = 0;
+    for (var i = 0; i < s.length; i++) h = (Math.imul(31, h) + s.charCodeAt(i)) | 0;
+    return h;
+  }
+  // org.apache.kafka.common.utils.Utils.abs — Integer.MIN_VALUE maps to 0.
+  function utilsAbs(n) { return n === -2147483648 ? 0 : Math.abs(n); }
+
+  // Deterministic round-robin replica placement, a stand-in for the controller.
+  function replicasFor(p, B, RF) {
+    var rf = Math.min(RF, B);
+    var first = p % B;
+    var out = [first];
+    if (B === 1) return out;
+    var shift = Math.floor(p / B);
+    for (var j = 0; j < rf - 1; j++) out.push((first + 1 + ((shift + j) % (B - 1))) % B);
+    return out;
+  }
+
+  function run(o) {
+    var B = o.brokers, P = o.partitions, RF = o.rf, down = o.down;
+    var leaderOf = [], repsOf = [];
+    for (var p = 0; p < P; p++) {
+      var reps = replicasFor(p, B, RF);
+      repsOf.push(reps);
+      var lead = -1;
+      for (var i = 0; i < reps.length; i++) if (reps[i] !== down) { lead = reps[i]; break; }
+      leaderOf.push(lead);
+    }
+    var names = GROUPS.slice();
+    var mine = (o.groupId || "").trim();
+    if (mine && names.indexOf(mine) === -1) names.unshift(mine);
+    var rows = names.map(function (n) {
+      var h = javaHash(n);
+      var part = utilsAbs(h) % P;
+      return { name: n, hash: h, part: part, broker: leaderOf[part], mine: n === mine };
+    });
+    var perBroker = [];
+    for (var b = 0; b < B; b++) perBroker.push(0);
+    var orphan = 0;
+    rows.forEach(function (r) { if (r.broker < 0) orphan++; else perBroker[r.broker]++; });
+    var busiest = 0, busiestId = 0;
+    for (var k = 0; k < B; k++) if (perBroker[k] > busiest) { busiest = perBroker[k]; busiestId = k; }
+    var mineRow = null;
+    for (var m = 0; m < rows.length; m++) if (rows[m].mine) { mineRow = rows[m]; break; }
+    return {
+      rows: rows, leaderOf: leaderOf, repsOf: repsOf, perBroker: perBroker,
+      orphan: orphan, busiest: busiest, busiestId: busiestId, mine: mineRow,
+      total: rows.length
+    };
+  }
+
+  var out = {};
+  ["gname", "bout", "pout", "rout", "dout", "coord", "part", "busy", "orph",
+   "bars", "axis", "map", "mapcap", "log"].forEach(function (k) {
+    out[k] = root.querySelector('[data-out="' + k + '"]');
+  });
+  var inp = {};
+  ["group", "brokers", "parts", "rf", "down"].forEach(function (k) {
+    inp[k] = root.querySelector('[data-in="' + k + '"]');
+  });
+
+  function fillDownOptions(B) {
+    var keep = inp.down.value;
+    var html = '<option value="-1">none — all brokers up</option>';
+    for (var b = 0; b < B; b++) html += '<option value="' + b + '">broker ' + b + ' offline</option>';
+    inp.down.innerHTML = html;
+    inp.down.value = (Number(keep) < B) ? keep : "-1";
+  }
+
+  function render() {
+    var B = Number(inp.brokers.value);
+    if (inp.down.options.length !== B + 1) fillDownOptions(B);
+    var o = {
+      brokers: B,
+      partitions: Number(inp.parts.value),
+      rf: Number(inp.rf.value),
+      down: Number(inp.down.value),
+      groupId: inp.group.value
+    };
+    var r = run(o);
+
+    out.gname.textContent = (o.groupId || "").trim() || "(empty)";
+    out.bout.textContent = String(B);
+    out.pout.textContent = String(o.partitions);
+    out.rout.textContent = String(o.rf) + (o.rf > B ? " (capped at " + B + ")" : "");
+    out.dout.textContent = o.down < 0 ? "none" : "broker " + o.down;
+
+    if (!r.mine) {
+      out.coord.textContent = "—";
+      out.part.textContent = "—";
+    } else if (r.mine.broker < 0) {
+      out.coord.textContent = "none";
+      out.part.textContent = "__consumer_offsets-" + r.mine.part;
+    } else {
+      out.coord.textContent = "broker " + r.mine.broker;
+      out.part.textContent = "__consumer_offsets-" + r.mine.part;
+    }
+    out.busy.textContent = r.busiest + " of " + r.total;
+    out.orph.textContent = String(r.orphan);
+    out.orph.parentNode.dataset.state = r.orphan > 0 ? "warn" : "";
+
+    var maxBar = Math.max(1, r.busiest);
+    var barsHtml = "", axisHtml = "";
+    for (var b = 0; b < B; b++) {
+      var h = Math.round((r.perBroker[b] / maxBar) * 100);
+      barsHtml += '<div class="dc-bar"' +
+        (r.perBroker[b] === r.busiest && r.busiest > 0 ? ' data-kind="max"' : "") +
+        ' style="height:' + h + '%"></div>';
+      axisHtml += "<span>" + b + "</span>";
+    }
+    out.bars.innerHTML = barsHtml;
+    out.axis.innerHTML = axisHtml;
+    out.bars.setAttribute(
+      "aria-label",
+      "groups per broker: " + r.perBroker.join(", ") + "; busiest is broker " +
+      r.busiestId + " with " + r.busiest + " of " + r.total
+    );
+
+    var mapHtml = "";
+    var minePart = r.mine ? r.mine.part : -1;
+    for (var p = 0; p < o.partitions; p++) {
+      var lead = r.leaderOf[p];
+      var kind = lead < 0 ? "dead" : (p === minePart ? "mine" : "");
+      mapHtml += '<div class="dc-mapcell"' + (kind ? ' data-kind="' + kind + '"' : "") +
+        ">" + p + "<i>" + (lead < 0 ? "—" : "b" + lead) + "</i></div>";
+    }
+    out.map.innerHTML = mapHtml;
+    out.mapcap.textContent = "__consumer_offsets — " + o.partitions +
+      " partitions, replication factor " + Math.min(o.rf, B);
+
+    var dead = 0;
+    for (var q = 0; q < o.partitions; q++) if (r.leaderOf[q] < 0) dead++;
+    out.map.setAttribute(
+      "aria-label",
+      o.partitions + " partitions of __consumer_offsets. " +
+      (r.mine
+        ? "Your group hashes to partition " + r.mine.part +
+          (r.mine.broker < 0
+            ? ", which has no online leader, so the group has no coordinator. "
+            : ", led by broker " + r.mine.broker + ", which is its coordinator. ")
+        : "No group id entered. ") +
+      (dead === 0
+        ? "Every partition has a leader."
+        : dead + " partition" + (dead === 1 ? " has" : "s have") +
+          " no leader; every group hashing to " + (dead === 1 ? "it" : "them") + " is frozen.")
+    );
+
+    var L = [];
+    function line(tag, kind, text) { L.push({ tag: tag, kind: kind, text: text }); }
+    if (r.mine) {
+      line("FindCoordinator", "ok",
+        'key=<b>"' + esc(r.mine.name) + '"</b> keyType=GROUP — answered by any broker');
+      line("hashCode", "",
+        '"' + esc(r.mine.name) + '".hashCode() = <b>' + r.mine.hash + "</b>");
+      line("partitionFor", "",
+        "Utils.abs(" + r.mine.hash + ") % " + o.partitions + " = <b>" + r.mine.part + "</b>");
+      var reps = r.repsOf[r.mine.part];
+      line("metadata", "",
+        "__consumer_offsets-" + r.mine.part + " replicas [" + reps.join(", ") + "]" +
+        (o.down >= 0 && reps.indexOf(o.down) === 0 ? " — replica " + o.down + " is offline" : ""));
+      if (r.mine.broker < 0) {
+        line("response", "bad",
+          "no replica of this partition is online — <b>COORDINATOR_NOT_AVAILABLE</b>. " +
+          "The group cannot join, heartbeat or commit an offset until a replica returns.");
+      } else {
+        line("response", "ok", "coordinator = <b>broker " + r.mine.broker + "</b>");
+      }
+    }
+    if (o.down >= 0) {
+      var moved = 0, killed = 0;
+      r.rows.forEach(function (row) {
+        var reps0 = r.repsOf[row.part];
+        if (reps0[0] !== o.down) return;
+        if (row.broker < 0) killed++; else moved++;
+      });
+      if (moved) {
+        line("broker " + o.down + " offline", "move",
+          "<b>" + moved + "</b> group" + (moved === 1 ? "" : "s") +
+          " had their coordinator on broker " + o.down + ". Leadership fails over to the " +
+          "next in-sync replica; every in-flight request to the old one returns " +
+          "<b>NOT_COORDINATOR</b> and each client re-issues FindCoordinator.");
+      }
+      if (killed) {
+        line("broker " + o.down + " offline", "bad",
+          "<b>" + killed + "</b> group" + (killed === 1 ? "" : "s") +
+          " hash to a partition with no surviving replica. Replication factor " +
+          Math.min(o.rf, B) + " left them nowhere to fail over to.");
+      }
+    }
+    var even = (r.total / B);
+    line("distribution", r.busiest > Math.ceil(even) ? "move" : "",
+      "busiest broker " + r.busiestId + " coordinates <b>" + r.busiest + "</b> of " +
+      r.total + " groups; an even split would be " +
+      (Math.round(even * 10) / 10) + ". Nothing rebalances this.");
+
+    out.log.innerHTML = L.map(function (x) {
+      return '<div class="dc-log-row"' + (x.kind ? ' data-kind="' + x.kind + '"' : "") +
+        '><div class="dc-log-tag">' + x.tag + "</div><div>" + x.text + "</div></div>";
+    }).join("");
+  }
+
+  function esc(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("[data-in]"), function (el) {
+    el.addEventListener("input", render);
+    el.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Where the coordinator is, exactly</h2>
+
+  <p>
+    Three lines of Kafka decide it. In <code>GroupCoordinatorService</code>:
+  </p>
+
+  <pre class="dc-src"><code>@Override
+public int partitionFor(String groupId) {
+    throwIfNotActive();
+    return Utils.abs(groupId.hashCode()) % numPartitions;
+}</code></pre>
+
+  <p>
+    <code>numPartitions</code> is <code>offsets.topic.num.partitions</code>,
+    which defaults to 50. Its own config documentation says it
+    <q>should not change after deployment</q>, and the reason is this line:
+    change the modulus and every group in the cluster rehashes to a different
+    partition, so every group's coordinator moves and every committed offset is
+    looked for in the wrong place.
+  </p>
+
+  <p>
+    <code>Utils.abs</code> is not <code>Math.abs</code>: its javadoc says
+    <q>if the number is Int.MinValue return 0. This is different from
+    java.lang.Math.abs</q>, because <code>Math.abs(Integer.MIN_VALUE)</code>
+    returns <code>Integer.MIN_VALUE</code> and would produce a negative
+    partition. Exactly one 32-bit hash in four billion needs that branch, and
+    Kafka has it.
+  </p>
+
+  <p>
+    The coordinator is then the <em>leader replica</em> of that partition. This
+    is the sentence with all the consequences in it, because partition
+    leadership is not a stable property of a broker. It moves on a rolling
+    restart, on a preferred-leader election, on a disk failure, and on any
+    reassignment. When it moves, the group's coordinator moves with it, and
+    every client holding a connection to the old one gets
+    <code>NOT_COORDINATOR</code> and has to send <code>FindCoordinator</code>
+    again.
+  </p>
+
+  <p>
+    That is the mechanism behind the log line people file bugs about.
+    <q>Marking the coordinator dead</q> is not a broker crash. It is a client
+    discovering that the broker it was talking to is no longer the leader of
+    one partition of an internal topic. The librdkafka issue titled
+    <q>Kafka consumer gets stuck (NOT_COORDINATOR) whilst rejoining a group
+    after a broker rolling update</q> ran for nineteen comments and eight
+    months, and the shape of it is always the same: a rolling restart moves 50
+    partition leaderships, which moves every group's coordinator, and every
+    consumer in the cluster re-discovers at once.
+  </p>
+
+  <p>
+    Take <b>broker 0</b> offline in the panel with
+    <code>offsets.topic.replication.factor</code> at 3 and read the log. Ten of
+    the twenty-four groups had their coordinator there; all ten move to another
+    replica and nothing breaks. Now drag the replication factor to 1 and take
+    broker 0 offline again. The same ten groups hash to a partition whose only
+    replica is gone, and they get
+    <code>COORDINATOR_NOT_AVAILABLE</code>. They cannot join, they cannot
+    heartbeat, and they cannot commit an [[kafka-offset-commits|offset]] — with
+    healthy data topics and healthy consumers. This is why the single-broker
+    development default of <code>offsets.topic.replication.factor=1</code> is
+    the most dangerous setting to carry into a real cluster: it is invisible
+    until the first restart.
+  </p>
+
+  <p>
+    One more state exists between those two. When a broker becomes leader of an
+    offsets partition it has to read the whole partition back into memory before
+    it can answer for those groups, and while it does it returns
+    <code>COORDINATOR_LOAD_IN_PROGRESS</code>. On a cluster with large
+    <code>__consumer_offsets</code> segments this is the pause after a restart
+    where the brokers are up, the topics are readable, and no consumer group
+    can commit anything.
+  </p>
+</section>
+
+<section>
+  <h2>The broker does not run your assignor</h2>
+
+  <p>
+    Now the second question. Here is the class javadoc of
+    <code>AbstractCoordinator</code>, the client-side base class for group
+    membership, describing the protocol in its own words:
+  </p>
+
+  <pre class="dc-src"><code>Kafka's group management protocol consists of the following sequence
+of actions:
+
+1. Group Registration: Group members register with the coordinator
+   providing their own metadata (such as the set of topics they are
+   interested in).
+2. Group/Leader Selection: The coordinator select the members of the
+   group and chooses one member as the leader.
+3. State Assignment: The leader collects the metadata from all the
+   members of the group and assigns state.
+4. Group Stabilization: Each member receives the state assigned by the
+   leader and begins processing.</code></pre>
+
+  <p>
+    Read who does what. The coordinator picks the members and picks a leader.
+    A <em>member</em> — one of your consumer processes — collects the metadata
+    and assigns the partitions. The broker runs no assignor. In
+    <code>ClassicGroup.add()</code> the election is one branch:
+    <code>if (leaderId.isEmpty()) leaderId = Optional.of(member.memberId())</code>.
+    The first member to join is the leader. Not the oldest, not the least
+    loaded, not one you can choose — the first to send
+    <code>JoinGroup</code> after the group emptied.
+  </p>
+
+  <p>
+    The round trip is then: every member sends <code>JoinGroup</code> with its
+    subscription; the coordinator replies to the leader with all of the
+    members' subscriptions and to everyone else with an empty list; the leader
+    calls <code>onLeaderElected</code>, whose javadoc is <q>invoked when the
+    leader is elected. This is used by the leader to perform the assignment if
+    necessary and to push state to all the members of the group</q>; and it
+    sends the finished assignment back in <code>SyncGroup</code>. The
+    coordinator stores those bytes and hands each member its own share. It does
+    not parse them.
+  </p>
+
+  <p>
+    Three practical consequences follow from that, and none of them are obvious
+    from the outside:
+  </p>
+
+  <ul>
+    <li>A lopsided assignment is a bug in one of your pods, not in the cluster.
+      The <code>RangeAssignor</code> skew described in
+      [[kafka-consumer-groups|consumer groups and partition assignment]] is
+      computed by a JVM you deployed.</li>
+    <li>If the elected leader is the slow pod, the whole group waits for it to
+      return from your code before anyone gets an assignment. Which pod that is
+      is decided by join order.</li>
+    <li>The assignor is negotiated between clients, so you cannot change it in
+      one deploy. That one has a mechanism worth watching.</li>
+  </ul>
+</section>
+
+<section>
+  <h2>Why changing the assignor takes two deploys</h2>
+
+  <p>
+    The coordinator has to pick <em>one</em> assignor name for the group, from
+    lists the members supply. <code>ClassicGroup.selectProtocol()</code> states
+    the rule: <q>Each member will vote for a protocol and the one with the most
+    votes will be selected. Only a protocol that is supported by all members
+    can be selected.</q> A candidate protocol is one whose supporting-member
+    count equals the group size; each member then votes for the first entry of
+    its own <code>partition.assignment.strategy</code> list that is still a
+    candidate.
+  </p>
+
+  <p>
+    There is a second rule underneath it, and it is the one that bites. Before
+    a member is allowed into the group at all,
+    <code>ClassicGroup.supportsProtocols()</code> asks whether any protocol the
+    member offers is <em>already</em> supported by every member currently in the
+    group. If none is, the coordinator answers that member's
+    <code>JoinGroup</code> with <code>INCONSISTENT_GROUP_PROTOCOL</code> and
+    leaves the existing group untouched. The pod that cannot join stops
+    consuming. The pods that never left keep consuming everything.
+  </p>
+
+  <p>
+    That is an admission test followed by an intersection followed by a vote,
+    and it behaves nothing like a setting. Run a rolling deploy through it.
+  </p>
+
+  <div class="dc-sim" id="dc-proto">
+    <div class="dc-controls">
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">members in group<b data-out="nout">6</b></span>
+        <input type="range" min="2" max="12" value="6" step="1" data-in="members">
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">pods rolled to the new config<b data-out="kout">0 of 6</b></span>
+        <input type="range" min="0" max="6" value="0" step="1" data-in="rolled">
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">rollout<b data-out="plout">step 2</b></span>
+        <select data-in="plan" aria-label="rollout plan">
+          <option value="onestep">one step: [range] &rarr; [cooperative-sticky]</option>
+          <option value="step1">step 1: [range] &rarr; [range, cooperative-sticky]</option>
+          <option value="step2" selected>step 2: [range, cooperative-sticky] &rarr; [cooperative-sticky]</option>
+          <option value="add">add a custom assignor to the front on the new pods</option>
+        </select>
+      </label>
+    </div>
+
+    <p class="dc-help">
+      Pods restart one at a time, oldest first. A restarting pod leaves the
+      group, then asks to rejoin with its new list; the coordinator admits it
+      only if one of the protocols it offers is already common to every
+      remaining member. Rejected pods retry, so each step re-tests all of them.
+      The default <code>partition.assignment.strategy</code> has been
+      <code>[range, cooperative-sticky]</code> since Kafka 3.0, so most groups
+      are already sitting at the start of step 2.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="sel">&mdash;</b><span>protocol in force now</span></div>
+      <div class="dc-readout"><b data-out="proto">&mdash;</b><span>rebalance protocol</span></div>
+      <div class="dc-readout"><b data-out="ingroup">&mdash;</b><span>pods in the group</span></div>
+      <div class="dc-readout"><b data-out="flip">&mdash;</b><span>protocol flips at pod</span></div>
+      <div class="dc-readout"><b data-out="worst">&mdash;</b><span>fewest pods consuming, whole rollout</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Each member at the current step</figcaption>
+      <div class="dc-votes" data-out="votes" role="img" aria-label="member votes"></div>
+      <p class="dc-caption">
+        Each row is one pod: its <code>partition.assignment.strategy</code>
+        list, with the entry it votes for marked <b>vote</b>. An entry no other
+        member offers is struck through &mdash; it is not a candidate and cannot
+        be voted for, however high it sits in the list. A row marked
+        <b>locked out</b> is a pod the coordinator refused with
+        <code>INCONSISTENT_GROUP_PROTOCOL</code>; it is running, retrying, and
+        consuming nothing.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="plog" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      The admission test, the candidate rule and the vote counting are Kafka's,
+      read from <code>ClassicGroup</code> and
+      <code>GroupMetadataManager</code> on the 4.3 branch. Restart order is a
+      simplification: real pods come back in whatever order the orchestrator
+      gives them.
+    </p>
+  </div>
+
+  <p>
+    Leave it on <b>step 2</b> and drag <b>pods rolled</b> from 0 to 6. The
+    group runs <code>range</code> at zero pods. At <strong>one</strong> pod &mdash;
+    the first restart, five of six pods still on the old config &mdash; the protocol
+    is already <code>cooperative-sticky</code>. It does not wait for a majority,
+    because it is not a majority vote over preferences; it is a vote over the
+    <em>intersection</em>, and the moment one member stops offering
+    <code>range</code> the intersection has one element in it. All six pods stay
+    in the group throughout, because all six still offer
+    <code>cooperative-sticky</code>. That is the whole point of having done the
+    first bounce: it put <code>cooperative-sticky</code> on every member's list
+    so that the second bounce can flip the group on its first restart without
+    locking anybody out.
+  </p>
+
+  <p>
+    Now switch to <b>one step</b>, which is what everybody tries first: take a
+    group running plain <code>[range]</code> and set the new pods to
+    <code>[cooperative-sticky]</code>. Watch <b>pods in the group</b> rather
+    than the protocol. It goes 6, 5, 4, 3, 2, 1, and then back to 6. Every pod
+    you restart is refused at <code>JoinGroup</code> and sits in a retry loop,
+    while the pods you have not touched yet keep all the partitions. At five of
+    six rolled, <strong>one pod is consuming the entire topic</strong> and the
+    other five are idle. Consumption does not stop, which is exactly why this
+    is hard to spot: lag climbs, the group reports
+    <code>Stable</code>, and <code>--describe</code> shows a shrinking membership
+    that looks like pods failing to start. The group only accepts the new
+    configuration when the last old pod leaves and the group goes
+    <code>Empty</code> &mdash; at that moment the admission test has no members to
+    intersect against and lets the first newcomer set the protocol.
+  </p>
+
+  <p>
+    Move <b>members in group</b> anywhere from 2 to 12 and the floor is always
+    one pod. The size of the group does not soften it; a twelve-pod deploy
+    spends its eleventh step running the whole topic through a single consumer.
+  </p>
+
+  <p>
+    The <code>CooperativeStickyAssignor</code> javadoc gives the rule without
+    the mechanism: <q>To turn on cooperative rebalancing you must set all your
+    consumers to use this PartitionAssignor</q>, and <q>if upgrading from 2.3 or
+    earlier, you must follow a specific upgrade path</q>. The mechanism is the
+    admission test. And it is why Kafka 3.0 changed the client default to
+    <code>[range, cooperative-sticky]</code> rather than to
+    <code>[cooperative-sticky]</code>: shipping the two-element list to
+    everybody put every group one bounce away from cooperative instead of two,
+    and made the dangerous one-step path something you have to opt into.
+  </p>
+
+  <p>
+    Select <b>step 1</b> and drag the slider across. Nothing happens at all:
+    six pods in the group at every step, <code>range</code> throughout, and the
+    protocol never flips. That is the correct outcome and the reason the first
+    bounce is easy to skip &mdash; it is a deploy with no observable effect whose
+    only job is to make the next one safe.
+  </p>
+
+  <p>
+    The <b>add a custom assignor</b> plan shows the same rule from the other
+    side. New pods list a custom assignor first and keep
+    <code>range</code> behind it, so they are admitted at every step. The group
+    keeps running <code>range</code> until the last old pod is gone, then flips
+    to the custom assignor at pod 6. A preference at the front of the list is
+    worth nothing until the last member also has it.
+    <code>team-sticky</code> is invented for this panel and is shown as
+    cooperative because that is what a custom assignor returning
+    <code>RebalanceProtocol.COOPERATIVE</code> from
+    <code>supportedProtocols()</code> would do; the name is not a real Kafka
+    assignor.
+  </p>
+<style>
+  #dc-proto .dc-ctl select {
+    width: 100%;
+    font: 400 0.78rem/1.4 var(--mono);
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.4rem 0.5rem;
+  }
+  #dc-proto .dc-readout[data-state="bad"] b { color: var(--hot); }
+  #dc-proto .dc-votes { display: flex; flex-direction: column; gap: 2px; }
+  #dc-proto .dc-vrow {
+    display: grid;
+    grid-template-columns: 5.6rem 1fr 6.6rem;
+    gap: 0.7rem;
+    align-items: center;
+    font: 400 0.74rem/1.4 var(--mono);
+    padding: 0.3rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  #dc-proto .dc-vname { color: var(--muted); }
+  #dc-proto .dc-vstate { font-size: 0.62rem; letter-spacing: 0.05em; text-transform: uppercase; text-align: right; color: var(--muted); }
+  #dc-proto .dc-vrow[data-kind="locked"] .dc-vstate { color: var(--hot); font-weight: 600; }
+  #dc-proto .dc-vrow[data-kind="locked"] .dc-vname { color: var(--hot); }
+  #dc-proto .dc-vlist { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+  #dc-proto .dc-vitem {
+    border: 1px solid var(--rule);
+    padding: 0.1rem 0.4rem;
+    color: var(--muted);
+  }
+  #dc-proto .dc-vitem[data-kind="vote"] {
+    border-color: var(--calm);
+    background: var(--calm-wash);
+    color: var(--ink);
+    font-weight: 600;
+  }
+  #dc-proto .dc-vitem[data-kind="out"] { text-decoration: line-through; opacity: 0.6; }
+  #dc-proto .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.76rem/1.55 var(--mono);
+    max-height: 22rem;
+    overflow-y: auto;
+  }
+  #dc-proto .dc-log-row {
+    display: grid;
+    grid-template-columns: 4.6rem 1fr;
+    gap: 0.7rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  #dc-proto .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    font-size: 0.62rem;
+    padding-top: 0.2rem;
+    color: var(--muted);
+  }
+  #dc-proto .dc-log-row[data-kind="bad"] .dc-log-tag { color: var(--hot); }
+  #dc-proto .dc-log-row[data-kind="flip"] .dc-log-tag { color: var(--warm); }
+  #dc-proto .dc-log-row[data-now="1"] { background: var(--hot-wash); }
+  #dc-proto .dc-log b { font-weight: 600; }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-proto");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var PLANS = {
+    onestep: { old: ["range"], neu: ["cooperative-sticky"] },
+    step1:   { old: ["range"], neu: ["range", "cooperative-sticky"] },
+    step2:   { old: ["range", "cooperative-sticky"], neu: ["cooperative-sticky"] },
+    add:     { old: ["range", "cooperative-sticky"], neu: ["team-sticky", "range"] }
+  };
+  var COOPERATIVE = { "cooperative-sticky": 1, "team-sticky": 1 };
+
+  function tally(members) {
+    var c = {};
+    members.forEach(function (m) {
+      m.list.forEach(function (p) { c[p] = (c[p] || 0) + 1; });
+    });
+    return c;
+  }
+
+  // ClassicGroup.supportsProtocols: an empty group admits any member with a
+  // non-empty protocol list; otherwise the member must offer at least one
+  // protocol whose supporting count already equals the current member count.
+  function admits(inGroup, list) {
+    if (!inGroup.length) return list.length > 0;
+    var c = tally(inGroup);
+    for (var i = 0; i < list.length; i++) if (c[list[i]] === inGroup.length) return true;
+    return false;
+  }
+
+  // ClassicGroup.selectProtocol: candidates are the protocols supported by every
+  // member; each member votes for the first candidate in its own list; most
+  // votes wins.
+  function select(inGroup) {
+    if (!inGroup.length) return { candidates: [], votes: {}, winner: null, ballots: [] };
+    var c = tally(inGroup), candidates = [];
+    for (var p in c) if (c[p] === inGroup.length) candidates.push(p);
+    candidates.sort();
+    var votes = {}, ballots = [];
+    inGroup.forEach(function (m) {
+      var v = null;
+      for (var i = 0; i < m.list.length; i++) {
+        if (candidates.indexOf(m.list[i]) >= 0) { v = m.list[i]; break; }
+      }
+      ballots.push(v);
+      if (v) votes[v] = (votes[v] || 0) + 1;
+    });
+    var winner = null, best = -1;
+    candidates.forEach(function (x) {
+      var n = votes[x] || 0;
+      if (n > best) { best = n; winner = x; }
+    });
+    return { candidates: candidates, votes: votes, winner: winner, ballots: ballots };
+  }
+
+  // One step of a rolling restart: pods 0..k-1 have restarted with the new
+  // config, oldest first; pods k..N-1 never left and are still members.
+  function rollout(plan, N, k) {
+    var inGroup = [], locked = [];
+    for (var i = k; i < N; i++) inGroup.push({ id: i, neu: false, list: plan.old.slice() });
+    for (var j = 0; j < k; j++) {
+      locked.push({ id: j, neu: true, list: plan.neu.slice() });
+      var changed = true;
+      while (changed) {
+        changed = false;
+        for (var q = 0; q < locked.length; q++) {
+          if (admits(inGroup, locked[q].list)) {
+            inGroup.push(locked.splice(q, 1)[0]);
+            changed = true;
+            q--;
+          }
+        }
+      }
+    }
+    function byId(a, b) { return a.id - b.id; }
+    inGroup.sort(byId);
+    locked.sort(byId);
+    var sel = select(inGroup);
+    var voteOf = {};
+    inGroup.forEach(function (m, idx) { voteOf[m.id] = sel.ballots[idx]; });
+    return { inGroup: inGroup, locked: locked, sel: sel, voteOf: voteOf };
+  }
+
+  var out = {};
+  ["nout", "kout", "plout", "sel", "proto", "ingroup", "flip", "worst", "votes", "plog"]
+    .forEach(function (key) { out[key] = root.querySelector('[data-out="' + key + '"]'); });
+  var inp = {};
+  ["members", "rolled", "plan"].forEach(function (key) {
+    inp[key] = root.querySelector('[data-in="' + key + '"]');
+  });
+
+  function render() {
+    var N = Number(inp.members.value);
+    inp.rolled.max = String(N);
+    if (Number(inp.rolled.value) > N) inp.rolled.value = String(N);
+    var k = Number(inp.rolled.value);
+    var plan = PLANS[inp.plan.value];
+
+    var steps = [];
+    for (var s = 0; s <= N; s++) steps.push(rollout(plan, N, s));
+    var here = steps[k];
+
+    out.nout.textContent = String(N);
+    out.kout.textContent = k + " of " + N;
+    out.plout.textContent = inp.plan.options[inp.plan.selectedIndex].text.split(":")[0];
+
+    out.sel.textContent = here.sel.winner || "none";
+    out.proto.textContent = here.sel.winner
+      ? (COOPERATIVE[here.sel.winner] ? "COOPERATIVE" : "EAGER")
+      : "group is empty";
+    out.ingroup.textContent = here.inGroup.length + " of " + N;
+    out.ingroup.parentNode.dataset.state = here.locked.length ? "bad" : "";
+
+    var start = steps[0].sel.winner, flipAt = -1;
+    for (var s2 = 1; s2 <= N; s2++) {
+      if (steps[s2].sel.winner && steps[s2].sel.winner !== start) { flipAt = s2; break; }
+    }
+    out.flip.textContent = flipAt < 0 ? "never" : "pod " + flipAt;
+
+    var worst = N, worstAt = 0;
+    steps.forEach(function (st, i) {
+      if (st.inGroup.length < worst) { worst = st.inGroup.length; worstAt = i; }
+    });
+    out.worst.textContent = worst + " of " + N;
+    out.worst.parentNode.dataset.state = worst < N ? "bad" : "";
+
+    var rows = here.inGroup.concat(here.locked).sort(function (a, b) { return a.id - b.id; });
+    var vhtml = "";
+    rows.forEach(function (m) {
+      var isLocked = here.locked.indexOf(m) >= 0;
+      var items = m.list.map(function (p) {
+        var kind = (!isLocked && here.voteOf[m.id] === p)
+          ? "vote"
+          : (here.sel.candidates.indexOf(p) < 0 ? "out" : "");
+        return '<span class="dc-vitem"' + (kind ? ' data-kind="' + kind + '"' : "") + ">" + p + "</span>";
+      }).join("");
+      vhtml += '<div class="dc-vrow"' + (isLocked ? ' data-kind="locked"' : "") +
+        '><div class="dc-vname">pod ' + m.id + (m.neu ? " (new)" : " (old)") +
+        '</div><div class="dc-vlist">' + items + '</div><div class="dc-vstate">' +
+        (isLocked ? "locked out" : "vote " + (here.voteOf[m.id] || "none")) + "</div></div>";
+    });
+    out.votes.innerHTML = vhtml;
+    out.votes.setAttribute("aria-label",
+      "at " + k + " of " + N + " pods rolled, " + here.inGroup.length + " of " + N +
+      " pods are in the group running " + (here.sel.winner || "no protocol") + " and " +
+      here.locked.length + " " + (here.locked.length === 1 ? "pod is" : "pods are") +
+      " locked out with INCONSISTENT_GROUP_PROTOCOL");
+
+    var L = "";
+    for (var s3 = 0; s3 <= N; s3++) {
+      var st = steps[s3];
+      var prev = s3 > 0 ? steps[s3 - 1].sel.winner : null;
+      var kind = st.locked.length ? "bad" : (s3 > 0 && prev !== st.sel.winner ? "flip" : "");
+      var body;
+      if (!st.inGroup.length) {
+        body = "the group is <b>Empty</b> — every member has left. The next member to " +
+          "join sets the protocol, because there is nothing left to intersect against.";
+      } else {
+        var vs = st.sel.candidates.map(function (c) { return c + " " + (st.sel.votes[c] || 0); });
+        body = "<b>" + st.inGroup.length + "</b> of " + N + " pods in the group · candidates = {" +
+          st.sel.candidates.join(", ") + "} · votes " + vs.join(", ") +
+          " → <b>" + st.sel.winner + "</b> (" +
+          (COOPERATIVE[st.sel.winner] ? "cooperative" : "eager") + ")";
+        if (st.locked.length) {
+          body += ". <b>" + st.locked.length + "</b> restarted pod" +
+            (st.locked.length === 1 ? " offers" : "s offer") +
+            " nothing the current members all support, so JoinGroup returns " +
+            "<b>INCONSISTENT_GROUP_PROTOCOL</b> and " +
+            (st.locked.length === 1 ? "it consumes" : "they consume") + " nothing.";
+        } else if (s3 > 0 && steps[s3 - 1].locked.length) {
+          body += ". The last old member left, so the group passed through " +
+            "<b>Empty</b> — with nothing to intersect against, the admission test " +
+            "let the first retrying pod in and the rest followed it.";
+        }
+      }
+      L += '<div class="dc-log-row"' + (kind ? ' data-kind="' + kind + '"' : "") +
+        (s3 === k ? ' data-now="1"' : "") +
+        '><div class="dc-log-tag">pod ' + s3 + "</div><div>" + body + "</div></div>";
+    }
+    out.plog.innerHTML = L;
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("[data-in]"), function (el) {
+    el.addEventListener("input", render);
+    el.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+
+<section>
+  <h2>Checking it in a running system</h2>
+
+  <p>
+    Four checks, in the order that narrows fastest.
+  </p>
+
+  <p>
+    <strong>Which broker.</strong>
+    <code>kafka-consumer-groups.sh --bootstrap-server … --describe --group g --state</code>
+    prints a <code>COORDINATOR (ID)</code> column. Compare it against the hash:
+    if you know your group id you can compute the partition yourself and check
+    that the leadership of <code>__consumer_offsets-&lt;n&gt;</code> agrees. When
+    several groups misbehave at once, hash all of them; if they share a
+    partition or a broker, you have a coordinator problem rather than a consumer
+    problem.
+  </p>
+
+  <p>
+    <strong>Whether the offsets topic can survive a restart.</strong>
+    <code>kafka-topics.sh --describe --topic __consumer_offsets</code>. Any
+    partition whose <code>Isr</code> list is shorter than its
+    <code>Replicas</code> list is a group outage waiting for the next restart.
+    At replication factor 1 each broker is the only replica for its share of the
+    50 partitions, so losing one broker out of <em>n</em> puts roughly one group
+    in <em>n</em> into <code>COORDINATOR_NOT_AVAILABLE</code> — on a
+    three-broker cluster, about a third of them at once. You cannot raise this
+    with an <code>alter</code> on the config; the
+    topic is already created, so it takes a partition reassignment.
+  </p>
+
+  <p>
+    <strong>Which client is the leader.</strong> Add
+    <code>--members --verbose</code> to the <code>--describe</code> call and you
+    get every member id, host and assignment. The group leader is not marked,
+    but it is the member whose logs contain
+    <code>Finished assignment for group at generation</code> after the last
+    rebalance. <code>ConsumerCoordinator.onLeaderElected</code> logs that line
+    at <code>INFO</code>, so it is there without changing any log level, and it
+    appears in exactly one pod. Grep your fleet for it. Do not search for
+    <q>Performing assignment using strategy</q>, which sits three lines above it
+    in the same method: that one is <code>log.debug</code> and you will not see
+    it at a default configuration. If the pod the INFO line names is also the
+    one with the highest processing latency, the group's assignment latency is
+    that pod's latency.
+  </p>
+
+  <p>
+    <strong>What protocol the group actually settled on.</strong> The
+    <code>--state</code> output has an <code>ASSIGNMENT-STRATEGY</code> column,
+    and it is the coordinator's answer, not your configuration file's. If it
+    says <code>range</code> after you rolled out
+    <code>cooperative-sticky</code>, one member is still offering an older list
+    and the intersection has been decided by that member. If the group is
+    stuck in <code>PreparingRebalance</code> and the client logs show
+    <code>INCONSISTENT_GROUP_PROTOCOL</code>, the intersection is empty and you
+    are mid-way through a one-step assignor change.
+  </p>
+
+  <p>
+    <strong>Whether a deploy is quietly shrinking the group.</strong> This is
+    the one the panel above was built for, and it does not look like an error.
+    Every time a classic group settles, the coordinator broker logs
+    <code>Stabilized group &lt;id&gt; generation &lt;n&gt; with &lt;m&gt;
+    members</code> at <code>INFO</code>. Watch <code>&lt;m&gt;</code> across a
+    rolling deploy. If it counts <em>down</em> — 6, 5, 4 — while your pods are
+    all reporting healthy, the restarted pods are being refused at
+    <code>JoinGroup</code> and the group is running on the ones you have not
+    touched yet. Grep those pods for
+    <code>INCONSISTENT_GROUP_PROTOCOL</code>; the client logs the rejection and
+    retries silently forever, so nothing crashes and nothing restarts. A member
+    count that recovers to full only after the last pod restarts confirms it.
+  </p>
+
+  <div class="dc-quiz" id="dc-coord-quiz">
+    <p class="dc-quiz-q">
+      Two unrelated services both report their consumer groups hanging for
+      thirty seconds at a time, always together, while a third service on the
+      same cluster is fine. What is the first thing to compute?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="lag">The consumer lag on each group, to find which partitions are behind</button>
+      <button type="button" data-choice="hash" data-correct="1">The <code>__consumer_offsets</code> partition each group id hashes to, to see whether they share a coordinator</button>
+      <button type="button" data-choice="assignor">The assignment strategy each group negotiated, since a shared assignor would explain shared symptoms</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    What none of this fixes is the division of labour itself: an elected client
+    computing the assignment, a global barrier every member has to reach, and a
+    broker that can only wait. That is what
+    [[kafka-kip-848-rebalance-protocol|the KIP-848 consumer group protocol]]
+    rearranges — KIP-848 is Kafka Improvement Proposal 848 — by moving the
+    assignor onto the coordinator and reconciling members one at a time. It
+    reached general availability in Kafka 4.0, where
+    <code>GroupVersion.GV_1</code> (<q>Version 1 enables the consumer rebalance
+    protocol</q>) became the latest production feature level and
+    <code>group.coordinator.rebalance.protocols</code> gained
+    <code>consumer</code> in its default. So the broker is ready and the
+    consumer is not: <code>group.protocol</code> still defaults to
+    <code>classic</code> on the 4.3 client, and you have to set it to
+    <code>consumer</code> yourself. When you do,
+    <code>partition.assignment.strategy</code> stops being a valid consumer
+    config at all — <code>ConsumerConfig</code> lists it under
+    <code>CONSUMER_PROTOCOL_UNSUPPORTED_CONFIGS</code> — because the vote this
+    lesson just walked through no longer exists. Before that, the two clocks the coordinator runs
+    are worth understanding on their own —
+    [[kafka-consumer-rebalancing|what a rebalance actually costs]] — and if your
+    groups churn on every deploy,
+    [[kafka-static-membership|static membership]] changes what the coordinator
+    does when a member disappears.
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-coord-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    lag: "Lag tells you the groups are stalled, which you already know. It cannot distinguish a slow consumer from a coordinator that is unavailable, because both present as offsets that stop advancing.",
+    hash: "Right. Groups are placed on brokers by Utils.abs(groupId.hashCode()) % offsets.topic.num.partitions, so two unrelated services can share a coordinator by accident and will then fail together. Two groups failing in lockstep while a third is healthy is the signature of a shared coordinator, and it takes one hash to confirm.",
+    assignor: "The assignor is per-group and runs inside your own consumers, so two unrelated groups using the same assignor share no runtime at all. It cannot couple their failures."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

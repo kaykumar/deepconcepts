@@ -1,0 +1,138 @@
+{
+  "slug": "postgres-index-only-scans",
+  "title": "Index-Only Scans and the Visibility Map",
+  "aliases": [
+    "index-only scan",
+    "index only scan",
+    "Heap Fetches",
+    "visibility map",
+    "relallvisible",
+    "all-visible bit",
+    "covering index",
+    "INCLUDE columns"
+  ],
+  "technology": "Postgres",
+  "subsystem": [
+    "query planning",
+    "indexes",
+    "visibility"
+  ],
+  "difficulty": 4,
+  "readMinutes": 15,
+  "status": "published",
+  "tier": "pro",
+  "summary": "An index entry carries no visibility information, so an index-only scan checks the visibility map for each matching row's heap page and skips the heap only when that page's all-visible bit is set; the bit is set exclusively by vacuum and cleared by any write, so how fast the query runs is decided by when the table was last vacuumed.",
+  "misconception": "That an index-only scan does not read the table, so a covering index makes the heap irrelevant. It reads the heap for every row whose page is not marked all-visible in the visibility map, and only vacuum sets that bit while any write clears it — so on a table taking continuous writes an index-only scan does as many heap accesses as a plain index scan, in random order, and the planner picked it precisely because pg_class.relallvisible said it would not have to.",
+  "symptoms": [
+    "Index Only Scan but Heap Fetches is huge",
+    "Heap Fetches: 4823901",
+    "why is my index only scan slow",
+    "index only scan still reads the table",
+    "query is fast right after VACUUM and slow an hour later",
+    "covering index made no difference",
+    "count(*) slow even with an index only scan",
+    "relallvisible is 0 in pg_class",
+    "query plan changed after VACUUM ANALYZE but not after ANALYZE",
+    "index only scan slower than bitmap heap scan",
+    "heap fetches increased after moving to a new server",
+    "EXPLAIN shows Index Only Scan but the query does thousands of disk reads"
+  ],
+  "edges": [
+    {
+      "slug": "postgres-mvcc-vacuum",
+      "kind": "prerequisite",
+      "note": "Why visibility is a per-row question at all, and why vacuum sometimes cannot answer it."
+    },
+    {
+      "slug": "postgres-autovacuum-tuning",
+      "kind": "prerequisite",
+      "note": "Sets how often the bits get refreshed, which is what decides the steady-state heap fetch count."
+    },
+    {
+      "slug": "postgres-replication-slots",
+      "kind": "mentions",
+      "note": "A pinned xmin horizon stops vacuum marking any page all-visible, so index-only scans degrade cluster-wide."
+    },
+    {
+      "slug": "postgres-hot-updates",
+      "kind": "mentions",
+      "note": "A HOT update clears one page's bit instead of two, so it halves the damage per write."
+    },
+    {
+      "slug": "postgres-index-bloat",
+      "kind": "mentions",
+      "note": "Wide INCLUDE columns are the other cost of a covering index."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://stackoverflow.com/questions/33009865/why-index-only-scan-is-taking-so-long",
+      "source": "stackoverflow",
+      "signal": "16 votes, 7,147 views, 1 answer",
+      "weight": 7147,
+      "note": "The plain form of the misconception: the plan says Index Only Scan, so the time must be coming from somewhere else.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/30878761/postgres-index-only-scan-can-we-ignore-the-visibility-map-or-avoid-heap-fetches",
+      "source": "stackoverflow",
+      "signal": "11 votes, 2,422 views, 1 answer",
+      "weight": 2422,
+      "note": "Someone who has found the visibility map and wants to opt out of it, which is the right question with no answer.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/46004204/why-does-vacuum-analyze-change-query-plan-while-analyze-does-not",
+      "source": "stackoverflow",
+      "signal": "10 votes, 1,352 views, 1 answer",
+      "weight": 1352,
+      "note": "The planner-side half: statistics alone do not move the plan because the all-visible bits are what changed.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/50083597/why-postgresql-count-is-so-slow-even-with-index-only-scan",
+      "source": "stackoverflow",
+      "signal": "8 votes, 3,254 views, 1 answer",
+      "weight": 3254,
+      "note": "count(*) is the query people expect to be free once an index-only scan is chosen, and it is the one most exposed to heap fetches.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/255899/why-explain-doesnt-show-heap-fetches-for-index-scan",
+      "source": "stackoverflow",
+      "signal": "6 votes, 2,452 views, 1 answer",
+      "weight": 2452,
+      "note": "Shows that Heap Fetches is widely read as a property of index scans in general rather than the specific counter it is.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://dba.stackexchange.com/questions/311588/moving-from-amazon-rds-to-own-server-made-queries-slow-maybe-because-heap-fetch",
+      "source": "stackoverflow",
+      "signal": "2 votes, 1,109 views, 1 answer",
+      "weight": 1109,
+      "note": "A migration where the only difference was how recently the table had been vacuumed, diagnosed as a hardware problem.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/18/indexes-index-only-scans.html",
+      "source": "docs",
+      "signal": "official reference, PostgreSQL 18",
+      "note": "States the whole mechanism accurately in one paragraph, then buries the operational consequence in the phrase 'seldom-changing data'.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/18/storage-vm.html",
+      "source": "docs",
+      "signal": "official reference, PostgreSQL 18",
+      "note": "The one sentence that decides everything on this page: bits are only set by vacuum, and cleared by any data-modifying operation.",
+      "capturedAt": "2026-08-13"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-13",
+  "review": {
+    "passedAt": "2026-08-13",
+    "reviewer": "self-verified (author)",
+    "accuracyNotes": "Verified against PostgreSQL 18 documentation and REL_18_STABLE source. MECHANISM verified in src/backend/executor/nodeIndexonlyscan.c: for each index TID the executor calls VM_ALL_VISIBLE() and, when the bit is clear, does InstrCountTuples2(node, 1) followed by index_fetch_heap() — so Heap Fetches counts TUPLES, one per index entry whose page bit is clear, not pages. explain.c confirms the counter printed as \"Heap Fetches\" is instrument->ntuples2 and is emitted only for T_IndexOnlyScan and only under ANALYZE, which is why it never appears on a plain Index Scan. VISIBILITY MAP facts quoted from storage-vm.html: two bits per heap page, stored in a separate _vm fork, 'Visibility map bits are only set by vacuum, but are cleared by any data-modifying operations on a page', and the map is conservative (a set bit is always true, a clear bit may or may not be). The 'no performance advantage is gained over a standard index scan' wording and the INCLUDE-payload warning ('little point in including payload columns ... unless the table changes slowly enough') are verbatim from indexes-index-only-scans.html, as is the rule that the query must reference only columns available from the index. PLANNER SIDE verified in source rather than assumed: costsize.c cost_index() applies pages_fetched = ceil(pages_fetched * (1.0 - baserel->allvisfrac)) in all three correlation branches, and plancat.c estimate_rel_size() sets allvisfrac = relallvisible / curpages with the comment that relallvisible is used as-is because pages added since the last VACUUM are probably not all-visible. IMPORTANT CORRECTION MADE DURING WRITING: I had assumed ANALYZE leaves relallvisible alone. It does not — analyze.c calls visibilitymap_count() and passes the current count to vac_update_relstats(), so ANALYZE refreshes the estimate while only VACUUM can set the bits. The lesson now states that split explicitly and uses it to explain why VACUUM ANALYZE moves a plan when ANALYZE alone does not. autovacuum_vacuum_insert_threshold (default 1000) and its 0.2 scale factor confirmed as PG 13 features from runtime-config-autovacuum.html; BUFFERS defaulting to on with EXPLAIN ANALYZE is a PostgreSQL 18 change. Planner cost constants used in the model are the documented defaults: random_page_cost 4.0, cpu_tuple_cost 0.01, cpu_index_tuple_cost 0.005, cpu_operator_cost 0.0025. MODELLED AND DISCLOSED in the panel caption: writes land on uniformly random pages and each clears exactly one page's bit, where a real non-HOT update clears the old and the new page, so the modelled decay is optimistic; index leaf density is a flat 180 entries per page; the planner's page estimate uses the uncorrelated case rather than the full Mackert-Lohman interpolation; the all-visible survival probability is exp(-writes/pages), which is the exact uniform-random-placement result. The xmin-pin case is modelled as an all-visible fraction of zero, which is the steady state of a horizon that has been held long enough for earlier bits to be cleared, and the lesson says so. NOT MODELLED: the all-frozen bit, buffer cache state, and the actual timing of a random page read — no milliseconds are claimed anywhere; the cost readout is in PostgreSQL's own cost units using its real constants. Every quoted figure was read out of the shipped simulation: 2.1% all-visible and 9,760 heap fetches at 20 minutes and 1,000 writes/s, 14.7% at 10 minutes, 154 pages read versus 9,808 heap fetches at 64 rows per page, half the bits gone at 3.6 minutes and 90% at 12. All six controls were swept through their full ranges in a DOM harness with no runtime errors."
+  }
+}

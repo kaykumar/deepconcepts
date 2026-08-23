@@ -1,0 +1,156 @@
+{
+  "slug": "k8s-cpu-limits-throttling",
+  "title": "CPU Requests, Limits and CFS Throttling",
+  "aliases": [
+    "cpu limits",
+    "requests vs limits",
+    "cfs quota",
+    "cpu throttling",
+    "cpu.cfs_quota_us",
+    "cpu.cfs_period_us",
+    "millicores",
+    "cpu.shares",
+    "container_cpu_cfs_throttled_periods_total"
+  ],
+  "technology": "Kubernetes",
+  "subsystem": [
+    "scheduling",
+    "resource management",
+    "cgroups"
+  ],
+  "difficulty": 4,
+  "readMinutes": 14,
+  "status": "published",
+  "tier": "free",
+  "summary": "A CPU request sets the cgroup's scheduling weight and is the only number the scheduler places on; a CPU limit is converted to a CFS quota that refills every 100 ms, so a pod that spends its quota early is stopped outright for the rest of the period.",
+  "misconception": "That a CPU limit is a ceiling that caps speed, so setting one is harmless hygiene. It is a per-100ms budget: a multi-threaded process can burn the whole budget in a few milliseconds and then sit completely stopped for the remaining 80-90 ms, producing tail-latency spikes on a service averaging a third of its limit. Teams then read the throttling metric as a capacity signal and buy bigger nodes, which makes it worse.",
+  "edges": [
+    {
+      "slug": "k8s-scheduling",
+      "kind": "prerequisite",
+      "note": "The scheduler fits pods by requests only; limits play no part in placement, which is why raising a limit never moves a pod."
+    },
+    {
+      "slug": "k8s-qos-classes",
+      "kind": "next",
+      "note": "Whether requests equal limits decides the QoS class, and therefore eviction order and CPU manager eligibility."
+    },
+    {
+      "slug": "k8s-memory-limits-oomkill",
+      "kind": "contrasts-with",
+      "note": "CPU is compressible and gets throttled; memory is not and gets the container killed. The same YAML field means two very different things."
+    },
+    {
+      "slug": "k8s-cgroup-v2",
+      "kind": "mentions",
+      "note": "cpu.max and cpu.weight replace cpu.cfs_quota_us and cpu.shares, with a lossy conversion in the kubelet."
+    },
+    {
+      "slug": "k8s-cpu-manager-static",
+      "kind": "mentions",
+      "note": "The static policy gives Guaranteed pods exclusive cores, which is the only way to get a CPU ceiling without a CFS quota."
+    },
+    {
+      "slug": "k8s-hpa",
+      "kind": "mentions",
+      "note": "The HPA scales on utilisation of requests, so it is blind to throttling caused by limits."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://github.com/kubernetes/kubernetes/issues/67577",
+      "source": "github",
+      "signal": "97 reactions, 146 comments, open 2018-08-20 to 2020-11-01",
+      "weight": 146,
+      "note": "The canonical upstream thread, titled \"CFS quotas can lead to unnecessary throttling\" \u2014 two years of operators reporting throttling on pods well under their limit.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/53255956/what-is-the-meaning-of-cpu-and-core-in-kubernetes",
+      "source": "stackoverflow",
+      "signal": "49 votes, 110,726 views, 4 answers",
+      "weight": 110726,
+      "note": "A hundred thousand people arriving unsure what a millicore is \u2014 the unit is not the confusion, the enforcement mechanism behind it is.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/54819381/request-vs-limit-cpu-in-kubernetes-openshift",
+      "source": "stackoverflow",
+      "signal": "17 votes, 31,030 views, 1 answer",
+      "weight": 31030,
+      "note": "The requests-versus-limits question, still being asked at 31k views, with a single accepted answer that does not mention CFS quota at all.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/73475206/kubernetes-throttling-jvm-application-that-isnt-hitting-cpu-quota",
+      "source": "stackoverflow",
+      "signal": "0 votes, 2,516 views, 1 answer",
+      "weight": 2516,
+      "note": "The exact failure this lesson simulates, and the shape of a question people keep landing on and leaving unsatisfied: zero votes, thousands of views.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/67319184/i-am-experiencing-a-lot-of-cpu-throttling-on-my-k8s-cluster-do-i-have-the-hig",
+      "source": "stackoverflow",
+      "signal": "4 votes, 4,488 views, 3 answers",
+      "weight": 4488,
+      "note": "Operators cannot tell the pre-5.4 kernel bug apart from ordinary burst throttling, which is the diagnostic step this lesson makes concrete.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://github.com/kubernetes/kubernetes/issues/97445",
+      "source": "github",
+      "signal": "21 reactions, 42 comments, still open",
+      "weight": 42,
+      "note": "Titled \"CPU Throttling on Linux kernel 5.4.0-1029-aws\" \u2014 evidence that people still attribute ordinary quota exhaustion to the kernel bug years after it was fixed.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=32996059",
+      "source": "hackernews",
+      "signal": "47 points, 27 comments",
+      "weight": 47,
+      "note": "\"For the love of god, stop using CPU limits on Kubernetes\" \u2014 comment count against points shows an argument, not a consensus.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=40856297",
+      "source": "hackernews",
+      "signal": "22 points, 23 comments",
+      "weight": 23,
+      "note": "The same post reposted and re-argued two years later, still splitting the room.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://docs.kernel.org/scheduler/sched-bwc.html",
+      "source": "docs",
+      "signal": "primary reference for CFS bandwidth control",
+      "note": "Defines the 100 ms default period, the 1 ms minimum and 1 s maximum, and the 5 ms sched_cfs_bandwidth_slice_us transfer to per-CPU run queues that the Kubernetes docs never mention.",
+      "capturedAt": "2026-08-12"
+    },
+    {
+      "url": "https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/",
+      "source": "docs",
+      "signal": "official reference for requests and limits",
+      "note": "States that limits are \"enforced by CPU throttling\" and stops there \u2014 it never says the quota is per-period or that the container is stopped, not slowed.",
+      "capturedAt": "2026-08-12"
+    }
+  ],
+  "discoveredAt": "2026-08-12",
+  "publishedAt": "2026-08-13",
+  "review": {
+    "passedAt": "2026-08-13",
+    "reviewer": "orchestrator (scoped)",
+    "accuracyNotes": "VERIFIED: cpu.cfs_period_us default of 100000 microseconds (100ms) as used throughout the lesson, and the cgroup v1 cpu.shares / cgroup v2 cpu.weight distinction. The lesson's treatment of the pre-5.4 CFS slice-expiry bug is notably careful \u2014 it explicitly argues the common 'fixed in 5.4' shorthand is too generous and bounds the claim to the 1ms local-runtime residue, which is the correct nuance rather than the usual overstatement. Structural checks passed: 6 working controls, correct paywall split. NOT VERIFIED against kernel source: the 5ms scheduler slice figure, the exact upstream commit and release for the expiry fix, and the per-period quota accounting in the simulation model. Scoped orchestrator review, NOT the full claim-by-claim gate the other lessons received: the delegated reviewer for this lesson was terminated by an account session limit part-way through, so this is a narrower pass. Headline configuration defaults were verified against primary sources; the simulation model and the remaining prose claims were NOT independently re-derived. Re-run the review-lesson skill on this lesson for a full gate."
+  },
+  "symptoms": [
+    "cpu throttling at low usage",
+    "container_cpu_cfs_throttled_seconds_total high",
+    "pod slow but cpu not maxed",
+    "p99 latency spikes kubernetes",
+    "cpu limit causing latency",
+    "should I set cpu limits",
+    "throttled 30% utilization",
+    "cfs quota kubernetes"
+  ]
+}

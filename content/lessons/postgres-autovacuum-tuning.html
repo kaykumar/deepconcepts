@@ -1,0 +1,1002 @@
+<section>
+  <p class="dc-lede">
+    <code>autovacuum_max_workers</code> is not a throughput setting. Autovacuum
+    gets one budget of I/O per second for the entire cluster, and that budget is
+    divided among the workers that happen to be running. Three workers each move
+    at a third of the speed one worker would. The total work done per second is
+    identical, and on your largest table more workers make things measurably
+    worse.
+  </p>
+
+  <p>
+    The budget is two settings multiplied out.
+    <code>autovacuum_vacuum_cost_limit</code> is how much accounting cost a
+    vacuum may accumulate before it must sleep, and
+    <code>autovacuum_vacuum_cost_delay</code> is how long it sleeps. At the
+    PostgreSQL&nbsp;18 defaults — a limit of 200, inherited from
+    <code>vacuum_cost_limit</code>, and a delay of 2&nbsp;ms — that is 200 cost
+    units every 2&nbsp;ms, or <b>100,000 cost units per second</b>. Vacuum is
+    charged 20 units for every 8&nbsp;kB page it dirties and 2 for every page it
+    reads from disk, so the ceiling is roughly 41&nbsp;MB/s of dirtied pages, or
+    410&nbsp;MB/s if it is only reading. That is the whole cluster's allowance,
+    on any hardware, whether you run one worker or eight.
+  </p>
+
+  <p>
+    The panel runs 24 hours of an update-heavy cluster: six tables,
+    13,500&nbsp;updates per second between them, and a 25&nbsp;GB
+    <code>orders</code> table with 200&nbsp;million rows and 12&nbsp;GB of
+    indexes. Every control re-runs the whole day, so read each change as a fresh
+    24 hours. Start by dragging <b>autovacuum_max_workers</b> from 1 to 8 and
+    watching the two numbers that matter: peak dead rows in <code>orders</code>
+    barely moves, and cluster vacuum rate does not move at all.
+  </p>
+
+  <div class="dc-sim" id="dc-autovac">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">autovacuum_max_workers<b data-out="maxw">3</b></span>
+          <input type="range" min="1" max="8" value="3" step="1" data-in="maxw">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">autovacuum_vacuum_cost_limit<b data-out="limit">200</b></span>
+          <input type="range" min="200" max="4000" value="200" step="200" data-in="limit">
+        </label>
+      </div>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">autovacuum_vacuum_cost_delay<b data-out="delay">2 ms</b></span>
+          <input type="range" min="1" max="40" value="4" step="1" data-in="delay">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">orders scale_factor<b data-out="scale">0.200</b></span>
+          <input type="range" min="2" max="200" value="200" step="2" data-in="scale">
+        </label>
+      </div>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">cluster write rate<b data-out="mult">13,500/s</b></span>
+          <input type="range" min="5" max="40" value="10" step="5" data-in="mult">
+        </label>
+        <div class="dc-toggles">
+          <label class="dc-toggle">
+            <input type="checkbox" data-in="pt">
+            <span>per-table cost limit of 2,000 on <code>orders</code></span>
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      The launcher wakes every 60&nbsp;s, the <code>autovacuum_naptime</code>
+      default, and starts at most one new worker each time. A worker takes
+      eligible tables one after another until none are left, then exits. Rows
+      average 128&nbsp;bytes, so 64 fit in an 8&nbsp;kB page.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="peak">—</b><span>peak dead rows in orders</span></div>
+      <div class="dc-readout"><b data-out="rate">—</b><span>cluster vacuum rate</span></div>
+      <div class="dc-readout"><b data-out="passes">—</b><span>orders vacuumed, in 24 h</span></div>
+      <div class="dc-readout"><b data-out="longest">—</b><span>longest single pass</span></div>
+      <div class="dc-readout"><b data-out="starve">—</b><span>longest wait for a free worker</span></div>
+      <div class="dc-readout"><b data-out="spent">—</b><span>total vacuum cost units</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>What each table was doing, midnight to midnight</figcaption>
+      <div class="dc-gantt" data-out="gantt" role="img" aria-label="per-table autovacuum timeline"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> a worker is vacuuming it ·
+        <span class="dc-swatch dc-swatch--warm"></span> over its threshold, waiting for a free worker ·
+        <span class="dc-swatch dc-swatch--hot"></span> more than twice its threshold in dead rows ·
+        unshaded is below the threshold, which is the healthy state
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Dead rows in orders over the 24 hours</figcaption>
+      <div class="dc-bars" data-out="bars" role="img" aria-label="dead rows in orders over time"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--hot"></span> above the trigger threshold ·
+        <span class="dc-swatch dc-swatch--calm"></span> below it
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      Costs are a model, not a benchmark. Page accounting is the real one — 2
+      units for a page read, 20 for a page dirtied, 1 for a page already in
+      shared buffers — but the model assumes every heap page vacuum touches must
+      be read from disk and dirtied, spreads updates uniformly across pages, and
+      charges one full index scan per pass unless the 2% bypass applies. It does
+      not model freezing, the wraparound failsafe, TOAST tables, index page
+      splits, or an autovacuum cancelled by a conflicting lock. The trigger
+      arithmetic, the cost parameters, the balancing rule and the bypass rule are
+      PostgreSQL&nbsp;18's actual ones.
+    </p>
+  </div>
+
+  <p>
+    At the defaults, eight workers and one worker vacuum <code>orders</code>
+    exactly four times each, peaking at 44.4&nbsp;million and 42.5&nbsp;million
+    dead rows respectively — a difference of 4%, in the wrong direction. What
+    does change is who suffers. With one worker, <code>job_queue</code> — a
+    500,000-row table taking 4,000&nbsp;updates per second — waits up to
+    32&nbsp;minutes for its turn and peaks at 7.8&nbsp;million dead rows. With
+    eight, it waits 4 minutes and peaks at 1.3&nbsp;million. The workers did not
+    add capacity. They changed the queue discipline.
+  </p>
+
+<style>
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-gantt-row {
+    display: grid;
+    grid-template-columns: 7.5rem 1fr;
+    align-items: center;
+    gap: 0.7rem;
+  }
+  .dc-gantt-name {
+    font: 500 0.68rem/1.2 var(--mono);
+    color: var(--muted);
+    text-align: right;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .dc-gantt-row .dc-lane { height: 15px; }
+  .dc-gantt-axis {
+    display: flex;
+    justify-content: space-between;
+    font: 500 0.6rem/1 var(--mono);
+    color: var(--muted);
+    margin: 0.4rem 0 0 8.2rem;
+  }
+  .dc-log {
+    margin-top: 1.25rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 7.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="good"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="bad"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="plain"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+  .dc-code {
+    border: 1px solid var(--rule);
+    background: var(--surface);
+    border-radius: 2px;
+    padding: 0.85rem 0.95rem;
+    overflow-x: auto;
+    font-size: 0.78rem;
+    line-height: 1.6;
+  }
+  .dc-code code {
+    background: none;
+    border: 0;
+    padding: 0;
+    font-size: 1em;
+    white-space: pre;
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-autovac");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var PAGE = 8192, HIT = 1, MISS = 2, DIRTY = 20;
+  var NAPTIME = 60, DT = 2, DAY = 86400, BASE = 50, MAXTHR = 100000000;
+
+  var TABLES = [
+    { n: "orders",      rows: 200000000, pages: 3125000, idx: 1500000, upd: 2000 },
+    { n: "order_items", rows: 60000000,  pages: 937500,  idx: 600000,  upd: 1200 },
+    { n: "carts",       rows: 20000000,  pages: 312500,  idx: 150000,  upd: 800 },
+    { n: "inventory",   rows: 12000000,  pages: 187500,  idx: 120000,  upd: 2500 },
+    { n: "sessions",    rows: 4000000,   pages: 62500,   idx: 30000,   upd: 3000 },
+    { n: "job_queue",   rows: 500000,    pages: 7813,    idx: 6000,    upd: 4000 }
+  ];
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  function num(v) {
+    return Math.round(v).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  }
+  function big(v) {
+    if (v >= 1e6) return (v / 1e6).toFixed(1) + "M";
+    if (v >= 1e3) return Math.round(v / 1e3) + "k";
+    return String(Math.round(v));
+  }
+  function mins(s) {
+    if (s < 60) return Math.round(s) + " s";
+    if (s < 5400) return Math.round(s / 60) + " min";
+    return (s / 3600).toFixed(1) + " h";
+  }
+  function clock(s) {
+    var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+    return (h < 10 ? "0" : "") + h + ":" + (m < 10 ? "0" : "") + m;
+  }
+  function gb(pages) { return (pages * PAGE / 1073741824).toFixed(1) + " GB"; }
+
+  // The cost of one vacuum pass over `tb` with D dead rows waiting. Heap pages
+  // that hold no dead row are skipped via the visibility map; the indexes are
+  // read in full unless the 2%-of-pages bypass applies.
+  function jobCost(tb, D) {
+    var rpp = tb.rows / tb.pages;
+    var pages = tb.pages + Math.ceil(D / rpp);
+    var pd = Math.min(pages, Math.round(pages * (1 - Math.exp(-D / pages))));
+    var bypass = pd < pages * 0.02 && D * 4 < 32 * 1024 * 1024;
+    var heap = pd * (MISS + DIRTY + HIT);
+    var index = bypass ? 0 : Math.round(tb.idx * (MISS + DIRTY * (1 - Math.exp(-D / tb.idx))));
+    return { cost: heap + index, pd: pd, pages: pages, bypass: bypass, index: index, heap: heap };
+  }
+
+  function simulate(cfg) {
+    var T = TABLES.map(function (t) {
+      return {
+        n: t.n, rows: t.rows, pages: t.pages, idx: t.idx,
+        upd: t.upd * cfg.mult, scale: t.n === "orders" ? cfg.scale : 0.2,
+        dead: 0, job: null, passes: 0, peak: 0, worstWait: 0, curWait: 0,
+        longest: 0, longestLimit: 0, unfinished: null
+      };
+    });
+    var thrOf = function (tb) { return Math.min(MAXTHR, BASE + tb.scale * tb.rows); };
+    var workers = [], lanes = T.map(function () { return []; });
+    var spent = 0, busy = 0, concur = 0, bars = [], peakConcur = 0;
+    var firstFire = null, worstStarve = null;
+    var t, i, k;
+
+    function claim(now) {
+      for (var j = 0; j < T.length; j++) {
+        var tb = T[j];
+        if (!tb.job && tb.dead >= thrOf(tb)) {
+          tb.job = { deadAt: tb.dead, info: jobCost(tb, tb.dead), done: 0, start: now, limit: 0 };
+          tb.job.cost = tb.job.info.cost;
+          return tb;
+        }
+      }
+      return null;
+    }
+
+    for (t = DT; t <= DAY; t += DT) {
+      for (i = 0; i < T.length; i++) {
+        T[i].dead += T[i].upd * DT;
+        if (T[i].dead > T[i].peak) T[i].peak = T[i].dead;
+      }
+
+      if (t % NAPTIME === 0) {
+        var elig = T.filter(function (tb) { return !tb.job && tb.dead >= thrOf(tb); });
+        if (elig.length) {
+          if (workers.length < cfg.maxw) {
+            var got = claim(t);
+            workers.push(got);
+            if (!firstFire && got.n === "orders") {
+              firstFire = { t: t, thr: thrOf(got), dead: got.job.deadAt, info: got.job.info, nw: workers.length };
+            }
+          }
+          for (k = 0; k < elig.length; k++) {
+            var e = elig[k];
+            if (e.job) continue;
+            e.curWait += NAPTIME;
+            if (e.curWait > e.worstWait) e.worstWait = e.curWait;
+            if (!worstStarve || e.curWait > worstStarve.wait) {
+              worstStarve = {
+                n: e.n, wait: e.curWait, t: t, dead: e.dead, thr: thrOf(e), rows: e.rows,
+                busy: workers.map(function (w) { return w.n; })
+              };
+            }
+          }
+        }
+      }
+
+      var bal = 0;
+      for (i = 0; i < workers.length; i++) if (!(cfg.pt && workers[i].n === "orders")) bal++;
+      for (i = 0; i < workers.length; i++) {
+        var wk = workers[i];
+        var lim = (cfg.pt && wk.n === "orders")
+          ? cfg.ptLimit
+          : Math.max(Math.floor(cfg.limit / Math.max(bal, 1)), 1);
+        wk.job.done += (lim / cfg.delay) * 1000 * DT;
+        wk.job.limit = lim;
+        spent += (lim / cfg.delay) * 1000 * DT;
+      }
+      if (workers.length) {
+        busy += DT;
+        concur += workers.length * DT;
+        if (workers.length > peakConcur) peakConcur = workers.length;
+      }
+
+      var next = [];
+      for (i = 0; i < workers.length; i++) {
+        var wt = workers[i];
+        if (wt.job.done < wt.job.cost) { next.push(wt); continue; }
+        wt.dead -= wt.job.deadAt;
+        wt.passes++;
+        wt.curWait = 0;
+        var dur = t - wt.job.start;
+        if (dur > wt.longest) { wt.longest = dur; wt.longestLimit = wt.job.limit; }
+        if (firstFire && wt.n === "orders" && !firstFire.dur) {
+          firstFire.dur = dur;
+          firstFire.limit = wt.job.limit;
+        }
+        wt.job = null;
+        var nx = claim(t);
+        if (nx) next.push(nx);
+      }
+      workers = next;
+
+      if (t % 120 === 0) {
+        for (i = 0; i < T.length; i++) {
+          var tb2 = T[i], thr2 = thrOf(tb2);
+          lanes[i].push(tb2.job ? "vac" : tb2.dead >= 2 * thr2 ? "behind" : tb2.dead >= thr2 ? "wait" : "ok");
+        }
+      }
+      if (t % 600 === 0) bars.push({ dead: T[0].dead, over: T[0].dead >= thrOf(T[0]) });
+    }
+
+    for (i = 0; i < T.length; i++) {
+      if (T[i].job) {
+        T[i].unfinished = {
+          pct: 100 * T[i].job.done / T[i].job.cost,
+          since: T[i].job.start,
+          info: T[i].job.info
+        };
+      }
+    }
+
+    return {
+      T: T, lanes: lanes, bars: bars, spent: spent, busy: busy, peakConcur: peakConcur,
+      meanConcur: concur / Math.max(busy, 1), thrOf: thrOf, firstFire: firstFire,
+      worstStarve: worstStarve, rate: (cfg.limit / cfg.delay) * 1000
+    };
+  }
+
+  function buildLog(m, cfg) {
+    var log = [];
+    var orders = m.T[0];
+    var perWorker = Math.max(Math.floor(cfg.limit / cfg.maxw), 1);
+
+    log.push({
+      kind: "plain", tag: "budget",
+      text: "cost limit <b>" + num(cfg.limit) + "</b> ÷ delay <b>" + cfg.delay +
+        " ms</b> = <b>" + num(m.rate) + " cost units per second</b> for the whole cluster: " +
+        (m.rate / DIRTY * PAGE / 1e6).toFixed(0) + " MB/s if every page is dirtied, " +
+        (m.rate / MISS * PAGE / 1e6).toFixed(0) + " MB/s if every page is only read. " +
+        "With all " + cfg.maxw + " worker(s) running, each is allowed " + num(cfg.limit) +
+        " ÷ " + cfg.maxw + " = <b>" + num(perWorker) + "</b> units per sleep. " +
+        (cfg.maxw > 1
+          ? "The sum is the same number it was at one worker."
+          : "One worker holds the entire limit.") +
+        (cfg.pt ? " orders is exempt: a table with its own cost storage parameter is left out of the balancing entirely and keeps all " + num(cfg.ptLimit) + " units." : "")
+    });
+
+    if (m.firstFire) {
+      var ff = m.firstFire;
+      log.push({
+        kind: "plain", tag: "trigger",
+        text: "t=" + clock(ff.t) + ". orders becomes eligible: <b>" + num(ff.dead) +
+          "</b> dead rows against a threshold of " + num(BASE) + " + " + cfg.scale.toFixed(3) +
+          " × 200,000,000 reltuples = <b>" + num(ff.thr) + "</b>" +
+          (ff.thr >= MAXTHR ? ", itself capped by autovacuum_vacuum_max_threshold" : "") +
+          ". A worker takes it, making " + ff.nw + " worker(s) active."
+      });
+      log.push({
+        kind: "plain", tag: "the pass",
+        text: "the heap has grown to " + num(ff.info.pages) + " pages (" + gb(ff.info.pages) +
+          "). <b>" + num(ff.info.pd) + "</b> of them hold at least one dead row, so the visibility map " +
+          "lets vacuum skip " + num(ff.info.pages - ff.info.pd) + " and it must read and dirty the rest: " +
+          num(ff.info.heap) + " units. " +
+          (ff.info.bypass
+            ? "Index vacuuming is <b>bypassed</b>: fewer than 2% of pages carry a dead line pointer, so the 12 GB of indexes are not read at all."
+            : "Index vacuuming is not bypassed — " + (100 * ff.info.pd / ff.info.pages).toFixed(1) +
+              "% of pages carry a dead line pointer, over the 2% cut-off — so all 1,500,000 index pages are scanned: " +
+              num(ff.info.index) + " units.") +
+          " Total <b>" + num(ff.info.cost) + " cost units</b>, which is " +
+          mins(ff.info.cost / m.rate) + " of vacuuming if this worker had the budget to itself."
+      });
+      if (ff.dur) {
+        log.push({
+          kind: ff.dur > 3600 ? "bad" : "good", tag: "finished",
+          text: "it actually took <b>" + mins(ff.dur) + "</b>, ending at t=" + clock(ff.t + ff.dur) +
+            ". It held " + num(ff.limit) + " of the " + num(cfg.limit) + " cost units at the end" +
+            (ff.limit < cfg.limit
+              ? ", the rest going to the " + (Math.round(cfg.limit / ff.limit) - 1) +
+                " other worker(s) running alongside it. "
+              : ", with no other worker to share with. ") +
+            num(ff.dead) + " dead rows removed; " + num(orders.upd * ff.dur) +
+            " new ones were created while it worked, and none of those were removable by this pass."
+        });
+      } else if (orders.unfinished) {
+        log.push({
+          kind: "bad", tag: "never finished",
+          text: "a pass that started at t=" + clock(orders.unfinished.since) +
+            " was still running at midnight, <b>" + orders.unfinished.pct.toFixed(0) +
+            "% complete</b> after " + mins(DAY - orders.unfinished.since) +
+            ". Autovacuum is not idle and not broken. It is moving at exactly the rate you configured."
+        });
+      }
+    } else {
+      log.push({
+        kind: "plain", tag: "trigger",
+        text: "orders never reached its threshold of " + num(BASE + cfg.scale * 200000000) +
+          " dead rows in 24 hours, so no round ever ran on it."
+      });
+    }
+
+    if (m.worstStarve && m.worstStarve.wait >= NAPTIME) {
+      var s = m.worstStarve;
+      log.push({
+        kind: s.wait > 1800 ? "bad" : "warn", tag: "no worker",
+        text: "<b>" + s.n + "</b> spent <b>" + mins(s.wait) + "</b> over its threshold with no worker free" +
+          (s.busy.length ? " (all " + s.busy.length + " were busy on " + s.busy.join(", ") + ")" : "") +
+          ". By t=" + clock(s.t) + " it held " + num(s.dead) + " dead rows against " + num(s.rows) +
+          " live ones. Nothing was wrong with that table; it was queued behind bigger ones."
+      });
+    }
+
+    log.push({
+      kind: orders.peak > orders.rows * 0.3 ? "bad" : orders.peak > orders.rows * 0.05 ? "warn" : "good",
+      tag: "orders",
+      text: "vacuumed <b>" + orders.passes + "</b> time(s) in 24 hours, longest pass " + mins(orders.longest) +
+        ". Peak dead rows <b>" + num(orders.peak) + "</b>, which is " +
+        (100 * orders.peak / orders.rows).toFixed(1) + "% of the live row count and about " +
+        gb(Math.ceil(orders.peak / 64)) + " of heap. " +
+        (orders.passes > 0
+          ? "The floor on that number is whatever accumulates during one pass, so it cannot go below " +
+            num(orders.upd * orders.longest) + " no matter how low you push the threshold."
+          : "It never completed a pass, so there is no floor — the number simply grows.")
+    });
+
+    log.push({
+      kind: "plain", tag: "cluster",
+      text: "at least one worker was running for <b>" + (100 * m.busy / DAY).toFixed(0) +
+        "%</b> of the day, " + m.meanConcur.toFixed(2) + " workers on average and " + m.peakConcur +
+        " at the peak. Total spend <b>" + (m.spent / 1e6).toFixed(0) +
+        "M cost units</b> — which is simply " + num(m.rate) + " units/s × the time any worker was awake. " +
+        "That product, not the worker count, is the whole of autovacuum's capacity."
+    });
+
+    return log;
+  }
+
+  function render() {
+    var cfg = {
+      maxw: +input("maxw").value,
+      limit: +input("limit").value,
+      delay: +input("delay").value / 2,
+      scale: +input("scale").value / 1000,
+      mult: +input("mult").value / 10,
+      pt: input("pt").checked,
+      ptLimit: 2000
+    };
+
+    out.maxw.textContent = cfg.maxw;
+    out.limit.textContent = cfg.limit === 200 ? "200 (default)" : num(cfg.limit);
+    out.delay.textContent = cfg.delay + " ms";
+    out.scale.textContent = cfg.scale.toFixed(3);
+    out.mult.textContent = num(13500 * cfg.mult) + "/s";
+
+    var m = simulate(cfg);
+    var orders = m.T[0];
+
+    out.peak.textContent = big(orders.peak);
+    out.rate.textContent = m.rate >= 1e6
+      ? (m.rate / 1e6).toFixed(1) + "M u/s"
+      : num(m.rate / 1000) + "k u/s";
+    out.passes.textContent = orders.passes + (orders.unfinished ? " + 1 running" : "");
+    out.passes.parentNode.dataset.state = orders.passes === 0 ? "warn" : "";
+    out.longest.textContent = orders.unfinished
+      ? "≥ " + mins(DAY - orders.unfinished.since)
+      : mins(orders.longest);
+    out.longest.parentNode.dataset.state = (orders.unfinished || orders.longest > 3600) ? "warn" : "";
+    var ws = m.worstStarve ? m.worstStarve.wait : 0;
+    out.starve.textContent = ws ? mins(ws) : "none";
+    out.starve.parentNode.dataset.state = ws > 1800 ? "warn" : "";
+    out.spent.textContent = (m.spent / 1e6).toFixed(0) + "M";
+
+    var kindOf = { vac: "", wait: "spill", behind: "max" };
+    var total = m.lanes[0].length;
+    out.gantt.innerHTML = m.T.map(function (tb, i) {
+      var lane = m.lanes[i], runs = [], startAt = 0, cur = lane[0];
+      for (var p = 1; p <= lane.length; p++) {
+        if (p === lane.length || lane[p] !== cur) {
+          if (cur !== "ok") {
+            runs.push('<i class="dc-slice" data-kind="' + kindOf[cur] + '" style="left:' +
+              (100 * startAt / total).toFixed(3) + "%;width:" +
+              (100 * (p - startAt) / total).toFixed(3) + '%"></i>');
+          }
+          startAt = p;
+          cur = lane[p];
+        }
+      }
+      return '<div class="dc-gantt-row"><span class="dc-gantt-name">' + tb.n +
+        '</span><div class="dc-lane">' + runs.join("") + "</div></div>";
+    }).join("") + '<div class="dc-gantt-axis"><span>00:00</span><span>06:00</span>' +
+      "<span>12:00</span><span>18:00</span><span>24:00</span></div>";
+    out.gantt.setAttribute(
+      "aria-label",
+      "Over 24 hours, orders was vacuumed " + orders.passes + " times and peaked at " +
+      num(orders.peak) + " dead rows; the longest any table waited for a free worker was " +
+      (ws ? mins(ws) : "under a minute") + "."
+    );
+
+    var maxDead = 1;
+    m.bars.forEach(function (b) { if (b.dead > maxDead) maxDead = b.dead; });
+    out.bars.innerHTML = m.bars.map(function (b) {
+      return '<div class="dc-bar" data-kind="' + (b.over ? "max" : "") + '" style="height:' +
+        Math.max(1, (b.dead / maxDead) * 100) + '%"></div>';
+    }).join("");
+    out.bars.setAttribute(
+      "aria-label",
+      "Dead rows in orders peak at " + num(orders.peak) + " and end the day at " + num(orders.dead) + "."
+    );
+
+    out.log.innerHTML = buildLog(m, cfg).map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '"><span class="dc-log-tag">' +
+        l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  var queued = false;
+  function schedule() {
+    if (queued) return;
+    queued = true;
+    window.requestAnimationFrame(function () { queued = false; render(); });
+  }
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", schedule);
+    n.addEventListener("change", schedule);
+  });
+
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Where the workers actually hurt</h2>
+
+  <p>
+    Push <b>cluster write rate</b> to 40,500 updates per second — three times the
+    default — and leave everything else alone. Now the cluster is busy 85% of the
+    day and workers genuinely overlap. <code>orders</code> peaks at
+    60.1&nbsp;million dead rows and its longest pass takes 56&nbsp;minutes.
+  </p>
+
+  <p>
+    Now raise <b>autovacuum_max_workers</b> to 8. <code>orders</code> peaks at
+    <b>74.9&nbsp;million</b> and its longest pass takes <b>97&nbsp;minutes</b>.
+    Adding five workers made the important table 25% more bloated. The decision
+    log says why in one line: the first pass on <code>orders</code> ended holding
+    40 of the 200 cost units, because four other workers were running and the
+    limit was divided five ways.
+  </p>
+
+  <p>
+    This is the documented behaviour, stated once in the reference for a setting
+    almost nobody touches. <code>autovacuum_vacuum_cost_limit</code> "is
+    distributed proportionally among the running autovacuum workers, if there is
+    more than one, so that the sum of the limits for each worker does not exceed
+    the value of this variable." Section 24.1.6 puts it as a design goal: the
+    balancing exists "so that the total I/O impact on the system is the same
+    regardless of the number of workers actually running." Workers are a
+    concurrency setting. They decide how many tables can be in progress at once,
+    and therefore how long a small table waits behind a large one. They have
+    never decided how fast.
+  </p>
+
+  <p>
+    Which is not to say the default of 3 is right. Look at
+    <code>job_queue</code> in the timeline at one worker: a 500,000-row table
+    absorbing 4,000&nbsp;updates a second, sitting orange for half an hour at a
+    time because the single worker is 20 minutes into <code>orders</code>. Small
+    hot tables are exactly what extra workers are for. Just do not expect them to
+    reduce the bloat on the table that is holding the worker.
+  </p>
+
+  <p>
+    The setting that does change capacity is the pair the log calls the budget.
+    Put the write rate back to 40,500 and drag
+    <code>autovacuum_vacuum_cost_limit</code> from 200 to 2,000. Peak dead rows
+    in <code>orders</code> falls from 60.1&nbsp;million to
+    <b>41.4&nbsp;million</b>, the longest pass drops from 56&nbsp;minutes to
+    3&nbsp;minutes, and the cluster now has a worker awake only 12% of the day
+    instead of 85%. Ten times the budget, ten times the throughput. Halving
+    <code>autovacuum_vacuum_cost_delay</code> from 2&nbsp;ms to 1&nbsp;ms does
+    exactly the same thing, for the same reason — the rate is the quotient of the
+    two.
+  </p>
+
+  <p>
+    One caution about the delay, from the documentation rather than the model:
+    "keep <code>vacuum_cost_delay</code> as small as your platform will
+    consistently measure; large delays are not helpful." Sub-millisecond sleeps
+    are not accurately measurable everywhere. If you are already at 1&nbsp;ms,
+    raise the limit rather than shaving the delay further.
+  </p>
+</section>
+
+<section>
+  <h2>Why the pass costs what it costs</h2>
+
+  <p>
+    Nothing above is tunable without knowing what a pass has to do. A vacuum of
+    one table is three pieces of work, and only the first one scales with how
+    much garbage there is.
+  </p>
+
+  <p>
+    <b>The heap scan.</b> Vacuum reads every page that is not marked all-visible
+    in [[postgres-index-only-scans|the visibility map]] — the one-bit-per-page
+    fork that records which pages contain only rows visible to every transaction.
+    A page it must clean costs 2 units to read and 20 to dirty. At the default
+    trigger, <code>orders</code> has 40&nbsp;million dead rows spread over
+    3.75&nbsp;million pages, which means essentially every page has at least one,
+    so nothing is skipped: 86.3&nbsp;million cost units before a single index is
+    touched. Note the version dependency: <code>vacuum_cost_page_miss</code> was
+    10 rather than 2 until PostgreSQL&nbsp;14, so on an older server the same
+    heap scan is charged five times as much for its reads.
+  </p>
+
+  <p>
+    <b>The index scans.</b> To delete an index entry pointing at a dead row,
+    Postgres has to find it, and a B-tree offers no way to look up an entry by
+    the row it points at. So it reads the entire index, every time. All
+    12&nbsp;GB of <code>orders</code>' indexes are scanned to remove 40&nbsp;million
+    pointers, and they would be scanned to remove 400. That is a flat
+    33&nbsp;million cost units per pass, independent of how much work there is to
+    do — which is the single most important fact for tuning, and the reason
+    [[postgres-index-bloat|index bloat]] and vacuum cost are the same
+    conversation.
+  </p>
+
+  <p>
+    PostgreSQL&nbsp;14 added the escape hatch: if fewer than 2% of the table's
+    pages contain a dead line pointer, and the collected dead-item list is under
+    32&nbsp;MB, vacuum skips index vacuuming entirely and logs
+    <code>index scan bypassed:</code>. On a table where updates land randomly,
+    2% of pages means roughly 2% of a page's worth of updates, so a big table
+    almost never qualifies. On an append-mostly table with localised churn, it
+    qualifies constantly.
+  </p>
+
+  <p>
+    <b>The second heap pass.</b> After the indexes are clean, vacuum revisits the
+    pages it noted and turns the dead line pointers into free space. Those pages
+    are already in shared buffers, so they cost 1 unit each.
+  </p>
+
+  <p>
+    Put those together and the shape of the cost function is not what most tuning
+    advice assumes. A pass that removes 40&nbsp;million rows costs
+    119&nbsp;million units. A pass that removes 2&nbsp;million costs
+    59.9&nbsp;million — half the cost for a twentieth of the benefit, because the
+    index scan is fixed and the heap scan has a large fixed component too. Drag
+    <b>orders scale_factor</b> from 0.200 to 0.010 and read the cluster line:
+    peak dead rows collapses from 44.3&nbsp;million to 4.7&nbsp;million, which is
+    the result you wanted, but total vacuum cost units for the day go from
+    3,004&nbsp;million to 7,360&nbsp;million and the cluster goes from 35% busy to
+    85% busy. You bought a 9× reduction in bloat with 2.5× the I/O. On this
+    cluster that is a good trade. On one already at 80% busy it is not available.
+  </p>
+</section>
+
+<section>
+  <h2>The floor, and the spiral below it</h2>
+
+  <p>
+    Keep dragging. At a scale factor of 0.002 — 400,050 dead rows, a setting
+    people really do put on big tables — peak dead rows in <code>orders</code>
+    only improves from 4.7&nbsp;million to 3.6&nbsp;million, while the cluster
+    hits 100% busy and spends 8,603&nbsp;million units. The trigger is now firing
+    long before the previous pass has finished, so the threshold has stopped
+    controlling anything.
+  </p>
+
+  <p>
+    What controls it instead is the length of one pass. A vacuum removes the rows
+    that were dead when it started and nothing that dies while it runs, so the
+    dead count can never sit below <code>update rate × pass duration</code>. At
+    2,000&nbsp;updates per second and a 17-minute pass, that floor is
+    2.0&nbsp;million rows. Every threshold setting below the floor is a setting
+    that costs I/O and buys nothing. The decision log prints the floor for the
+    current configuration on the <b>orders</b> line, and the only two ways to move
+    it are to make the pass cheaper — fewer indexes, more
+    [[postgres-hot-updates|HOT updates]], a smaller table — or to raise the
+    budget so the same pass finishes sooner.
+  </p>
+
+  <p>
+    Below the floor there is a worse regime, and it is one drag away. Set
+    <code>autovacuum_vacuum_cost_delay</code> to 20&nbsp;ms and put everything
+    else back to default.
+  </p>
+
+  <p>
+    20&nbsp;ms was the default until PostgreSQL&nbsp;12 lowered it to 2&nbsp;ms,
+    which means every <code>postgresql.conf</code> copied forward from a
+    9.x or 11 installation still carries it. It gives the cluster
+    10,000 cost units per second: 4&nbsp;MB/s of dirtied pages. Watch what the
+    day looks like:
+  </p>
+
+  <ul>
+    <li><code>orders</code> completes <b>one</b> vacuum in 24 hours. It takes
+      10&nbsp;hours. The next one is 76% done at midnight, and the table peaks at
+      132&nbsp;million dead rows against 200&nbsp;million live ones.</li>
+    <li><code>job_queue</code> is over its threshold for <b>21 hours straight</b>
+      with no worker ever free, and ends the day holding 311&nbsp;million dead
+      rows on a 500,000-row table.</li>
+    <li>The total spend is 855&nbsp;million cost units — a third of what the
+      default configuration used — because the cluster was never able to spend
+      faster, not because there was less to do.</li>
+  </ul>
+
+  <p>
+    This is the state the brief usually describes as "autovacuum can't keep up",
+    and it is where the misconception does its real damage, because the timeline
+    is full of orange and the obvious reading is that there are not enough
+    workers. Set <b>autovacuum_max_workers</b> to 8 here. <code>orders</code>
+    completes <b>zero</b> passes: the one that started at 05:36 is still going at
+    midnight, 92% done, because it is sharing 200 units six ways. Peak dead rows
+    goes from 132&nbsp;million to 172&nbsp;million. Meanwhile
+    <code>job_queue</code> is rescued — 11.7&nbsp;million dead rows instead of
+    311&nbsp;million. Total spend: 856&nbsp;million units, against 855&nbsp;million
+    with three workers. Same capacity, redistributed, and the redistribution took
+    the largest table off the cliff and put it over.
+  </p>
+
+  <p>
+    There is a feedback loop in this that the model does include and that makes
+    the real thing worse than the arithmetic suggests: the dead rows are stored
+    in the table. At 64 rows to a page, 132&nbsp;million dead rows is
+    2.1&nbsp;million extra pages on top of 3.1&nbsp;million — a heap two thirds
+    larger than the one the settings were chosen for. The next pass has more
+    pages to scan, so it takes longer, so
+    more rows die while it runs. Bloat makes vacuum slower, and slow vacuum makes
+    bloat. Once you are inside the loop, restoring the original settings is not
+    enough to get out of it — the table is already big.
+  </p>
+</section>
+
+<section>
+  <h2>The per-table escape hatch, and its price</h2>
+
+  <p>
+    Keep the delay at 20&nbsp;ms, put the workers back to 3, and tick
+    <b>per-table cost limit of 2,000 on orders</b>. That is
+    <code>ALTER TABLE orders SET (autovacuum_vacuum_cost_limit = 2000)</code>.
+    <code>orders</code> goes from one 10-hour pass to four 20-minute passes and
+    peaks at 47.4&nbsp;million dead rows instead of 132&nbsp;million, while every
+    other table stays exactly as broken as it was.
+  </p>
+
+  <p>
+    The reason it works is a clause most people never read. A worker processing a
+    table that has its own <code>autovacuum_vacuum_cost_limit</code> or
+    <code>autovacuum_vacuum_cost_delay</code> storage parameter is "not considered
+    in the balancing algorithm." It does not take a share of the global limit and
+    it does not reduce anyone else's share. It runs at its configured rate, on
+    top of everything else.
+  </p>
+
+  <p>
+    Which is exactly the danger. Watch <b>total vacuum cost units</b> when you
+    tick the box: 855&nbsp;million becomes 1,337&nbsp;million. Per-table cost
+    settings do not reallocate the cluster's I/O budget, they enlarge it, and
+    nothing enforces a ceiling on the sum. Five tables with
+    <code>autovacuum_vacuum_cost_limit = 2000</code> and a 2&nbsp;ms delay can
+    each demand 1,000,000 cost units per second, all at once, on a disk that
+    cannot supply it. The global limit is a promise about total impact; a
+    per-table limit is an exemption from that promise.
+  </p>
+
+  <p>
+    Two more boundaries the simulation does not model, both of which turn a slow
+    vacuum into one that never finishes.
+  </p>
+
+  <p>
+    The first is cancellation. An autovacuum holds a
+    <code>SHARE UPDATE EXCLUSIVE</code> lock, and if any statement asks for a
+    conflicting lock — <code>ALTER TABLE</code>, <code>CREATE INDEX</code>, a
+    plain <code>ANALYZE</code>, or another <code>VACUUM</code> — the autovacuum is
+    cancelled, and the client sees nothing but a brief wait while the server logs
+    <code>ERROR: canceling autovacuum task</code>. The work it had done on the
+    heap is not wasted, but the pass restarts from the first page next time. A
+    10-hour vacuum on a table with an hourly migration job will never complete a
+    pass, and the documentation says so plainly: "regularly running commands that
+    acquire locks conflicting with a <code>SHARE UPDATE EXCLUSIVE</code> lock
+    (e.g., <code>ANALYZE</code>) can effectively prevent autovacuums from ever
+    completing." The one exception is an anti-wraparound autovacuum, which is not
+    cancelled automatically — that is
+    [[postgres-transaction-id-wraparound|the wraparound emergency]] refusing to
+    yield.
+  </p>
+
+  <p>
+    The second is that none of this matters if vacuum is not allowed to remove
+    anything. Everything on this page assumes each pass removes the rows it finds.
+    If one old transaction, prepared transaction or
+    [[postgres-replication-slots|replication slot]] is holding the xmin horizon —
+    the oldest transaction id any consumer might still need to see — then every
+    pass reads all 25&nbsp;GB, dirties nothing, removes nothing and reports
+    success. Before you tune anything here, confirm you have the throughput
+    problem and not [[postgres-mvcc-vacuum|the visibility problem]]. They look
+    identical on a dashboard and share no fixes.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    Four queries, in this order. First, work out what your actual budget is,
+    because the effective value is usually not the one in
+    <code>postgresql.conf</code>:
+  </p>
+
+  <pre class="dc-code"><code>SELECT name, setting FROM pg_settings
+WHERE name IN ('autovacuum_vacuum_cost_limit','vacuum_cost_limit',
+               'autovacuum_vacuum_cost_delay','autovacuum_max_workers',
+               'vacuum_cost_page_dirty','vacuum_cost_page_miss');</code></pre>
+
+  <p>
+    An <code>autovacuum_vacuum_cost_limit</code> of <code>-1</code> means the
+    real limit is <code>vacuum_cost_limit</code>, default 200. Divide it by the
+    delay in milliseconds and multiply by 1,000 to get units per second; divide
+    that by <code>vacuum_cost_page_dirty</code> and multiply by 8,192 for the
+    worst-case megabytes per second. If that number is smaller than the write
+    throughput your application produces, you have found your answer before
+    looking at anything else.
+  </p>
+
+  <p>
+    Second — and this is the query that answers the most-viewed autovacuum
+    question on Stack Exchange — find out which tables have already been given
+    their own settings, since those silently override the global ones and do not
+    appear in <code>pg_settings</code> at all:
+  </p>
+
+  <pre class="dc-code"><code>SELECT relname, reloptions FROM pg_class
+WHERE reloptions IS NOT NULL ORDER BY relname;</code></pre>
+
+  <p>
+    Third, watch a running vacuum rather than guessing at it.
+    <code>pg_stat_progress_vacuum</code> gives you the position and, crucially,
+    the number of index passes:
+  </p>
+
+  <pre class="dc-code"><code>SELECT p.pid, c.relname, p.phase,
+       p.heap_blks_scanned, p.heap_blks_total,
+       round(100.0 * p.heap_blks_scanned / nullif(p.heap_blks_total,0), 1) AS pct,
+       p.index_vacuum_count, p.delay_time,
+       now() - a.xact_start AS running_for
+FROM pg_stat_progress_vacuum p
+JOIN pg_class c ON c.oid = p.relid
+JOIN pg_stat_activity a ON a.pid = p.pid;</code></pre>
+
+  <p>
+    Two columns decide the diagnosis. <code>index_vacuum_count</code> greater
+    than 1 means <code>maintenance_work_mem</code> was too small to hold the dead
+    row identifiers in one go, so every index is being read from start to finish
+    more than once — raising <code>maintenance_work_mem</code> is then worth more
+    than any cost setting. And <code>delay_time</code>, added in
+    PostgreSQL&nbsp;18 and only populated when
+    <code>track_cost_delay_timing</code> is on, is the total milliseconds this
+    vacuum has spent asleep in the cost delay. If it is most of
+    <code>running_for</code>, the vacuum is throttle-bound and nothing else is
+    wrong with it.
+  </p>
+
+  <p>
+    Fourth, read the autovacuum log rather than inferring from statistics. Set
+    <code>log_autovacuum_min_duration</code> to <code>0</code> temporarily — the
+    default is 10 minutes, which hides every fast vacuum and therefore hides the
+    contrast you need. Each completed autovacuum then logs, on
+    PostgreSQL&nbsp;18:
+  </p>
+
+  <pre class="dc-code"><code>LOG:  automatic vacuum of table "app.public.orders": index scans: 1
+      pages: 0 removed, 3751250 remain, 3751164 scanned (100.00% of total), 0 eagerly scanned
+      tuples: 40080000 removed, 200000000 remain, 0 are dead but not yet removable
+      removable cutoff: 884213991, which was 412 XIDs old when operation ended
+      index scan needed: 3751164 pages from table (100.00% of total) had 40080000 dead item identifiers removed
+      avg read rate: 12.404 MB/s, avg write rate: 11.980 MB/s
+      buffer usage: 41203 hits, 3751164 reads, 3623410 dirtied
+      system usage: CPU: user: 91.22 s, system: 41.10 s, elapsed: 2100.41 s</code></pre>
+
+  <p>
+    Compare <code>avg write rate</code> against the ceiling you computed in step
+    one. Within a few percent of it means the throttle is the binding constraint
+    and raising the cost limit will translate directly into a shorter pass.
+    Far below it means something else is — the disk, or the CPU line above, or
+    an <code>index scans:</code> count above 1. The word
+    <code>bypassed</code> in place of <code>needed</code> tells you this table is
+    getting the 2% optimisation and its vacuums are cheap. And
+    <code>0 are dead but not yet removable</code> is the line that rules out the
+    horizon problem; a large number there sends you to
+    [[postgres-mvcc-vacuum|the visibility problem]] instead.
+  </p>
+
+  <p>
+    What to change, in the order worth trying. Raise
+    <code>autovacuum_vacuum_cost_limit</code> globally — on modern storage,
+    1,000 to 2,000 is defensible where 200 was chosen for spinning disks in 2006,
+    and it is the only change that increases total capacity. Then set per-table
+    <code>autovacuum_vacuum_scale_factor</code> on tables over a few million
+    rows, because 20% of a large table is an absurd amount of garbage to tolerate
+    — but stop at the floor the pass duration imposes, and add
+    <code>autovacuum_vacuum_threshold</code> in absolute rows rather than chasing
+    the scale factor towards zero. Raise <code>autovacuum_max_workers</code> only
+    when the symptom is small tables waiting, and know that you are slowing the
+    big ones to do it. On PostgreSQL&nbsp;18 that last one no longer needs a
+    restart: <code>autovacuum_worker_slots</code> reserves the process slots at
+    startup, default 16, and <code>autovacuum_max_workers</code> can then be
+    changed with a reload up to that number.
+  </p>
+
+  <div class="dc-quiz" id="dc-autovac-quiz">
+    <p class="dc-quiz-q">
+      A 2&nbsp;TB table takes six hours to autovacuum and is falling behind. The
+      cluster runs the default <code>autovacuum_vacuum_cost_limit</code> of 200
+      with a 2&nbsp;ms delay, and its three workers are busy most of the time.
+      You set <code>autovacuum_max_workers = 12</code> and reload. What happens
+      to the six hours?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="faster">It drops to about 90&nbsp;minutes — four times the workers</button>
+      <button type="button" data-choice="same">Nothing changes; workers do not affect a single table's speed</button>
+      <button type="button" data-choice="slower" data-correct="1">It grows towards 24&nbsp;hours whenever the other workers are running</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: the visibility map these vacuum rounds maintain is not only bookkeeping
+    — it is what decides whether an index-only scan actually avoids the heap. See
+    [[postgres-index-only-scans|index-only scans and the visibility map]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-autovac-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    faster: "Workers do not multiply the budget, they divide it. The 200 cost units are shared out among the workers that are running, so twelve busy workers give this vacuum about 16 units per sleep instead of 66.",
+    same: "They do affect it, just in the opposite direction. A worker's share of the cost limit is the limit divided by the number of running workers, so more workers means each one is throttled harder.",
+    slower: "Right. With three busy workers this vacuum held 200/3 = 66 units per sleep; with twelve it holds 16, so the same pass takes about four times as long. The small tables that were queued behind it do get vacuumed sooner, which is the only thing that changed for the better."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

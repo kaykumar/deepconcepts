@@ -1,0 +1,212 @@
+{
+  "slug": "postgres-select-for-update",
+  "title": "SELECT FOR UPDATE: Why Eight Workers Do the Work of One",
+  "aliases": [
+    "SELECT FOR UPDATE",
+    "FOR UPDATE SKIP LOCKED",
+    "SKIP LOCKED",
+    "FOR NO KEY UPDATE",
+    "FOR KEY SHARE",
+    "FOR SHARE",
+    "NOWAIT",
+    "55P03",
+    "lock_not_available",
+    "could not obtain lock on row in relation",
+    "EvalPlanQual",
+    "EPQ recheck",
+    "nodeLockRows",
+    "TM_WouldBlock",
+    "row-level lock modes",
+    "RowShareLock",
+    "table_tuple_lock",
+    "TUPLE_LOCK_FLAG_FIND_LAST_VERSION"
+  ],
+  "technology": "Postgres",
+  "subsystem": [
+    "mvcc",
+    "locking",
+    "row locks"
+  ],
+  "difficulty": 4,
+  "readMinutes": 18,
+  "status": "published",
+  "tier": "pro",
+  "summary": "A locking clause makes the executor's LockRows node take a row lock on every tuple the scan returns, one tuple at a time, in whatever order the plan produces them — so waiters queue up behind the same first row, the lock is only ever taken on rows that already exist and already match, and at READ COMMITTED the qualifier is re-evaluated against the version the winner left behind, which can silently drop the row from the result.",
+  "misconception": "That adding FOR UPDATE to a queue poller makes N workers safe, so N workers do N times the work. They do not: every worker's scan reaches the same first eligible row, N-1 of them block on it, and throughput collapses to one transaction per hold time no matter how many workers you add — FOR UPDATE SKIP LOCKED is not a speed-up of that plan, it is a different plan that returns different rows. The second half of the belief is that the lock covers the condition you selected on. It covers tuples. Nothing stops a concurrent INSERT of a row that would have matched, and a FOR UPDATE lock on a parent row blocks INSERTs into any child table that references it, because a foreign-key check runs SELECT ... FOR KEY SHARE and FOR UPDATE is the one mode that conflicts with it.",
+  "symptoms": [
+    "SELECT FOR UPDATE blocking everything",
+    "adding more workers does not speed up my postgres job queue",
+    "postgres queue processes one job at a time no matter how many consumers",
+    "select for update with limit 1 still blocks every worker",
+    "ERROR:  could not obtain lock on row in relation",
+    "insert into child table hangs while a select for update is open",
+    "insert blocked by select for update on a different table",
+    "deadlock detected between two workers claiming jobs",
+    "SELECT FOR UPDATE returned fewer rows than the same SELECT without it",
+    "job claimed twice even though I used FOR UPDATE",
+    "does SELECT FOR UPDATE lock the whole table",
+    "select for update skip locked returns nothing but rows are ready",
+    "why is my update waiting on wait_event_type Lock",
+    "FOR UPDATE did not stop the duplicate insert"
+  ],
+  "edges": [
+    {
+      "slug": "postgres-transaction-isolation-levels",
+      "kind": "prerequisite",
+      "note": "Whether a locking clause waits and re-checks or raises 40001 is decided entirely by the isolation level."
+    },
+    {
+      "slug": "postgres-mvcc-vacuum",
+      "kind": "prerequisite",
+      "note": "A row lock is a mark on a tuple version, so which version the lock lands on is an MVCC question."
+    },
+    {
+      "slug": "postgres-deadlocks",
+      "kind": "next",
+      "note": "Two workers taking row locks in different orders is the commonest source of 40P01 in a queue."
+    },
+    {
+      "slug": "postgres-serialization-failure-retry",
+      "kind": "next",
+      "note": "At REPEATABLE READ a locking clause raises 40001 instead of waiting, which needs a retry loop."
+    },
+    {
+      "slug": "postgres-hot-updates",
+      "kind": "mentions",
+      "note": "Whether an updated row keeps its place in the heap decides the scan order two workers see when there is no ORDER BY."
+    },
+    {
+      "slug": "postgres-index-bloat",
+      "kind": "mentions",
+      "note": "A queue table is the pathological case: every row is inserted, updated and deleted, and the index keeps the pages."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://news.ycombinator.com/item?id=39643136",
+      "source": "hackernews",
+      "signal": "578 points, 189 comments",
+      "weight": 189,
+      "note": "A distributed task queue built on Postgres reached the front page; the thread is a long argument about whether row locks can carry queue throughput at all.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=43572733",
+      "source": "hackernews",
+      "signal": "240 points, 74 comments",
+      "weight": 74,
+      "note": "The follow-up release of the same system, with commenters still disagreeing about what SKIP LOCKED does to ordering guarantees.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=14730685",
+      "source": "hackernews",
+      "signal": "112 points, 48 comments",
+      "weight": 48,
+      "note": "\"Postgres Job Queues and Failure by MVCC\" — the failure mode is discovered in production rather than predicted from the locking rules.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=29733177",
+      "source": "hackernews",
+      "signal": "11 points, 1 comment",
+      "weight": 11,
+      "note": "Title states the misconception outright: most work-queue implementations get SKIP LOCKED wrong. Almost no discussion, which is itself the point — few people go looking.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=31924805",
+      "source": "hackernews",
+      "signal": "3 points, 0 comments",
+      "weight": 3,
+      "note": "Transaction anomalies that survive FOR UPDATE, posted and ignored; the anomalies are the ones this lesson simulates.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/graphile/worker/issues/240",
+      "source": "github",
+      "signal": "23 comments, open 2021-11-24, closed",
+      "weight": 23,
+      "note": "A production queue library whose claim query nests FOR UPDATE SKIP LOCKED inside an EXISTS subquery and gets slow at 161 queues; the thread is people reading EXPLAIN output to work out what the locking clause is actually locking.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/que-rb/que/issues/166",
+      "source": "github",
+      "signal": "75 comments",
+      "weight": 75,
+      "note": "\"Que jobs running concurrently have interference\" — the longest thread in that repository, and it is about which rows a worker's lock actually covers.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/18/sql-select.html",
+      "source": "docs",
+      "signal": "official reference, PostgreSQL 18, \"The Locking Clause\"",
+      "note": "States that rows matching the snapshot are locked even when they are not returned, that LIMIT stops the locking early while OFFSET does not, and that SKIP LOCKED \"provides an inconsistent view of the data\" — three facts that together explain the whole lesson, and none of them shown side by side.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/18/explicit-locking.html",
+      "source": "docs",
+      "signal": "official reference, PostgreSQL 18, Tables 13.2 and 13.3",
+      "note": "The two conflict matrices. Table 13.3 is where FOR UPDATE turns out to be the only row mode that conflicts with FOR KEY SHARE, which is the whole explanation for the blocked-INSERT symptom.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/executor/nodeLockRows.c",
+      "source": "github",
+      "signal": "primary source, REL_18_STABLE, ExecLockRows",
+      "note": "The loop this lesson models: one table_tuple_lock per tuple, TM_WouldBlock jumping to the next tuple under SKIP LOCKED, TM_Updated raising 40001 when the isolation level uses a transaction snapshot, and the EvalPlanQual re-check whose failure comment reads \"Updated tuple fails qual, so ignore it and go on\".",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/utils/adt/ri_triggers.c",
+      "source": "github",
+      "signal": "primary source, REL_18_STABLE, RI_FKey_check",
+      "note": "Proof that a foreign-key check is a locking SELECT: the trigger opens the parent in RowShareLock \"since that's what our eventual SELECT FOR KEY SHARE will get on it\" and appends \" FOR KEY SHARE OF x\" to the generated query.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/access/heap/heapam.c",
+      "source": "github",
+      "signal": "primary source, REL_18_STABLE, heap_lock_tuple",
+      "note": "Where NOWAIT becomes an error: ERRCODE_LOCK_NOT_AVAILABLE with the message \"could not obtain lock on row in relation\".",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/access/heap/README.tuplock",
+      "source": "github",
+      "signal": "primary source, REL_18_STABLE, 233 lines",
+      "note": "The design document for row locks: the lock lives in the tuple header as xmax plus infomask bits, and a second heavyweight LockTuple() level exists only because waking on the XID alone \"will release all waiters concurrently, so there would be a race condition as to which waiter gets the tuple, potentially leading to indefinite starvation of some waiters\".",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/postgres/postgres/REL_18_STABLE/src/backend/utils/misc/postgresql.conf.sample",
+      "source": "github",
+      "signal": "primary source for logging defaults, REL_18_STABLE",
+      "note": "`#log_lock_waits = off` and `#deadlock_timeout = 1s` on the 18 branch; guc_tables.c line 1610 confirms the boolean default is false. On master the same line reads `#log_lock_waits = on`, so the lesson's version pin is load-bearing rather than decorative.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/postgres/postgres/REL_18_STABLE/doc/src/sgml/config.sgml",
+      "source": "docs",
+      "signal": "official reference, PostgreSQL 18, log_lock_failures",
+      "note": "New in 18 and directly relevant to the NOWAIT control: \"Controls whether a detailed log message is produced when a lock acquisition fails... Currently, only lock failures due to SELECT NOWAIT is supported. The default is off.\"",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/postgres/postgres/REL_18_STABLE/doc/src/sgml/mvcc.sgml",
+      "source": "docs",
+      "signal": "official reference, PostgreSQL 18, Tables 13.2 and 13.3 in SGML source",
+      "note": "Table 13.3 verified cell by cell against the panel's CONFLICT matrix. ROW SHARE \"Conflicts with the EXCLUSIVE and ACCESS EXCLUSIVE lock modes\"; EXCLUSIVE is \"Acquired by REFRESH MATERIALIZED VIEW CONCURRENTLY\". FOR UPDATE \"is also acquired by any DELETE on a row, and also by an UPDATE that modifies the values of certain columns... those that have a unique index on them that can be used in a foreign key\".",
+      "capturedAt": "2026-08-20"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-20",
+  "review": {
+    "passedAt": "2026-08-20",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "Both simulations were extracted into Node and run at the exact control settings each paragraph names before any figure was accepted. Every number in the prose reproduces exactly: 49 jobs finished at 1, 8 and 12 workers under FOR UPDATE; 41.9 and 65.7 worker-seconds blocked at 8 and 12; 392 and 588 under SKIP LOCKED at 8 and 12; 49 distinct from 392 runs with 343 duplicates when the guard is off; 343 units of work discarded when it is on; 28.2 worker-seconds and 343 serialization failures at REPEATABLE READ; 5 deadlocks at ORDER BY random() with batch size 3 and a 32-row pool against 0 with ORDER BY id; 8 jobs and 2,839 empty polls at 12 workers with 8 ready rows. A sweep of 11,520 configurations of the queue panel (4 clauses x 6 worker counts x 4 batch sizes x 2 orderings x 3 hold times x 5 pool sizes x 2 isolation levels x guard on/off) produced no throw, no NaN/Infinity/undefined or negative readout, no negative CSS geometry, and no malformed accessible text. Every failure outcome the lesson promises is reachable in that space: deadlocks in 368 configurations, 40001 in 1,160, 55P03 in 2,324, duplicate execution in 1,160, discarded work in 1,160, and rows locked-but-not-returned in 1,234. All eight verdict branches are reachable, including the REPEATABLE READ one. The 32 combinations of the row-lock matrix panel were checked exhaustively. VERIFIED against postgres REL_18_STABLE source and doc SGML: nodeLockRows.c line 182-183 adds TUPLE_LOCK_FLAG_FIND_LAST_VERSION only under `if (!IsolationUsesXactSnapshot())`; line 274 comment is exactly `/* Updated tuple fails qual, so ignore it and go on */` followed by `goto lnext`; TM_Updated raises ERRCODE_T_R_SERIALIZATION_FAILURE with \"could not serialize access due to concurrent update\" only when IsolationUsesXactSnapshot(); TM_WouldBlock is `goto lnext` with the comment \"couldn't lock tuple in SKIP LOCKED mode\". ri_triggers.c: pk_rel is opened with `table_open(riinfo->pk_relid, RowShareLock)` under the comment \"since that's what our eventual SELECT FOR KEY SHARE will get on it\", and `appendStringInfoString(&querybuf, \" FOR KEY SHARE OF x\")` — both quoted verbatim in the lesson. README.tuplock: the xmax/infomask sentence, the \"release all waiters concurrently... indefinite starvation of some waiters\" sentence, the LockTuple/XactLockTableWait/UnlockTuple block and \"at most one tuple-level lock will be held or awaited per backend at any time\" are all verbatim. select.sgml: the locked-but-not-returned sentence, \"locking stops once enough rows have been returned to satisfy the limit\", \"rows skipped over by OFFSET will get locked\", the SKIP LOCKED \"inconsistent view of the data\" sentence, and \"these clauses do not apply to WITH queries referenced by the primary query\" are all verbatim. mvcc.sgml: Table 13.3 matches the panel cell for cell; ROW SHARE conflicts only with EXCLUSIVE and ACCESS EXCLUSIVE. high-availability.sgml confirms the standby restriction and its stated reason. deadlock_timeout default 1s confirmed in postgresql.conf.sample. CORRECTED (colour semantics): the row-lock matrix panel applied the amber `warn` state when session B PROCEEDS and no state when it WAITS — the palette inverted, so the healthy outcome was flagged and the harmful one was not. Now amber marks the wait. Verified across all 32 combinations. CORRECTED (paid section, factually wrong): the EXPLAIN advice told the reader that `Rows Removed by Filter` measures how far behind autovacuum is. It counts LIVE rows failing the qualifier; dead tuples are discarded by the visibility check and never reach the filter, and the plan printed immediately above has an Index Cond and no filter at all. Replaced with buffers-versus-rows and pg_stat_user_tables.n_dead_tup / last_autovacuum. CORRECTED: \"the whole behaviour in eight words\" — the comment is ten words. CORRECTED (accessibility): the timeline and per-worker bar charts carried `role=\"img\"` with a `data-label` attribute rather than `aria-label`, so both were unnamed until the script ran. ADDED: REFRESH MATERIALIZED VIEW CONCURRENTLY as the non-DDL holder of EXCLUSIVE that blocks a locking clause; and PostgreSQL 18's new log_lock_failures parameter, which is the only way to see a NOWAIT failure in the log and which the lesson's 55P03 control makes directly relevant. CHECKED AND FOUND CORRECT (flagged as a likely defect, then disproved): \"log_lock_waits ... is off by default in PostgreSQL 18\" is right — guc_tables.c has `false` and postgresql.conf.sample has `#log_lock_waits = off` on REL_18_STABLE. Master has flipped it to `on`, so a note was added rather than a correction. DELIBERATELY SIMPLIFIED: the queue panel is a model of the locking rules, not a benchmark, and its caption says so — work takes exactly the configured milliseconds and planning, scanning and network time are zero, so absolute job counts are only meaningful against each other. The lesson states FOR UPDATE is acquired by an UPDATE touching a column with a unique index usable in a foreign key but omits the doc's parenthetical that partial and expressional indexes are not considered."
+  }
+}

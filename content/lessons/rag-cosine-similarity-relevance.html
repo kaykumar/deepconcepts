@@ -1,0 +1,894 @@
+<section>
+  <p class="dc-lede">
+    Your retriever does not rank chunks by how likely they are to answer the
+    question. It ranks them by the angle between two averaged vectors, and the
+    chunk with the smallest angle is very often the one that restates your
+    question instead of answering it.
+  </p>
+
+  <p>
+    Cosine similarity is a well-defined quantity and it is computed correctly.
+    That is the problem. It answers <em>how alike are these two texts, in the
+    geometry this encoder was trained to produce</em> — and most encoders were
+    trained on sentence-similarity and paraphrase data, where two texts are
+    "similar" when one could be substituted for the other. A question and its
+    answer are not substitutable. They are, in the encoder's own terms,
+    dissimilar in exactly the way it was taught to notice.
+  </p>
+
+  <p>
+    Underneath that there is a second, cruder mechanism that does most of the
+    damage in practice. Almost every embedding model turns a passage of many
+    tokens into one vector by <b>averaging</b>. Sentence-BERT's original
+    published pooling is mean pooling, and
+    <code>sentence-transformers/all-MiniLM-L6-v2</code> — still the default in
+    half the tutorials — ships <code>pooling_mode_mean_tokens: true</code> in its
+    <code>1_Pooling/config.json</code>. An average has no way to say "one part of
+    me is exactly what you asked for". Attach nine sentences of legal boilerplate
+    to the one sentence that holds the answer and the answer's contribution to
+    the mean drops to a tenth.
+  </p>
+
+  <p>
+    The panel below is a retriever, built out of real vector arithmetic. Eight
+    chunks, an eleven-dimensional space, mean pooling, L2 normalisation, cosine.
+    Start with <b>boilerplate appended to the answer's chunk</b> at zero and
+    drag it to one.
+  </p>
+
+  <div class="dc-sim" id="dc-cos">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">boilerplate sentences in the answer's chunk<b data-out="pad">9</b></span>
+          <input type="range" min="0" max="14" value="9" step="1" data-in="pad" aria-describedby="dc-cos-help">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">shared component (anisotropy)<b data-out="aniso">1.00</b></span>
+          <input type="range" min="0" max="20" value="10" step="1" data-in="aniso">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">top_k passed to the model<b data-out="topk">5</b></span>
+          <input type="range" min="1" max="8" value="5" step="1" data-in="topk">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">what the user sends</span>
+          <select data-in="query" class="dc-select">
+            <option value="question" selected>a question — "how long do I have to return an item?"</option>
+            <option value="keywords">keywords — "return window days"</option>
+            <option value="hyde">a hypothetical answer — "You may return an item within 30 days…"</option>
+          </select>
+        </label>
+        <fieldset class="dc-fieldset">
+          <legend class="dc-ctl-label">score function</legend>
+          <label class="dc-toggle"><input type="radio" name="dc-cos-metric" value="cos" checked> <span>cosine — normalise, then dot</span></label>
+          <label class="dc-toggle"><input type="radio" name="dc-cos-metric" value="dot"> <span>raw dot product — keep magnitude</span></label>
+        </fieldset>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="center"> <span>subtract the corpus mean first</span></label>
+        </div>
+      </div>
+    </div>
+
+    <p class="dc-help" id="dc-cos-help">
+      Only the answer's own chunk changes when you move the first slider. Every
+      other chunk, the query, and the encoder are untouched. The
+      <b>shared component</b> is the direction every real embedding carries in
+      common — the reason a random pair of unrelated sentences scores 0.7 rather
+      than 0.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="goldrank">—</b><span>rank of the answer</span></div>
+      <div class="dc-readout"><b data-out="top1">—</b><span>what comes back first</span></div>
+      <div class="dc-readout"><b data-out="top1s">—</b><span>its score</span></div>
+      <div class="dc-readout"><b data-out="golds">—</b><span>the answer's score</span></div>
+      <div class="dc-readout"><b data-out="spread">—</b><span>best minus worst</span></div>
+      <div class="dc-readout"><b data-out="intopk">—</b><span>answer reaches the model?</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Ranked results</figcaption>
+      <div class="dc-rank" data-out="rank" role="img" aria-label="Ranked retrieval results"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> the chunk that contains
+        the answer ·
+        <span class="dc-swatch dc-swatch--hot"></span> the chunk that outranked
+        it and does not contain the answer ·
+        <span class="dc-swatch dc-swatch--merged"></span> everything else. Bar
+        length is scaled to the range currently on screen, so it shows order, not
+        absolute score; the numbers on the right are the real values. The dashed
+        rule is the <code>top_k</code> cut.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Where the eight scores actually sit</figcaption>
+      <div class="dc-spread" data-out="spreadviz" role="img" aria-label="Distribution of similarity scores"></div>
+      <p class="dc-caption">
+        Every chunk in the corpus, plotted on the full range of the score
+        function. This is the picture behind "all my similarities are 0.8" — and
+        it is why a threshold tuned on one corpus does not survive being moved to
+        another.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      <b>The corpus is synthetic and illustrative.</b> Each sentence is assigned a
+      vector by hand over eleven named axes — <code>refund</code>,
+      <code>time-window</code>, <code>policy</code>, <code>boilerplate</code>, an
+      interrogative axis, and so on — which is a cartoon of what an encoder
+      learns. Everything downstream of those vectors is done for real, in the
+      script on this page: chunk vectors are the arithmetic mean of their
+      sentence vectors, cosine is the dot product of the L2-normalised vectors,
+      centring subtracts the corpus mean, and the angles quoted in the log are
+      <code>acos</code> of a real cosine. No scores are scripted; move a control
+      and the numbers are recomputed from the vectors.
+    </p>
+  </div>
+
+  <p>
+    At zero boilerplate the retriever is perfect: <code>returns-policy #window</code>
+    comes back first at 0.904, comfortably ahead of the two decoys. Add
+    <b>one</b> sentence — "This policy is governed by the laws of the State of
+    Delaware." — and it falls to rank 3 at 0.822. Nothing about the answer
+    changed. Nothing about the query changed. Nothing about the other seven
+    chunks changed. One sentence of unrelated text, appended to the paragraph
+    that holds the answer, moved the answer's vector far enough that two chunks
+    which do not contain the answer now sit above it.
+  </p>
+
+  <p>
+    Push on to nine and the top of the list is worth reading carefully.
+    First is <code>returns-policy #processing</code> at 0.870: refunds are
+    processed within five business days. It is about refunds, it contains a
+    number of days, and it answers a different question. Second is
+    <code>faq-index</code> at 0.865, which is the sentence "How do I return an
+    item? How long do I have?" — your own question, reflected back, containing no
+    answer whatsoever. The chunk that actually says "30 days" is now sixth, at
+    0.613, and with <code>top_k = 5</code> the model never sees it. The model
+    will then answer confidently from the five chunks it did get, which is how a
+    retrieval bug arrives at the user as a hallucination.
+  </p>
+<style>
+  .dc-formula {
+    font: 500 0.86rem/1.6 var(--mono);
+    background: var(--surface);
+    border-left: 2px solid var(--calm);
+    padding: 0.7rem 0.9rem;
+    margin: 1.2rem 0;
+  }
+  .dc-formula b { color: var(--hot); font-weight: 600; }
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-sim .dc-select {
+    width: 100%;
+    font: 500 0.72rem/1.3 var(--mono);
+    color: var(--ink);
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.35rem 0.4rem;
+  }
+
+  .dc-rank { display: flex; flex-direction: column; gap: 0.3rem; }
+  .dc-rank-row {
+    display: grid;
+    grid-template-columns: 1.4rem 13rem 1fr 4.6rem;
+    gap: 0.7rem;
+    align-items: center;
+  }
+  .dc-rank-n { font: 500 0.68rem/1.3 var(--mono); color: var(--muted); text-align: right; }
+  .dc-rank-name { font: 500 0.72rem/1.3 var(--mono); color: var(--ink); }
+  .dc-rank-name em { color: var(--muted); font-style: normal; font-size: 0.9em; }
+  .dc-rank-track { height: 14px; background: var(--rule); }
+  .dc-rank-fill { height: 100%; background: var(--ink); opacity: 0.35; transition: width 140ms ease; }
+  .dc-rank-fill[data-kind="gold"] { background: var(--calm); opacity: 1; }
+  .dc-rank-fill[data-kind="max"] { background: var(--hot); opacity: 1; }
+  .dc-rank-val {
+    font: 500 0.72rem/1.3 var(--mono);
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+  .dc-rank-cut {
+    border-top: 1px dashed var(--muted);
+    margin: 0.25rem 0;
+    height: 0;
+    position: relative;
+  }
+  .dc-rank-cut span {
+    position: absolute;
+    right: 0;
+    top: -0.55rem;
+    background: var(--surface);
+    padding-left: 0.4rem;
+    font: 500 0.6rem/1 var(--mono);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .dc-spread { padding: 0.9rem 0 0; }
+  .dc-spread-axis {
+    position: relative;
+    height: 30px;
+    border-bottom: 1px solid var(--ink);
+    background: repeating-linear-gradient(
+      to right, var(--rule), var(--rule) 1px, transparent 1px, transparent 10%
+    );
+  }
+  .dc-spread-dot {
+    position: absolute;
+    bottom: 0;
+    width: 2px;
+    height: 30px;
+    background: var(--ink);
+    opacity: 0.4;
+    transition: left 140ms ease;
+  }
+  .dc-spread-dot[data-kind="gold"] { background: var(--calm); opacity: 1; width: 3px; }
+  .dc-spread-dot[data-kind="max"] { background: var(--hot); opacity: 1; width: 3px; }
+  .dc-spread-scale {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 0.35rem;
+    font: 500 0.66rem/1.3 var(--mono);
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .dc-spread-band {
+    margin-top: 0.5rem;
+    font: 500 0.7rem/1.4 var(--mono);
+    color: var(--muted);
+  }
+  .dc-spread-band b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+  .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 7rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="blocked"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="info"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+
+  @media (max-width: 640px) {
+    .dc-rank-row { grid-template-columns: 1.2rem 8rem 1fr 4rem; gap: 0.4rem; }
+    .dc-rank-name { font-size: 0.64rem; }
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-cos");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  // Eleven named axes. Assigning sentence vectors by hand is the synthetic part
+  // of this model; every operation performed on them below is the real thing.
+  var AX = ["refund", "policy", "shipping", "window", "warranty",
+            "interrog", "heading", "boiler", "contact", "product", "hub"];
+  var D = AX.length;
+  var HUB = D - 1;
+
+  function v(o) {
+    var a = new Array(D);
+    for (var i = 0; i < D; i++) a[i] = 0;
+    for (var k in o) a[AX.indexOf(k)] = o[k];
+    return a;
+  }
+
+  var QUERIES = {
+    question: { label: 'how long do I have to return an item?',
+                v: v({ refund: 0.55, window: 0.60, interrog: 0.55, policy: 0.10 }) },
+    keywords: { label: 'return window days',
+                v: v({ refund: 0.55, window: 0.75, policy: 0.15 }) },
+    hyde:     { label: 'You may return an item within 30 days of delivery for a full refund.',
+                v: v({ refund: 0.70, window: 0.55, policy: 0.30 }) }
+  };
+
+  var BOILER = [
+    { t: "This policy is governed by the laws of the State of Delaware.", v: v({ boiler: 0.80, policy: 0.35 }) },
+    { t: "Any dispute shall be resolved by binding arbitration.",         v: v({ boiler: 0.82, policy: 0.40 }) },
+    { t: "If any provision is held invalid, the remainder survives.",     v: v({ boiler: 0.85, policy: 0.30 }) },
+    { t: "We may amend these terms at any time without notice.",          v: v({ boiler: 0.78, policy: 0.42, window: 0.10 }) },
+    { t: "Headings are for convenience only and have no legal effect.",   v: v({ boiler: 0.86, policy: 0.25, heading: 0.15 }) },
+    { t: "No waiver of any term shall be deemed a further waiver.",       v: v({ boiler: 0.84, policy: 0.33 }) }
+  ];
+
+  var CHUNKS = [
+    { id: "faq-index", note: "restates the question",
+      base: [
+        { t: "Frequently asked questions", v: v({ heading: 0.85, interrog: 0.30 }) },
+        { t: "How do I return an item? How long do I have?", v: v({ refund: 0.55, window: 0.45, interrog: 0.72, heading: 0.20 }) }
+      ] },
+    { id: "returns-policy #window", gold: true, note: "contains the answer",
+      base: [
+        { t: "Items may be returned within 30 days of delivery for a full refund.", v: v({ refund: 0.72, window: 0.60, policy: 0.32 }) }
+      ] },
+    { id: "returns-policy #processing", note: "answers a different question",
+      base: [
+        { t: "Once we receive your item, refunds are processed within 5 business days.", v: v({ refund: 0.75, window: 0.40, policy: 0.20 }) },
+        { t: "The credit appears on your original payment method.", v: v({ refund: 0.42, policy: 0.25 }) }
+      ] },
+    { id: "shipping.md", note: "different topic, same units",
+      base: [
+        { t: "Standard shipping takes 3 to 5 business days.", v: v({ shipping: 0.80, window: 0.50 }) },
+        { t: "Express shipping is next business day.", v: v({ shipping: 0.75, window: 0.40 }) }
+      ] },
+    { id: "warranty.md", note: "different topic",
+      base: [
+        { t: "All products carry a 24 month manufacturer warranty.", v: v({ warranty: 0.85, window: 0.40, policy: 0.20 }) },
+        { t: "Warranty claims require the original receipt.", v: v({ warranty: 0.70, policy: 0.30 }) }
+      ] },
+    { id: "support.md", note: "different topic",
+      base: [
+        { t: "Contact support by email or live chat.", v: v({ contact: 0.90 }) },
+        { t: "Our team replies within one business day.", v: v({ contact: 0.55, window: 0.35 }) }
+      ] },
+    { id: "widget-pro.md", note: "different topic",
+      base: [
+        { t: "The Acme Widget Pro is available in three colours.", v: v({ product: 0.90 }) },
+        { t: "Free shipping on orders over fifty dollars.", v: v({ shipping: 0.60, product: 0.30 }) }
+      ] },
+    { id: "terms-of-sale.md", note: "boilerplate",
+      base: [
+        { t: "These terms of sale govern your purchase.", v: v({ policy: 0.80, boiler: 0.40 }) },
+        { t: "Any dispute shall be resolved by binding arbitration.", v: v({ policy: 0.45, boiler: 0.80 }) },
+        { t: "If any provision is held invalid the remainder survives.", v: v({ boiler: 0.85, policy: 0.30 }) }
+      ] }
+  ];
+
+  function withHub(vec, a) { var o = vec.slice(); o[HUB] = a; return o; }
+  function mean(vs) {
+    var o = new Array(D), i, j;
+    for (i = 0; i < D; i++) o[i] = 0;
+    for (j = 0; j < vs.length; j++) for (i = 0; i < D; i++) o[i] += vs[j][i];
+    for (i = 0; i < D; i++) o[i] /= vs.length;
+    return o;
+  }
+  function sub(a, b) { var o = new Array(D); for (var i = 0; i < D; i++) o[i] = a[i] - b[i]; return o; }
+  function dot(a, b) { var s = 0; for (var i = 0; i < D; i++) s += a[i] * b[i]; return s; }
+  function len(a) { return Math.sqrt(dot(a, a)); }
+  function cos(a, b) { var n = len(a) * len(b); return n === 0 ? 0 : dot(a, b) / n; }
+  function deg(c) { return Math.acos(Math.max(-1, Math.min(1, c))) * 180 / Math.PI; }
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  function metric() {
+    var r = root.querySelector('input[name="dc-cos-metric"]:checked');
+    return r ? r.value : "cos";
+  }
+  function f(x, n) { return x.toFixed(n === undefined ? 3 : n); }
+
+  function compute() {
+    var pad = +input("pad").value;
+    var aniso = +input("aniso").value / 10;
+    var topk = +input("topk").value;
+    var qkey = input("query").value;
+    var m = metric();
+    var center = input("center").checked;
+
+    var docs = CHUNKS.map(function (c) {
+      var sents = c.base.slice();
+      if (c.gold) for (var i = 0; i < pad; i++) sents.push(BOILER[i % BOILER.length]);
+      return {
+        id: c.id, gold: !!c.gold, note: c.note, n: sents.length,
+        answerVec: withHub(c.base[0].v, aniso),
+        vec: mean(sents.map(function (s) { return withHub(s.v, aniso); }))
+      };
+    });
+
+    var qv = withHub(QUERIES[qkey].v, aniso);
+    var corpusMean = mean(docs.map(function (d) { return d.vec; }));
+    if (center) {
+      docs.forEach(function (d) { d.vec = sub(d.vec, corpusMean); d.answerVec = sub(d.answerVec, corpusMean); });
+      qv = sub(qv, corpusMean);
+    }
+
+    docs.forEach(function (d) { d.s = m === "cos" ? cos(qv, d.vec) : dot(qv, d.vec); });
+    docs.sort(function (a, b) { return b.s - a.s; });
+    docs.forEach(function (d, i) { d.rank = i + 1; });
+
+    var gold = docs.filter(function (d) { return d.gold; })[0];
+    var top = docs[0];
+    var lo = docs[docs.length - 1].s, hi = top.s;
+
+    // How far mean pooling has rotated the chunk away from the sentence in it
+    // that actually answers the question.
+    var tilt = deg(cos(gold.vec, gold.answerVec));
+
+    var log = [];
+    log.push({ kind: "info", tag: "space",
+      text: D + " dimensions, " + docs.length + " chunks. Each chunk vector is the arithmetic mean of its " +
+        "sentence vectors" + (center ? ", with the corpus mean subtracted" : "") + "; scores are " +
+        (m === "cos" ? "cosine of the L2-normalised vectors" : "the raw dot product, magnitude included") + "." });
+
+    log.push({ kind: "info", tag: "query",
+      text: '"' + QUERIES[qkey].label + '" — ' +
+        (qkey === "question" ? "an interrogative, which loads the <b>interrog</b> axis that no answer carries."
+         : qkey === "keywords" ? "no interrogative component, but also no sentence structure to match against."
+         : "a declarative sentence shaped like the passage it is looking for.") });
+
+    if (top.gold) {
+      log.push({ kind: "ok", tag: "rank 1",
+        text: "<b>" + top.id + "</b> at " + f(top.s) + " — the chunk that contains the answer is first. " +
+          "It is " + gold.n + " sentence" + (gold.n === 1 ? "" : "s") + " long, so the answer's vector is " +
+          f(1 / gold.n, 2) + " of the chunk's direction." });
+    } else {
+      log.push({ kind: "blocked", tag: "rank 1",
+        text: "<b>" + top.id + "</b> at " + f(top.s) + " — " + top.note + ". It wins on " +
+          (top.id === "faq-index"
+            ? "the interrogative and heading axes: it is a restatement of the question with no answer in it. A paraphrase detector is doing exactly what it was trained to do."
+            : top.id.indexOf("processing") >= 0
+              ? "the refund and time-window axes. It is about refunds and it contains a number of days; it is not about the return window."
+              : "topical overlap alone.") });
+    }
+
+    if (!top.gold) {
+      log.push({ kind: pad > 0 ? "blocked" : "warn", tag: "dilution",
+        text: "<b>" + gold.id + "</b> is rank " + gold.rank + " at " + f(gold.s) + ". Its text still contains the answer: " +
+          "one answering sentence plus " + pad + " sentence" + (pad === 1 ? "" : "s") + " of boilerplate, so the answer is " +
+          "<b>" + f(1 / gold.n, 3) + "</b> of the mean. Pooling has rotated the chunk vector <b>" + f(tilt, 1) +
+          "&deg;</b> away from the answering sentence's own vector" +
+          (pad === 0 ? "." : ", which is " + f(1 - Math.cos(tilt * Math.PI / 180), 2) + " of cosine gone before the query is even considered.") });
+    } else if (pad > 0) {
+      log.push({ kind: "warn", tag: "dilution",
+        text: "the answer's chunk carries " + pad + " sentence" + (pad === 1 ? "" : "s") +
+          " of boilerplate and its vector has already rotated <b>" + f(tilt, 1) +
+          "&deg;</b> off the answering sentence. It still ranks first, but the margin over rank 2 is only " +
+          f(top.s - docs[1].s) + "." });
+    }
+
+    log.push({ kind: hi - lo < 0.35 ? "warn" : "info", tag: "spread",
+      text: "the eight scores span <b>" + f(lo) + " to " + f(hi) + "</b>, a band " + f(hi - lo) + " wide. " +
+        (hi - lo < 0.35
+          ? "Unrelated chunks — a page about widget colours — score " + f(docs[docs.length - 1].s) +
+            " against a question about returns. A fixed threshold cannot separate anything at this scale."
+          : "Wide enough that the scores carry information about relevance, not just ordering.") +
+        (center ? " Centring removed the shared component, which is what opened the band." : "") });
+
+    var inTop = gold.rank <= topk;
+    log.push({ kind: inTop ? "ok" : "blocked", tag: "top_k = " + topk,
+      text: inTop
+        ? "the answer is at rank " + gold.rank + ", inside the cut. The model receives it" +
+          (gold.rank === 1 || gold.rank === topk
+            ? ", at the head or tail of the context where it is read most attentively."
+            : " — but at rank " + gold.rank + " of " + topk + " it lands in the middle of the context, " +
+              "which is where models attend to it least.")
+        : "the answer is at rank " + gold.rank + " and the cut is " + topk +
+          ". <b>The model never sees it.</b> It will answer from " + topk + " chunk" +
+          (topk === 1 ? " that does" : "s that do") + " not contain the answer, " +
+          "and it will not say so." });
+
+    if (m === "dot") {
+      log.push({ kind: "warn", tag: "metric",
+        text: "raw dot product keeps vector magnitude, so longer and more emphatic chunks are rewarded regardless " +
+          "of direction. Switch back to cosine and the ordering changes — same texts, same encoder, different answer." });
+    }
+
+    return { docs: docs, gold: gold, top: top, lo: lo, hi: hi, topk: topk, log: log,
+             pad: pad, aniso: aniso, tilt: tilt, metric: m, center: center };
+  }
+
+  function rankHtml(s) {
+    var span = Math.max(1e-9, s.hi - s.lo);
+    var html = "";
+    s.docs.forEach(function (d, i) {
+      if (i === s.topk) {
+        html += '<div class="dc-rank-cut"><span>top_k cut</span></div>';
+      }
+      var kind = d.gold ? "gold" : (i === 0 ? "max" : "");
+      var w = ((d.s - s.lo) / span) * 94 + 6;
+      html += '<div class="dc-rank-row">' +
+        '<span class="dc-rank-n">' + (i + 1) + "</span>" +
+        '<span class="dc-rank-name">' + d.id + ' <em>&middot; ' + d.n + " sent</em></span>" +
+        '<span class="dc-rank-track"><span class="dc-rank-fill" data-kind="' + kind +
+        '" style="width:' + w.toFixed(1) + '%"></span></span>' +
+        '<span class="dc-rank-val">' + f(d.s) + "</span></div>";
+    });
+    return html;
+  }
+
+  function spreadHtml(s) {
+    var lo, hi;
+    if (s.metric === "cos") { lo = s.center ? -1 : 0; hi = 1; }
+    else { lo = Math.min(0, s.lo) - 0.1; hi = s.hi + 0.2; }
+    var span = hi - lo;
+    var html = '<div class="dc-spread-axis">';
+    s.docs.forEach(function (d, i) {
+      var kind = d.gold ? "gold" : (i === 0 ? "max" : "");
+      html += '<span class="dc-spread-dot" data-kind="' + kind + '" style="left:' +
+        (((d.s - lo) / span) * 100).toFixed(2) + '%"></span>';
+    });
+    html += "</div>";
+    html += '<div class="dc-spread-scale"><span>' + f(lo, 1) + "</span><span>" +
+      f(lo + span / 2, 1) + "</span><span>" + f(hi, 1) + "</span></div>";
+    html += '<div class="dc-spread-band">all eight scores fall between <b>' + f(s.lo) +
+      "</b> and <b>" + f(s.hi) + "</b> &mdash; a band <b>" + f(s.hi - s.lo) +
+      "</b> wide out of a possible " + f(span, 1) + "</div>";
+    return html;
+  }
+
+  function render() {
+    var s = compute();
+
+    out.pad.textContent = s.pad;
+    out.aniso.textContent = f(s.aniso, 2);
+    out.topk.textContent = s.topk;
+
+    out.goldrank.textContent = s.gold.rank;
+    out.top1.textContent = s.top.gold ? "the answer" : s.top.id;
+    out.top1.parentNode.dataset.state = s.top.gold ? "" : "warn";
+    out.top1s.textContent = f(s.top.s);
+    out.golds.textContent = f(s.gold.s);
+    out.spread.textContent = f(s.hi - s.lo);
+    out.spread.parentNode.dataset.state = (s.hi - s.lo) < 0.35 ? "warn" : "";
+    out.intopk.textContent = s.gold.rank <= s.topk ? "yes" : "no";
+    out.intopk.parentNode.dataset.state = s.gold.rank <= s.topk ? "" : "warn";
+
+    out.rank.innerHTML = rankHtml(s);
+    out.rank.setAttribute("aria-label",
+      "Rank 1 is " + s.top.id + " at " + f(s.top.s) + ". The chunk containing the answer, " +
+      s.gold.id + ", is rank " + s.gold.rank + " at " + f(s.gold.s) + ", which is " +
+      (s.gold.rank <= s.topk ? "inside" : "outside") + " the top_k cut of " + s.topk + ".");
+
+    out.spreadviz.innerHTML = spreadHtml(s);
+    out.spreadviz.setAttribute("aria-label",
+      "All eight similarity scores fall between " + f(s.lo) + " and " + f(s.hi) +
+      ", a band " + f(s.hi - s.lo) + " wide.");
+
+    out.log.innerHTML = s.log.map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>The averaging is the mechanism</h2>
+
+  <p>
+    Write it out. A chunk of <em>n</em> sentences with vectors
+    <em>s<sub>1</sub> … s<sub>n</sub></em> is embedded as their mean, then
+    normalised:
+  </p>
+
+  <p class="dc-formula">
+    e(chunk) = (s<sub>1</sub> + s<sub>2</sub> + … + s<sub>n</sub>) / <b>n</b>,
+    then divided by its own length
+  </p>
+
+  <p>
+    The sentence that answers the question is one term in that sum. Its weight in
+    the result is <code>1/n</code> and nothing else — not its salience, not its
+    position, not whether it is the only sentence in the document a human would
+    call relevant. At <em>n</em> = 1 the chunk vector <em>is</em> the answer's
+    vector. At <em>n</em> = 10 the answer contributes 10% of the direction and
+    the other 90% points wherever the surrounding text points, which in a policy
+    document is straight at <code>boilerplate</code>.
+  </p>
+
+  <p>
+    The log reports this as an angle. Set the slider to 9 and read the
+    <code>dilution</code> line: the chunk's vector has rotated 48.7° away from
+    the vector of the sentence inside it that answers the question. Cosine at
+    48.7° is 0.66, so a third of the available similarity is gone before the
+    query is even considered. You have not lost the answer — it is still in the chunk, the
+    text is still there, and if you print the chunk you will see the words "30
+    days" — but the object the index compares against the query no longer points
+    at it.
+  </p>
+
+  <p>
+    This is why "just use bigger chunks so the context is complete" and "just use
+    smaller chunks so retrieval is precise" are both correct and in direct
+    opposition, and why [[rag-chunking-boundaries|fixed-size chunking]] is a
+    trade rather than a setting. Larger chunks raise the chance that a chunk
+    contains the answer and lower the chance that it ranks. There is no chunk
+    size at which both are maximised, which is the entire reason the
+    small-to-big and parent-document retrievers exist: index the small vector,
+    return the large text.
+  </p>
+
+  <p>
+    Note what the slider does <em>not</em> do. Watch the "what comes back first"
+    readout while you drag it from 1 to 14: it stays on
+    <code>returns-policy #processing</code> at 0.870 the whole way. The score of
+    the wrong answer is a constant. Only the right answer's score moves. If you
+    were monitoring top-1 similarity as a retrieval health metric, this entire
+    failure is invisible to it.
+  </p>
+</section>
+
+<section>
+  <h2>Everything scores 0.8, and that is not a bug</h2>
+
+  <p>
+    Put the boilerplate slider back to <b>9</b> — the last section walked it to
+    14 — then set <b>shared component</b> to 0 and then to 2.0, and watch the
+    second panel. At 0 the eight scores spread across 0.00 to 0.71. At 2.0 they
+    are crushed into 0.83 to 0.95 — every chunk in the corpus, including the product page
+    about widget colours, is now more than 80% similar to a question about
+    returns.
+  </p>
+
+  <p>
+    Real embedding spaces behave like the right-hand end of that slider. Learned
+    embeddings are <em>anisotropic</em>: they occupy a narrow cone rather than
+    filling the sphere, so a large component is common to every vector in the
+    space and every pair of unrelated texts still scores well above zero. The
+    cone is a property of the model, not of your data, and it is the reason the
+    question "what similarity threshold should I use?" has no transferable
+    answer. 0.8 is a strict cut-off for one model and permissive for the next.
+  </p>
+
+  <p>
+    Now look at the ranks while you move that slider. At 9 sentences of
+    boilerplate they do not change: the answer sits at rank 6 and
+    <code>returns-policy #processing</code> sits at rank 1 at every one of the
+    twenty-one positions. The shared component moved every score by half a point
+    and moved no ordering at all. This is worth internalising, because it splits
+    the diagnosis in two: a compressed score band is a <em>calibration</em>
+    problem, and the answer being at rank 6 is a <em>ranking</em> problem, and
+    they have nothing to do with each other.
+  </p>
+
+  <p>
+    That invariance is a near-miss rather than an identity, and the panel will
+    show you the miss. Adding the same vector to every embedding shifts each one
+    by the same amount, but cosine divides by each vector's own length
+    afterwards, and that division is not the same for a long chunk vector as for
+    a short one. So the ordering can move. Put the boilerplate at <b>14</b> and
+    drag the shared component up again: the answer swaps rank 6 for rank 7 as you
+    pass <b>1.20</b>, and stays there. Eight of the fifteen boilerplate settings
+    have a swap like that somewhere on the slider. The size of the effect is the
+    point: over that same range the answer's score moves from 0.142 to 0.853,
+    and its rank moves by at most one place at any setting. So "anisotropy is a calibration problem, not a ranking problem" is
+    a good working rule and not a theorem. Put the boilerplate back to <b>9</b>
+    before going on.
+  </p>
+
+  <p>
+    Put the <b>shared component</b> back to <b>1.00</b> — the paragraph above
+    left it at the top — and tick <b>subtract the corpus mean first</b> to see
+    the split cleanly. Centring
+    removes the shared direction: the band opens from 0.30 wide to 0.98 wide, and
+    the scores become genuinely informative — negative for the chunks that are
+    about something else. And the answer moves from rank 6 to rank 7. The
+    calibration is fixed and the retrieval is marginally worse. A better
+    thermometer does not lower the fever.
+  </p>
+
+  <p>
+    Untick the centring again and switch <b>score function</b> to raw dot
+    product. The ranking changes again: <code>faq-index</code> takes first place,
+    the answer moves to rank 5.
+    Nothing about the texts changed; the ordering is a property of the choice
+    between normalising and not. Steck, Ekanadham and Kallus made the sharp
+    version of this argument in 2024 — for regularised linear models they derive
+    closed forms showing cosine similarity "can yield arbitrary and therefore
+    meaningless similarities", and that for some models the value is not even
+    unique but is implicitly set by the regularisation used during training. In
+    deep models the regularisation is a mixture of effects nobody enumerated, so
+    the cosine you read out has no principled scale. It is an ordering device,
+    and a fragile one.
+  </p>
+</section>
+
+<section>
+  <h2>Asymmetry: the query is not shaped like the answer</h2>
+
+  <p>
+    Put <b>score function</b> back to cosine — the section above left it on the
+    raw dot product — and change <b>what the user sends</b> to the hypothetical
+    answer. With the boilerplate at 9 the answer climbs from rank 6 to rank 4;
+    drop the boilerplate to 0 and it goes to rank 1 at 0.999. The corpus is identical.
+    The only difference is that the query is now a declarative sentence shaped
+    like the thing it is looking for.
+  </p>
+
+  <p>
+    That is the whole idea behind
+    [[rag-query-rewriting-hyde|writing a hypothetical answer and searching with
+    it]], and it works for a mechanical reason: the encoder places texts by
+    surface form as well as topic, and a question sits near other questions. The
+    same effect is what put <code>faq-index</code> — pure interrogative, no
+    content — at rank 2.
+  </p>
+
+  <p>
+    The sentence-transformers documentation has drawn this distinction for years
+    and it is routinely skipped. It calls the two cases
+    <b>symmetric</b> semantic search — query and corpus entries are the same
+    length and kind, so you could swap them — and <b>asymmetric</b> semantic
+    search, "a short query… and you want to find a longer paragraph answering the
+    query", where "flipping the query and the entries in your corpus usually does
+    not make sense." Different models, different training data. A model trained
+    on Quora duplicate-question pairs is a paraphrase detector; pointing it at a
+    question-to-passage task is a category error that produces plausible
+    nonsense rather than an exception.
+  </p>
+
+  <p>
+    Some models make the asymmetry explicit and are used wrongly anyway.
+    <code>intfloat/e5-base-v2</code> requires the literal strings
+    <code>"query: "</code> and <code>"passage: "</code> to be prepended, and its
+    model card is unambiguous about which goes where: "query: " and "passage: "
+    for asymmetric tasks like open-QA passage retrieval, "query: " on
+    <em>both</em> sides for symmetric ones. Omit the prefixes, or use the same
+    prefix for both sides of a retrieval task, and the model still returns
+    vectors, still returns numbers between 0 and 1, and quietly ranks worse.
+    sentence-transformers has exposed
+    <code>encode_query</code> and <code>encode_document</code> as separate calls
+    since v5.0.0, for the same reason, and its own semantic-search guide
+    recommends them for asymmetric search; if your indexing job and your query path both call plain
+    <code>encode</code>, check whether your model wanted otherwise.
+  </p>
+
+  <p>
+    <b>Where this fix stops.</b> Set the hypothetical-answer query and push the
+    boilerplate back to 12. The answer is at rank 5 again. Rewriting the query
+    changes which direction you search in; it does nothing about a chunk vector
+    that has been averaged away from its own contents. Query-side fixes cannot
+    repair index-side dilution, and most RAG tuning effort goes into the query
+    side because that is the side you can change without a re-index.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    The diagnosis is cheap and almost nobody runs it. Take twenty real questions,
+    label the chunk that actually contains each answer, and record the
+    <em>rank</em> of that chunk — not whether the final answer looked right.
+    Three numbers fall out, and they point at three different bugs:
+  </p>
+
+  <ul>
+    <li><b>The answer's chunk is not in the index at all.</b> An ingestion or
+      parsing bug. Nothing downstream can help.</li>
+    <li><b>It is in the index and its rank is worse than your
+      <code>top_k</code>.</b> This lesson. Retrieval recall is your ceiling —
+      [[rag-evaluation-recall-at-k|recall@k]] is the number to track, and no
+      prompt engineering raises it.</li>
+    <li><b>It is inside <code>top_k</code> and the answer is still wrong.</b> A
+      generation or ordering problem, not a retrieval one. Worth knowing that
+      position inside the context matters too: Liu et al. found model accuracy
+      "significantly degrades when models must access relevant information in the
+      middle of long contexts", so the chunk at rank 4 of 5 is not being read as
+      attentively as the chunk at rank 1.</li>
+  </ul>
+
+  <p>
+    Then check the two things about your encoder that are stated in its own
+    files and almost never read.
+  </p>
+
+  <p>
+    <b>Its real input limit.</b>
+    <code>sentence-transformers/all-MiniLM-L6-v2</code> has
+    <code>max_seq_length: 256</code> in <code>sentence_bert_config.json</code>,
+    while the BERT backbone underneath it reports
+    <code>max_position_embeddings: 512</code>. If you sized your chunks at 512
+    tokens because that is what the architecture supports, every chunk is being
+    silently truncated at 256 word pieces and the second half of each one has
+    never been indexed. There is no warning and no error; truncation is the
+    library's normal behaviour. Print
+    <code>model.max_seq_length</code> and
+    <code>len(model.tokenizer(chunk)["input_ids"])</code> for your longest chunk
+    before you trust anything else.
+  </p>
+
+  <p>
+    <b>Its pooling.</b> <code>1_Pooling/config.json</code> says which one:
+    <code>all-MiniLM-L6-v2</code> uses mean pooling
+    (<code>pooling_mode_mean_tokens: true</code>) and
+    <code>BAAI/bge-base-en-v1.5</code> uses the CLS token
+    (<code>pooling_mode_cls_token: true</code>). They dilute differently, and
+    neither escapes the trade — CLS is one position's output, not an average, but
+    it is still a single vector that has to stand in for the whole passage before
+    any query is known.
+  </p>
+
+  <p>
+    Finally, sanity-check the geometry itself with three lines: embed 200 random
+    unrelated chunks from your own corpus, take all pairwise cosines, and look at
+    the distribution. If the 5th percentile of <em>unrelated</em> pairs is 0.75,
+    your live "0.82 similarity" hit is at the 30th percentile of noise, and any
+    threshold you have deployed against it is superstition. That histogram, not a
+    number from a blog post, is where a threshold comes from — if you use one at
+    all.
+  </p>
+
+  <p>
+    None of the above is a fix. The fixes are structural, and they are the next
+    two things to read: retrieve with a lexical signal alongside the vector one
+    so an exact token can win, then re-score the candidates with a model that
+    reads the query and the chunk together instead of comparing two averages —
+    that is [[rag-hybrid-retrieval-fusion|hybrid retrieval and reranking]], and
+    it is the direct answer to this lesson. Separately, be aware that your
+    vector index is not even returning the true top-k: HNSW and IVF are
+    approximate, and [[rag-ann-recall-hnsw|the recall of the index itself]] is a
+    parameter you have probably left at its default. And whatever you retrieve
+    has to be paid for in context, where every token is a real cost in
+    [[llm-kv-cache|the KV cache]] — raising <code>top_k</code> to cover a ranking
+    problem is the most expensive way to not fix it.
+  </p>
+
+  <div class="dc-quiz" id="dc-cos-quiz">
+    <p class="dc-quiz-q">
+      Your RAG system misses an answer. You log the cosine of the top hit: 0.88.
+      You log the cosine of the chunk that actually contains the answer: 0.86.
+      You raise <code>top_k</code> from 5 to 20 and recall improves a little but
+      not enough. What does the 0.88-versus-0.86 gap tell you about how much
+      room a better threshold would buy you?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="thresh">A threshold near 0.87 would separate them — tune it</button>
+      <button type="button" data-choice="nothing" data-correct="1">Nothing — the gap is not on a meaningful scale</button>
+      <button type="button" data-choice="model">The model is undertrained; a larger encoder would widen the gap</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+</section>
+
+
+<script>
+(function () {
+  var root = document.getElementById("dc-cos-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    thresh: "A 0.02 gap is meaningless until you know the width of the noise. Embed 200 unrelated pairs from the same corpus: if their cosines span 0.75 to 0.90, then 0.88 and 0.86 are both inside noise and a threshold at 0.87 is a coin flip that will invert on the next corpus, the next model, or the next re-index.",
+    nothing: "Right. Cosine in an anisotropic space has no absolute meaning, and the simulation shows why: with the boilerplate at 9, raise the shared component from 0 to 2.0 and every score climbs toward 0.95 while not one rank changes anywhere on the slider. The gap tells you the ordering is nearly tied, which is a ranking problem — the fix is a second signal that is not this geometry, not a better cut on this one.",
+    model: "Bigger encoders are, if anything, more anisotropic, not less. And the failure here is that a compressed score band and a wrong ranking are separate problems: at boilerplate 9 and shared component 1.00, ticking 'subtract the corpus mean first' widens the band from 0.302 to 0.984 and moves the answer from rank 6 to rank 7 — better calibration, slightly worse retrieval."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

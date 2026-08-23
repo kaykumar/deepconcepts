@@ -1,0 +1,1013 @@
+<section>
+  <p class="dc-lede">
+    Dynamic file pruning does not filter your fact table by the rows the join
+    matched. It takes the join-key values found on the small side of the join,
+    tests each one against the minimum and maximum value recorded for every file
+    on the big side, and keeps any file whose range contains at least one of
+    them. How many files that leaves has almost nothing to do with how selective
+    your join was.
+  </p>
+
+  <p>
+    The setup is the ordinary star-schema query. A fact table,
+    <code>events</code>, holds 192 million rows in 160 Parquet files. A
+    dimension table, <code>customers</code>, holds 200,000 rows. You filter the
+    dimension, join on <code>customer_id</code>, and you would like Databricks to
+    read only the parts of <code>events</code> that can possibly match.
+  </p>
+
+  <pre><code>SELECT e.event_type, count(*)
+FROM   events e
+JOIN   customers c ON e.customer_id = c.customer_id
+WHERE  c.tier = 'enterprise'
+GROUP  BY e.event_type</code></pre>
+
+  <p>
+    Ordinary file skipping cannot help here. Skipping compares a predicate
+    against the per-file minimum and maximum values stored in the table's
+    [[databricks-transaction-log|_delta_log]], and that needs a
+    constant. <code>c.tier = 'enterprise'</code> is a constant, but it is a
+    constant about the wrong table. Which <code>customer_id</code> values it
+    implies is not known until the dimension has actually been read. Dynamic
+    file pruning closes that gap: it runs the small side first, collects the key
+    values it produced, and pushes them into the file filter of the big side
+    before the big side opens a single file.
+  </p>
+
+  <p>
+    Two names for the rest of this lesson, because the documentation uses them
+    and they are backwards from how most people say it. The <b>build side</b> is
+    the small table, the one read first to build a hash table —
+    <code>customers</code> here. The <b>probe side</b> is the big table whose
+    rows are then looked up in it, and whose files are the ones being pruned —
+    <code>events</code>.
+  </p>
+
+  <p>
+    Below is that pipeline. The <code>events</code> table has been
+    [[databricks-zorder-data-skipping|Z-ordered]] on <code>customer_id</code>,
+    which is the textbook advice, and the dimension filter matches 4,024 rows —
+    two percent of the customers. Read the panel before touching anything.
+  </p>
+
+  <div class="dc-sim" id="dc-dfp">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">probe layout: clustering on the join key<b data-out="cl">100%</b></span>
+          <input type="range" min="0" max="100" value="100" step="1" data-in="cl">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">files in <code>events</code><b data-out="files">160</b></span>
+          <input type="range" min="8" max="240" value="160" step="1" data-in="files">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">the filter on <code>customers</code></span>
+          <select data-in="shape" class="dc-select">
+            <option value="scattered" selected>c.tier = 'enterprise' — ids spread evenly</option>
+            <option value="contiguous">c.signup_date BETWEEN … — one id block</option>
+            <option value="blocks">c.industry IN (…) — six id blocks</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">rows it matches<b data-out="nkeys">4,024</b></span>
+          <input type="range" min="0" max="100" value="68" step="1" data-in="t">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">the join key in the schema</span>
+          <select data-in="stats" class="dc-select">
+            <option value="present" selected>customer_id, column 3 of 60</option>
+            <option value="absent">customer_id, column 41 of 60</option>
+            <option value="truncated">order_ref, 44-char string, 32 shared</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">join type</span>
+          <select data-in="join" class="dc-select">
+            <option value="inner" selected>INNER JOIN</option>
+            <option value="semi">LEFT SEMI JOIN</option>
+            <option value="outer">LEFT OUTER JOIN (events on the left)</option>
+          </select>
+        </label>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="hint"> <span>force the broadcast with a hint</span></label>
+        </div>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      <b>clustering on the join key</b> is how strongly the physical row order of
+      <code>events</code> follows <code>customer_id</code>. At 100% the table has
+      just been <code>OPTIMIZE … ZORDER BY (customer_id)</code>d. At 0% it is in
+      arrival order, which for an event stream means <code>customer_id</code> is
+      scattered at random through every file.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="read">—</b><span>files read</span></div>
+      <div class="dc-readout"><b data-out="pruned">—</b><span>files pruned</span></div>
+      <div class="dc-readout"><b data-out="scanned">—</b><span>scanned</span></div>
+      <div class="dc-readout"><b data-out="rows">—</b><span>rows scanned</span></div>
+      <div class="dc-readout"><b data-out="pushed">—</b><span>key values pushed</span></div>
+      <div class="dc-readout"><b data-out="verdict">—</b><span>pruning applied?</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Every file's recorded key range, against the values pushed down</figcaption>
+      <div class="dc-dfp-map" data-out="map" role="img" aria-label="File key ranges"></div>
+      <div class="dc-dfp-axis" data-out="axis"></div>
+      <div class="dc-dfp-strip" data-out="strip" aria-hidden="true"></div>
+      <p class="dc-caption">
+        One row per file, ordered as they sit in the table; the bar spans that
+        file's recorded <code>minValues</code> to <code>maxValues</code> for the
+        join key. <span class="dc-swatch dc-swatch--hot"></span> read ·
+        <span class="dc-swatch dc-swatch--calm"></span> pruned. The strip
+        underneath is where the pushed key values fall in the same domain, in 240
+        buckets, with bar height set to the square root of the count so that a
+        single value stays visible.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      <b>The layout is simulated; the pruning rule is the real one.</b> Each file
+      is represented by 150 sampled rows whose measured minimum and maximum
+      become that file's statistics, so at low clustering a real 1.2-million-row
+      file would span an even wider range than the panel draws — the effect is
+      understated, never overstated. Everything after that is the actual test
+      Delta performs: a file is skipped if and only if no pushed value <var>v</var>
+      satisfies <code>minValues &lt;= v &lt;= maxValues</code>. The three gating
+      conditions are the documented ones —
+      <code>deltaTableSizeThreshold</code> 10,000,000,000 bytes and
+      <code>deltaTableFilesThreshold</code> 10 from the current documentation, and
+      "The join type is INNER or LEFT-SEMI" with "The join strategy is BROADCAST
+      HASH JOIN" from the 2020 announcement, which the current page no longer
+      repeats. Files are a
+      fixed 128 MiB and rows per file a fixed 1.2 million, so byte and row totals
+      are illustrative arithmetic, not a benchmark.
+    </p>
+  </div>
+
+  <p>
+    160 files read out of 160. Nothing was pruned. The table is perfectly
+    Z-ordered on exactly the column being joined, the dimension filter threw away
+    98% of the customers, and the scan still touched all 21.47 GB.
+  </p>
+
+  <p>
+    Now change nothing except <b>the filter on <code>customers</code></b>, from
+    <code>c.tier</code> to <code>c.signup_date BETWEEN …</code>. Same table, same
+    layout, same 4,024 matching rows. Files read drops to 5, and rows scanned
+    from 192 million to 6 million. The third option, six industry blocks, lands
+    at 10.
+  </p>
+
+  <p>
+    The join did not become more selective. What changed is where the matching
+    <code>customer_id</code> values sit relative to each other, and that is the
+    only thing dynamic file pruning can respond to.
+  </p>
+
+<style>
+  .dc-formula {
+    font: 500 0.84rem/1.7 var(--mono);
+    background: var(--surface);
+    border-left: 2px solid var(--calm);
+    padding: 0.7rem 0.9rem;
+    margin: 1.2rem 0;
+    overflow-wrap: anywhere;
+  }
+  .dc-formula b { color: var(--hot); font-weight: 600; }
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-sim .dc-select {
+    width: 100%;
+    font: 500 0.72rem/1.3 var(--mono);
+    color: var(--ink);
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.35rem 0.4rem;
+  }
+
+  .dc-dfp-map {
+    position: relative;
+    width: 100%;
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    overflow: hidden;
+  }
+  .dc-dfp-file {
+    position: absolute;
+    background: var(--calm);
+    opacity: 0.55;
+    min-width: 1px;
+  }
+  .dc-dfp-file[data-kind="max"] { background: var(--hot); opacity: 0.9; }
+  .dc-dfp-axis {
+    position: relative;
+    height: 1.1rem;
+    margin-top: 0.25rem;
+    font: 500 0.58rem/1.1 var(--mono);
+    color: var(--muted);
+  }
+  .dc-dfp-tick { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }
+  .dc-dfp-tick:first-child { transform: none; }
+  .dc-dfp-tick:last-child { transform: translateX(-100%); }
+  .dc-dfp-strip {
+    position: relative;
+    height: 34px;
+    margin-top: 0.35rem;
+    border-top: 1px solid var(--rule);
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-dfp-val {
+    position: absolute;
+    bottom: 0;
+    background: var(--ink);
+    opacity: 0.72;
+  }
+
+  .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 7.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.62rem;
+    padding-top: 0.28rem;
+  }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="blocked"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="info"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+
+  @media (max-width: 720px) {
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+  }
+</style><script>
+(function () {
+  var root = document.getElementById("dc-dfp");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var DOMAIN = 200000;          // customer_id 0 .. 199,999
+  var FILE_BYTES = 134217728;   // 128 MiB per file
+  var ROWS_PER_FILE = 1200000;
+  var SAMPLES = 150;            // sampled rows used to measure each file's bounds
+  var DIM_ROWS = 200000;        // rows in the customers dimension
+  var DIM_BYTES = 1024;         // estimated bytes per projected dimension row
+  var BROADCAST = 10485760;     // spark.sql.autoBroadcastJoinThreshold default
+  var SIZE_THRESHOLD = 10000000000;  // deltaTableSizeThreshold default
+  var FILES_THRESHOLD = 10;          // deltaTableFilesThreshold default
+
+  function rng(seed) {
+    var h = seed >>> 0;
+    return function () {
+      h ^= h << 13; h >>>= 0;
+      h ^= h >>> 17;
+      h ^= h << 5; h >>>= 0;
+      return h / 4294967296;
+    };
+  }
+
+  // Row order is a blend of the join key and pure noise. At clustering 1 the
+  // table is sorted by customer_id; at 0 it is in arrival order. Files are equal
+  // chunks of that order and their bounds are measured from the rows they got.
+  var cache = [];
+  function layout(nFiles, clustering) {
+    var key = nFiles + ":" + clustering, i;
+    for (i = 0; i < cache.length; i++) if (cache[i].key === key) return cache[i].files;
+    var c = clustering / 100;
+    var r = rng(0x9e3779b9);
+    var total = nFiles * SAMPLES;
+    var rows = new Array(total);
+    for (i = 0; i < total; i++) {
+      var id = Math.floor(r() * DOMAIN);
+      rows[i] = { id: id, k: c * id + (1 - c) * (r() * DOMAIN) };
+    }
+    rows.sort(function (a, b) { return a.k - b.k; });
+    var files = [];
+    for (var f = 0; f < nFiles; f++) {
+      var mn = Infinity, mx = -Infinity;
+      for (var j = f * SAMPLES; j < (f + 1) * SAMPLES; j++) {
+        var v = rows[j].id;
+        if (v < mn) mn = v;
+        if (v > mx) mx = v;
+      }
+      files.push({ i: f, min: mn, max: mx });
+    }
+    cache.push({ key: key, files: files });
+    if (cache.length > 40) cache.shift();
+    return files;
+  }
+
+  // The dimension filter, really applied: customer_id is issued in signup order,
+  // so a date predicate yields contiguous ids and an attribute predicate does not.
+  function matched(shape, n) {
+    var out = [], k;
+    if (shape === "contiguous") {
+      var start = Math.min(148000, DOMAIN - n);
+      for (k = 0; k < n; k++) out.push(start + k);
+    } else if (shape === "blocks") {
+      var centres = [0.07, 0.22, 0.38, 0.55, 0.71, 0.89];
+      var per = Math.max(1, Math.round(n / centres.length));
+      for (var b = 0; b < centres.length && out.length < n; b++) {
+        var s = Math.max(0, Math.min(DOMAIN - per, Math.round(centres[b] * DOMAIN) - (per >> 1)));
+        for (k = 0; k < per && out.length < n; k++) out.push(s + k);
+      }
+    } else {
+      var stride = DOMAIN / n;
+      var r = rng(0x51ed2701);
+      for (k = 0; k < n; k++) {
+        var jit = Math.floor(r() * Math.max(1, Math.floor(stride)));
+        out.push(Math.min(DOMAIN - 1, Math.floor(k * stride) + jit));
+      }
+    }
+    out.sort(function (a, b) { return a - b; });
+    return out;
+  }
+
+  function lowerBound(a, x) {
+    var lo = 0, hi = a.length;
+    while (lo < hi) { var m = (lo + hi) >> 1; if (a[m] < x) lo = m + 1; else hi = m; }
+    return lo;
+  }
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  function input(name) { return root.querySelector('[data-in="' + name + '"]'); }
+  function num(x) { return x.toLocaleString("en-US"); }
+  function gb(bytes) { return (bytes / 1e9).toFixed(2) + " GB"; }
+  function pl(c, one, many) { return c === 1 ? one : many; }
+  function mb(bytes) { return (bytes / 1048576).toFixed(2) + " MB"; }
+
+  var SHAPE_SQL = {
+    scattered: "c.tier = 'enterprise'",
+    contiguous: "c.signup_date BETWEEN &hellip;",
+    blocks: "c.industry IN (&hellip;)"
+  };
+  var KEYCOL = { present: "customer_id", absent: "customer_id", truncated: "order_ref" };
+
+  function compute() {
+    var nFiles = +input("files").value;
+    var cl = +input("cl").value;
+    var shape = input("shape").value;
+    var t = +input("t").value;
+    var stats = input("stats").value;
+    var joinType = input("join").value;
+    var hint = input("hint").checked;
+
+    var n = Math.max(1, Math.round(Math.pow(DIM_ROWS, t / 100)));
+    var V = matched(shape, n);
+    var files = layout(nFiles, cl);
+    var bytes = nFiles * FILE_BYTES;
+    var buildBytes = n * DIM_BYTES;
+
+    // The documented gating conditions, each checked separately so the log can
+    // name the one that actually stopped it.
+    var gates = [], on = true;
+    if (nFiles <= FILES_THRESHOLD) {
+      on = false;
+      gates.push("the table holds <b>" + nFiles + " files</b> and <code>deltaTableFilesThreshold</code> is " +
+        FILES_THRESHOLD + ", so pruning is not attempted");
+    }
+    if (bytes < SIZE_THRESHOLD) {
+      on = false;
+      gates.push("the table is <b>" + gb(bytes) + "</b> and <code>deltaTableSizeThreshold</code> is 10,000,000,000 bytes, " +
+        "so pruning is not attempted");
+    }
+    var broadcast = hint || buildBytes <= BROADCAST;
+    if (!broadcast) {
+      on = false;
+      gates.push("the build side is estimated at <b>" + mb(buildBytes) + "</b>, over the 10 MB " +
+        "<code>autoBroadcastJoinThreshold</code>, so this plans as a <code>SortMergeJoin</code> with no broadcast to reuse");
+    }
+    if (joinType === "outer") {
+      on = false;
+      gates.push("the join is <code>LEFT OUTER</code> with the fact table on the left, so every fact row must be emitted " +
+        "whether it matches or not; the documented list is <code>INNER</code> or <code>LEFT-SEMI</code>");
+    }
+
+    var usable = stats === "present";
+    var read = 0, marks = new Array(nFiles), exRead = null, exPruned = null;
+    for (var i = 0; i < files.length; i++) {
+      var f = files[i], keep = true, hitVal = -1;
+      if (on && usable) {
+        var idx = lowerBound(V, f.min);
+        if (idx < V.length && V[idx] <= f.max) { hitVal = V[idx]; } else { keep = false; }
+      }
+      marks[i] = { f: f, keep: keep, hit: hitVal };
+      if (keep) { read++; if (hitVal >= 0 && !exRead) exRead = marks[i]; }
+      else if (!exPruned) exPruned = marks[i];
+    }
+
+    return {
+      nFiles: nFiles, cl: cl, shape: shape, stats: stats, joinType: joinType, hint: hint,
+      n: n, V: V, files: files, marks: marks, read: read, pruned: nFiles - read,
+      on: on, usable: usable, gates: gates, bytes: bytes, buildBytes: buildBytes,
+      exRead: exRead, exPruned: exPruned
+    };
+  }
+
+  function buildLog(s) {
+    var log = [];
+
+    if (s.gates.length) {
+      log.push({ kind: "blocked", tag: "not applied", text: s.gates.join(". Also, ") + "." });
+    } else {
+      log.push({ kind: "info", tag: "gates",
+        text: "probe side is <b>" + gb(s.bytes) + "</b> in <b>" + s.nFiles + " files</b>, both over the thresholds; " +
+          "build side is <b>" + mb(s.buildBytes) + "</b>, under the 10 MB broadcast threshold" +
+          (s.hint ? " (forced by hint)" : "") + ", so this is a <code>BroadcastHashJoin</code>." });
+      log.push({ kind: "info", tag: "filter",
+        text: "<code>DynamicPruningExpression(InSubqueryExec(" + KEYCOL[s.stats] +
+          ", SubqueryBroadcastExec))</code> named <code>dynamicpruning#4123</code>, carrying <b>" + num(s.n) +
+          "</b> " + pl(s.n, "key value", "key values") + " spanning " + num(s.V[0]) +
+          " to " + num(s.V[s.V.length - 1]) + "." });
+    }
+
+    if (s.stats === "absent") {
+      log.push({ kind: "blocked", tag: "no bounds",
+        text: "<code>customer_id</code> is column 41 and <code>delta.dataSkippingNumIndexedCols</code> is 32, so no " +
+          "<code>add.stats.minValues.customer_id</code> was ever written. Every file's range is unknown, an unknown " +
+          "range could contain any pushed value, and a file that might match cannot be skipped." });
+    } else if (s.stats === "truncated") {
+      log.push({ kind: "blocked", tag: "flat bounds",
+        text: "<code>order_ref</code> is 44 characters with a 32-character constant prefix, and " +
+          "<code>stringPrefixLength</code> is 32, so <code>substring(min(c), 0, 32)</code> recorded the same value in " +
+          "every file. The bounds are present and correct and identical, so no file can be separated from any other." });
+    } else if (s.on) {
+      var w = s.files.map(function (f) { return f.max - f.min; }).sort(function (a, b) { return a - b; });
+      log.push({ kind: "info", tag: "bounds",
+        text: "the median file covers a range <b>" + num(w[w.length >> 1]) + "</b> wide out of " + num(DOMAIN) +
+          " (narrowest " + num(w[0]) + ", widest " + num(w[w.length - 1]) + ") at " + s.cl + "% clustering." });
+    }
+
+    if (s.on && s.usable && s.exRead) {
+      log.push({ kind: "warn", tag: "read",
+        text: "file <b>" + s.exRead.f.i + "</b> covers " + num(s.exRead.f.min) + "&ndash;" + num(s.exRead.f.max) +
+          "; pushed value <b>" + num(s.exRead.hit) + "</b> falls inside, so the file is read. One value inside the " +
+          "range is enough &mdash; the other " + num(s.n - 1) + " are not consulted." });
+    }
+    if (s.on && s.usable) {
+      if (s.exPruned) {
+        var f = s.exPruned.f;
+        var idx = lowerBound(s.V, f.min);
+        var below = idx > 0 ? num(s.V[idx - 1]) : "none";
+        var above = idx < s.V.length ? num(s.V[idx]) : "none";
+        log.push({ kind: "ok", tag: "pruned",
+          text: "file <b>" + f.i + "</b> covers " + num(f.min) + "&ndash;" + num(f.max) +
+            "; nearest pushed values are " + below + " below and " + above + " above, both outside, so the file is skipped." });
+      } else {
+        log.push({ kind: "blocked", tag: "pruned",
+          text: "no file could be skipped. Every one of the " + s.nFiles + " ranges contains at least one of the " +
+            num(s.n) + " pushed values." });
+      }
+    }
+
+    var pct = Math.round(s.pruned / s.nFiles * 100);
+    log.push({ kind: s.pruned === 0 ? "blocked" : (pct >= 50 ? "ok" : "warn"), tag: "result",
+      text: "<b>" + s.read + " of " + s.nFiles + "</b> files read, " + s.pruned + " pruned (" + pct + "%), " +
+        gb(s.read * FILE_BYTES) + " and " + num(s.read * ROWS_PER_FILE) + " rows scanned." });
+    return log;
+  }
+
+  function render() {
+    var s = compute();
+
+    out.cl.textContent = s.cl + "%";
+    out.files.textContent = s.nFiles + " · " + gb(s.bytes);
+    out.nkeys.textContent = num(s.n);
+
+    out.read.textContent = s.read + " / " + s.nFiles;
+    out.pruned.textContent = num(s.pruned);
+    out.pruned.parentNode.dataset.state = s.pruned === 0 ? "warn" : "";
+    out.scanned.textContent = gb(s.read * FILE_BYTES);
+    out.rows.textContent = (s.read * ROWS_PER_FILE / 1e6).toFixed(1) + "M";
+    out.pushed.textContent = num(s.n);
+    out.verdict.textContent = !s.on ? "no" : (s.usable ? "yes" : "no bounds");
+    out.verdict.parentNode.dataset.state = s.on && s.usable && s.pruned > 0 ? "" : "warn";
+
+    // File map: one row per file, bar spanning its recorded [min, max].
+    var rowH = Math.max(1.2, Math.min(18, 300 / s.nFiles));
+    var barH = Math.max(1, rowH - 0.6);
+    var flat = !s.usable;
+    var html = "";
+    for (var i = 0; i < s.marks.length; i++) {
+      var m = s.marks[i];
+      var lo = flat ? 0 : m.f.min / DOMAIN * 100;
+      var hi = flat ? 100 : m.f.max / DOMAIN * 100;
+      html += '<div class="dc-dfp-file" data-kind="' + (m.keep ? "max" : "") + '" style="top:' +
+        (i * rowH).toFixed(2) + "px;height:" + barH.toFixed(2) + "px;left:" + lo.toFixed(3) +
+        "%;width:" + Math.max(0.15, hi - lo).toFixed(3) + '%"></div>';
+    }
+    out.map.style.height = Math.max(40, s.nFiles * rowH) + "px";
+    out.map.innerHTML = html;
+    out.map.setAttribute("aria-label",
+      s.read + " of " + s.nFiles + " files are read and " + s.pruned + " pruned. " +
+      (flat ? "No usable bounds are recorded for the join key, so every file's range spans the whole domain."
+            : "The median file covers a key range " +
+              num(s.files.map(function (f) { return f.max - f.min; }).sort(function (a, b) { return a - b; })[s.nFiles >> 1]) +
+              " wide out of " + num(DOMAIN) + ".") +
+      " " + num(s.n) + " " + pl(s.n, "key value was", "key values were") + " pushed down.");
+
+    var axis = "";
+    [0, 50000, 100000, 150000, 200000].forEach(function (v) {
+      axis += '<span class="dc-dfp-tick" style="left:' + (v / DOMAIN * 100) + '%">' + num(v) + "</span>";
+    });
+    out.axis.innerHTML = axis;
+
+    // Where the pushed values fall, in 240 buckets across the same domain.
+    var B = 240, buckets = new Array(B), j;
+    for (j = 0; j < B; j++) buckets[j] = 0;
+    for (j = 0; j < s.V.length; j++) {
+      buckets[Math.min(B - 1, Math.floor(s.V[j] / DOMAIN * B))]++;
+    }
+    var top = 0;
+    for (j = 0; j < B; j++) if (buckets[j] > top) top = buckets[j];
+    var strip = "";
+    for (j = 0; j < B; j++) {
+      if (!buckets[j]) continue;
+      var h = Math.max(3, Math.sqrt(buckets[j] / top) * 32);
+      strip += '<div class="dc-dfp-val" style="left:' + (j / B * 100).toFixed(3) + "%;width:" +
+        (100 / B).toFixed(3) + "%;height:" + h.toFixed(1) + 'px"></div>';
+    }
+    out.strip.innerHTML = strip;
+
+    out.log.innerHTML = buildLog(s).map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Why the count of matching rows tells you nothing</h2>
+
+  <p>
+    Look at the strip under the map in each case. With
+    <code>c.tier = 'enterprise'</code> the pushed values are spread across the
+    whole <code>customer_id</code> domain, roughly one every 50 ids, because
+    tier has nothing to do with when a customer signed up and ids are issued in
+    signup order. With the date range they are one solid block, because ids
+    <em>are</em> issued in signup order and the predicate is on signup date.
+  </p>
+
+  <p>
+    Against that, the map shows what Z-ordering bought. At 100% clustering the
+    median file covers a <code>customer_id</code> range 1,240 wide out of
+    200,000 — each file holds about 0.6% of the key space, which is as narrow as
+    160 files can be. That is a good layout by any measure. It is also
+    irrelevant when the pushed values are spread out, because a file is kept if
+    <em>any single one</em> of them falls inside its range, and with 4,024 values
+    spaced 50 apart, every 1,240-wide window contains about 25 of them.
+  </p>
+
+  <p>
+    Set the filter back to <code>c.tier</code> and walk <b>rows it matches</b> up
+    from zero. The saturation is abrupt:
+  </p>
+
+  <ul>
+    <li>1 matching row → 1 file read.</li>
+    <li>39 → 39 files. 72 → 68 files. Every value is landing in its own file.</li>
+    <li>132 → 116 files. 243 → 155 files.</li>
+    <li>447 → all 160 files. Every file now contains at least one wanted id.</li>
+  </ul>
+
+  <p>
+    Under perfect clustering, files read is approximately the smaller of the
+    number of distinct pushed values and the number of files. Once your dimension
+    filter matches more rows than the fact table has files, and those rows are
+    spread across the key domain, pruning is finished — and 447 out of 200,000
+    customers is a filter almost nobody would describe as unselective. The 4,024
+    of the default is nine times past the point of no return.
+  </p>
+
+  <p>
+    This is the part that inverts the usual intuition. Making the dimension
+    filter <em>tighter</em> helps only until you cross below the file count.
+    Making the values <em>closer together</em> helps without limit. Those are
+    different properties and only the second one is under the control of your
+    table layout.
+  </p>
+
+  <p>
+    The contiguous case shows the other half. Switch <b>the filter on
+    <code>customers</code></b> back to the date range and walk the same slider
+    from the bottom: 1 row reads 1 file, 132 rows still read 1, 447 read 2, 2,790
+    read 3, 4,024 read 5, and 9,457 read 9. Here the count really does drive the
+    answer, because contiguous values occupy a contiguous stretch of the domain
+    and therefore a contiguous run of files. There is no saturation cliff at 447
+    the way there was for <code>c.tier</code>.
+  </p>
+
+  <p>
+    One more notch, 10,685 rows, and the readout goes to all 160. That is not
+    saturation either — the pruning stopped being attempted, and the section
+    after next is about why. Note what it means for the ladder above: on this
+    table the contiguous case never gets to demonstrate its own ceiling, because
+    a different limit arrives at 10,240 matched rows and takes the feature away
+    entirely.
+  </p>
+</section>
+
+<section>
+  <h2>What is actually pushed down</h2>
+
+  <p>
+    Spark builds this in the optimizer as a <code>DynamicPruningSubquery</code>
+    attached to the probe-side scan. At planning time
+    <code>PlanDynamicPruningFilters</code> looks for a
+    [[spark-broadcast-join|broadcast hash join]] on the same keys whose
+    [[spark-shuffle|broadcast exchange]] it can reuse. If it finds one, the
+    subquery becomes:
+  </p>
+
+  <p class="dc-formula">
+    DynamicPruningExpression(InSubqueryExec(customer_id, <b>SubqueryBroadcastExec</b>))
+  </p>
+
+  <p>
+    <code>SubqueryBroadcastExec</code> waits on the broadcast the join was going
+    to build anyway, pulls the join-key column out of the hash relation, and
+    hands the scan a list of values. That reuse is the whole trick: the build
+    side is read exactly once and serves both the join and the pruning. The
+    subquery is named <code>dynamicpruning#&lt;exprId&gt;</code>, which is the
+    string to look for in a physical plan.
+  </p>
+
+  <p>
+    Databricks' contribution is what happens next. In open-source Spark the value
+    list prunes <em>partition directories</em> — it can only eliminate data whose
+    key is encoded in a path. Databricks pushes the same list into the Delta scan
+    instead, where it is tested against the <code>minValues</code> and
+    <code>maxValues</code> that every <code>add</code> action in the log carries
+    for the first 32 columns. The 2020 announcement puts it in one sentence: "a
+    dynamic filter is created from the build side of the join and passed into the
+    SCAN operation." That is why the feature works on a non-partitioned column,
+    and it is the reason it is worth understanding separately from partition
+    pruning.
+  </p>
+
+  <p>
+    The test each file gets is the ordinary interval test. Given pushed values
+    <var>V</var> and a file with recorded bounds
+    <code>[min, max]</code>, the file can be skipped only if no member of
+    <var>V</var> lies in that interval. The decision log in the panel prints one
+    worked example of each outcome on every change, with the actual boundary
+    values and the actual nearest pushed value on either side, so you can check
+    the arithmetic rather than take it.
+  </p>
+
+  <p>
+    Two consequences follow directly and neither is obvious from the docs. The
+    filter is a set of values, so its cost grows with the size of the build side
+    — this is why the feature is tied to a broadcast in the first place. And the
+    test is per-file and independent, so pruning has no way to exploit the fact
+    that your 4,024 ids came from one contiguous predicate. If the layout does
+    not put them in few files, nothing downstream can.
+  </p>
+</section>
+
+<section>
+  <h2>The two ways it silently does nothing</h2>
+
+  <p>
+    Both of these leave a <code>dynamicpruning</code> expression sitting in the
+    physical plan. Neither logs a warning.
+
+  </p>
+
+  <p>
+    <b>No statistics for the join key.</b> Put <b>rows it matches</b> back to
+    4,024, where the date-range filter was reading 5 files, then switch <b>the
+    join key in the schema</b> to <em>column 41 of 60</em>. Files read jumps from
+    5 to 160, the verdict readout says <em>no bounds</em>, and the map goes flat
+    — every bar becomes full width, because unknown bounds are unbounded
+    bounds. Delta records min/max only for columns whose position is
+    below <code>delta.dataSkippingNumIndexedCols</code>, and the default in
+    <code>DataSkippingReader.scala</code> is
+    <code>DATA_SKIPPING_NUM_INDEXED_COLS_DEFAULT_VALUE = 32</code>. A column at
+    position 41 has no <code>minValues</code> entry, a file whose bounds are
+    unknown could contain anything, and a pruning rule that must never drop a
+    matching row has to keep it.
+  </p>
+
+  <p>
+    Three ways to land here without noticing. Someone adds columns to the middle
+    of the schema and pushes your join key past 32. Someone sets
+    <code>delta.dataSkippingStatsColumns</code> to an explicit list — the Delta
+    source is blunt that "the column stats not mentioned by this config will be
+    ignored even if they exist", so the statistics can be physically present in
+    the log and still unused. Or the key is a long string: the third option in
+    that dropdown is a 44-character <code>order_ref</code> whose first 32
+    characters are a constant prefix, and
+    <code>spark.databricks.io.skipping.stringPrefixLength</code> defaults to 32,
+    so <code>substring(min(c), 0, 32)</code> records the identical value for
+    every file in the table. The bounds exist, they are correct, and they
+    separate nothing.
+  </p>
+
+  <p>
+    <b>The broadcast went away.</b> Put <b>the join key in the schema</b> back to
+    <em>column 3 of 60</em> first — the paragraph above left it at column 41, and
+    with no statistics every reading below is 160 whatever else you do. Then set
+    the filter to the date range and <b>rows it matches</b> to 9,457. Nine files
+    read. Move it one notch, to 10,685 rows. All 160.
+  </p>
+
+  <p>
+    The estimated build side crossed
+    <code>spark.sql.autoBroadcastJoinThreshold</code> — 9.24 MB to 10.43 MB
+    against a 10 MB default — so the join is planned as a
+    [[spark-sort-merge-join|sort-merge join]] instead. There is now no broadcast exchange to reuse, and
+    <code>PlanDynamicPruningFilters</code> takes its other branch:
+    <code>DynamicPruningExpression(Literal.TrueLiteral)</code>. A filter that is
+    the literal <code>true</code> is still a filter in the plan. It removes
+    nothing. Tick <b>force the broadcast with a hint</b> and the same 10,685-row
+    query reads 10 files again.
+  </p>
+
+  <p>
+    Making a dimension filter slightly <em>less</em> selective can therefore cost
+    you an order of magnitude, which is not a shape anyone expects from a query
+    optimizer. It also means an out-of-date [[spark-statistics|sizeInBytes]]
+    on the dimension can switch dynamic file pruning off by mistake: the planner
+    only has an estimate, and if it guesses the build side is 12 MB when it is
+    really 2 MB you lose both the broadcast and the pruning. When
+    [[spark-aqe|adaptive query execution]] converts a sort-merge join back to a
+    broadcast at runtime, it does so after the shuffle has already been written —
+    too late to prune the scan that fed it.
+  </p>
+
+  <p>
+    The join type is the third condition and it is a hard one. Switch <b>join
+    type</b> to <code>LEFT OUTER JOIN</code>: 160 files. A left outer join with
+    <code>events</code> on the left must emit every fact row whether or not it
+    matched, so no fact file can be excluded on the strength of the dimension.
+    The 2020 announcement lists the condition as "The join type is INNER or
+    LEFT-SEMI"; the current documentation page dropped it, which is worth knowing
+    before you go looking for it. Spark's own rule is the authority underneath:
+    <code>canPruneLeft</code> in <code>joins.scala</code> returns true only for
+    <code>Inner</code>, <code>LeftSemi</code> and <code>RightOuter</code>, and the
+    fact table is on the left here. <code>LEFT SEMI</code> in the dropdown
+    behaves identically to <code>INNER</code>, because both discard non-matching
+    fact rows.
+  </p>
+</section>
+
+<section>
+  <h2>The thresholds, and the cliff nobody expects</h2>
+
+  <p>
+    Put the join type back to <code>INNER</code>, untick the broadcast hint and
+    put <b>rows it matches</b> back to 4,024 — the last two paragraphs moved all
+    three. Leave the filter on the date range and drag <b>files in
+    <code>events</code></b> down to 74. The table is 9.93 GB and all 74 files are
+    read. Now put it up by one, to 75 files and 10.07 GB. Two files are read.
+  </p>
+
+  <p>
+    Adding 128 MB to a table reduced what the query scans from 9.93 GB to
+    0.27 GB, because <code>spark.databricks.optimizer.deltaTableSizeThreshold</code>
+    is "the minimum size (in bytes) of the Delta table on the probe side of the
+    join required to trigger dynamic file pruning", and its default is
+    10,000,000,000 bytes. Below it the optimizer does not attempt pruning at all
+    — the reasoning being that on a small table the cost of computing the filter
+    outweighs the scan it would save, which is defensible on average and
+    surprising in the specific case.
+  </p>
+
+  <p>
+    <code>deltaTableFilesThreshold</code> is the second gate, defaulting to 10
+    files. Which of the two binds first is decided by your file size, and this is
+    worth a moment because the defaults encode an assumption. 10,000,000,000
+    bytes divided by 10 files is 1 GB per file, and
+    <code>optimize.maxFileSize</code> defaults to 1 GiB — so on a table written
+    with default-sized files the two gates open within a few percent of each
+    other. On a table of 128 MiB files, the file gate opens at
+    11 files and the size gate not until 75, so the file gate never binds and the
+    size gate binds 65 files later than you would guess from reading about it.
+    On a table of [[databricks-delta-small-files|thousands of tiny files]] the
+    size gate is the only one that ever matters.
+  </p>
+
+  <p>
+    Both defaults are session settings you can lower. The honest reason to do so
+    is a table just under the line whose queries are latency-sensitive; the
+    dishonest one is to make a benchmark look better on a table small enough that
+    it would have been cached anyway.
+  </p>
+</section>
+
+<section>
+  <h2>Raising the ceiling</h2>
+
+  <p>
+    Everything above says pruning is bounded by the layout. So change the layout.
+    Put <b>files in <code>events</code></b> back to 160 — the threshold section
+    left it at 11, where pruning is not attempted at all — keep the date-range
+    filter and the match count at 4,024, and sweep <b>clustering on the join
+    key</b> from 0 to 100:
+  </p>
+
+  <ul>
+    <li><b>0%</b> — arrival order. 160 files read. The median file spans 197,894
+      of the 200,000 possible ids, so every file's range contains the whole
+      block. This is what an un-optimized event table looks like and it is why a
+      point lookup on a single customer, at the bottom of the match slider, also
+      reads all 160 files.</li>
+    <li><b>50%</b> — 113 files. Median range 140,383.</li>
+    <li><b>80%</b> — 44 files. Median range 49,467.</li>
+    <li><b>100%</b> — 5 files. Median range 1,240.</li>
+  </ul>
+
+  <p>
+    The curve is steep at the top, which matters practically: partial clustering
+    buys you very little. Going from 0% to 50% removes 29% of the work; going
+    from 90% to 100% removes another 11% of the original but cuts the remaining
+    work by more than three quarters. A table that is "roughly sorted" by the
+    join key is not most of the way there.
+  </p>
+
+  <p>
+    This is where Databricks' own advice to use
+    [[databricks-liquid-clustering|liquid clustering]] to maximise dynamic file
+    pruning comes from, and it is the right advice for a reason that is easy to
+    miss: clustering has to survive your writes. A Z-ordered table degrades
+    towards arrival order with every append, so the 100% row above is the state
+    of the table immediately after <code>OPTIMIZE</code> and not the state your
+    3 a.m. query runs against. Liquid clustering re-clusters incrementally as
+    data lands, which keeps you near the top of that curve instead of sliding
+    down it between maintenance windows.
+  </p>
+
+  <p>
+    One interaction to be aware of if you have
+    [[databricks-deletion-vectors|deletion vectors]] on. The Delta protocol lets
+    a file carry <code>tightBounds: false</code>, meaning the recorded minimum is
+    merely "less than or equal to all valid values" rather than equal to the
+    smallest one. Deleting the only enterprise customer in a file does not narrow
+    that file's range, so it keeps qualifying for pruning tests it can no longer
+    satisfy. The bounds stay correct — they are still safe to skip on — they just
+    stop being tight, and only a rewrite makes them tight again.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    The diagnosis is always the same three questions in the same order: was
+    pruning attempted, did it have statistics to work with, and was the layout
+    capable of using them. Answer them separately or you will fix the wrong one.
+  </p>
+
+  <p>
+    <b>Was it attempted?</b> Run <code>DESCRIBE DETAIL events</code> and read
+    <code>sizeInBytes</code> and <code>numFiles</code>. If <code>sizeInBytes</code>
+    is under 10,000,000,000 or <code>numFiles</code> is 10 or fewer, dynamic file
+    pruning was never in play and no amount of clustering will change that.
+    Then check the join: <code>EXPLAIN FORMATTED</code> and look for
+    <code>BroadcastHashJoin</code> rather than <code>SortMergeJoin</code>, and
+    for a scan filter containing <code>dynamicpruning#</code>. A
+    <code>dynamicpruning</code> expression that reads simply
+    <code>true</code> means the broadcast was not reusable and the filter was
+    planned away — that is the <code>Literal.TrueLiteral</code> branch, and the
+    fix is a <code>BROADCAST</code> hint or a corrected
+    <code>sizeInBytes</code>, not a table rewrite.
+  </p>
+
+  <p>
+    <b>Did it have statistics?</b> Query the log directly. This returns one row
+    per live file with the recorded bounds for your join key:
+  </p>
+
+  <pre><code>SELECT count(*)                                  AS files,
+       count(get_json_object(add.stats, '$.minValues.customer_id')) AS with_stats
+FROM   json.`/path/to/events/_delta_log/*.json`
+WHERE  add IS NOT NULL</code></pre>
+
+  <p>
+    If <code>with_stats</code> is 0 the column is outside the statistics set:
+    check its ordinal position against
+    <code>SHOW TBLPROPERTIES events</code> for
+    <code>delta.dataSkippingNumIndexedCols</code> and
+    <code>delta.dataSkippingStatsColumns</code>. Changing either property does
+    not recompute anything for files already written; on Databricks Runtime 14.3
+    LTS and above <code>ANALYZE TABLE events COMPUTE DELTA STATISTICS</code>
+    backfills them, and otherwise the files have to be rewritten. If the values
+    are present but identical everywhere, you have the truncated-string case or a
+    layout problem, not a statistics problem.
+  </p>
+
+  <p>
+    <b>Was the layout capable?</b> Take the same query and compute the two
+    numbers the panel shows. From the log, the median width of
+    <code>maxValues.customer_id - minValues.customer_id</code> across files. From
+    the dimension, <code>count(DISTINCT customer_id)</code> under your filter and
+    the span between its smallest and largest value. If the distinct count
+    exceeds <code>numFiles</code> and the values span most of the domain,
+    the join is at its pruning ceiling and clustering the fact table harder will
+    not move it. Cluster on something the predicate is actually contiguous in
+    instead — often the date column the dimension filter is really about.
+  </p>
+
+  <p>
+    <b>The number that confirms it.</b> In the Databricks query profile, open the
+    scan node for the fact table and compare files read against the table's file
+    count; the filter icon on the metric shows the percent pruned. Do this on the
+    scan node, not the whole query, because a query that spends its time in the
+    aggregation will look fine in wall-clock terms right up until the fact table
+    doubles. A useful habit is to record files read alongside the query, so that
+    the day pruning silently stops — a schema change, a dimension that grew past
+    the broadcast threshold, an <code>OPTIMIZE</code> that stopped running — you
+    see a step change in a counter rather than a gradual complaint about latency.
+  </p>
+
+  <p>
+    Two things this lesson does not cover but which will bite in the same area.
+    Dynamic file pruning in <code>MERGE</code>, <code>UPDATE</code> and
+    <code>DELETE</code> requires Photon-enabled compute; without it those
+    statements do not get it at all, which is the usual explanation for a
+    <code>MERGE</code> with a 200-row source rewriting a whole target. And
+    dynamic file pruning is a Databricks Runtime feature, not part of the Delta
+    Lake protocol — an open-source Spark job against the same table gets Spark's
+    partition-level pruning only, which is why advice that works in a notebook
+    can fail in a self-managed cluster reading the identical files.
+  </p>
+
+  <div class="dc-quiz" id="dc-dfp-quiz">
+    <p class="dc-quiz-q">
+      A 40 TB fact table in 20,000 files is Z-ordered on <code>account_id</code>,
+      giving each file a narrow, non-overlapping range. Your query joins it to a
+      dimension filtered down to 900 accounts, spread across the whole id space.
+      The scan reads 900 of the 20,000 files — a 96% prune, and still 1.8 TB, on
+      a join that matches 900 dimension rows. What is the smallest change that
+      helps most?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="zorder">Re-run <code>OPTIMIZE … ZORDER BY (account_id)</code> — the clustering must have decayed</button>
+      <button type="button" data-choice="threshold">Lower <code>deltaTableSizeThreshold</code> so pruning engages</button>
+      <button type="button" data-choice="layout" data-correct="1">Cluster the fact table on a column the dimension filter is contiguous in</button>
+      <button type="button" data-choice="broadcast">Add a <code>BROADCAST</code> hint on the dimension</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+</section>
+
+
+
+
+
+<script>
+(function () {
+  var root = document.getElementById("dc-dfp-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    zorder: "The clustering is already perfect — the question says the ranges are narrow and non-overlapping, which is the best 20,000 files can do. Re-running OPTIMIZE changes nothing. Under perfect clustering the files read is about the smaller of the number of pushed values and the number of files, so 900 scattered values keep about 900 files alive no matter how narrow the ranges get. Pruning is at its ceiling and the ceiling is set by the spread of the pushed values, not by the layout. The panel shows the same law: 39 pushed values read 39 files, 72 read 68, and 447 read all 160.",
+    threshold: "Pruning is already engaged: 40 TB is four thousand times the 10 GB threshold and 20,000 files is well past 10. Lowering either default does nothing here. Reach for the thresholds only when DESCRIBE DETAIL shows a table under 10,000,000,000 bytes or 10 or fewer files.",
+    layout: "Right. The pushed values are spread across the account_id domain, so no clustering on account_id can gather them — each of the 900 lands in a different file, and 900 files is the floor. The fix is to make the pushed set contiguous in whatever the fact table is clustered by, which usually means clustering on the column the dimension predicate is really about (a signup date, a region, a cohort) and letting the account ids fall where they may. Confirm before doing it: compute count(DISTINCT account_id) under the filter and its min-to-max span, and compare against the median file range width from the log.",
+    broadcast: "The join is presumably already a broadcast — a 900-row dimension is far under the 10 MB threshold, and if it were not, the plan would show SortMergeJoin and a dynamicpruning expression of literal true. A hint is the right fix for that failure and this is a different one: the filter is being pushed, tested against every file, and matching every file."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

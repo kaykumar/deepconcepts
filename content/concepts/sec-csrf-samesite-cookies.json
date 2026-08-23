@@ -1,0 +1,169 @@
+{
+  "slug": "sec-csrf-samesite-cookies",
+  "title": "Lax by Default Is One Browser's Policy, Not the Web's",
+  "aliases": [
+    "SameSite attribute",
+    "SameSite=Lax",
+    "SameSite=Strict",
+    "SameSite=None",
+    "Lax-allowing-unsafe",
+    "lax by default",
+    "network.cookie.sameSite.laxByDefault",
+    "schemeful same-site",
+    "site for cookies",
+    "cross-site request forgery",
+    "CSRF token",
+    "synchronizer token pattern",
+    "double submit cookie",
+    "__Host- prefix"
+  ],
+  "technology": "Security",
+  "subsystem": [
+    "security",
+    "browser",
+    "cookies"
+  ],
+  "difficulty": 4,
+  "readMinutes": 15,
+  "status": "published",
+  "publishedAt": "2026-08-20",
+  "review": {
+    "passedAt": "2026-08-20",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "Primary sources opened in full: draft-ietf-httpbis-rfc6265bis-22 (ietf.org archive text, Dec 2025, expires 4 Jun 2026) §§4.1.3.2, 5.6.7, 5.6.7.1, 5.6.7.2, 5.8.3, 8.8.1, 8.8.2, 8.8.6; RFC 9110 §9.2.1; Chromium net/cookies/cookie_constants.cc, net/cookies/cookie_base.cc and net/base/features.cc from chromium.googlesource.com main; Gecko modules/libpref/init/StaticPrefList.yaml and browser/app/profile/firefox.js from mozilla/gecko-dev main; Mozilla's own Firefox 103 release notes; webkit.org/blog/10218; Google's Privacy Sandbox blog of 22 Apr 2025; the OWASP CSRF Prevention Cheat Sheet; Chrome Platform Status feature 5096179480133632; MDN browser-compat-data http/headers/Set-Cookie.json. VERIFIED VERBATIM: §5.8.3's four-clause 'unless' (HTTP retrieval / flag is Lax or Default / safe method / target is the active browsing context or a top-level traversable) matches the lesson's bullet list exactly; §5.6.7 step 1 'Let enforcement be Default' backs the claim that an unlabelled cookie gets Default and not Lax; §5.6.7.2 'SHOULD restrict the enforcement to cookies which were created recently' and 'a cookie age of 2 minutes or less to be a reasonable limit'; §5.6.7.1 'is only a speedbump along the road to exploitation'; §8.8.6 'the concluding step of a login flow may involve a cross-site top-level POST request to an endpoint'; §8.8.2's two-cookie read/write recommendation. kLaxAllowUnsafeMaxAge = base::Minutes(2) and kSameSiteDefaultChecksMethodRigorously = FEATURE_DISABLED_BY_DEFAULT confirmed in Chromium source; CookieBase::IsRecentlyCreated uses '<= age_threshold', which is exactly the sim's 'age <= 120', so the 120 s boundary in the prose is inclusive in both. network.cookie.sameSite.laxByDefault = false and network.cookie.sameSite.schemeful = @IS_NIGHTLY_BUILD@ read directly out of StaticPrefList.yaml; network.cookie.cookieBehavior = 5 (BEHAVIOR_REJECT_TRACKER_AND_PARTITION_FOREIGN) read out of firefox.js, and Firefox 103's release notes say 'Total Cookie Protection enabled by default. All third-party cookies are now isolated into partitioned storage.' WebKit's post confirms both 'Cookies for cross-site resources are now blocked by default across the board' (Safari 13.1 / iOS 13.4) and 'you still need to protect against forged requests that come in through top frame navigations'. OWASP quotes confirmed verbatim: 'does not replace a proper CSRF defense in most deployments', 'Do not use GET requests for state changing operations', 'a defense in depth measure', Signed Double-Submit RECOMMENDED / Naive Double-Submit DISCOURAGED. SIMULATION RE-DERIVED: every number in the prose was recomputed by extracting the sim script and sweeping all 4 SameSite values x 3 browsers x 61 cookie ages x 5 server checks (3,660 combinations, 0 exceptions, no NaN/negative/Infinity, row count stable at 8). Confirmed: 3 forged rows open on Chrome and 4 on Firefox at the stated defaults; A2 flips at the 120 s boundary; explicit Lax breaks L2 at every age; A5 open under all four SameSite values; A6 open on Firefox/Safari but held on Chrome under Strict; Strict+Origin closes A5 and A6 in all three browsers. CORRECTED: (1) the 'configuration that actually holds' section claimed 'exactly two settings of the check control' reach zero forged requests -- the sim reaches zero with three (Origin+Strict, session-bound token+Strict, and session-bound token with no state-changing GET at any SameSite value), and the section is the one that tells the reader what to deploy, so the count was rewritten from the swept table. (2) 'Chrome has counted the scheme since version 91' was unsupportable: Chrome Platform Status records schemeful same-site as 'Enabled by default' at milestone 89 with a stable rollout starting M88, while MDN compat-data says 91; the sentence now states the M88 rollout and the tracker's M89 rather than a contested single number. (3) The SameSite=None + Origin-check paragraph asserted flatly that two rows go red, which is Chrome-only -- on Firefox and Safari only A3 does, because A1 is a cross-site subresource already killed by partitioning/blocking, and the preceding paragraph had just told the reader to switch to Firefox; now stated per browser. (4) The quiz's marked-correct answer ('a top-level navigation to /subscription/cancel, which is a GET') is not correct under its own premise -- the sim gives 0 forged requests for Strict + session-bound token in every browser at every age, because a cross-site top-level GET gets no cookie under Strict; the option now names the originating subdomain (promo.bank.example), which is what actually makes it same-site and therefore correct, and the feedback was rewritten to match. (5) 'Unsafe method is the specification's word for anything that is not GET or HEAD' and the §5.8.3 gloss 'safe -- GET or HEAD, not POST' both understated the safe set; RFC 9110 §9.2.1 says 'the GET, HEAD, OPTIONS, and TRACE methods are defined to be safe' and both spots now say so. (6) The __Host- description omitted the required Path=/ (bis-22 §4.1.3.2 requires Secure, Path=/, and no Domain). GRAPH: replaced a declared mentions edge to sec-tls-chain-validation, which the prose never links, with a typed next edge to sec-hsts-strict-transport-security (the remedy the lesson actually names for row A6) and a mentions edge to sec-token-revocation; the contrasts-with edge to sec-oauth-pkce-state was confirmed to exist in both directions. DELIBERATELY SIMPLIFIED: the sim models three browsers as fixed policy profiles, so Storage Access API grants, per-site cookie exceptions, enterprise LegacySameSiteCookieBehavior policy, Chrome's disabled-by-default kShortLaxAllowUnsafeThreshold (10 s) variant, and cross-site redirect chains (Firefox's laxByDefault.allowBoomerangRedirect) are all out of scope, and the caption says the model stops at documented vendor behaviour. Row A5 models the subdomain attacker as a POST with an Origin header, which is why the Origin check closes it; a subdomain GET would not be closed that way, and that gap is the quiz. FREE PREVIEW: fetched /c/sec-csrf-samesite-cookies anonymously; the sim's getElementById(\"dc-samesite\") IIFE and all four controls are present in the payload, and no gated string leaks above the paywall."
+  },
+  "tier": "pro",
+  "summary": "A browser attaches a cookie to a cross-site request only when every condition in the cookie specification's retrieval rule holds — the retrieval is HTTP, the cookie's flag is Lax or Default, the method is safe, and the target is a top-level context — and which browsers apply the Default half of that rule, with what escape hatch, is a per-vendor decision that the specification leaves open.",
+  "misconception": "That leaving SameSite off is safe because browsers now default to Lax. Chrome does. Firefox ships network.cookie.sameSite.laxByDefault=false and Safari never implemented the default at all, so on those browsers an unlabelled session cookie is attached to a cross-site top-level POST exactly as it was before SameSite existed. Even in Chrome the default is the weaker Lax-allowing-unsafe mode, which sends an unlabelled cookie on a cross-site POST for the first 120 seconds of the cookie's life — and Lax of either kind always sends the cookie on a cross-site top-level GET.",
+  "symptoms": [
+    "do I still need a CSRF token if I set SameSite=Lax",
+    "this Set-Cookie did not specify a SameSite attribute and was defaulted to SameSite=Lax",
+    "cookie not sent on cross-site POST",
+    "SameSite=None must be Secure",
+    "SameSite cookie works in Chrome but not Firefox",
+    "is a subdomain same-site for SameSite cookies",
+    "SameSite Lax and POST 2 minute window",
+    "user clicked a link from email and was logged out",
+    "OAuth response_mode=form_post callback loses the session cookie",
+    "can I disable the antiforgery token if the cookie is SameSite=Strict",
+    "what is the difference between CORS and SameSite",
+    "session cookie missing after redirect from payment provider",
+    "cookie rejected because it is in a cross-site context",
+    "csrf attack still works with samesite lax"
+  ],
+  "edges": [
+    {
+      "slug": "sec-session-fixation",
+      "kind": "next",
+      "note": "The cookie this lesson protects is the session identifier; how it is issued and regenerated is the other half of the same story."
+    },
+    {
+      "slug": "sec-oauth-pkce-state",
+      "kind": "contrasts-with",
+      "note": "state is the same binding idea applied to a redirect instead of a form, and it is what protects the OAuth callback this lesson has to exempt."
+    },
+    {
+      "slug": "sec-oidc-nonce",
+      "kind": "mentions",
+      "note": "The form_post callback that breaks under an explicit SameSite=Lax is the flow nonce also protects."
+    },
+    {
+      "slug": "sec-hsts-strict-transport-security",
+      "kind": "next",
+      "note": "Row A6 — a page injected over plain HTTP posting to the https origin — is the one hole no SameSite value closes on a browser without schemeful same-site. HSTS is the fix the lesson names for it."
+    },
+    {
+      "slug": "sec-token-revocation",
+      "kind": "mentions",
+      "note": "When the session is a bearer token rather than a cookie, SameSite has nothing to attach to and the forged-request problem returns in a different shape."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://security.stackexchange.com/questions/234386/do-i-still-need-csrf-protection-when-samesite-is-set-to-lax",
+      "source": "stackoverflow",
+      "signal": "40 votes, 23,549 views, 6 answers on security.stackexchange.com",
+      "weight": 23549,
+      "note": "The misconception asked verbatim, with six answers that do not agree on the browser-coverage half of it.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://security.stackexchange.com/questions/223473/for-samesite-cookie-with-subdomains-what-are-considered-the-same-site",
+      "source": "stackoverflow",
+      "signal": "84 votes, 44,438 views, 3 answers on security.stackexchange.com",
+      "weight": 44438,
+      "note": "The highest-voted SameSite question on the security site is people discovering that 'site' means registrable domain, not origin.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/58270663/samesite-warning-chrome-77",
+      "source": "stackoverflow",
+      "signal": "246 votes, 274,849 views, 6 answers",
+      "weight": 274849,
+      "note": "A quarter of a million people arrived at a console warning about SameSite with no model of what the attribute does.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/67821709/this-set-cookie-didnt-specify-a-samesite-attribute-and-was-default-to-samesi",
+      "source": "stackoverflow",
+      "signal": "45 votes, 84,123 views, 10 answers",
+      "weight": 84123,
+      "note": "Ten answers to 'my cookie was defaulted to Lax', which is the moment most developers first learn the default exists — after shipping.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://security.stackexchange.com/questions/274558/lax-samesite-and-post-2-minute",
+      "source": "stackoverflow",
+      "signal": "1 vote, 1,934 views, 0 answers on security.stackexchange.com",
+      "weight": 1934,
+      "note": "Someone found the two-minute Lax-allowing-unsafe window and asked what it means for them. Nobody answered.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/58290308/is-it-safe-to-disable-antiforgery-token-if-samesite-strict-on-authentication-coo",
+      "source": "stackoverflow",
+      "signal": "10 votes, 2,643 views, 1 answer",
+      "weight": 2643,
+      "note": "The decision this lesson exists to inform: teams do delete the token check once they set the attribute.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://security.stackexchange.com/questions/232744/what-is-the-connection-between-cors-and-samesite-cookie-attribute",
+      "source": "stackoverflow",
+      "signal": "7 votes, 9,388 views, 2 answers on security.stackexchange.com",
+      "weight": 9388,
+      "note": "CORS and SameSite get conflated constantly, and the conflation is what makes people think a blocked response means a blocked request.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=24058038",
+      "source": "hackernews",
+      "signal": "231 points, 110 comments",
+      "weight": 24058,
+      "note": "'Changes to SameSite Cookie Behavior — A Call to Action for Web Developers', where the argument is mostly about what the default does and does not cover.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://www.ietf.org/archive/id/draft-ietf-httpbis-rfc6265bis-22.txt",
+      "source": "docs",
+      "signal": "primary source: draft-ietf-httpbis-rfc6265bis-22, December 2025",
+      "note": "Sections 5.6.7, 5.6.7.2, 5.8.3 and 8.8 are the retrieval rule, the Lax-allowing-unsafe compatibility mode and the security limits this lesson simulates.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html",
+      "source": "docs",
+      "signal": "primary source: OWASP CSRF Prevention Cheat Sheet",
+      "note": "States that SameSite 'does not replace a proper CSRF defense in most deployments' and gives the token patterns the simulation models.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://webkit.org/blog/10218/full-third-party-cookie-blocking-and-more/",
+      "source": "docs",
+      "signal": "primary source: WebKit, full third-party cookie blocking, Safari 13.1",
+      "note": "WebKit blocks cross-site resource cookies and says in the same post that developers still need to protect against forged requests arriving through top-frame navigations.",
+      "capturedAt": "2026-08-20"
+    }
+  ],
+  "discoveredAt": "2026-08-13"
+}

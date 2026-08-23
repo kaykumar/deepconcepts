@@ -1,0 +1,1229 @@
+<section>
+  <p class="dc-lede">
+    A broadcast hash join is the join with no
+    [[spark-shuffle|shuffle]], and it is usually the right plan. It is also the
+    only join plan whose cost is paid by a machine that is not doing the work:
+    the small side goes to [[spark-driver-memory|the driver]] first, is rebuilt
+    there as a hash table, and only then reaches the cluster.
+  </p>
+
+  <p>
+    That detour is the whole lesson. Everything people find surprising about
+    <code>spark.sql.autoBroadcastJoinThreshold</code> — that raising it causes
+    driver failures, that lowering it does not stop broadcasts, that a 40 MB
+    Parquet file needs gigabytes of heap — follows from where the bytes go and
+    what shape they are in when they get there.
+  </p>
+
+  <p>
+    Below is a single join: a 900 GB fact table against one small dimension.
+    Nothing about the query changes as you move these controls. Only the size
+    and shape of the small side, the size of the cluster, and the number Spark
+    is allowed to test against.
+  </p>
+
+  <div class="dc-sim" id="dc-bhj">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Small side, Parquet on disk<b data-out="disk">8 MB</b></span>
+          <input type="range" min="2" max="800" value="8" step="2" data-in="disk">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">In-memory expansion<b data-out="expand">5.0x</b></span>
+          <input type="range" min="10" max="160" value="50" step="5" data-in="expand"
+                 aria-describedby="dc-bhj-help">
+        </label>
+      </div>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">spark.driver.memory<b data-out="dmem">4 GB</b></span>
+          <input type="range" min="2" max="32" value="4" step="1" data-in="dmem">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Executors (4 cores, 8 GB each)<b data-out="execs">40</b></span>
+          <input type="range" min="4" max="400" value="40" step="4" data-in="execs">
+        </label>
+      </div>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">autoBroadcastJoinThreshold<b data-out="thresh">10 MB</b></span>
+          <input type="range" min="0" max="800" value="10" step="2" data-in="thresh">
+        </label>
+        <div class="dc-toggles">
+          <label class="dc-toggle">
+            <input type="checkbox" data-in="stale"> <span>Statistics are stale</span>
+          </label>
+          <label class="dc-toggle">
+            <input type="checkbox" data-in="hint"> <span>broadcast() hint on the small side</span>
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <p class="dc-help" id="dc-bhj-help">
+      Expansion is how much bigger the relation is on the driver heap than in
+      the file: Parquet decompresses, dictionary-encoded strings become real
+      strings, and a <code>HashedRelation</code> adds key slots and pointers on
+      top. 3x to 8x is ordinary; wide string keys go further. Threshold 0 means
+      <code>-1</code>, broadcasting disabled.
+      <code>spark.driver.maxResultSize</code> is left at its 1 GB default, and
+      <code>spark.sql.broadcastTimeout</code> at 300 s.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero">
+        <b data-out="wall">—</b><span>stage wall clock</span>
+      </div>
+      <div class="dc-readout">
+        <b data-out="plan">—</b><span>plan chosen</span>
+      </div>
+      <div class="dc-readout">
+        <b data-out="heap">—</b><span>driver heap peak</span>
+      </div>
+      <div class="dc-readout">
+        <b data-out="held">—</b><span>cluster RAM held by the copy</span>
+      </div>
+      <div class="dc-readout">
+        <b data-out="net">—</b><span>bytes over the network</span>
+      </div>
+      <div class="dc-readout">
+        <b data-out="alt">—</b><span>the other plan would take</span>
+      </div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Driver heap during the broadcast exchange</figcaption>
+      <div class="dc-meter" data-out="meter" role="img"></div>
+      <div class="dc-meter-scale">
+        <span>0</span>
+        <span data-out="meter-note"></span>
+        <span data-out="meter-max">4 GB</span>
+      </div>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Who is doing what, and when</figcaption>
+      <div class="dc-timeline" data-out="timeline" role="img"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> useful work ·
+        <span class="dc-swatch dc-swatch--warm"></span> moving the copy around ·
+        <span class="dc-swatch dc-swatch--hot"></span> the critical path ·
+        grey is idle. Timings are an illustrative cost model, not a benchmark:
+        the ratios and the shape of the failures are the point, not the seconds.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+  <p>
+    Start at the defaults: an 8 MB dimension, under the 10 MB threshold, so
+    Spark broadcasts. It wins by a wide margin, and the reason is in the network
+    readout rather than the clock — sort-merge moves about a terabyte, broadcast
+    moves about half a gigabyte.
+  </p>
+
+  <p>
+    Now push <b>small side</b> to 600 MB and raise the threshold to match, so
+    the planner still says yes. The driver heap meter crosses the line and the
+    job dies with an OOM inside the broadcast exchange. Nothing about the
+    cluster changed and the query is still legal SQL; the small side simply
+    stopped fitting in a machine you were not thinking about. Raise
+    <b>spark.driver.memory</b> to 8 GB and it runs. Then take the driver to
+    16 GB and drag <b>in-memory expansion</b> to 16x: the driver now has room
+    and the job still dies, because the built relation crossed a ceiling that
+    no configuration raises.
+  </p>
+<style>
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-readout[data-state="bad"] b { color: var(--hot); }
+
+  .dc-code {
+    font: 400 0.78rem/1.6 var(--mono);
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-left: 2px solid var(--rule);
+    padding: 0.7rem 0.9rem;
+    overflow-x: auto;
+    margin: 0 0 1.1rem;
+  }
+  .dc-code code { background: none; border: 0; padding: 0; white-space: pre; }
+
+  .dc-meter {
+    height: 26px;
+    background: var(--rule);
+    position: relative;
+    overflow: hidden;
+    border: 1px solid var(--rule);
+  }
+  .dc-meter-seg { position: absolute; top: 0; bottom: 0; background: var(--calm); }
+  .dc-meter-seg[data-kind="collect"] { background: var(--calm); opacity: 0.45; }
+  .dc-meter-seg[data-kind="table"] { background: var(--calm); }
+  .dc-meter-seg[data-kind="table-warn"] { background: var(--warm); }
+  .dc-meter-seg[data-kind="table-over"] { background: var(--hot); }
+  .dc-meter-seg[data-kind="base"] { background: var(--ink); opacity: 0.3; }
+  .dc-meter-mark { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--ink); }
+  .dc-meter-scale {
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+    font: 500 0.62rem/1.3 var(--mono);
+    color: var(--muted);
+    margin-top: 0.4rem;
+  }
+
+  .dc-timeline {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr;
+    gap: 4px 0.8rem;
+    align-items: center;
+  }
+  .dc-timeline-name {
+    font: 500 0.62rem/1.2 var(--mono);
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--muted);
+    text-align: right;
+  }
+  .dc-timeline .dc-lane { height: 14px; }
+
+  .dc-plan { font: 400 0.76rem/1.5 var(--mono); border-top: 1px solid var(--rule); }
+  .dc-plan-row {
+    display: grid;
+    grid-template-columns: 1fr 7rem 7rem;
+    gap: 0.5rem 1rem;
+    padding: 0.45rem 0;
+    border-bottom: 1px solid var(--rule);
+    align-items: baseline;
+  }
+  .dc-plan-head { color: var(--muted); font-size: 0.62rem; letter-spacing: 0.08em; text-transform: uppercase; }
+  .dc-plan-num { text-align: right; font-variant-numeric: tabular-nums; }
+  .dc-plan-row[data-kind="diverge"] .dc-plan-num[data-col="est"] { color: var(--hot); font-weight: 600; }
+  .dc-plan-row[data-kind="scaled"] .dc-plan-num[data-col="est"] { color: var(--calm); }
+  .dc-plan-op i { color: var(--muted); font-style: normal; }
+
+  .dc-log { margin-top: 1.25rem; border-top: 1px solid var(--rule); font: 400 0.78rem/1.55 var(--mono); }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 6rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="fail"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="note"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+
+  @media (max-width: 640px) {
+    .dc-plan-row { grid-template-columns: 1fr 5rem 5rem; font-size: 0.68rem; }
+    .dc-timeline { grid-template-columns: 4.5rem 1fr; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-bhj");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  // --- cluster and Spark constants -----------------------------------------
+  // Values marked (doc) or (source) are real Spark defaults; rates are illustrative.
+  var DRIVER_BASE = 900;          // JVM, plan, scheduler state before the join
+  var MAX_RESULT = 1024;          // spark.driver.maxResultSize 1g (doc)
+  var MAX_BROADCAST = 8192;       // MAX_BROADCAST_TABLE_BYTES = 8L << 30 (source)
+  var TIMEOUT = 300;              // spark.sql.broadcastTimeout 300 (doc)
+  var BLOCK_MB = 4;               // spark.broadcast.blockSize 4m (doc)
+  var EXEC_MEM = 8192;            // per executor
+  var EXEC_FRACTION = 0.6;        // spark.memory.fraction 0.6 (doc)
+  var CORES = 4;
+  var BIG_MB = 900 * 1024;        // the probe side, 900 GB of Parquet
+  var SER_RATIO = 1.4;            // Spark's serialized form vs Parquet on the wire
+  var DRIVER_LINK = 220;          // MB/s into the driver, one NIC
+  var BUILD_RATE = 300;           // MB/s building a HashedRelation, single thread
+  var LINK = 180;                 // MB/s per node
+  var SCAN = 90;                  // MB/s per core scanning + probing
+  var SHUF_W = 110;               // MB/s per core shuffle write
+  var SHUF_R = 70;                // MB/s per core fetch + sort + merge
+  var STALE_FACTOR = 6;           // the table has grown 6x since ANALYZE
+
+  var el = function (s) { return root.querySelector(s); };
+  var inputs = {
+    disk: el('[data-in="disk"]'),
+    expand: el('[data-in="expand"]'),
+    dmem: el('[data-in="dmem"]'),
+    execs: el('[data-in="execs"]'),
+    thresh: el('[data-in="thresh"]'),
+    stale: el('[data-in="stale"]'),
+    hint: el('[data-in="hint"]')
+  };
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+
+  function mb(v) {
+    if (v >= 1024 * 1024) return (v / 1024 / 1024).toFixed(2) + " TB";
+    if (v >= 1024) return (v / 1024).toFixed(v >= 10240 ? 0 : 1) + " GB";
+    return Math.round(v) + " MB";
+  }
+  function secs(v) {
+    if (v < 90) return v.toFixed(v < 10 ? 1 : 0) + "s";
+    var m = Math.floor(v / 60);
+    return m + "m " + Math.round(v - m * 60) + "s";
+  }
+
+  function model() {
+    var disk = +inputs.disk.value;
+    var expand = +inputs.expand.value / 10;
+    var driverMem = +inputs.dmem.value * 1024;
+    var execs = +inputs.execs.value;
+    var thresh = +inputs.thresh.value;
+    var stale = inputs.stale.checked;
+    var hinted = inputs.hint.checked;
+
+    var slots = execs * CORES;
+
+    // What the planner tests: sizeInBytes from statistics, i.e. compressed
+    // on-disk bytes. Stale statistics were recorded when the table was smaller.
+    var est = stale ? disk / STALE_FACTOR : disk;
+    // What the driver pays: decompressed rows plus HashedRelation overhead.
+    var heapTable = disk * expand;
+    var wire = disk * SER_RATIO;         // serialized rows arriving at the driver
+    var payload = wire;                  // serialized broadcast blocks going out
+
+    // --- the decision -------------------------------------------------------
+    var log = [];
+    var broadcast;
+    if (hinted) {
+      broadcast = true;
+      log.push({ kind: "note", tag: "plan", text:
+        "the build side carries a <b>broadcast() hint</b>, so <code>canBroadcastBySize</code> " +
+        "is never called. The estimate of " + mb(est) + " and the " +
+        (thresh <= 0 ? "disabled threshold" : mb(thresh) + " threshold") +
+        " are both irrelevant. <b>BroadcastHashJoin</b>." });
+    } else if (thresh <= 0) {
+      broadcast = false;
+      log.push({ kind: "note", tag: "plan", text:
+        "<code>autoBroadcastJoinThreshold = -1</code>: size-based broadcasting is off. " +
+        "The equi-join falls through to <b>SortMergeJoin</b>." });
+    } else {
+      broadcast = est <= thresh;
+      log.push({ kind: broadcast ? "ok" : "note", tag: "plan", text:
+        "<code>plan.stats.sizeInBytes</code> is <b>" + mb(est) + "</b>; threshold is " +
+        mb(thresh) + ". " + (broadcast
+          ? "It fits, so the smaller side becomes the build side: <b>BroadcastHashJoin</b>."
+          : "It does not fit, so both sides get shuffled: <b>SortMergeJoin</b>.") });
+    }
+
+    if (stale) {
+      log.push({ kind: "warn", tag: "stats", text:
+        "the estimate is the figure <code>ANALYZE TABLE</code> recorded when the table was " +
+        STALE_FACTOR + "x smaller. On disk it is now <b>" + mb(disk) +
+        "</b>. Spark tests the recorded number, not the files." });
+    }
+
+    // --- sort-merge alternative, always computed so both can be compared ----
+    var shufMB = (BIG_MB + disk) * 1.25;
+    var smjWall = shufMB / (slots * SHUF_W) + shufMB / (slots * SHUF_R);
+    var smjNet = shufMB * (1 - 1 / execs);
+
+    // --- broadcast path -----------------------------------------------------
+    var heapPeak = DRIVER_BASE + wire + heapTable;
+    var perExecUsable = EXEC_MEM * EXEC_FRACTION;
+    var frac = heapTable / perExecUsable;
+    var spillMult = frac > 0.5 ? 1 + (Math.min(frac, 1) - 0.5) * 3 : 1;
+
+    var tCollect = wire / DRIVER_LINK + disk / (slots * SCAN);
+    var tBuild = heapTable / BUILD_RATE;
+    var blocks = Math.max(1, Math.ceil(payload / BLOCK_MB));
+    var rounds = Math.ceil(Math.log(execs + 1) / Math.LN2);
+    var tSeed = rounds * (payload / LINK);
+    var tProbe = (BIG_MB / (slots * SCAN)) * spillMult;
+    var prep = tCollect + tBuild + tSeed;
+    var bhjWall = prep + tProbe;
+    var bhjNet = wire + payload * execs;
+
+    var failure = null;
+    if (broadcast) {
+      log.push({ kind: "note", tag: "collect", text:
+        "<code>executeCollectIterator()</code> pulls the build side to the driver: <b>" +
+        mb(wire) + "</b> of serialized rows through one NIC, in " + secs(tCollect) +
+        ". <code>spark.driver.maxResultSize</code> is " + mb(MAX_RESULT) + "." });
+
+      if (wire > MAX_RESULT) {
+        failure = "maxResultSize";
+        log.push({ kind: "fail", tag: "abort", text:
+          "<b>Total size of serialized results is bigger than spark.driver.maxResultSize</b> — " +
+          mb(wire) + " over " + mb(MAX_RESULT) +
+          ". The job dies during the collect, before any of the heap above matters. " +
+          "Raising maxResultSize only moves the failure one step later." });
+      }
+
+      if (!failure) {
+        log.push({ kind: heapPeak > driverMem ? "fail" : (heapPeak > driverMem * 0.75 ? "warn" : "ok"),
+          tag: "build", text:
+          "<code>mode.transform</code> builds a <code>HashedRelation</code> of <b>" +
+          mb(heapTable) + "</b> — " + (heapTable / disk).toFixed(1) +
+          "x the file, decompressed and object-ified. Driver heap peak <b>" + mb(heapPeak) +
+          "</b> of " + mb(driverMem) + " (" + mb(DRIVER_BASE) + " baseline + " + mb(wire) +
+          " collected + " + mb(heapTable) + " table)." });
+      }
+
+      // Source order: mode.transform can OOM first; the 8 GB cap is checked on
+      // the dataSize it returns, so it only bites on a driver big enough to build.
+      if (!failure && heapPeak > driverMem) {
+        failure = "oom";
+        log.push({ kind: "fail", tag: "abort", text:
+          "<b>Not enough memory to build and broadcast the table to all worker nodes</b>. " +
+          "The driver needed " + mb(heapPeak) + " and has " + mb(driverMem) +
+          ". Note what did not cause this: the cluster size. Only the shape of the small " +
+          "side did. Raise <code>spark.driver.memory</code> and this join runs." });
+      }
+      if (!failure && heapTable >= MAX_BROADCAST) {
+        failure = "8gb";
+        log.push({ kind: "fail", tag: "abort", text:
+          "<b>Cannot broadcast the table that is larger than 8.0 GiB</b>: <code>dataSize</code> " +
+          "came back as " + mb(heapTable) + ". The driver had enough heap this time. " +
+          "<code>MAX_BROADCAST_TABLE_BYTES</code> is <code>8L &lt;&lt; 30</code>, a constant in " +
+          "<code>BroadcastExchangeExec</code> — there is no setting that raises it." });
+      }
+
+      if (!failure) {
+        log.push({ kind: "note", tag: "seed", text:
+          "<code>TorrentBroadcast</code> splits it into <b>" + blocks.toLocaleString("en-US") +
+          "</b> block" + (blocks === 1 ? "" : "s") + " of " + BLOCK_MB +
+          " MB. Executors fetch from the driver <em>and from each other</em>, so all " + execs +
+          " are covered in about " + rounds + " rounds rather than " + execs +
+          " sequential sends: " + secs(tSeed) + "." });
+
+        // spark.sql.broadcastTimeout wraps collect + build + distribute. This
+        // model assumes the build side is already computed, so the clock never
+        // runs out here; say what it is spending instead of faking a failure.
+        log.push({ kind: prep > TIMEOUT * 0.5 ? "warn" : "note", tag: "clock", text:
+          "collect + build + distribute is <b>" + secs(prep) + "</b> of the " + TIMEOUT +
+          " s <code>spark.sql.broadcastTimeout</code> budget. This model hands the driver a " +
+          "build side that is already computed; in a real job the same clock also covers " +
+          "scanning and filtering it, which is what usually turns into <code>Could not " +
+          "execute broadcast in " + TIMEOUT + " secs</code>." });
+      }
+
+      if (!failure) {
+        var heldKind = frac >= 1 ? "fail" : frac > 0.5 ? "warn" : "ok";
+        log.push({ kind: heldKind, tag: "hold", text:
+          "each of the <b>" + execs + "</b> executors keeps its own " + mb(heapTable) +
+          " copy for the life of the query: <b>" + mb(heapTable * execs) +
+          "</b> of cluster memory, " + Math.round(frac * 100) +
+          "% of the unified pool on each executor (<code>spark.memory.fraction</code> 0.6 of " +
+          mb(EXEC_MEM) + "). " + (frac >= 1
+            ? "The copy is a live object on that heap whether or not the block manager can " +
+              "keep it in memory, so there is nothing left for the probe side to execute in " +
+              "and the executor dies rather than spilling its way out."
+            : frac > 0.5
+              ? "The probe side has to spill for what is left, costing " +
+                spillMult.toFixed(2) + "x on the probe stage."
+              : "Comfortable — the probe side keeps its execution memory.") });
+        if (frac >= 1) failure = "execoom";
+      }
+
+      if (!failure) {
+        var faster = smjWall / bhjWall;
+        log.push({ kind: faster >= 1 ? "ok" : "warn", tag: "verdict", text: faster >= 1
+          ? "broadcast finishes in " + secs(bhjWall) + " against " + secs(smjWall) +
+            " for sort-merge — <b>" + faster.toFixed(1) + "x faster</b>, moving " +
+            mb(bhjNet) + " instead of " + mb(smjNet) + "."
+          : "broadcast moves less data (" + mb(bhjNet) + " against " + mb(smjNet) +
+            ") and is <b>" + (1 / faster).toFixed(1) + "x slower</b>: " + secs(bhjWall) +
+            " against " + secs(smjWall) + ". The driver's " + secs(tCollect + tBuild) +
+            " of collect-and-build does not shrink when you add executors, and sort-merge's does." });
+      }
+    } else {
+      log.push({ kind: "note", tag: "shuffle", text:
+        "both sides are repartitioned by the join key: <b>" + mb(smjNet) +
+        "</b> across the network, then sorted and merged. Cost is spread over all " +
+        slots + " cores." });
+      var wouldFail = heapPeak > driverMem || wire > MAX_RESULT || heapTable >= MAX_BROADCAST;
+      log.push({ kind: "note", tag: "verdict", text:
+        "sort-merge takes " + secs(smjWall) + ". Broadcasting this side instead would " +
+        (wouldFail
+          ? "need <b>" + mb(heapPeak) + "</b> of driver heap against " + mb(driverMem) + " and fail."
+          : "take about " + secs(bhjWall) + " and " + mb(heapTable * execs) +
+            " of cluster memory.") });
+    }
+
+    return {
+      broadcast: broadcast, failure: failure, log: log,
+      wall: failure ? null : (broadcast ? bhjWall : smjWall),
+      alt: broadcast ? smjWall : bhjWall,
+      altFails: !broadcast &&
+        (heapPeak > driverMem || wire > MAX_RESULT || heapTable >= MAX_BROADCAST),
+      net: broadcast ? bhjNet : smjNet,
+      driverMem: driverMem,
+      heapPeak: heapPeak, heapTable: heapTable, wire: wire,
+      held: broadcast ? heapTable * execs : 0,
+      frac: frac, spillMult: spillMult, execs: execs,
+      tCollect: tCollect, tBuild: tBuild, tSeed: tSeed, tProbe: tProbe,
+      smjWall: smjWall, disk: disk, est: est, thresh: thresh
+    };
+  }
+
+  function renderMeter(m) {
+    var span = Math.max(m.driverMem * 1.15, m.heapPeak * 1.05);
+    var pc = function (v) { return (v / span) * 100; };
+    var over = m.heapPeak > m.driverMem;
+    var warn = !over && m.heapPeak > m.driverMem * 0.75;
+    var html =
+      '<div class="dc-meter-seg" data-kind="base" style="left:0;width:' + pc(DRIVER_BASE) + '%"></div>' +
+      '<div class="dc-meter-seg" data-kind="collect" style="left:' + pc(DRIVER_BASE) +
+        '%;width:' + pc(m.wire) + '%"></div>' +
+      '<div class="dc-meter-seg" data-kind="' +
+        (over ? "table-over" : warn ? "table-warn" : "table") + '" style="left:' +
+        pc(DRIVER_BASE + m.wire) + '%;width:' + pc(m.heapTable) + '%"></div>' +
+      '<div class="dc-meter-mark" style="left:' + pc(MAX_RESULT) + '%"></div>' +
+      '<div class="dc-meter-mark" style="left:' + pc(m.driverMem) + '%"></div>';
+    out.meter.innerHTML = m.broadcast ? html :
+      '<div class="dc-meter-seg" data-kind="base" style="left:0;width:' + pc(DRIVER_BASE) + '%"></div>' +
+      '<div class="dc-meter-mark" style="left:' + pc(MAX_RESULT) + '%"></div>' +
+      '<div class="dc-meter-mark" style="left:' + pc(m.driverMem) + '%"></div>';
+    out.meter.setAttribute("aria-label", m.broadcast
+      ? "Driver heap peak " + mb(m.heapPeak) + " against " + mb(m.driverMem) + ": " +
+        mb(DRIVER_BASE) + " baseline, " + mb(m.wire) + " collected rows, " +
+        mb(m.heapTable) + " hash table."
+      : "Sort-merge join: the driver holds nothing from this join.");
+    out["meter-note"].textContent = m.broadcast
+      ? "maxResultSize " + mb(MAX_RESULT) + " · heap peak " + mb(m.heapPeak)
+      : "no broadcast exchange — the driver holds nothing";
+    out["meter-max"].textContent = "spark.driver.memory = " + mb(m.driverMem);
+  }
+
+  function renderTimeline(m) {
+    var wall = m.wall || (m.tCollect + m.tBuild + m.tSeed + m.tProbe);
+    var rows = [];
+    var slice = function (start, len, kind) {
+      if (len <= 0) return "";
+      return '<div class="dc-slice"' + (kind ? ' data-kind="' + kind + '"' : "") +
+        ' style="left:' + (start / wall) * 100 + "%;width:" +
+        Math.max(0.5, (len / wall) * 100) + '%"></div>';
+    };
+    var label;
+
+    if (m.broadcast) {
+      // The whole cluster waits on the driver. Mark the largest serial phase as
+      // the critical path once that wait stops being a rounding error.
+      var prep = m.tCollect + m.tBuild + m.tSeed;
+      var heavy = prep / wall > 0.35;
+      var hotBuild = heavy && (m.tCollect + m.tBuild) >= m.tSeed;
+      var hotSeed = heavy && !hotBuild;
+      rows.push(["driver",
+        slice(0, m.tCollect, hotBuild ? "max" : "") +
+        slice(m.tCollect, m.tBuild, hotBuild ? "max" : "") +
+        slice(m.tCollect + m.tBuild, m.tSeed, hotSeed ? "max" : "spill")]);
+      for (var i = 0; i < 5; i++) {
+        rows.push(["executor " + (i + 1),
+          slice(0, m.tCollect, "") +
+          slice(m.tCollect + m.tBuild, m.tSeed, hotSeed ? "max" : "spill") +
+          slice(prep, m.tProbe, m.spillMult > 1.15 ? "spill" : "")]);
+      }
+      label = "Broadcast hash join. The driver spends " + secs(m.tCollect + m.tBuild) +
+        " collecting and building while the executors sit idle, then " + secs(m.tSeed) +
+        " seeding the copy, then the executors probe for " + secs(m.tProbe) +
+        (m.spillMult > 1.15 ? ", spilling because the copy took their execution memory." : ".");
+    } else {
+      var w = m.smjWall * 0.39, r = m.smjWall * 0.61;
+      rows.push(["driver", ""]);
+      for (var j = 0; j < 5; j++) {
+        rows.push(["executor " + (j + 1), slice(0, w, "") + slice(w, r, "")]);
+      }
+      label = "Sort-merge join. The driver is idle throughout; every executor writes its " +
+        "shuffle for " + secs(w) + " and then fetches, sorts and merges for " + secs(r) + ".";
+    }
+    out.timeline.innerHTML = rows.map(function (r) {
+      return '<span class="dc-timeline-name">' + r[0] + "</span>" +
+        '<div class="dc-lane">' + r[1] + "</div>";
+    }).join("");
+    out.timeline.setAttribute("aria-label", label);
+  }
+
+  function render() {
+    var m = model();
+
+    out.disk.textContent = mb(+inputs.disk.value);
+    out.expand.textContent = (+inputs.expand.value / 10).toFixed(1) + "x";
+    out.dmem.textContent = mb(+inputs.dmem.value * 1024);
+    out.execs.textContent = inputs.execs.value;
+    out.thresh.textContent = m.thresh <= 0 ? "-1 (off)" : mb(m.thresh);
+
+    out.wall.textContent = m.failure ? "job failed" : secs(m.wall);
+    out.wall.parentNode.dataset.state = m.failure ? "bad" : "";
+    out.plan.textContent = m.broadcast ? "BroadcastHashJoin" : "SortMergeJoin";
+
+    // Only report what the job actually got far enough to spend.
+    var builtIt = m.broadcast && m.failure !== "maxResultSize";
+    var distributed = m.broadcast && (!m.failure || m.failure === "execoom");
+    out.heap.textContent = builtIt ? mb(m.heapPeak) : m.broadcast ? "aborted" : "—";
+    out.heap.parentNode.dataset.state =
+      builtIt && m.heapPeak > m.driverMem ? "bad"
+        : builtIt && m.heapPeak > m.driverMem * 0.75 ? "warn" : "";
+    out.held.textContent = distributed ? mb(m.held) : m.broadcast ? "never shipped" : "none";
+    out.held.parentNode.dataset.state = distributed
+      ? (m.frac >= 1 ? "bad" : m.frac > 0.5 ? "warn" : "") : "";
+    out.net.textContent = m.failure && m.failure !== "execoom" ? "—" : mb(m.net);
+    out.alt.textContent = m.altFails ? "would OOM" : secs(m.alt);
+    out.alt.parentNode.dataset.state =
+      !m.failure && m.alt < m.wall ? "warn" : "";
+
+    renderMeter(m);
+    renderTimeline(m);
+
+    out.log.innerHTML = m.log.map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Object.keys(inputs).forEach(function (k) {
+    inputs[k].addEventListener("input", render);
+    inputs[k].addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Two different numbers, and only one of them is measured</h2>
+
+  <p>
+    The planner's test is one predicate. In Spark 3.5.1,
+    <code>JoinSelectionHelper.canBroadcastBySize</code> is:
+  </p>
+
+  <pre class="dc-code"><code>def canBroadcastBySize(plan: LogicalPlan, conf: SQLConf): Boolean = {
+  val autoBroadcastJoinThreshold = if (plan.stats.isRuntime) {
+    conf.getConf(SQLConf.ADAPTIVE_AUTO_BROADCASTJOIN_THRESHOLD)
+      .getOrElse(conf.autoBroadcastJoinThreshold)
+  } else {
+    conf.autoBroadcastJoinThreshold
+  }
+  plan.stats.sizeInBytes &gt;= 0 &amp;&amp; plan.stats.sizeInBytes &lt;= autoBroadcastJoinThreshold
+}</code></pre>
+
+  <p>
+    Hold the <code>isRuntime</code> branch for the AQE section below. At
+    planning time it is false, and the whole decision is the last line.
+  </p>
+
+  <p>
+    <code>plan.stats.sizeInBytes</code> is an <em>estimate</em> produced by
+    walking the logical plan. For a plain Parquet scan it is the sum of the file
+    lengths, multiplied by
+    <code>spark.sql.sources.fileCompressionFactor</code> — an internal setting
+    whose default is <code>1.0</code>, so by default the multiplication does
+    nothing. Spark compares a <em>compressed on-disk</em> figure against the
+    threshold and calls it the table's size.
+  </p>
+
+  <p>
+    What the driver then pays is a different quantity entirely.
+    <code>BroadcastExchangeExec</code> calls
+    <code>child.executeCollectIterator()</code>, which pulls every row of the
+    build side back to [[spark-driver-memory|the driver]] through one network
+    interface and one heap. It then calls <code>mode.transform(...)</code> to
+    build a <code>HashedRelation</code> — decompressed, deserialised, with key
+    slots and pointers — and measures <em>that</em> with
+    <code>relation.estimatedSize</code>. Expansion of 3x to 8x is ordinary and
+    string-heavy dimensions go further, so a 40 MB Parquet file can arrive as a
+    few hundred megabytes of driver heap. Do not take that ratio on faith:
+    <code>BroadcastExchange</code>'s <code>dataSize</code> metric reports it for
+    your own table, and the threshold never saw that number.
+  </p>
+
+  <p>
+    Three hard stops sit at the end of that path. Two of them are constants in
+    <code>BroadcastExchangeExec</code> that no configuration raises; the first
+    is a config, but not the one you were tuning:
+  </p>
+
+  <ul>
+    <li>the collect goes through the normal action result path, so the
+      scheduler's <code>spark.driver.maxResultSize</code> check (default
+      <code>1g</code>) can abort the job before the hash table is even
+      built — the message comes from <code>TaskSetManager</code>, not from the
+      join;</li>
+    <li><code>MAX_BROADCAST_TABLE_BYTES</code> is <code>8L &lt;&lt; 30</code> —
+      a hard 8 GB ceiling, checked against the <code>dataSize</code> of the
+      relation <em>after</em> it has been built;</li>
+    <li>a row cap, checked before the build. It is <code>512000000</code> for a
+      single <code>LongType</code> key (which becomes a
+      <code>LongHashedRelation</code>) and for non-hash broadcast modes;
+      otherwise the build side becomes a <code>BytesToBytesMap</code>-backed
+      <code>UnsafeHashedRelation</code> and the cap is
+      <code>BytesToBytesMap.MAX_CAPACITY / 1.5</code>, which with
+      <code>MAX_CAPACITY = 1 &lt;&lt; 29</code> is about 358 million rows.</li>
+  </ul>
+
+  <p>
+    And wrapping all of it, <code>spark.sql.broadcastTimeout</code>, default
+    <b>300</b> seconds. That clock covers the collect <em>and</em> the build
+    <em>and</em> the distribution. <code>Could not execute broadcast in 300
+    secs</code> is therefore not a network diagnosis. Read it against
+    <code>collectTime</code> and <code>buildTime</code> in the SQL tab before
+    you blame anything else; that is usually where the clock went.
+  </p>
+</section>
+
+<section>
+  <h2>Why the estimate is wrong in the direction that hurts</h2>
+
+  <p>
+    If the build side is a plain table scan, <code>sizeInBytes</code> is at
+    least in the right neighbourhood. The moment anything happens above the
+    scan, it stops being. With <code>spark.sql.cbo.enabled</code> at its default
+    of <code>false</code>, estimation is done by
+    <code>SizeInBytesOnlyStatsPlanVisitor</code>, and that visitor is much
+    blunter than people assume.
+  </p>
+
+  <div class="dc-sim" id="dc-bhj-stats">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Base table, Parquet<b data-out="base">3,200 MB</b></span>
+          <input type="range" min="200" max="8000" value="3200" step="200" data-in="base">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Columns kept (of 40)<b data-out="cols">6</b></span>
+          <input type="range" min="1" max="40" value="6" step="1" data-in="cols">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">Rows the filter keeps<b data-out="sel">1%</b></span>
+          <input type="range" min="0" max="100" value="50" step="1" data-in="sel">
+        </label>
+      </div>
+      <div class="dc-toggles">
+        <label class="dc-toggle">
+          <input type="checkbox" data-in="agg"> <span>then <code>groupBy(region_id, device_type)</code></span>
+        </label>
+        <label class="dc-toggle">
+          <input type="checkbox" data-in="join"> <span>then join <code>dim_region</code> (12 MB)</span>
+        </label>
+        <label class="dc-toggle">
+          <input type="checkbox" data-in="aqe"> <span>AQE re-plans on runtime statistics</span>
+        </label>
+      </div>
+    </div>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero">
+        <b data-out="est">—</b><span>sizeInBytes the planner tests</span>
+      </div>
+      <div class="dc-readout"><b data-out="true">—</b><span>what the side actually is</span></div>
+      <div class="dc-readout"><b data-out="ratio">—</b><span>estimate ÷ reality</span></div>
+      <div class="dc-readout"><b data-out="verdict">—</b><span>canBroadcastBySize</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>The build side's plan, bottom-up, as the visitor sees it</figcaption>
+      <div class="dc-plan" data-out="plan"></div>
+      <p class="dc-caption" data-out="plan-note"></p>
+      <p class="dc-caption">
+        The <code>sizeInBytes</code> column applies the real rules from
+        <code>SizeInBytesOnlyStatsPlanVisitor</code>. The <b>actual</b> column
+        is an illustrative model — a fixed 220-byte row and equal-width columns,
+        where Spark uses per-type default widths plus a per-row overhead. Read
+        the two columns against each other, not as measurements. Spark prints
+        plans root-first; this is inverted so the estimate accumulates downwards.
+      </p>
+    </figure>
+  </div>
+
+  <p>
+    Move only the <b>rows the filter keeps</b> slider. The estimate does not
+    change. That is not a rounding error, it is the implementation:
+    <code>visitFilter(p) = visitUnaryNode(p)</code>, and
+    <code>visitUnaryNode</code> assumes the output row count equals the input
+    row count. A predicate that keeps one row in ten thousand is estimated to
+    keep all of them. This is the single most common reason a genuinely tiny
+    DataFrame refuses to broadcast, and no amount of raising the threshold fixes
+    it, because the number being tested is the size of the table you filtered,
+    not the size of the result.
+  </p>
+
+  <p>
+    Column pruning, by contrast, <em>is</em> estimated — <code>visitProject</code>
+    scales <code>sizeInBytes</code> by the ratio of output row width to input row
+    width, which is why it is the one rewrite that reliably changes a join
+    strategy. Aggregation is not: a <code>groupBy</code> with a non-empty
+    grouping list also falls through to <code>visitUnaryNode</code>, so
+    collapsing millions of rows to 2,400 groups leaves the estimate exactly
+    where it was. Only a global aggregate with no grouping keys is estimated as
+    a single row.
+  </p>
+
+  <p>
+    Then tick the join. The estimate does not grow, it detonates. The default
+    visitor for a node it has no rule for is
+    <code>p.children.map(_.stats.sizeInBytes).filter(_ &gt; 0L).product</code> —
+    the <em>product</em> of the children's sizes, in bytes. Two modest inputs
+    produce a petabyte-scale estimate, which is why the output of a join is
+    essentially never auto-broadcast without
+    [[spark-statistics|real table statistics]]. Spark takes the sum instead only
+    in a narrow case, added in 3.4: an inner or outer equi-join where one side's
+    known <code>distinctKeys</code> are a subset of <em>that side's</em> join
+    keys, which in practice means you put a <code>distinct()</code> or a
+    <code>groupBy</code> on the key first. (Semi and anti joins skip all of this
+    and simply inherit the left side's statistics, which is correct: they cannot
+    produce more rows than the left side has.)
+  </p>
+
+  <p>
+    Both failure directions are live, and this simulation only shows one of
+    them. Over-estimates are what you see here, and they cost you a shuffle you
+    did not need. Under-estimates cost more: tick <b>Statistics are stale</b> in
+    the first simulation, where a table that grew since the last
+    <code>ANALYZE</code> gets waved through the threshold on a recorded number
+    that no longer describes it. A <code>fileCompressionFactor</code> that does
+    not match your codec, or a <code>broadcast()</code> hint that skips the test
+    altogether, land in the same place: the driver is handed something it cannot
+    hold.
+  </p>
+</section>
+
+<section>
+  <h2>What actually scales with executor count</h2>
+
+  <p>
+    The common mental model is that the driver sends one copy to each executor,
+    so 400 executors means 400 sends from one machine. That is not what happens,
+    and getting it wrong leads people to blame the wrong resource.
+
+    Spark broadcasts through <code>TorrentBroadcast</code>: the relation is
+    chopped into blocks of <code>spark.broadcast.blockSize</code> (default
+    <code>4m</code>), the driver stores them in its block manager, and executors
+    fetch blocks — from the driver, and from each other, because every executor
+    stores each fetched piece with <code>tellMaster = true</code>, which
+    registers it and makes that executor a source for the next fetcher. So the
+    driver does not pay one full send per executor. The simulation models the
+    spread as logarithmic in the executor count, which is the shape you get from
+    peer-to-peer dissemination; the real curve depends on block count and link
+    speeds, but its defining property — sublinear, not linear — is in the
+    mechanism. Drag <b>executors</b> from 4 to 400 in the first simulation and
+    watch the seed phase on the driver lane grow slowly.
+  </p>
+
+  <p>
+    What <em>is</em> linear in executor count is the resident copy. Each
+    executor JVM deserialises the relation once and keeps it
+    (<code>MEMORY_AND_DISK</code>) for the life of the broadcast — shared across
+    that executor's cores, which is the one piece of good news, but paid once
+    per executor. At 400 executors and a 2 GB relation that is 800 GB of cluster
+    memory doing nothing but holding duplicates, and it comes out of the same
+    unified pool [[spark-executor-memory|the probe side wanted]]. The
+    simulation is charitable here: it counts only the deserialised copy, while a
+    real executor also keeps the serialised pieces it fetched. Watch the
+    <b>cluster RAM held</b> readout and the spill on the executor lanes.
+  </p>
+
+  <p>
+    Put those together and the crossover appears. The driver's collect-and-build
+    phase is serial and does not get faster when you add executors, and the seed
+    phase gets slowly worse. The sort-merge alternative is almost entirely
+    parallel and gets better in proportion. So on a small cluster broadcast wins
+    enormously, and on a large enough cluster the same join flips: set the small
+    side to 600 MB with an 8 GB driver, then drag executors from 40 to 400 and
+    watch the hero number cross the one beside it. The broadcast plan still
+    moves fewer bytes and still finishes second. Fewer bytes is not the same as
+    less time when one of the machines moving them is the only one of its kind.
+  </p>
+
+  <p>
+    This is also why the [[spark-shuffle|shuffle]] that broadcast avoids is not
+    automatically the expensive option. A sort-merge join spreads its cost over
+    every core in the cluster; a broadcast concentrates part of its cost on one
+    JVM. Which is cheaper depends on how many cores you are buying.
+  </p>
+</section>
+
+<section>
+  <h2>Where the threshold has no say</h2>
+
+  <p>
+    Setting <code>spark.sql.autoBroadcastJoinThreshold</code> to
+    <code>-1</code> is widely recommended as the way to stop broadcasts. It
+    stops <em>size-based</em> broadcasts. Two paths route around it.
+  </p>
+
+  <p>
+    The first is the explicit hint. The documentation is unambiguous: a
+    <code>BROADCAST</code> hint means that side "will be prioritized by Spark
+    even if the size of table suggested by the statistics is above the
+    configuration <code>spark.sql.autoBroadcastJoinThreshold</code>". In
+    <code>getBroadcastBuildSide</code> the hinted branch calls
+    <code>hintToBroadcastLeft</code>/<code>Right</code> and never reaches
+    <code>canBroadcastBySize</code> at all. Tick the hint box in the first
+    simulation with the threshold at 0 and the plan still comes out as a
+    broadcast, all the way to a driver OOM. A hint is not a suggestion with a
+    safety net.
+  </p>
+
+  <p>
+    The one carve-out is in the next paragraph of the same doc: "there is no
+    guarantee that Spark will choose the join strategy specified in the hint
+    since a specific strategy may not support all join types". A
+    <code>BROADCAST</code> hint on the left side of a left outer join asks for a
+    build side that plan cannot use, and Spark quietly ignores it. When a hint
+    fails to broadcast it is because of the join type, or because the hint never
+    resolved to a relation at all. Size does not enter into it.
+  </p>
+
+  <p>
+    The second is <code>BroadcastNestedLoopJoinExec</code>, and it is the one
+    that catches people. Spark's join strategy list for a join with <em>no
+    equi-join key</em> — a range predicate, a <code>LIKE</code>, an
+    inequality — ends with a comment in <code>SparkStrategies.scala</code> that
+    is worth quoting exactly:
+  </p>
+
+  <pre class="dc-code"><code>//   3. Pick broadcast nested loop join as the final solution. It may OOM but we don't have
+//      other choice. It broadcasts the smaller side for inner and full joins, broadcasts the
+//      left side for right join, and broadcasts right side for left join.</code></pre>
+
+  <p>
+    There is no size test on that branch. If your join condition has no equality
+    to hash on, and it is not an inner join that can become a Cartesian product,
+    Spark broadcasts one side regardless of how large it is, because nothing
+    else in the strategy list can produce a correct answer. Setting the
+    threshold to <code>-1</code> does not disable it. This is the real
+    explanation behind "broadcast join error even though
+    <code>autoBroadcastJoinThreshold=-1</code>": the fix is to give the join an
+    equality to work with, not to turn a dial.
+  </p>
+</section>
+
+<section>
+  <h2>The same decision, made later, with real numbers</h2>
+
+  <p>
+    [[spark-aqe|Adaptive query execution]] converts a sort-merge join to a
+    broadcast hash join at runtime. It is the identical predicate —
+    <code>canBroadcastBySize</code> — with two differences that matter.
+  </p>
+
+  <p>
+    First, <code>plan.stats.isRuntime</code> is true, so the size being tested
+    is the <em>measured</em> byte count a completed shuffle stage wrote, rather
+    than an estimate walked up from file lengths. The estimator failures in the
+    second simulation stop mattering for that side: there is nothing left to
+    estimate. Two caveats keep this from being magic. AQE only re-plans at a
+    query-stage boundary, so a side that is never shuffled is never measured;
+    and the measured number is shuffle bytes on disk, which is not the same
+    quantity as the hash table the driver will build. Tick <b>AQE re-plans on
+    runtime statistics</b> and watch the ratio go to 1.0. Second,
+    the threshold consulted is <code>spark.sql.adaptive.autoBroadcastJoinThreshold</code>
+    (added in 3.2.0), which defaults to the same value as the static one but can
+    be set independently — which is exactly what you want, because the runtime
+    number is trustworthy and the planning-time number is not.
+  </p>
+
+  <p>
+    The catch is in the Spark docs' own wording: this "is not as efficient as
+    planning a broadcast hash join in the first place". By the time AQE decides,
+    the shuffle map stages on both sides have already run: serialised,
+    compressed, written to local disk, spilling if the map side needed to. What
+    has <em>not</em> happened yet is the read side, which is why AQE can still
+    save you something. It saves the sort and, with
+    <code>spark.sql.adaptive.localShuffleReader.enabled</code>, most of the
+    fetch. It cannot refund the write. A join that AQE converts is a join whose
+    [[spark-partitioning|partitioning work]] you paid for and threw away.
+  </p>
+
+  <p>
+    So the honest ordering is: get the statistics right so the planner broadcasts
+    at planning time; let AQE catch what the estimator could not see; and treat
+    a hint as the thing you reach for when you have measured the build side
+    yourself and know what the driver is about to be handed.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real query</h2>
+
+  <p>
+    Four places, in the order you should look:
+  </p>
+
+  <ul>
+    <li><b><code>df.explain("cost")</code></b> prints
+      <code>Statistics(sizeInBytes=..., rowCount=...)</code> on every node of the
+      optimized plan. This is the number <code>canBroadcastBySize</code> tests.
+      If it is wildly larger than the data, you have found your answer without
+      running anything.</li>
+    <li><b><code>DESCRIBE EXTENDED &lt;table&gt;</code></b> shows the catalog
+      statistics and when <code>ANALYZE TABLE ... COMPUTE STATISTICS</code> last
+      ran. Absent or stale entries are why the estimator fell back to file
+      lengths.</li>
+    <li><b>The SQL tab's <code>BroadcastExchange</code> node</b> carries the
+      four numbers that settle this — <code>dataSize</code>,
+      <code>collectTime</code>, <code>buildTime</code> and
+      <code>broadcastTime</code> — alongside <code>numOutputRows</code>. Compare
+      <code>dataSize</code> to the file size you expected — that ratio is your
+      real expansion factor, and it is the number to plug into a threshold, not
+      the file size. If <code>collectTime</code> plus <code>buildTime</code> is
+      most of your stage, the cluster was idle while the driver worked.</li>
+    <li><b>In an AQE plan</b>, the SQL tab's top node is
+      <code>AdaptiveSparkPlan (isFinalPlan=true)</code> and its details pane
+      shows the initial plan beside the final one — a
+      <code>SortMergeJoin</code> in the first and a
+      <code>BroadcastHashJoin</code> in the second is a runtime conversion. The
+      driver log records the same thing as <code>Plan changed:</code> with a
+      side-by-side diff, though it is written at the level named by
+      <code>spark.sql.adaptive.logLevel</code> — an internal setting whose
+      default is <code>debug</code>, so either turn DEBUG logging on or set that
+      setting to <code>info</code>. Do not go looking for
+      <code>isRuntime</code> in a plan string: it is a field on
+      <code>Statistics</code>, but <code>simpleString</code> prints only
+      <code>sizeInBytes</code> and <code>rowCount</code>, so it never appears.</li>
+  </ul>
+
+  <p>
+    And the error strings, which are diagnostic if you read them as pointers to
+    a phase: <code>Could not execute broadcast in 300 secs</code> is the collect
+    or the build; <code>Not enough memory to build and broadcast the table to
+    all worker nodes</code> is the driver heap during
+    <code>mode.transform</code>; <code>Cannot broadcast the table that is larger
+    than 8.0 GiB</code> is the hard ceiling (Spark formats the constant with
+    <code>bytesToString</code>, so it reads as GiB, not <code>8GB</code>);
+    <code>Total size of serialized results ... is bigger than
+    spark.driver.maxResultSize</code> is the collect being stopped before it
+    finishes.
+  </p>
+
+  <div class="dc-quiz" id="dc-bhj-quiz">
+    <p class="dc-quiz-q">
+      A 6 GB Parquet table is filtered down to about 900 rows, then joined to a
+      fact table. <code>autoBroadcastJoinThreshold</code> is the default 10 MB
+      and AQE is off. Spark plans a sort-merge join. You raise the threshold to
+      1 GB. What happens?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="bhj">It becomes a broadcast join — 900 rows is far under 1 GB</button>
+      <button type="button" data-choice="same" data-correct="1">Still a sort-merge join</button>
+      <button type="button" data-choice="oom">It becomes a broadcast join and OOMs the driver with 6 GB</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next, the plan this one replaces and the machine that pays for it:
+    [[spark-sort-merge-join|sort-merge join]] and
+    [[spark-driver-memory|driver memory]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-bhj-stats");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var THRESH = 10;            // spark.sql.autoBroadcastJoinThreshold, 10 MB
+  var COLS = 40;
+  var ROW_BYTES = 220;        // all 40 columns, on disk
+  var GROUPS = 2400;            // distinct (region_id, device_type) pairs
+  var DIM_REGION = 12;        // MB
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (n) { return root.querySelector('[data-in="' + n + '"]'); };
+
+  function size(v) {
+    if (v >= 1024 * 1024 * 1024) return (v / 1024 / 1024 / 1024).toFixed(1) + " PB";
+    if (v >= 1024 * 1024) return (v / 1024 / 1024).toFixed(1) + " TB";
+    if (v >= 1024) return (v / 1024).toFixed(2) + " GB";
+    if (v >= 1) return v.toFixed(v >= 100 ? 0 : 1) + " MB";
+    if (v >= 0.001) return (v * 1024).toFixed(1) + " KB";
+    return Math.round(v * 1024 * 1024) + " B";
+  }
+  function pct(v) {
+    if (v >= 10) return Math.round(v) + "%";
+    if (v >= 0.1) return v.toFixed(1) + "%";
+    return v.toFixed(3) + "%";
+  }
+
+  function compute() {
+    var base = +input("base").value;
+    var cols = +input("cols").value;
+    var sel = Math.pow(10, -4 + (+input("sel").value / 100) * 4); // 0.01% .. 100%
+    var agg = input("agg").checked;
+    var join = input("join").checked;
+    var aqe = input("aqe").checked;
+
+    var rows = [];
+    // Leaf: sizeInBytes for a HadoopFsRelation is the file length times
+    // spark.sql.sources.fileCompressionFactor, whose default is 1.0.
+    var est = base;
+    var nRows = (base * 1e6) / ROW_BYTES;
+    var trueMB = base;
+    rows.push({
+      d: 0, op: "Relation events[parquet] <i>40 cols</i>",
+      est: est, real: trueMB, kind: "", why: "sum of file lengths x fileCompressionFactor (1.0)"
+    });
+
+    // Filter: visitFilter delegates to visitUnaryNode, which assumes the output
+    // row count equals the input row count. The estimate does not move.
+    nRows = nRows * sel;
+    trueMB = (nRows * ROW_BYTES) / 1e6;
+    rows.push({
+      d: 1, op: "Filter <i>(region = 'EU' and ts &gt; ...)</i>",
+      est: est, real: trueMB, kind: "diverge",
+      why: "visitFilter = visitUnaryNode: same row count assumed, estimate unchanged"
+    });
+
+    // Project: visitUnaryNode scales by the ratio of output to input row width,
+    // so column pruning is the one thing the size-only estimator gets right.
+    var ratio = cols / COLS;
+    est = est * ratio;
+    trueMB = trueMB * ratio;
+    rows.push({
+      d: 2, op: "Project <i>[" + cols + " of 40 columns]</i>",
+      est: est, real: trueMB, kind: "scaled",
+      why: "scaled by output row width / input row width"
+    });
+
+    if (agg) {
+      nRows = Math.min(nRows, GROUPS);
+      trueMB = (nRows * ROW_BYTES * ratio) / 1e6;
+      rows.push({
+        d: 3, op: "Aggregate <i>[region_id, device_type]</i>",
+        est: est, real: trueMB, kind: "diverge",
+        why: "non-empty grouping keys: visitUnaryNode again, estimate unchanged"
+      });
+    }
+
+    if (join) {
+      // default(p) takes the product of the children's sizeInBytes, in bytes.
+      var estBytes = est * 1e6 * (DIM_REGION * 1e6);
+      est = estBytes / 1e6;
+      trueMB = trueMB * 1.15;
+      rows.push({
+        d: 4, op: "Join <i>inner, region_id, dim_region</i>",
+        est: est, real: trueMB, kind: "diverge",
+        why: "no rule for this node: default(p) = product of children's sizeInBytes"
+      });
+    }
+
+    if (aqe) {
+      est = trueMB;
+      rows.push({
+        d: 5, op: "<i>runtime statistics from the materialised shuffle</i>",
+        est: est, real: trueMB, kind: "scaled",
+        why: "isRuntime = true: the measured byte count replaces the estimate"
+      });
+    }
+
+    var passes = est <= THRESH;
+    var reallyFits = trueMB <= THRESH;
+    return {
+      rows: rows, est: est, real: trueMB, passes: passes, reallyFits: reallyFits,
+      sel: sel * 100, aqe: aqe, join: join
+    };
+  }
+
+  function render() {
+    var m = compute();
+    out.base.textContent = (+input("base").value).toLocaleString("en-US") + " MB";
+    out.cols.textContent = input("cols").value;
+    out.sel.textContent = pct(Math.pow(10, -4 + (+input("sel").value / 100) * 4) * 100);
+
+    out.est.textContent = size(m.est);
+    out["true"].textContent = size(m.real);
+    var r = m.est / m.real;
+    out.ratio.textContent = r >= 1000 ? r.toExponential(1) + "x"
+      : r >= 1.05 ? r.toFixed(r >= 10 ? 0 : 1) + "x too big"
+      : r <= 0.95 ? (1 / r).toFixed(1) + "x too small"
+      : "1.0x";
+    out.ratio.parentNode.dataset.state = r >= 2 || r <= 0.5 ? "bad" : "";
+    out.verdict.textContent = m.passes ? "passes" : "fails";
+    out.verdict.parentNode.dataset.state = m.passes === m.reallyFits ? "" : "bad";
+
+    out.plan.innerHTML =
+      '<div class="dc-plan-row dc-plan-head"><span>optimized plan, leaf first</span>' +
+      '<span class="dc-plan-num">sizeInBytes</span>' +
+      '<span class="dc-plan-num">actual</span></div>' +
+      m.rows.map(function (row) {
+        return '<div class="dc-plan-row" data-kind="' + row.kind + '" title="' + row.why + '">' +
+          '<span class="dc-plan-op" style="padding-left:' + row.d * 1.1 + 'rem">' +
+          row.op + "</span>" +
+          '<span class="dc-plan-num" data-col="est">' + size(row.est) + "</span>" +
+          '<span class="dc-plan-num">' + size(row.real) + "</span></div>";
+      }).join("");
+
+    var note;
+    if (m.passes && m.reallyFits) {
+      note = r >= 2
+        ? "Right plan, wrong reason: the estimate is " + (r >= 1000 ? r.toExponential(1) : r.toFixed(0)) +
+          "x too large, and it only clears the 10 MB threshold because the table is small to " +
+          "begin with. Grow the base table and the plan flips while the data stays broadcastable."
+        : "Correct: the estimate and the data agree that this side fits under the 10 MB " +
+          "threshold, and Spark broadcasts it.";
+    } else if (!m.passes && m.reallyFits) {
+      note = "False negative. The side really is " + size(m.real) +
+        " — trivially broadcastable — but the planner tests " + size(m.est) +
+        " and shuffles both sides instead. " + (m.est <= 10240
+          ? "Raising the threshold to " + size(m.est) +
+            " would work, and would also let genuinely large tables through."
+          : "No threshold you would be willing to set reaches " + size(m.est) +
+            "; the estimate has to change, not the limit.");
+    } else if (m.passes && !m.reallyFits) {
+      note = "False positive. The estimate clears the threshold at " + size(m.est) +
+        " but the driver will be handed " + size(m.real) +
+        " before overhead. This is the version that ends in an OOM.";
+    } else {
+      note = "Correct: both the estimate and the data are over the threshold, so this side " +
+        "is not a broadcast candidate.";
+    }
+    if (m.join && !m.aqe) {
+      note += " Note the join row: that is not a formatting error, the visitor really does " +
+        "multiply byte counts together.";
+    }
+    out["plan-note"].textContent = note;
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+
+(function () {
+  var root = document.getElementById("dc-bhj-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    bhj: "That is the intuition the threshold invites, but the planner never sees 900 rows. visitFilter assumes the filter keeps every row, so sizeInBytes for the filtered side is still about 6 GB. 6 GB is over 1 GB, and the plan does not change.",
+    same: "Right. The estimate for a filtered scan is the size of the unfiltered scan, so it stays at roughly 6 GB and fails the test at 1 GB just as it failed at 10 MB. The fixes are a broadcast() hint, ANALYZE plus CBO, or letting AQE convert it after the shuffle.",
+    oom: "It would OOM if it were planned, but it is not planned: the estimate is about 6 GB, still over the new 1 GB threshold. Raise the threshold past 6 GB and this becomes the right answer."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

@@ -1,0 +1,1056 @@
+<section>
+  <p class="dc-lede">
+    FlashAttention computes the same numbers as the attention you already know.
+    Not approximately the same — the same function, argued for in a theorem. It
+    is faster because it moves less memory, and it moves less memory by never
+    writing down an intermediate result that the textbook version writes down,
+    reads back, writes again and reads again.
+  </p>
+
+  <p>
+    Two pieces of vocabulary, because the whole argument is about them.
+    <b>HBM</b> is High Bandwidth Memory — the stack of DRAM next to the GPU die,
+    the 80 GB an A100 advertises, delivering about 2 TB/s. <b>SRAM</b> is the
+    small pool of memory on the chip itself: 192 KB per streaming multiprocessor
+    on an A100, roughly 19 TB/s, about ten times faster and four hundred
+    thousand times smaller. Those two figures are from the FlashAttention paper,
+    and the gap between them is the entire idea.
+  </p>
+
+  <p>
+    A textbook attention kernel for a sequence of N tokens runs three separate
+    passes over HBM. It computes S = QKᵀ and writes an N × N matrix of scores
+    out to HBM. It reads that matrix back, applies the softmax, writes the N × N
+    result back. It reads that back one more time and multiplies by V. For an
+    8k-token sequence that matrix is 67 million entries, 128 MiB per head, and
+    it gets crossed four times.
+  </p>
+
+  <p>
+    The panel below is an accounting of every byte the kernel moves. Pick a
+    sequence length, then switch the algorithm and watch which line item
+    disappears.
+  </p>
+
+  <div class="dc-sim" id="dc-flash">
+    <div class="dc-controls">
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">Algorithm</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-flash-algo" value="std" checked> <span>Standard — three kernels, N × N through HBM</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-flash-algo" value="fa1"> <span>FlashAttention-1 — outer loop over K/V blocks</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-flash-algo" value="fa2"> <span>FlashAttention-2 — outer loop over Q blocks</span></label>
+      </fieldset>
+
+      <fieldset class="dc-fieldset">
+        <legend class="dc-ctl-label">GPU</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-flash-gpu" value="a100" checked> <span>A100 80GB — 2.04 TB/s, 312 TF, 192 KB SRAM</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-flash-gpu" value="h100"> <span>H100 80GB — 3.35 TB/s, 989 TF, 228 KB SRAM</span></label>
+      </fieldset>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">sequence length N<b data-out="n">8,192</b></span>
+          <input type="range" min="9" max="15" value="13" step="1" data-in="n">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">heads in flight<b data-out="h">32</b></span>
+          <input type="range" min="1" max="64" value="32" step="1" data-in="h">
+        </label>
+      </div>
+
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">head_dim</span>
+          <select data-in="d" class="dc-select">
+            <option value="64">64</option>
+            <option value="128" selected>128</option>
+            <option value="256">256</option>
+          </select>
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">tile size (square)</span>
+          <select data-in="b" class="dc-select">
+            <option value="32">32 × 32</option>
+            <option value="64">64 × 64</option>
+            <option value="128" selected>128 × 128</option>
+            <option value="192">192 × 192</option>
+            <option value="256">256 × 256</option>
+          </select>
+        </label>
+        <div class="dc-toggles">
+          <label class="dc-toggle"><input type="checkbox" data-in="causal" checked> <span>causal mask</span></label>
+        </div>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      <b>heads in flight</b> is batch size × attention heads — the number of
+      independent N × N problems the layer is solving at once. <b>Tile size</b>
+      only applies to the two FlashAttention rows; it is the block of the score
+      matrix that is computed inside SRAM, and it is limited by how much SRAM
+      there is.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="traffic">—</b><span>HBM traffic</span></div>
+      <div class="dc-readout"><b data-out="peak">—</b><span>peak intermediate memory</span></div>
+      <div class="dc-readout"><b data-out="time">—</b><span>time for the layer</span></div>
+      <div class="dc-readout"><b data-out="achieved">—</b><span>achieved tflop/s</span></div>
+      <div class="dc-readout"><b data-out="ai">—</b><span>flops per byte</span></div>
+      <div class="dc-readout"><b data-out="limiter">—</b><span>what limits it</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Every byte crossing the HBM boundary</figcaption>
+      <div class="dc-tape" data-out="tape" role="img" aria-label="HBM traffic breakdown"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> Traffic you cannot avoid:
+        reading Q, K and V and writing the output.
+        <span class="dc-swatch dc-swatch--hot"></span> Traffic spent on the
+        N × N score matrix — writing it, reading it, writing the softmax of it,
+        reading that.
+        <span class="dc-swatch dc-swatch--warm"></span> Re-reads: the same
+        tensor fetched again because it did not fit on the chip the first time.
+        The figures under the bar repeat the same thing without colour.
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Three clocks, and the layer waits for the slowest</figcaption>
+      <div class="dc-roof" data-out="roof" role="img" aria-label="Time limits"></div>
+      <p class="dc-caption">
+        Matmul work runs on the tensor cores; the softmax's exponentials and
+        rescalings run on the ordinary floating-point units, which on an A100
+        are 16 times slower per FLOP — 19.5 TFLOP/s against 312. That gap is why
+        FlashAttention-2's headline change was doing fewer non-matmul
+        operations, not fewer matmuls.
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      A first-order model, and its edges are worth knowing. Byte and FLOP counts
+      are exact for the algorithm as described in the papers, with square tiles;
+      real kernels use rectangular ones — the FlashAttention paper's A100 choice
+      at [[llm-multi-head-attention|head_dim]] 128 is 128 rows by 192 columns. Traffic is counted as if the
+      L2 cache does not exist, so the re-read figures are an upper bound and a
+      real kernel recovers some of them. Times assume 80% of peak HBM bandwidth,
+      85% of peak tensor-core FLOP/s (the range the FlashAttention-2 paper
+      quotes for well-tuned matmuls) and 55% of peak non-tensor FP32, and take
+      the largest of the three rather than modelling overlap. At the defaults
+      the model predicts 199 TFLOP/s for FlashAttention-2 on an A100, against up
+      to 230 measured in the paper, which is about as close as an arithmetic
+      model of a GPU gets.
+    </p>
+  </div>
+
+  <p>
+    Leave everything at its default and switch between <b>Standard</b> and
+    <b>FlashAttention-2</b>. HBM traffic falls from 16.3 GiB to 4.19 GiB, and
+    the reason is visible in the tape: of those 16.3 GiB, 16.0 GiB is the score
+    matrix crossing the bus four times — written, read, written, read — and
+    256 MiB is Q, K, V and the output, the tensors anyone actually asked for.
+    Peak intermediate memory falls from 4.00 GiB to 65.0 MiB. Now drag
+    <b>sequence length</b> to 32,768: the standard kernel wants to allocate
+    64 GiB for its score matrices, which is where the familiar
+    <code>torch.OutOfMemoryError</code> comes from, while FlashAttention needs
+    260 MiB and keeps running.
+  </p>
+
+<style>
+  .dc-formula {
+    font: 500 0.86rem/1.6 var(--mono);
+    background: var(--surface);
+    border-left: 2px solid var(--calm);
+    padding: 0.7rem 0.9rem;
+    margin: 1.2rem 0;
+  }
+  .dc-formula b { color: var(--hot); font-weight: 600; }
+  .dc-code {
+    font: 400 0.78rem/1.6 var(--mono);
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.7rem 0.9rem;
+    margin: 1.2rem 0;
+    overflow-x: auto;
+  }
+  .dc-code code { font: inherit; background: none; padding: 0; }
+  .dc-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-fieldset legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-sim .dc-select {
+    width: 100%;
+    font: 500 0.76rem/1.3 var(--mono);
+    color: var(--ink);
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.35rem 0.4rem;
+  }
+
+  .dc-tape-track {
+    display: flex;
+    height: 40px;
+    border: 1px solid var(--ink);
+    overflow: hidden;
+  }
+  .dc-tape-seg { height: 100%; transition: width 140ms ease; }
+  .dc-tape-seg[data-kind="need"] { background: var(--calm); }
+  .dc-tape-seg[data-kind="scores"] { background: var(--hot); }
+  .dc-tape-seg[data-kind="reread"] { background: var(--warm); }
+  .dc-tape-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1.2rem;
+    margin-top: 0.55rem;
+    font: 500 0.7rem/1.4 var(--mono);
+    color: var(--muted);
+  }
+  .dc-tape-legend b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+  .dc-roof { display: flex; flex-direction: column; gap: 0.35rem; }
+  .dc-roof-row { display: grid; grid-template-columns: 11rem 1fr 6.5rem; gap: 0.7rem; align-items: center; }
+  .dc-roof-name { font: 500 0.7rem/1.3 var(--mono); color: var(--muted); }
+  .dc-roof-track { height: 14px; background: var(--rule); }
+  .dc-roof-fill { height: 100%; background: var(--calm); opacity: 0.45; transition: width 140ms ease; }
+  .dc-roof-fill[data-kind="max"] { background: var(--hot); opacity: 1; }
+  .dc-roof-val {
+    font: 500 0.72rem/1.3 var(--mono);
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+
+  .dc-steps { font: 400 0.74rem/1.5 var(--mono); overflow-x: auto; }
+  .dc-steps-table { border-collapse: collapse; width: 100%; min-width: 40rem; }
+  .dc-steps-table th {
+    font: 600 0.62rem/1.2 var(--mono);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+    text-align: right;
+    padding: 0.3rem 0.5rem;
+    border-bottom: 1px solid var(--ink);
+  }
+  .dc-steps-table th:first-child, .dc-steps-table td:first-child { text-align: left; }
+  .dc-steps-table td {
+    padding: 0.3rem 0.5rem;
+    text-align: right;
+    border-bottom: 1px solid var(--rule);
+    font-variant-numeric: tabular-nums;
+  }
+  .dc-steps-table tr[data-kind="moved"] td { background: var(--calm-wash); }
+  .dc-steps-table td[data-kind="bad"] { color: var(--hot); font-weight: 600; }
+  .dc-verdict {
+    margin-top: 1rem;
+    border-left: 2px solid var(--calm);
+    padding: 0.5rem 0 0.5rem 0.9rem;
+    font: 400 0.85rem/1.6 var(--body);
+  }
+  .dc-verdict[data-kind="bad"] { border-left-color: var(--hot); }
+  .dc-verdict[data-kind="warn"] { border-left-color: var(--warm); }
+  .dc-verdict b { font-family: var(--mono); font-size: 0.82rem; }
+
+  .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="ok"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="blocked"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="info"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+
+  @media (max-width: 640px) {
+    .dc-roof-row { grid-template-columns: 7rem 1fr 5.5rem; }
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.15rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-flash");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var GiB = 1073741824, MiB = 1048576;
+  var EL = 2; // BF16: two bytes per element
+
+  var GPUS = {
+    a100: { name: "A100 80GB", bw: 2.039e12, mm: 312e12, fp32: 19.5e12, sram: 192 * 1024, cap: 80 * GiB },
+    h100: { name: "H100 80GB", bw: 3.35e12, mm: 989e12, fp32: 67e12, sram: 228 * 1024, cap: 80 * GiB }
+  };
+  var BW_EFF = 0.80, MM_EFF = 0.85, NM_EFF = 0.55;
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  var radio = function (name, fallback) {
+    var r = root.querySelector('input[name="dc-flash-' + name + '"]:checked');
+    return r ? r.value : fallback;
+  };
+
+  function bytes(b) {
+    if (b >= GiB) return (b / GiB).toFixed(b >= 10 * GiB ? 1 : 2) + " GiB";
+    if (b >= MiB) return (b / MiB).toFixed(b >= 100 * MiB ? 0 : 1) + " MiB";
+    if (b >= 1024) return (b / 1024).toFixed(0) + " KiB";
+    return Math.round(b) + " B";
+  }
+  function num(n) { return Math.round(n).toLocaleString("en-US"); }
+  function ms(s) {
+    var v = s * 1000;
+    if (v >= 1000) return (v / 1000).toFixed(2) + " s";
+    if (v >= 1) return (v >= 100 ? Math.round(v) : v.toFixed(2)) + " ms";
+    return (v * 1000).toFixed(0) + " µs";
+  }
+
+  function compute() {
+    var algo = radio("algo", "std");
+    var gpu = GPUS[radio("gpu", "a100")];
+    var N = Math.pow(2, +input("n").value);
+    var H = +input("h").value;
+    var d = +input("d").value;
+    var B = +input("b").value;
+    var causal = input("causal").checked;
+
+    var T = Math.ceil(N / B);
+    // Causal masking lets a tiled kernel skip whole blocks above the diagonal.
+    // The three-kernel version cannot: it builds the matrix, then masks it.
+    var visited = causal ? T * (T + 1) / 2 : T * T;
+    var scoresFlash = visited * B * B;
+    var scoresStd = N * N;
+    // Scores that are not thrown away: what the layer is really being asked for.
+    var useful = causal ? N * (N + 1) / 2 : N * N;
+
+    var segs, peakEl, mmScores, nmm;
+    if (algo === "std") {
+      segs = [
+        { kind: "need", label: "Q, K, V read + O written", el: 4 * N * d },
+        { kind: "scores", label: "S written (N × N)", el: N * N },
+        { kind: "scores", label: "S read back for softmax", el: N * N },
+        { kind: "scores", label: "P written (N × N)", el: N * N },
+        { kind: "scores", label: "P read back for PV", el: N * N }
+      ];
+      peakEl = N * N;
+      mmScores = scoresStd;
+      nmm = 5 * scoresStd;
+    } else if (algo === "fa1") {
+      segs = [
+        { kind: "need", label: "K, V read once", el: 2 * N * d },
+        { kind: "reread", label: "Q re-read per K/V block", el: visited * B * d },
+        { kind: "reread", label: "O accumulator read + written back", el: visited * 2 * B * d },
+        { kind: "need", label: "softmax statistics m, l", el: visited * 4 * B }
+      ];
+      peakEl = N * d + 2 * N;
+      mmScores = scoresFlash;
+      nmm = 4 * scoresFlash + visited * B * d * 2;
+    } else {
+      segs = [
+        { kind: "need", label: "Q read once + O written once", el: 2 * N * d },
+        { kind: "reread", label: "K, V re-read per Q block", el: visited * 2 * B * d },
+        { kind: "need", label: "softmax statistics l", el: N }
+      ];
+      peakEl = N * d + 2 * N;
+      mmScores = scoresFlash;
+      nmm = 4 * scoresFlash + visited * B * d * 2;
+    }
+
+    var totalEl = segs.reduce(function (a, s) { return a + s.el; }, 0);
+    var traffic = totalEl * EL * H;
+    var peak = peakEl * EL * H;
+    var mm = 4 * mmScores * d * H;          // QK^T and PV, two FLOPs per multiply-add
+    var usefulFlops = 4 * useful * d * H;
+    nmm = nmm * H;
+
+    var tBw = traffic / (gpu.bw * BW_EFF);
+    var tMm = mm / (gpu.mm * MM_EFF);
+    var tNm = nmm / (gpu.fp32 * NM_EFF);
+    var t = Math.max(tBw, tMm, tNm);
+
+    // On-chip working set for one tile, in elements.
+    var sramEl = B * d + 2 * B * d + B * B;
+    var sramBytes = sramEl * EL;
+
+    return {
+      algo: algo, gpu: gpu, N: N, H: H, d: d, B: B, causal: causal, T: T,
+      visited: visited, segs: segs, traffic: traffic, peak: peak, mm: mm,
+      usefulFlops: usefulFlops, nmm: nmm, tBw: tBw, tMm: tMm, tNm: tNm, t: t,
+      ai: mm / traffic, achieved: usefulFlops / t,
+      sramBytes: sramBytes, sramFits: sramBytes <= gpu.sram,
+      limiter: t === tBw ? "HBM traffic" : (t === tMm ? "tensor cores" : "softmax units")
+    };
+  }
+
+  function tape(s) {
+    var html = '<div class="dc-tape-track">';
+    s.segs.forEach(function (g) {
+      var w = g.el * EL * s.H / s.traffic * 100;
+      html += '<div class="dc-tape-seg" data-kind="' + g.kind + '" style="width:' +
+        w.toFixed(3) + '%"></div>';
+    });
+    html += "</div>";
+    html += '<div class="dc-tape-legend">';
+    s.segs.forEach(function (g) {
+      html += "<span>" + g.label + " <b>" + bytes(g.el * EL * s.H) + "</b></span>";
+    });
+    html += "</div>";
+    return html;
+  }
+
+  function roofRow(name, width, isMax, value) {
+    return '<div class="dc-roof-row"><span class="dc-roof-name">' + name +
+      '</span><span class="dc-roof-track"><span class="dc-roof-fill" data-kind="' +
+      (isMax ? "max" : "") + '" style="width:' + width.toFixed(1) +
+      '%"></span></span><span class="dc-roof-val">' + value + "</span></div>";
+  }
+
+  function roof(s) {
+    var top = Math.max(s.tBw, s.tMm, s.tNm, 1e-12);
+    return roofRow("HBM traffic", s.tBw / top * 100, s.t === s.tBw, ms(s.tBw)) +
+      roofRow("matmul (tensor cores)", s.tMm / top * 100, s.t === s.tMm, ms(s.tMm)) +
+      roofRow("softmax (FP32 units)", s.tNm / top * 100, s.t === s.tNm, ms(s.tNm));
+  }
+
+  function log(s) {
+    var rows = [];
+    var name = s.algo === "std" ? "The three-kernel version"
+      : s.algo === "fa1" ? "FlashAttention-1" : "FlashAttention-2";
+
+    rows.push({
+      kind: "info", tag: "shapes",
+      text: "N = " + num(s.N) + " tokens, head_dim " + s.d + ", " + s.H +
+        " head" + (s.H > 1 ? "s" : "") + " in flight. One head's score matrix is " +
+        num(s.N) + " × " + num(s.N) + " = <b>" + (s.N * s.N / 1e6).toFixed(1) +
+        "M entries, " + bytes(s.N * s.N * EL) + "</b> in BF16."
+    });
+
+    if (s.algo === "std") {
+      var scoreBytes = 4 * s.N * s.N * EL * s.H;
+      rows.push({
+        kind: "warn", tag: "traffic",
+        text: "the score matrix accounts for <b>" +
+          (100 * scoreBytes / s.traffic).toFixed(1) + "%</b> of all HBM traffic (" +
+          bytes(scoreBytes) + " of " + bytes(s.traffic) +
+          "). Q, K, V and the output together are " +
+          bytes(4 * s.N * s.d * EL * s.H) + ". Nearly everything this kernel does " +
+          "with memory is spent on a matrix that exists only to be consumed by the " +
+          "next line of the same formula."
+      });
+      rows.push({
+        kind: s.peak > s.gpu.cap * 0.5 ? "blocked" : "warn", tag: "allocation",
+        text: "it must hold <b>" + bytes(s.peak) + "</b> of scores at once — " +
+          s.H + " × " + num(s.N) + "² × 2 bytes" +
+          (s.peak > s.gpu.cap * 0.5
+            ? ". On an 80 GiB card with weights already loaded this is where you get " +
+              "<code>torch.OutOfMemoryError: CUDA out of memory. Tried to allocate " +
+              (s.peak / GiB).toFixed(2) + " GiB</code>."
+            : ", and autograd keeps it alive until the backward pass.")
+      });
+      if (s.causal) {
+        rows.push({
+          kind: "warn", tag: "masking",
+          text: "the causal mask saves this kernel nothing. It computes all " +
+            (s.N * s.N / 1e6).toFixed(1) + "M scores and then sets half of them to " +
+            "−∞. Half the arithmetic and half the traffic are thrown away."
+        });
+      }
+    } else {
+      rows.push({
+        kind: "ok", tag: "tiling",
+        text: name + " splits the sequence into <b>" + s.T + " tiles of " + s.B +
+          "</b>. " + (s.causal
+            ? "Causal masking means only " + num(s.visited) + " of the " + (s.T * s.T) +
+              " tile pairs are below the diagonal, and the rest are skipped outright."
+            : num(s.visited) + " tile pairs are visited.") +
+          " Each pair's " + s.B + " × " + s.B + " scores are produced, softmaxed and " +
+          "consumed inside SRAM. <b>The N × N matrix is never written to HBM.</b>"
+      });
+      rows.push({
+        kind: s.sramFits ? "ok" : "blocked", tag: "sram",
+        text: "one tile's working set is Q(" + s.B + "×" + s.d + ") + K(" + s.B + "×" +
+          s.d + ") + V(" + s.B + "×" + s.d + ") + S(" + s.B + "×" + s.B + ") = <b>" +
+          bytes(s.sramBytes) + "</b> against " + bytes(s.gpu.sram) +
+          " of SRAM per streaming multiprocessor. " +
+          (s.sramFits
+            ? "It fits, so the tile stays on chip for its whole life."
+            : "<b>It does not fit.</b> This tile size is not launchable on this GPU — " +
+              "the kernel would have to spill to HBM, which is the thing the whole " +
+              "algorithm exists to avoid. This is the wall behind the Θ(N²d²/M) bound: " +
+              "bigger tiles mean fewer re-reads, and SRAM size M is what stops you.")
+      });
+      var rereads = s.segs.filter(function (g) { return g.kind === "reread"; })
+        .reduce(function (a, g) { return a + g.el * EL * s.H; }, 0);
+      rows.push({
+        kind: "info", tag: "re-reads",
+        text: "the cost of tiling is that the inner tensors are fetched more than once: <b>" +
+          bytes(rereads) + "</b> of re-reads, " + (100 * rereads / s.traffic).toFixed(0) +
+          "% of this kernel's traffic. " +
+          (s.algo === "fa1"
+            ? "FlashAttention-1 loops over K/V on the outside, so each pass re-reads Q " +
+              "<em>and</em> reads and writes back the partial output. Three trips per tile pair."
+            : "FlashAttention-2 swapped the loops: Q on the outside means the output " +
+              "accumulator stays in registers and only K and V are re-read. Two trips " +
+              "instead of three.")
+      });
+      rows.push({
+        kind: "info", tag: "allocation",
+        text: "peak intermediate memory is <b>" + bytes(s.peak) +
+          "</b> — the output plus two float statistics per row, linear in N. " +
+          "The same shape under the three-kernel version needs " +
+          bytes(s.N * s.N * EL * s.H) + "."
+      });
+    }
+
+    rows.push({
+      kind: s.t === s.tBw ? "warn" : "ok", tag: "roofline",
+      text: bytes(s.traffic) + " at " + (s.gpu.bw / 1e12).toFixed(2) + " TB/s is " +
+        ms(s.tBw) + "; " + (s.mm / 1e12).toFixed(2) + " TFLOP of matmul is " + ms(s.tMm) +
+        "; " + (s.nmm / 1e9).toFixed(1) + " GFLOP of exponentials and rescaling is " +
+        ms(s.tNm) + ". <b>Limited by " + s.limiter + "</b> at " + ms(s.t) +
+        ", which works out to <b>" + (s.achieved / 1e12).toFixed(0) +
+        " TFLOP/s</b> of useful attention arithmetic, " +
+        (100 * s.achieved / s.gpu.mm).toFixed(0) + "% of what the tensor cores can do."
+    });
+
+    rows.push({
+      kind: "info", tag: "exactness",
+      text: "whichever row is selected, the returned tensor is the same function of " +
+        "Q, K and V: softmax(QKᵀ)V, with no term dropped and no rank reduced. " +
+        "The tiled versions differ only in the order they add the numbers up."
+    });
+
+    return rows;
+  }
+
+  function render() {
+    var s = compute();
+    out.n.textContent = num(s.N);
+    out.h.textContent = s.H;
+
+    out.traffic.textContent = bytes(s.traffic);
+    out.peak.textContent = bytes(s.peak);
+    out.peak.parentNode.dataset.state = s.peak > s.gpu.cap * 0.5 ? "warn" : "";
+    out.time.textContent = ms(s.t);
+    out.achieved.textContent = (s.achieved / 1e12).toFixed(0);
+    out.ai.textContent = s.ai.toFixed(0);
+    out.limiter.textContent = s.sramFits ? s.limiter : "tile too big for SRAM";
+    out.limiter.parentNode.dataset.state =
+      (!s.sramFits || s.limiter === "HBM traffic") ? "warn" : "";
+    out.time.parentNode.dataset.state = s.sramFits ? "" : "warn";
+
+    out.tape.innerHTML = tape(s);
+    out.tape.setAttribute("aria-label",
+      "This kernel moves " + bytes(s.traffic) + " through HBM. " +
+      s.segs.map(function (g) { return g.label + ": " + bytes(g.el * EL * s.H); }).join("; ") + ".");
+
+    out.roof.innerHTML = roof(s);
+    out.roof.setAttribute("aria-label",
+      "HBM traffic takes " + ms(s.tBw) + ", matmul " + ms(s.tMm) + ", softmax " +
+      ms(s.tNm) + ". The layer takes " + ms(s.t) + ", limited by " + s.limiter + ".");
+
+    out.log.innerHTML = log(s).map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
+    }).join("");
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>Why it is allowed to be exact</h2>
+
+  <p>
+    The obstacle to tiling attention is the softmax. Every output element
+    depends on the sum of exponentials of an entire row of scores, and you
+    cannot normalise by a sum you have not finished computing. That is the
+    reason the naive kernel materialises the row: it needs all of it before it
+    can divide.
+  </p>
+
+  <p>
+    The way out is to carry two extra numbers per row. Keep the largest score
+    seen so far, call it m, and the running sum of exponentials, call it ℓ. When
+    a new tile arrives with a larger maximum, every partial result computed
+    before it was scaled against the old maximum — so multiply the running sum
+    and the running output by exp(m_old − m_new) to put them on the new scale,
+    then add the new tile. At the end, divide the accumulated output by ℓ. The
+    answer is the same as if you had seen the whole row at once, because
+    multiplying numerator and denominator of a fraction by the same constant
+    does not change the fraction.
+  </p>
+
+  <p>
+    That is the entire trick, and the next panel runs it in front of you. The
+    scores are on the left, the tiles are as wide as you make them, and the two
+    checkboxes let you break the algorithm in each of the two ways it can be
+    broken.
+  </p>
+
+  <div class="dc-sim" id="dc-softmax">
+    <div class="dc-controls dc-controls--tight">
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">tile width</span>
+        <select data-in="w" class="dc-select">
+          <option value="1">1 score per tile</option>
+          <option value="2">2</option>
+          <option value="4" selected>4</option>
+          <option value="8">8</option>
+          <option value="16">16 — the whole row at once</option>
+        </select>
+      </label>
+      <label class="dc-ctl">
+        <span class="dc-ctl-label">score magnitude<b data-out="mag">×6</b></span>
+        <input type="range" min="1" max="40" value="6" step="1" data-in="mag">
+      </label>
+      <div class="dc-toggles">
+        <label class="dc-toggle"><input type="checkbox" data-in="submax" checked> <span>subtract the running maximum</span></label>
+        <label class="dc-toggle"><input type="checkbox" data-in="rescale" checked> <span>rescale the accumulator when the maximum moves</span></label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      Sixteen scores, sixteen values, arithmetic performed in float32 exactly as
+      a kernel would. Change the tile width and watch the intermediate state
+      change completely while the answer does not.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="tiled">—</b><span>tiled result</span></div>
+      <div class="dc-readout"><b data-out="oneshot">—</b><span>one-shot softmax, same float32</span></div>
+      <div class="dc-readout"><b data-out="truth">—</b><span>double-precision truth</span></div>
+      <div class="dc-readout"><b data-out="err">—</b><span>tiled vs truth</span></div>
+      <div class="dc-readout"><b data-out="errone">—</b><span>one-shot vs truth</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Running state, one row per tile</figcaption>
+      <div class="dc-steps" data-out="steps" role="img" aria-label="Online softmax state"></div>
+      <p class="dc-caption">
+        Highlighted rows are the tiles where the running maximum moved and the
+        accumulator had to be rescaled. The correction column is
+        exp(m_before − m_after): 1.0 means the maximum did not move and nothing
+        needed fixing.
+      </p>
+    </figure>
+
+    <p class="dc-verdict" data-out="verdict" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Move <b>tile width</b> through all five settings. The table changes
+    completely — different maxima, different corrections, different partial
+    sums — and the result does not move in any digit that float32 can
+    represent. That is what "exact" means here. It does not mean bit-identical
+    to a specific reference implementation; adding the same numbers in a
+    different order can change the last bit, and the readouts show the
+    one-shot version missing the double-precision truth by about as much as the
+    tiled version does. It means the algorithm computes the function, with no
+    term dropped, no sampling, and no low-rank stand-in. The paper states it as
+    a theorem, and the difference between that and Linformer or Performer —
+    which really do compute something else — is the difference between a
+    compiler optimisation and a modelling decision.
+  </p>
+
+  <p>
+    Now break it. Uncheck <b>rescale the accumulator</b>: the running sum keeps
+    contributions that were scaled against a maximum that no longer applies, and
+    the answer is simply wrong. This is the bug everyone writes the first time
+    they implement it. Then re-check it and uncheck <b>subtract the running
+    maximum</b> instead. At magnitude ×6 nothing happens at all — the
+    subtraction is algebraically a no-op, since exp(s−m)/Σexp(s−m) equals
+    exp(s)/Σexp(s). Drag magnitude up to ×30 and the result becomes NaN, because
+    the largest score is then 90 and exp(90) is 1.2 × 10³⁹, while float32 stops
+    at 3.4 × 10³⁸. The maximum
+    subtraction is not part of the mathematics; it is the thing that keeps the
+    mathematics representable, and it is why the running maximum has to be
+    carried alongside the running sum.
+  </p>
+</section>
+
+<section>
+  <h2>What it does not do</h2>
+
+  <p>
+    <b>It does not reduce arithmetic. It adds some.</b> The rescaling
+    multiplications are extra work, and in training the backward pass throws
+    away the score matrix and recomputes it from Q, K and V — the paper keeps
+    only the output and the two statistics per row, then rebuilds S and P on
+    demand. The authors are direct about the trade: "even with the increased
+    FLOPs due to recomputation, our algorithm both runs faster … thanks to the
+    massively reduced amount of HBM access." A kernel that does more arithmetic
+    and finishes sooner is the clearest possible statement that arithmetic was
+    never the constraint. If that idea is new, it is worth reading
+    [[llm-arithmetic-intensity|arithmetic intensity]] next, because it is the
+    general form of the argument.
+  </p>
+
+  <p>
+    <b>It does not shrink the KV cache.</b> This is the most expensive
+    misunderstanding in the list, because it leads people to expect a
+    concurrency win that never arrives. The [[llm-kv-cache|KV cache]] holds keys
+    and values for every past token so decoding does not have to recompute them;
+    FlashAttention removes an <em>activation</em>, the N × N scores, which lives
+    for the duration of one kernel. The cache lives for the duration of the
+    request. Set the simulation to FlashAttention-2 and read the peak
+    intermediate memory: that number, and only that number, is what the kernel
+    saves. The lever on cache bytes is
+    [[llm-grouped-query-attention|grouped-query attention]], and the other one
+    is [[llm-quantization|quantization]].
+  </p>
+
+  <p>
+    <b>It does almost nothing for a decode step.</b> When you are generating one
+    token, the query is a single row: there is no N × N matrix, there is an
+    N-element vector of scores, and the kernel is reading the whole cache to do
+    one dot product per head. Nothing is being materialised that could be
+    avoided. The FlashAttention machinery is still used at decode time — the
+    library ships a dedicated entry point that reads the cache in place — but
+    what it buys there is parallelism across the sequence dimension when the
+    batch is too small to fill the GPU, which is a different problem with a
+    different name (flash-decoding). Set <b>sequence length</b> to 512 in the
+    panel above to see the win shrink: with the N² term small, the traffic
+    reduction drops from about 4× to under 3×, and it keeps shrinking as N does.
+  </p>
+
+  <p>
+    <b>It is not always available.</b> Real kernels support a specific set of
+    head dimensions and dtypes. FlashAttention rejects float32, which is why
+    some vision backbones in a multimodal model must be left on another
+    implementation, and support for a given head_dim depends on the version you
+    installed. When PyTorch cannot dispatch to it, you get the warning that
+    43,000 people have looked up — <code>Torch was not compiled with flash
+    attention</code> — and a silent fall back to a slower path, at which point
+    your traffic is back on the first row of the panel.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    In Transformers, the implementation is selected by name, and you can switch
+    it at runtime:
+  </p>
+
+  <pre class="dc-code"><code>model = AutoModelForCausalLM.from_pretrained(
+    "meta-llama/Llama-3.2-1B", attn_implementation="flash_attention_2"
+)
+model.set_attn_implementation("sdpa")</code></pre>
+
+  <p>
+    <code>"eager"</code> is the three-kernel version this lesson starts with.
+    <code>"sdpa"</code> is PyTorch's dispatcher, which picks a backend for you
+    and usually picks a flash kernel when the shapes and dtype allow.
+    <code>"flash_attention_2"</code> and <code>"flash_attention_3"</code> call
+    the library directly. The dispatcher's choice is the part that silently
+    changes under you, so pin it while measuring:
+  </p>
+
+  <pre class="dc-code"><code>from torch.nn.attention import SDPBackend, sdpa_kernel
+
+with sdpa_kernel(SDPBackend.FLASH_ATTENTION):
+    outputs = model.generate(**inputs)</code></pre>
+
+  <p>
+    If the backend is genuinely unavailable for your shapes, that block raises
+    rather than quietly falling back, which is exactly what you want in a
+    benchmark.
+  </p>
+
+  <p>
+    Three measurements tell you whether it is working, in increasing order of
+    effort. First, peak memory:
+    <code>torch.cuda.max_memory_allocated()</code> around a forward pass at two
+    sequence lengths. If it grows with the square of the sequence length you are
+    on the eager path, whatever the config says; if it grows linearly, you are
+    not. This is the cheapest and most conclusive test, because the quadratic
+    allocation is the one thing a flash kernel cannot be doing.
+  </p>
+
+  <p>
+    Second, the profiler. <code>torch.profiler</code> with CUDA activities will
+    name the kernel: something containing <code>flash_fwd</code> or
+    <code>fmha</code> for the flash path, versus a sequence of
+    <code>gemm</code>, <code>softmax</code> and <code>gemm</code> for the eager
+    one. Three separate kernels where you expected one is the whole story.
+  </p>
+
+  <p>
+    Third, achieved throughput. Take the useful attention FLOPs —
+    <code>4 × N² × head_dim × heads × batch</code>, halved for a causal model —
+    divide by the measured time, and compare against your GPU's dense
+    tensor-core rate. Below 20% of peak means memory-bound, which for a long
+    prompt means the score matrix is going to HBM. Above 50% means you are
+    getting what the paper got. On an A100 the FlashAttention-2 paper reports up
+    to 230 TFLOP/s against a dense peak of 312, and it is worth knowing what
+    good looks like before you spend a day tuning.
+  </p>
+
+  <p>
+    One caveat on all three: none of this touches decode. If your workload is
+    long generations from short prompts, attention is a small share of your time
+    and the honest answer is that this kernel is not your problem —
+    [[llm-chunked-prefill|chunked prefill]] and the cache are. Profile before
+    installing anything.
+  </p>
+
+  <div class="dc-quiz" id="dc-flash-quiz">
+    <p class="dc-quiz-q">
+      You switch a 32k-context prefill from eager attention to
+      FlashAttention-2 and measure. Peak memory drops from 68 GiB to 300 MiB and
+      the layer gets about 4× faster. Which statement about the returned logits
+      is correct?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="approx">They will differ slightly, because tiling approximates the softmax over long rows</button>
+      <button type="button" data-choice="exact" data-correct="1">They may differ in the last bits from floating-point ordering, and by nothing else</button>
+      <button type="button" data-choice="identical">They will be bit-identical, since the algorithm is exact</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: the roofline the whole argument rests on,
+    [[llm-arithmetic-intensity|arithmetic intensity]]; the step being tiled,
+    [[llm-attention|scaled dot-product attention]]; and the methods that really
+    are approximations, [[llm-linear-attention|linear attention]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-softmax");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  // Fixed data. Scores are scaled by the magnitude control; values are the
+  // things being averaged, and never change.
+  var BASE = [0.9, 2.4, 1.1, 0.5, 0.2, 1.7, 2.2, 1.4, 2.9, 0.8, 1.9, 0.3, 2.6, 3.0, 2.0, 1.2];
+  var VALS = [0.31, -1.20, 0.77, 1.45, -0.62, 0.08, 1.93, -0.44, 0.55, -1.71, 0.26, 0.98, -0.13, 1.32, -0.85, 0.41];
+  var F32_MAX = 3.4028234663852886e38;
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  var f = Math.fround;
+
+  function fmt(x) {
+    if (!isFinite(x)) return isNaN(x) ? "NaN" : (x > 0 ? "∞" : "−∞");
+    return x.toPrecision(9);
+  }
+  function small(x) {
+    if (!isFinite(x)) return isNaN(x) ? "NaN" : (x > 0 ? "∞" : "−∞");
+    if (Math.abs(x) >= 1e6 || (Math.abs(x) < 1e-4 && x !== 0)) return x.toExponential(2);
+    return x.toFixed(4);
+  }
+
+  // Ground truth in double precision, with the standard max subtraction.
+  function truth(s) {
+    var m = Math.max.apply(null, s), n = 0, dsum = 0;
+    for (var i = 0; i < s.length; i++) {
+      var e = Math.exp(s[i] - m);
+      dsum += e; n += e * VALS[i];
+    }
+    return n / dsum;
+  }
+
+  // One shot, float32, the way an eager kernel does it.
+  function oneShot(s, submax) {
+    var m = submax ? Math.max.apply(null, s) : 0, n = 0, dsum = 0;
+    for (var i = 0; i < s.length; i++) {
+      var e = f(Math.exp(f(s[i] - m)));
+      dsum = f(dsum + e); n = f(n + f(e * VALS[i]));
+    }
+    return f(n / dsum);
+  }
+
+  // Tiled, float32, carrying the running maximum and running sum.
+  function tiled(s, w, submax, rescale) {
+    var m = -Infinity, l = 0, o = 0, steps = [];
+    for (var t = 0; t < s.length; t += w) {
+      var tile = s.slice(t, t + w);
+      var mt = Math.max.apply(null, tile);
+      var mBefore = m;
+      var mAfter = submax ? Math.max(m === -Infinity ? mt : m, mt) : 0;
+      var corr = 1;
+      if (submax && rescale) {
+        corr = mBefore === -Infinity ? 1 : f(Math.exp(f(mBefore - mAfter)));
+      }
+      var tl = 0, to = 0;
+      for (var i = 0; i < tile.length; i++) {
+        var e = f(Math.exp(f(tile[i] - (submax ? mAfter : 0))));
+        tl = f(tl + e);
+        to = f(to + f(e * VALS[t + i]));
+      }
+      l = f(f(l * corr) + tl);
+      o = f(f(o * corr) + to);
+      m = submax ? mAfter : 0;
+      steps.push({
+        tile: t / w + 1, from: t + 1, to: t + tile.length,
+        mBefore: mBefore, mTile: mt, mAfter: m, corr: corr, l: l, o: o,
+        moved: submax && mBefore !== mAfter,
+        overflow: !isFinite(tl) || !isFinite(l)
+      });
+    }
+    return { value: f(o / l), steps: steps };
+  }
+
+  function table(res, submax) {
+    var html = '<table class="dc-steps-table"><thead><tr>' +
+      "<th>tile</th><th>scores</th><th>m before</th><th>m in tile</th><th>m after</th>" +
+      "<th>correction</th><th>running ℓ</th><th>running o</th></tr></thead><tbody>";
+    res.steps.forEach(function (r) {
+      var bad = r.overflow ? ' data-kind="bad"' : "";
+      html += '<tr data-kind="' + (r.moved ? "moved" : "") + '">' +
+        "<td>" + r.tile + "</td>" +
+        "<td>" + r.from + "–" + r.to + "</td>" +
+        "<td>" + (r.mBefore === -Infinity ? "−∞" : small(r.mBefore)) + "</td>" +
+        "<td>" + small(r.mTile) + "</td>" +
+        "<td>" + (submax ? small(r.mAfter) : "not used") + "</td>" +
+        "<td>" + small(r.corr) + "</td>" +
+        "<td" + bad + ">" + small(r.l) + "</td>" +
+        "<td" + bad + ">" + small(r.o) + "</td></tr>";
+    });
+    return html + "</tbody></table>";
+  }
+
+  function digits(a, b) {
+    if (!isFinite(a) || !isFinite(b) || b === 0) return 0;
+    var rel = Math.abs(a - b) / Math.abs(b);
+    if (rel === 0) return 17;
+    return Math.max(0, Math.floor(-Math.log10(rel)));
+  }
+
+  function render() {
+    var w = +input("w").value;
+    var mag = +input("mag").value;
+    var submax = input("submax").checked;
+    var rescale = input("rescale").checked;
+    out.mag.textContent = "×" + mag;
+
+    var scores = BASE.map(function (b) { return b * mag; });
+    var ref = truth(scores);
+    var one = oneShot(scores, submax);
+    var res = tiled(scores, w, submax, rescale);
+
+    out.tiled.textContent = fmt(res.value);
+    out.oneshot.textContent = fmt(one);
+    out.truth.textContent = ref.toPrecision(9);
+    out.err.textContent = isFinite(res.value)
+      ? Math.abs(res.value - ref).toExponential(1) : "—";
+    out.errone.textContent = isFinite(one)
+      ? Math.abs(one - ref).toExponential(1) : "—";
+    out.err.parentNode.dataset.state =
+      isFinite(res.value) && digits(res.value, ref) >= 6 ? "" : "warn";
+
+    out.steps.innerHTML = table(res, submax);
+    var maxScore = Math.max.apply(null, scores);
+    out.steps.setAttribute("aria-label",
+      res.steps.length + " tiles of " + w + " scores. The running maximum ends at " +
+      (submax ? small(res.steps[res.steps.length - 1].mAfter) : "0, because max subtraction is off") +
+      " and the tiled result is " + fmt(res.value) + " against a true value of " +
+      ref.toPrecision(9) + ".");
+
+    var v = out.verdict, d = digits(res.value, ref), dOne = digits(one, ref);
+    if (!isFinite(res.value)) {
+      v.dataset.kind = "bad";
+      v.innerHTML = "<b>The result is " + fmt(res.value) + ".</b> The largest score is " +
+        maxScore.toFixed(1) + " and exp(" + maxScore.toFixed(1) + ") is " +
+        Math.exp(maxScore).toExponential(1) + ", past float32's ceiling of " +
+        F32_MAX.toExponential(1) + ". Nothing is wrong with the algebra — the numbers " +
+        "simply stopped being representable. Turning the maximum subtraction back on " +
+        "rescales every exponent so the largest one is exp(0) = 1, and the overflow " +
+        "disappears without changing the answer.";
+    } else if (!rescale && d >= 6) {
+      v.dataset.kind = "warn";
+      v.innerHTML = "<b>Nothing broke — this time.</b> With these tiles the running " +
+        "maximum never moved after the first one, so the correction factor was 1.0 " +
+        "in every row and skipping it cost nothing. Change the tile width until the " +
+        "table shows a highlighted row, and the same unchecked box will produce a " +
+        "wrong answer. The rescale is not optional; it is only invisible when the " +
+        "largest score happens to arrive first.";
+    } else if (!rescale) {
+      v.dataset.kind = "bad";
+      v.innerHTML = "<b>Wrong by " + (100 * Math.abs(res.value - ref) / Math.abs(ref)).toFixed(1) +
+        "%.</b> Without the correction factor, contributions from earlier tiles keep " +
+        "the scale they had when the maximum was smaller, so they carry the wrong " +
+        "weight against everything that came after. The one-shot answer next to it " +
+        "is right, which tells you " +
+        "the problem is the tiling, not the data. This is the difference between " +
+        "tiling and an approximation: tiling done properly costs nothing, and tiling " +
+        "done wrong is not an approximation either — it is a bug.";
+    } else if (d >= 6) {
+      v.dataset.kind = "";
+      v.innerHTML = "<b>Agrees with the exact answer to " + Math.min(d, 9) +
+        " significant figures</b>, and the one-shot float32 kernel agrees to " +
+        Math.min(dOne, 9) + ". The gap between those two is a unit or two in the last " +
+        "float32 place, it comes from adding the same numbers in a different order, " +
+        "and it changes sign as you move the tile width — neither version is " +
+        "systematically closer to the truth. Change the tile width and watch every " +
+        "intermediate in the table change while this number does not.";
+    } else {
+      v.dataset.kind = "warn";
+      v.innerHTML = "<b>Agrees to " + d + " significant figures</b> against " + dOne +
+        " for the one-shot float32 version. Both are drifting from the double-precision " +
+        "truth for the same reason: exponentials of large numbers lose precision in " +
+        "float32. Notice that the tiled version is not systematically worse.";
+    }
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
+    n.addEventListener("input", render);
+    n.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-flash-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    approx: "No — nothing is approximated. The online softmax is algebraically identical to the one-shot softmax; the panel above lets you change the tile width from 1 to 16 and watch the answer stay put while every intermediate changes.",
+    exact: "Right. The algorithm computes the same function, so any difference comes from summing the same floating-point numbers in a different order. The panel shows the tiled result missing the double-precision truth by about the same margin as the one-shot float32 version does.",
+    identical: "Exact does not mean bit-identical. Floating-point addition is not associative, so accumulating tile by tile can land on a different last bit than accumulating left to right. The paper claims the function, not the bits — and the size of the difference is float32 rounding, not error introduced by tiling."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

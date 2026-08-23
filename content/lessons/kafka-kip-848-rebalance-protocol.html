@@ -1,0 +1,898 @@
+<section>
+  <p class="dc-lede">
+    Kafka 4.0 did not move your consumer groups onto the new rebalance protocol.
+    It changed one broker default — <code>group.coordinator.rebalance.protocols</code>
+    went from <code>[classic]</code> to <code>[classic, consumer]</code>, meaning the
+    broker will now <em>accept</em> a group that speaks the new protocol. The
+    consumer-side switch, <code>group.protocol</code>, still ships with the value
+    <code>classic</code> in every released Kafka through 4.3.1 and on trunk today.
+    Until an application sets it, that application's group is still doing
+    JoinGroup and SyncGroup exactly as it did in 2019.
+  </p>
+
+  <p>
+    KIP-848 — Kafka Improvement Proposal 848, "The Next Generation of the Consumer
+    Rebalance Protocol" — is the design that replaces both of those calls with a
+    single <code>ConsumerGroupHeartbeat</code> request. The thing people expect
+    from it is "rebalances get faster." That is not what it does. It removes the
+    idea that a rebalance is one event the whole group participates in.
+  </p>
+
+  <p>
+    Below is a group of six consumers reading 24 partitions when a seventh
+    consumer starts up — the deploy that adds a pod. One of the six, consumer-0,
+    is slow: it takes 90 seconds to get back to <code>poll()</code> because it is
+    in the middle of a batch. Move <b>rebalance protocol</b> through its three
+    settings and watch the black bars — a black bar is a partition with nobody
+    fetching from it — and watch which consumer is doing the waiting.
+  </p>
+
+  <div class="dc-sim" id="dc-k848">
+    <div class="dc-controls">
+      <fieldset class="dc-k848-fs">
+        <legend class="dc-ctl-label">rebalance protocol</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-k848-proto" value="eager" checked> <span>classic + RangeAssignor — the default</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-k848-proto" value="coop"> <span>classic + CooperativeStickyAssignor</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-k848-proto" value="consumer"> <span>group.protocol=consumer — KIP-848</span></label>
+      </fieldset>
+
+      <fieldset class="dc-k848-fs">
+        <legend class="dc-ctl-label">what happened at t=0</legend>
+        <label class="dc-toggle"><input type="radio" name="dc-k848-change" value="join" checked> <span>a seventh consumer starts up</span></label>
+        <label class="dc-toggle"><input type="radio" name="dc-k848-change" value="leave"> <span>the last consumer shuts down cleanly</span></label>
+      </fieldset>
+
+      <div class="dc-k848-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">consumer-0 time back to poll()<b data-out="slow">90s</b></span>
+          <input type="range" min="0" max="600" value="90" step="10" data-in="slow">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">max.poll.interval.ms<b data-out="maxpoll">300s</b></span>
+          <input type="range" min="30" max="600" value="300" step="10" data-in="maxpoll">
+        </label>
+      </div>
+
+      <div class="dc-k848-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">consumers before<b data-out="members">6</b></span>
+          <input type="range" min="2" max="12" value="6" step="1" data-in="members">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">partitions<b data-out="parts">24</b></span>
+          <input type="range" min="4" max="48" value="24" step="1" data-in="parts">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">group.consumer.heartbeat.interval.ms<b data-out="hb">5s</b></span>
+          <input type="range" min="5" max="15" value="5" step="1" data-in="hb">
+        </label>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      A partition is drawn black from the moment its owner stops fetching from it
+      until its next owner starts. Every consumer except consumer-0 takes 50 ms to
+      return from <code>poll()</code>; that 50 ms, the 20 ms allowed for the leader
+      to compute an assignment and for the SyncGroup round trip, and the even
+      spacing of heartbeats across the interval are illustrative constants chosen
+      to make the picture reproducible, not measurements. Everything else is the
+      real thing: <code>heartbeat.interval.ms</code> is Kafka's 3000 ms default on
+      the classic side, the classic assignment comes from
+      <code>RangeAssignor</code>, and the new protocol's decisions come from the
+      state machine in <code>CurrentAssignmentBuilder</code>. The model ignores
+      network time and the coordinator's own assignment-computation delay
+      (<code>group.consumer.assignment.interval.ms</code>, default 1000 ms), so the
+      KIP-848 numbers are a floor.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="dark">—</b><span>partition-seconds with no consumer</span></div>
+      <div class="dc-readout"><b data-out="quiet">—</b><span>partitions never interrupted</span></div>
+      <div class="dc-readout"><b data-out="longest">—</b><span>worst single partition</span></div>
+      <div class="dc-readout"><b data-out="fenced">—</b><span>consumers fenced or removed</span></div>
+      <div class="dc-readout"><b data-out="settle">—</b><span>group settled at</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>Every partition, from the change until the group settles</figcaption>
+      <div class="dc-gantt" data-out="gantt" role="img" aria-label="per-partition consumption timeline"></div>
+      <p class="dc-caption">
+        One row per partition, oldest partition at the top, grouped by the consumer
+        that owned it before the change.
+        <span class="dc-swatch dc-swatch--calm"></span> being fetched ·
+        <span class="dc-swatch dc-swatch--hot"></span> nobody fetching.
+        The time axis is scaled to the whole run, so it changes length when you
+        change <code>consumer-0 time back to poll()</code>; compare the numbers
+        above, not the widths.
+      </p>
+    </figure>
+
+    <div class="dc-k848-log" data-out="log" aria-live="polite"></div>
+  </div>
+
+  <p>
+    At the settings it loads with, classic plus <code>RangeAssignor</code> reports
+    <b>1778.2</b> partition-seconds with no consumer, <b>0 of 24</b> partitions
+    never interrupted, and a worst single partition of <b>89.6 s</b>. Switch to
+    <code>CooperativeStickyAssignor</code> and it reports <b>1779.1</b> — very
+    slightly worse. Switch to <code>group.protocol=consumer</code> and it reports
+    <b>5.6</b> partition-seconds, with <b>21 of 24</b> partitions never interrupted
+    at all. That is a factor of 317, and it is not because anything got faster.
+    Look at which rows are black in the first two settings: <em>all of them except
+    consumer-0's</em>. The slow consumer is the only one still working. Everybody
+    else stopped, to wait for it.
+  </p>
+<style>
+  .dc-sim .dc-k848-fs { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .dc-sim .dc-k848-fs legend { padding: 0; margin-bottom: 0.5rem; }
+  .dc-sim .dc-k848-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+
+  .dc-k848-code {
+    border: 1px solid var(--rule);
+    background: var(--surface);
+    padding: 0.7rem 0.85rem;
+    overflow-x: auto;
+    font-size: 0.78rem;
+    line-height: 1.55;
+  }
+  .dc-k848-code code { background: none; padding: 0; font-size: inherit; }
+
+  .dc-sim .dc-k848-row { display: grid; grid-template-columns: 5.4rem minmax(0, 1fr); gap: 0.6rem; align-items: center; }
+  .dc-sim .dc-k848-row + .dc-k848-row { margin-top: 2px; }
+  .dc-sim .dc-k848-rowlabel { font: 400 0.66rem/1 var(--mono); color: var(--muted); text-align: right; }
+  .dc-sim .dc-k848-row[data-kind="head"] .dc-k848-rowlabel { color: var(--ink); font-weight: 600; }
+  .dc-sim .dc-k848-gap { height: 5px; }
+
+  .dc-k848-log {
+    margin-top: 1.4rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-k848-log .dc-k848-logrow {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr;
+    gap: 0.9rem;
+    padding: 0.45rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-k848-log .dc-k848-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+    color: var(--muted);
+  }
+  .dc-k848-log .dc-k848-logrow[data-kind="barrier"] .dc-k848-tag { color: var(--hot); }
+  .dc-k848-log .dc-k848-logrow[data-kind="fence"] .dc-k848-tag { color: var(--hot); }
+  .dc-k848-log .dc-k848-logrow[data-kind="revoke"] .dc-k848-tag { color: var(--warm); }
+  .dc-k848-log .dc-k848-logrow[data-kind="round2"] .dc-k848-tag { color: var(--warm); }
+  .dc-k848-log .dc-k848-logrow[data-kind="quiet"] .dc-k848-tag { color: var(--calm); }
+  .dc-k848-log .dc-k848-logrow[data-kind="gain"] .dc-k848-tag { color: var(--calm); }
+  .dc-k848-log b { font-weight: 600; }
+
+  @media (max-width: 640px) {
+    .dc-sim .dc-k848-row { grid-template-columns: 3.4rem minmax(0, 1fr); }
+    .dc-k848-log .dc-k848-logrow { grid-template-columns: 1fr; gap: 0.2rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-k848");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  var radio = function (name, dflt) {
+    var r = root.querySelector('input[name="' + name + '"]:checked');
+    return r ? r.value : dflt;
+  };
+
+  var CLASSIC_HB = 3000;   // heartbeat.interval.ms default
+  var FAST_POLL = 50;      // a healthy member's time back to poll()
+  var SYNC_MS = 20;        // leader computes the assignment + SyncGroup round trip
+  var REJOIN_MS = 20;      // the cooperative second round, already in the coordinator path
+
+  function fmt(ms) {
+    if (ms >= 10000) return (ms / 1000).toFixed(1) + "s";
+    if (ms >= 1000) return (ms / 1000).toFixed(2) + "s";
+    return Math.round(ms) + "ms";
+  }
+
+  // RangeAssignor over one topic: contiguous blocks, the first (P % N) get one extra.
+  function rangeAssign(n, p) {
+    var per = Math.floor(p / n), extra = p % n, res = [], start = 0;
+    for (var i = 0; i < n; i++) {
+      var len = per + (i < extra ? 1 : 0), set = [];
+      for (var k = 0; k < len; k++) set.push(start + k);
+      start += len;
+      res.push(set);
+    }
+    return res;
+  }
+
+  // Uniform/sticky: same quotas, but each member keeps as much of what it holds as it may.
+  function stickyAssign(n, p, current) {
+    var per = Math.floor(p / n), extra = p % n, quota = [], res = [], i;
+    for (i = 0; i < n; i++) { quota.push(per + (i < extra ? 1 : 0)); res.push([]); }
+    var owner = [];
+    for (i = 0; i < p; i++) owner.push(-1);
+    for (i = 0; i < current.length; i++) {
+      (function (idx) { current[idx].forEach(function (x) { owner[x] = idx; }); })(i);
+    }
+    var free = [];
+    for (var part = 0; part < p; part++) {
+      var o = owner[part];
+      if (o >= 0 && o < n && res[o].length < quota[o]) res[o].push(part);
+      else free.push(part);
+    }
+    var f = 0;
+    for (i = 0; i < n; i++) while (res[i].length < quota[i] && f < free.length) res[i].push(free[f++]);
+    for (i = 0; i < n; i++) res[i].sort(function (a, b) { return a - b; });
+    return res;
+  }
+
+  function firstTickAfter(t, interval, phase) {
+    var k = Math.floor((t - phase) / interval) + 1;
+    if (k < 0) k = 0;
+    return phase + k * interval;
+  }
+
+  function params() {
+    return {
+      protocol: radio("dc-k848-proto", "eager"),
+      change: radio("dc-k848-change", "join"),
+      members: +input("members").value,
+      partitions: +input("parts").value,
+      slowMs: +input("slow").value * 1000,
+      maxPollMs: +input("maxpoll").value * 1000,
+      hbMs: +input("hb").value * 1000
+    };
+  }
+
+  function simulate(p) {
+    var M = p.members, P = p.partitions;
+    var before = rangeAssign(M, P);
+    var log = [];
+    var gap = function (i) { return i === 0 ? p.slowMs : FAST_POLL; };
+
+    var survivors = [], i;
+    for (i = 0; i < M; i++) {
+      if (p.change === "leave" && i === M - 1 && M > 1) continue;
+      survivors.push(i);
+    }
+    var joiner = p.change === "join" ? M : -1;
+    var members = survivors.concat(joiner >= 0 ? [joiner] : []);
+
+    var cur = {};
+    members.forEach(function (m) { cur[m] = m < M ? before[m].slice() : []; });
+    var departed = (p.change === "leave" && M > 1) ? before[M - 1].slice() : [];
+
+    var curList = members.map(function (m) { return cur[m]; });
+    var tgtList = p.protocol === "eager"
+      ? rangeAssign(members.length, P)
+      : stickyAssign(members.length, P, curList);
+    var tgt = {};
+    members.forEach(function (m, idx) { tgt[m] = tgtList[idx]; });
+
+    var hbInt = p.protocol === "consumer" ? p.hbMs : CLASSIC_HB;
+    var phase = {};
+    members.forEach(function (m, idx) {
+      phase[m] = Math.round(hbInt * (idx + 1) / (members.length + 1));
+    });
+    if (joiner >= 0) phase[joiner] = 0;
+
+    var dark = {}, q;
+    for (q = 0; q < P; q++) dark[q] = [];
+    var fenced = [];
+    var markDark = function (part, a, b) { if (b > a) dark[part].push([a, b]); };
+    var horizon;
+
+    if (p.protocol === "eager" || p.protocol === "coop") {
+      var learn = {}, join1 = {};
+      survivors.forEach(function (m) {
+        learn[m] = firstTickAfter(0, CLASSIC_HB, phase[m]);
+        join1[m] = learn[m] + gap(m);
+      });
+      if (joiner >= 0) { learn[joiner] = 0; join1[joiner] = 0; }
+
+      var late = members.filter(function (m) { return join1[m] > p.maxPollMs; });
+      var T1 = 0;
+      members.forEach(function (m) { if (join1[m] <= p.maxPollMs && join1[m] > T1) T1 = join1[m]; });
+      if (late.length) T1 = p.maxPollMs;
+      var sync1 = T1 + SYNC_MS;
+      late.forEach(function (m) { fenced.push(m); });
+
+      if (p.protocol === "eager") {
+        members.forEach(function (m) {
+          var start = Math.min(join1[m], p.maxPollMs);
+          cur[m].forEach(function (x) { markDark(x, start, sync1 + FAST_POLL); });
+        });
+        departed.forEach(function (x) { markDark(x, 0, sync1 + FAST_POLL); });
+        horizon = sync1 + FAST_POLL;
+        log.push({ kind: "revoke", text: "RangeAssignor is an EAGER assignor: every member calls onPartitionsRevoked on its whole assignment before it is allowed to send JoinGroup. Nothing is retained." });
+        log.push({ kind: "barrier", text: "the coordinator holds the group in PreparingRebalance until the last member joins at " + fmt(T1) + ". Every partition in the group is dark until then, including the ones that were never going to move." });
+      } else {
+        var T2 = sync1 + REJOIN_MS, sync2 = T2 + SYNC_MS;
+        var moved = {};
+        members.forEach(function (m) {
+          var keep = {};
+          tgt[m].forEach(function (x) { keep[x] = 1; });
+          cur[m].forEach(function (x) { if (!keep[x]) moved[x] = 1; });
+        });
+        var firstJoin = Infinity;
+        survivors.forEach(function (m) { if (join1[m] < firstJoin) firstJoin = join1[m]; });
+        members.forEach(function (m) {
+          var start = Math.min(join1[m], p.maxPollMs);
+          cur[m].forEach(function (x) {
+            if (moved[x]) markDark(x, start, sync2 + FAST_POLL);
+            else { markDark(x, start, sync1); markDark(x, sync1, sync2 + FAST_POLL); }
+          });
+        });
+        departed.forEach(function (x) { markDark(x, 0, sync2 + FAST_POLL); });
+        horizon = sync2 + FAST_POLL;
+        log.push({ kind: "barrier", text: "CooperativeStickyAssignor revokes nothing before the join — but joinGroupIfNeeded blocks the application thread in client.poll(future, timer) from " + fmt(firstJoin) + " until SyncGroup returns at " + fmt(sync1) + ". A retained partition is fetched from exactly as little as a revoked one." });
+        log.push({ kind: "round2", text: "a second rebalance at " + fmt(T2) + " hands out the partitions freed by the first. By then only the partitions that actually moved are still dark." });
+      }
+      if (late.length) {
+        log.push({ kind: "fence", text: "member-" + late[0] + " did not return from poll() within max.poll.interval.ms (" + fmt(p.maxPollMs) + "). The coordinator finished the rebalance without it and gave its partitions away at " + fmt(sync1) + "; it keeps fetching them until " + fmt(join1[late[0]]) + " and its commit will be rejected, so that work is done twice." });
+      }
+    } else {
+      var releaseAt = {}, gainers = [], untouched = [], fenceHorizon = 0;
+      survivors.forEach(function (m) {
+        var keep = {};
+        tgt[m].forEach(function (x) { keep[x] = 1; });
+        var giveUp = cur[m].filter(function (x) { return !keep[x]; });
+        var hb = firstTickAfter(0, hbInt, phase[m]);
+        if (giveUp.length) {
+          var ackAt = hb + gap(m);
+          if (gap(m) > p.maxPollMs) {
+            ackAt = hb + p.maxPollMs;
+            fenced.push(m);
+            cur[m].forEach(function (x) { markDark(x, ackAt, Infinity); });
+            if (ackAt + hbInt + FAST_POLL > fenceHorizon) fenceHorizon = ackAt + hbInt + FAST_POLL;
+            log.push({ kind: "fence", text: "member-" + m + " entered UNREVOKED_PARTITIONS at " + fmt(hb) + " and did not transition within its rebalance timeout (" + fmt(p.maxPollMs) + "): “Member fenced from the group because it failed to transition from epoch”. It loses all " + cur[m].length + " of its partitions, not just the " + giveUp.length + " it owed, and must rejoin at epoch 0." });
+          } else {
+            log.push({ kind: "revoke", text: "member-" + m + " is told at " + fmt(hb) + " to give up " + giveUp.length + " partition" + (giveUp.length === 1 ? "" : "s") + ". It stays at its old epoch in UNREVOKED_PARTITIONS and acknowledges at " + fmt(ackAt) + ", one poll gap later. Its other " + (cur[m].length - giveUp.length) + " partitions are never interrupted." });
+          }
+          giveUp.forEach(function (x) { releaseAt[x] = ackAt; });
+        } else if (tgt[m].length > cur[m].length) {
+          gainers.push(m);
+        } else {
+          untouched.push(m);
+        }
+      });
+      departed.forEach(function (x) { releaseAt[x] = 0; });
+
+      var maxT = 0;
+      members.forEach(function (m) {
+        var have = {};
+        cur[m].forEach(function (x) { have[x] = 1; });
+        tgt[m].forEach(function (x) {
+          if (have[x]) return;
+          var free = releaseAt[x] !== undefined ? releaseAt[x] : 0;
+          var hb2 = firstTickAfter(free, hbInt, phase[m]);
+          var live = hb2 + gap(m);
+          markDark(x, free, live);
+          if (live > maxT) maxT = live;
+        });
+      });
+      if (untouched.length) {
+        log.push({ kind: "quiet", text: untouched.length + " member" + (untouched.length === 1 ? " neither gains nor gives up a partition. It stays" : "s neither gain nor give up a partition. They stay") + " in STABLE and receive no assignment in the heartbeat response at all. Under the classic protocol " + (untouched.length === 1 ? "it" : "they") + " would still have had to rejoin and block." });
+      }
+      if (gainers.length) {
+        log.push({ kind: "gain", text: gainers.length + " member" + (gainers.length === 1 ? "" : "s") + " only gain. They jump straight to the target epoch — UNRELEASED_PARTITIONS if what they are owed is still held elsewhere — and keep fetching everything they already have while they wait." });
+      }
+      horizon = Math.max(Math.max(maxT, hbInt) + FAST_POLL, fenceHorizon);
+      for (var pp = 0; pp < P; pp++) {
+        dark[pp] = dark[pp].map(function (iv) {
+          return [iv[0], iv[1] === Infinity ? horizon : iv[1]];
+        });
+      }
+    }
+
+    var totalDark = 0, longest = 0, never = 0, perPart = [];
+    for (var z = 0; z < P; z++) {
+      var iv = dark[z].slice().sort(function (a, b) { return a[0] - b[0]; });
+      var merged = [];
+      iv.forEach(function (x) {
+        if (merged.length && x[0] <= merged[merged.length - 1][1]) {
+          if (x[1] > merged[merged.length - 1][1]) merged[merged.length - 1][1] = x[1];
+        } else merged.push([x[0], x[1]]);
+      });
+      var sum = 0;
+      merged.forEach(function (x) { sum += x[1] - x[0]; });
+      totalDark += sum;
+      if (sum > longest) longest = sum;
+      if (sum === 0) never++;
+      perPart.push({ part: z, intervals: merged, total: sum, owner: -1 });
+    }
+    members.forEach(function (m) {
+      cur[m].forEach(function (x) { perPart[x].owner = m; });
+    });
+
+    return {
+      perPart: perPart, horizon: horizon, log: log, fenced: fenced,
+      totalDark: totalDark, longest: longest, never: never, members: members
+    };
+  }
+
+  function render() {
+    var p = params();
+    out.slow.textContent = (p.slowMs / 1000) + "s";
+    out.maxpoll.textContent = (p.maxPollMs / 1000) + "s";
+    out.members.textContent = String(p.members);
+    out.parts.textContent = String(p.partitions);
+    out.hb.textContent = (p.hbMs / 1000) + "s";
+
+    var r = simulate(p);
+    var span = Math.max(r.horizon, 1);
+
+    out.dark.textContent = (r.totalDark / 1000).toFixed(1);
+    out.quiet.textContent = r.never + " / " + p.partitions;
+    out.longest.textContent = fmt(r.longest);
+    out.fenced.textContent = String(r.fenced.length);
+    out.fenced.parentNode.setAttribute("data-state", r.fenced.length ? "warn" : "");
+    out.settle.textContent = fmt(r.horizon);
+
+    // timeline, grouped by the consumer that owned the partition before the change
+    var html = "", lastOwner = null;
+    r.perPart.forEach(function (pp) {
+      if (pp.owner !== lastOwner) {
+        if (lastOwner !== null) html += '<div class="dc-k848-gap"></div>';
+        lastOwner = pp.owner;
+        html += '<div class="dc-k848-row" data-kind="head"><span class="dc-k848-rowlabel">' +
+          (pp.owner < 0 ? "unowned" : "consumer-" + pp.owner) + '</span><span></span></div>';
+      }
+      var lane = '<div class="dc-lane"><span class="dc-slice" style="left:0;width:100%"></span>';
+      pp.intervals.forEach(function (iv) {
+        var l = Math.max(0, iv[0] / span) * 100;
+        var w = Math.max(0.4, (Math.min(iv[1], span) - iv[0]) / span * 100);
+        lane += '<span class="dc-slice" data-kind="max" style="left:' + l.toFixed(3) + '%;width:' + w.toFixed(3) + '%"></span>';
+      });
+      lane += "</div>";
+      html += '<div class="dc-k848-row"><span class="dc-k848-rowlabel">p' + pp.part + "</span>" + lane + "</div>";
+    });
+    out.gantt.innerHTML = html;
+    out.gantt.setAttribute(
+      "aria-label",
+      p.partitions + " partitions over " + fmt(r.horizon) + "; " + r.never +
+      " never stopped being fetched; total " + (r.totalDark / 1000).toFixed(1) +
+      " partition-seconds with no consumer"
+    );
+
+    var logHtml = "";
+    r.log.forEach(function (l) {
+      logHtml += '<div class="dc-k848-logrow" data-kind="' + l.kind + '"><span class="dc-k848-tag">' +
+        l.kind + '</span><span>' + l.text + "</span></div>";
+    });
+    out.log.innerHTML = logHtml;
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (el) {
+    el.addEventListener("input", render);
+    el.addEventListener("change", render);
+  });
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>The switch you have not flipped</h2>
+
+  <p>
+    There are two independent enablements and the release notes talk mostly about
+    the first one.
+  </p>
+
+  <p>
+    The broker-side one is <code>group.coordinator.rebalance.protocols</code>. In
+    Kafka 3.9 its default was the single-element list <code>[classic]</code>, and
+    the config's own documentation said the <code>consumer</code> protocol "is in
+    early access and therefore must not be used in production." In 4.0 the default
+    became <code>[classic, consumer]</code>; in 4.1 <code>streams</code> was added.
+    In 4.3 the config is deprecated — its documentation now reads "This
+    configuration is deprecated and will be removed in Kafka 5.0. In Kafka 5.0, all
+    protocols will always be enabled and cannot be disabled via this configuration.
+    Use feature versions (<code>group.version</code>, <code>streams.version</code>,
+    <code>share.version</code>) managed by <code>kafka-features.sh</code> instead."
+    So on a modern broker the new protocol is available and you did not have to do
+    anything.
+  </p>
+
+  <p>
+    The client-side one is <code>group.protocol</code>, and it has never defaulted
+    to anything but <code>classic</code>. In
+    <code>clients/src/main/java/org/apache/kafka/clients/consumer/ConsumerConfig.java</code>,
+    on branch 3.7 where the config was introduced, on 4.0, on 4.3, and on trunk
+    today, the line is identical:
+  </p>
+
+  <pre class="dc-k848-code"><code>public static final String DEFAULT_GROUP_PROTOCOL = GroupProtocol.CLASSIC.name().toLowerCase(Locale.ROOT);</code></pre>
+
+  <p>
+    This is worth being blunt about because a great many write-ups say the
+    opposite. "Kafka 4.0 makes KIP-848 the default" is false. The broker default
+    changed; the consumer default did not. A cluster can be entirely on 4.3 with
+    every consumer group still running JoinGroup and SyncGroup, and nothing in the
+    broker logs will complain, because a classic group on a 4.x broker is a
+    perfectly supported configuration.
+  </p>
+
+  <p>
+    The two enablements can also be wrong in the other order, which produces the
+    error people actually search for. Set <code>group.protocol=consumer</code>
+    against a broker that has not enabled it and the client fails immediately with
+    a message that names its own fix:
+  </p>
+
+  <pre class="dc-k848-code"><code>ConsumerGroupHeartbeatRequest failed due to unsupported version response on
+broker side: The cluster does not support the new CONSUMER group protocol.
+Set group.protocol=classic on the consumer configs to revert to the CLASSIC
+protocol until the cluster is upgraded.</code></pre>
+
+  <p>
+    To find out which protocol a group is on right now, ask the broker rather than
+    reading your own YAML — and ask it correctly, because the obvious command does
+    not answer the question. Bare
+    <code>kafka-consumer-groups.sh --bootstrap-server … --list</code> prints group
+    ids one per line with no header and no type. You have to add
+    <code>--type</code>: <code>listGroups()</code> sets
+    <code>includeType = opts.options.has(opts.typeOpt)</code>, and only that flag
+    adds the <code>TYPE</code> column. Passing <code>--type</code> with no value
+    filters nothing and prints the column for every group, which is what you want.
+    <code>--describe --state</code> is no help here at all — it prints
+    <code>GROUP</code>, <code>COORDINATOR (ID)</code>,
+    <code>ASSIGNMENT-STRATEGY</code>, <code>STATE</code> and
+    <code>#MEMBERS</code>, and no protocol type.
+    <code>Classic</code> means JoinGroup and SyncGroup;
+    <code>Consumer</code> means <code>ConsumerGroupHeartbeat</code>. Nothing else
+    is authoritative — in particular, a group's <em>members</em> can be mixed. The
+    coordinator supports a group where some members speak the classic protocol and
+    some speak the new one, which is what makes a rolling migration possible, and
+    it is also why "I set the config on one service and the pauses did not change"
+    is such a common report.
+  </p>
+</section>
+
+<section>
+  <h2>Why the cooperative assignor did not help either</h2>
+
+  <p>
+    Set the simulation to <code>CooperativeStickyAssignor</code> and the number
+    gets slightly <em>worse</em>: 1779.1 partition-seconds against 1778.2. Most
+    people find this surprising, because incremental cooperative rebalancing is
+    sold as the thing that stops the group from stopping.
+  </p>
+
+  <p>
+    It does do what it says. It does not revoke partitions before the join. In
+    <code>ConsumerCoordinator.onJoinPrepare</code>, a cooperative assignor skips
+    the blanket <code>onPartitionsRevoked</code> that an eager assignor performs,
+    and each member keeps everything the new assignment lets it keep. What it does
+    not change is the barrier, and the barrier is what costs the 89 seconds.
+  </p>
+
+  <p>
+    The barrier lives in <code>AbstractCoordinator.joinGroupIfNeeded</code>:
+  </p>
+
+  <pre class="dc-k848-code"><code>final RequestFuture&lt;ByteBuffer&gt; future = initiateJoinGroup();
+client.poll(future, timer);
+if (!future.isDone()) {
+    // we ran out of time
+    return false;
+}</code></pre>
+
+  <p>
+    That runs on the application thread, inside <code>consumer.poll()</code>. From
+    the moment a member sends JoinGroup until SyncGroup comes back, it is sitting
+    in <code>client.poll(future, timer)</code> and it returns no records to your
+    code. A partition it is <em>keeping</em> is fetched from exactly as little as a
+    partition it is losing. The coordinator does not answer SyncGroup until every
+    member has joined, and consumer-0 will not join until it gets back to
+    <code>poll()</code> 90 seconds from now, so all six consumers spend most of
+    those 90 seconds parked.
+  </p>
+
+  <p>
+    So the cooperative assignor removes revocation, not waiting. That is genuinely
+    valuable for anything with per-partition state to rebuild — a
+    [[kafka-consumer-groups|Kafka Streams task with a local store]], a consumer
+    holding an open file per partition — because it stops that state being thrown
+    away and reconstructed on every deploy. It just does not shorten the pause,
+    and if you adopted it hoping to shorten the pause, the number you measured
+    afterwards was correct and your explanation of it was not.
+  </p>
+</section>
+
+<section>
+  <h2>One target assignment, seven independent walks</h2>
+
+  <p>
+    Under KIP-848 nothing waits for anything. Here is the whole mechanism.
+  </p>
+
+  <p>
+    The <em>group epoch</em> is a counter on the coordinator that increments every
+    time the group's membership or subscription changes. When it increments, the
+    coordinator — not an elected client leader — computes a complete assignment of
+    every partition to every member, using a server-side assignor
+    (<code>UniformAssignor</code> by default; a client may ask for a different one
+    by name with <code>group.remote.assignor</code>). That result is the
+    <em>target assignment</em>, and it is stamped with the epoch it was computed
+    at. It is written to <code>__consumer_offsets</code> like everything else the
+    [[kafka-group-coordinator|group coordinator]] owns, so it survives a
+    coordinator failover.
+  </p>
+
+  <p>
+    Each member has a <em>member epoch</em> of its own. A member is caught up when
+    its member epoch equals the target assignment epoch. Reconciliation is the act
+    of moving one member from its epoch to the target epoch, and it happens inside
+    that member's own heartbeat exchange, independently of every other member. The
+    logic is a state machine in
+    <code>group-coordinator/…/modern/consumer/CurrentAssignmentBuilder.java</code>,
+    and it has exactly three outcomes.
+  </p>
+
+  <p>
+    <b>The member owes nothing.</b> Its current partitions are a subset of its
+    target, and every partition it is owed is currently unowned. It goes straight
+    to the target epoch and to state <code>STABLE</code>, and the new partitions
+    arrive in the same heartbeat response. It never stopped fetching. In the
+    default run three of the six consumers are in this position and receive no
+    assignment in their heartbeat response at all, because nothing about them
+    changed — under the classic protocol those three would still have had to
+    rejoin and block.
+  </p>
+
+  <p>
+    <b>The member owes a partition.</b> Its current assignment is not a subset of
+    the target, so something has to be handed over first. The member does
+    <em>not</em> advance its epoch. It stays where it is, in state
+    <code>UNREVOKED_PARTITIONS</code>, and the heartbeat response tells it the
+    reduced set. The client runs <code>onPartitionsRevoked</code> for just those
+    partitions on the application thread, and then — this is the part that makes
+    the numbers small — sends a heartbeat immediately rather than waiting for the
+    interval, because
+    <code>AbstractMembershipManager.shouldHeartbeatNow()</code> returns true in the
+    <code>ACKNOWLEDGING</code> state. That heartbeat carries a
+    <code>TopicPartitions</code> list that no longer contains the revoked
+    partition, which is how the coordinator learns the handover is done:
+    <code>ownsRevokedPartitions</code> checks precisely that. Only then does the
+    coordinator release the partition and advance the member's epoch.
+  </p>
+
+  <p>
+    <b>The member is owed a partition somebody else still holds.</b> It advances
+    to the target epoch anyway and sits in state
+    <code>UNRELEASED_PARTITIONS</code>, fetching everything it already has, and
+    collects the missing partition on a later heartbeat once the current owner has
+    let go. It does not block, and it does not delay anybody.
+  </p>
+
+  <p>
+    Put those three together and the group has no synchronisation point. There is
+    no moment when all seven consumers are stopped, because there is no message
+    every consumer has to send before any consumer can proceed. The default run
+    settles in 5.10 s and the 21 partitions that were not moving were never
+    touched.
+  </p>
+
+  <p>
+    The wire format makes the same point. <code>ConsumerGroupHeartbeatRequest</code>
+    is API key 68 and carries a <code>MemberEpoch</code> whose documentation reads
+    "0 to join the group; -1 to leave the group; -2 to indicate that the static
+    member will rejoin". Joining, leaving and heartbeating are one request with a
+    different integer in it. There is no JoinGroup, no SyncGroup, no group leader
+    and no client-side assignor — which is also why
+    <code>partition.assignment.strategy</code> is silently irrelevant once you set
+    <code>group.protocol=consumer</code>, and why a monitoring exporter that reads
+    classic group state reports your healthy group as empty or dead.
+  </p>
+</section>
+
+<section>
+  <h2>Where it stops helping</h2>
+
+  <p>
+    Three boundaries, all reachable from the controls.
+  </p>
+
+  <p>
+    <b>A slow consumer that is gaining still delays its own new partitions.</b>
+    Switch <b>what happened at t=0</b> to <code>the last consumer shuts down
+    cleanly</code>, keeping KIP-848. The total goes from 5.6 to <b>98.5</b>
+    partition-seconds and the worst single partition is <b>90.8 s</b> — while the
+    classic protocols report 1782.9 s for the same event. Nobody has to revoke
+    anything here, so no member ever pauses; but consumer-0 is one of the four
+    members picking up the orphaned partitions, and
+    <code>onPartitionsAssigned</code> runs on the application thread, the same
+    thread that is 90 seconds deep in a batch. KIP-848 does not give you a way
+    around your own poll loop. A partition assigned to a consumer that is not
+    calling <code>poll()</code> is not being read, whatever the coordinator thinks.
+  </p>
+
+  <p>
+    <b>A consumer that owes a partition and cannot produce it gets fenced, and
+    loses everything.</b> Set <b>partitions</b> to 21 — which makes the quotas come
+    out so that consumer-0 is one of the members that must hand a partition over —
+    and then push <b>consumer-0 time back to poll()</b> to 400 s, past the 300 s
+    <code>max.poll.interval.ms</code>. The log prints the real coordinator
+    behaviour: a member in <code>UNREVOKED_PARTITIONS</code> has a timer set to its
+    own rebalance timeout, which the client fills in from its
+    <code>max.poll.interval.ms</code>, and
+    <code>GroupMetadataManager.scheduleConsumerGroupRebalanceTimeout</code> fences
+    it when the timer fires:
+  </p>
+
+  <pre class="dc-k848-code"><code>log.info("[GroupId {}] Member {} fenced from the group because " +
+        "it failed to transition from epoch {} within {}ms.", …);</code></pre>
+
+  <p>
+    Fenced means removed. It loses all four of its partitions, not the one it owed,
+    and has to rejoin from epoch 0. Note what the timer is attached to: only a
+    member in <code>UNREVOKED_PARTITIONS</code> is on that clock at all. A member
+    that owes nothing can be as slow as it likes and nobody minds. Under the
+    classic protocol the same 400-second batch removes the member <em>and</em>
+    holds the whole group for the full 300 seconds first —
+    5076.2 partition-seconds against 27.1.
+  </p>
+
+  <p>
+    <b>The new protocol reacts more slowly to a healthy change.</b> Drag
+    <b>consumer-0 time back to poll()</b> down to 0 — every consumer instantly
+    responsive. Classic eager now reports 24.4 partition-seconds with a worst
+    partition of 2.0 s; KIP-848 reports 5.6 with a worst partition of <b>2.5 s</b>.
+    Lower total, longer worst case. The reason is that
+    <code>group.consumer.heartbeat.interval.ms</code> defaults to 5000 ms where the
+    classic <code>heartbeat.interval.ms</code> defaults to 3000 ms, so a member
+    learns about the change up to two seconds later. Drag
+    <b>group.consumer.heartbeat.interval.ms</b> to 15 s, the maximum the broker
+    will accept, and the "last consumer shuts down" case goes from 98.5 to
+    <b>115.2</b> partition-seconds. This interval is set by the broker, not the
+    client: the client sends whatever it likes and the coordinator replies with the
+    interval it must use, clamped between
+    <code>group.consumer.min.heartbeat.interval.ms</code> (5000) and
+    <code>group.consumer.max.heartbeat.interval.ms</code> (15000).
+  </p>
+
+  <p>
+    A fourth boundary is not in the simulation because it is not about timing. Any
+    tool that reads consumer group state through the old
+    <code>DescribeGroups</code> path — an exporter scraping lag, a UI, an
+    alerting rule — sees a group that has moved to <code>group.protocol=consumer</code>
+    as something it does not recognise. Real reports include groups rendered as
+    <code>DEAD</code> in a Kafka UI while consuming normally, and lag exporters
+    returning nothing for a <code>Stable</code> group. The new path is
+    <code>ConsumerGroupDescribe</code>. Check that your [[kafka-consumer-lag|lag
+    monitoring]] speaks it before you migrate, not after, because the failure mode
+    is a dashboard that reads zero rather than one that reads an error.
+  </p>
+</section>
+
+<section>
+  <h2>Reading it on a real cluster</h2>
+
+  <p>
+    <b>Which protocol is this group actually on.</b>
+  </p>
+
+  <pre class="dc-k848-code"><code>$ kafka-consumer-groups.sh --bootstrap-server broker:9092 --list --type
+GROUP            TYPE
+orders-indexer   Classic
+orders-enricher  Consumer</code></pre>
+
+  <p>
+    <code>--type</code> is doing real work there. Without it the same command
+    prints a bare list of group ids and tells you nothing about the protocol, and
+    <code>--describe --state</code> does not print the type either. If the column
+    says <code>Classic</code>, <code>group.protocol</code> is unset or set to
+    <code>classic</code> in that application, whatever the cluster version is.
+  </p>
+
+  <p>
+    <b>Whether a migration is stuck half-done.</b> A group can hold classic and
+    consumer members at the same time, and the tool has a column that exists
+    only in that situation. <code>--describe --members --verbose</code> normally
+    prints <code>CURRENT-EPOCH</code>, <code>CURRENT-ASSIGNMENT</code>,
+    <code>TARGET-EPOCH</code> and <code>TARGET-ASSIGNMENT</code>. It adds a fifth,
+    <code>UPGRADED</code>, only when <code>hasClassicMember &amp;&amp;
+    hasConsumerMember</code> — so the column appearing at all <em>is</em> the
+    diagnosis. While it is there the group is still doing classic rebalances and
+    you have the cost of the migration and none of the benefit. Finish the
+    rollout and the column disappears.
+  </p>
+
+  <p>
+    <b>Whether a member is stuck owing a partition.</b> The coordinator logs the
+    transition at DEBUG with the state name in it:
+    <code>Member … new assignment state: epoch=…, previousEpoch=…, state=UNREVOKED_PARTITIONS</code>.
+    A member that appears there repeatedly, or that you later see in
+    <code>Member … fenced from the group because it failed to transition from
+    epoch N within 300000ms</code>, is not a Kafka problem. It is a consumer whose
+    <code>onPartitionsRevoked</code> callback, or the
+    [[kafka-offset-commits|offset commit inside it]], is taking longer than
+    <code>max.poll.interval.ms</code>. Raising the timeout hides it; shrinking
+    <code>max.poll.records</code> fixes it.
+  </p>
+
+  <p>
+    <b>On the client.</b> The interesting log line is the state transition from
+    <code>ConsumerMembershipManager</code>, which prints the epoch:
+    <code>Member … with epoch 0 transitioned from UNSUBSCRIBED to JOINING</code>.
+    If you never see an epoch above 0, the heartbeat is being rejected — look for
+    <code>UNSUPPORTED_ASSIGNOR</code> (you asked for a
+    <code>group.remote.assignor</code> the broker does not have) or
+    <code>UNRELEASED_INSTANCE_ID</code> (another process is already using your
+    [[kafka-static-membership|<code>group.instance.id</code>]]).
+  </p>
+
+  <p>
+    <b>What to measure before and after.</b> Not rebalance count and not rebalance
+    duration — under KIP-848 there is no group-wide rebalance to time, so both
+    metrics become misleading. Measure the thing the simulation measures:
+    per-partition consumption gaps. <code>records-lag</code> per partition during a
+    deploy, or the age of the newest record you have committed, will show you the
+    black bars directly. A group that used to have every partition go quiet for
+    ninety seconds and now has three partitions go quiet for two has improved by a
+    factor you can defend, and no count of rebalances will show it.
+  </p>
+
+  <div class="dc-quiz" id="dc-k848-quiz">
+    <p class="dc-quiz-q">
+      A team upgrades their cluster from 3.9 to 4.3 to get KIP-848. Deploys still
+      pause consumption for about a minute. They check and
+      <code>kafka-consumer-groups.sh --list</code> reports the group's
+      <code>TYPE</code> as <code>Classic</code>. What is the fix?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="broker">Set <code>group.coordinator.rebalance.protocols=consumer</code> on the brokers</button>
+      <button type="button" data-choice="client" data-correct="1">Set <code>group.protocol=consumer</code> in the consumer application and redeploy it</button>
+      <button type="button" data-choice="assignor">Set <code>partition.assignment.strategy=CooperativeStickyAssignor</code> in the consumer</button>
+      <button type="button" data-choice="session">Lower <code>session.timeout.ms</code> so the coordinator notices the change sooner</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: the other way to make a deploy stop causing a rebalance, which composes
+    with this one and predates it by four years —
+    [[kafka-static-membership|give each consumer a stable identity so a restart is
+    not a membership change at all]]. And if the pauses you are chasing turn out
+    to be the same consumer being kicked out repeatedly, that is
+    [[kafka-consumer-rebalancing|a rebalance storm]], which is a different problem
+    with a different fix.
+  </p>
+</section>
+
+
+<script>
+(function () {
+  var root = document.getElementById("dc-k848-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    broker: "The brokers already have it. group.coordinator.rebalance.protocols has defaulted to [classic, consumer] since 4.0, and in 4.3 the config is deprecated precisely because there is nothing left to decide. Removing classic from that list would break every group that has not migrated yet.",
+    client: "Right. group.protocol is a consumer config and its default is classic in every released Kafka, including 4.3.1 and trunk. The cluster upgrade made the new protocol available; nothing about it is retroactive. The TYPE column reporting Classic is the broker telling you exactly this.",
+    assignor: "This changes which partitions move, not how long the group waits. It also does nothing at all once you do set group.protocol=consumer, because the assignor then runs on the coordinator and is chosen with group.remote.assignor. And on its own it will not shorten the pause: the classic client blocks inside client.poll(future, timer) for the whole join whether or not it revoked anything.",
+    session: "session.timeout.ms controls how long the coordinator waits before declaring a member dead. Nothing here is dying — a deploy is a clean join. Lowering it makes the group more fragile under GC pauses and does not touch the barrier."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>

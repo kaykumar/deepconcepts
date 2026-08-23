@@ -1,0 +1,155 @@
+{
+  "slug": "llm-arithmetic-intensity",
+  "title": "Arithmetic Intensity and the Roofline",
+  "aliases": [
+    "arithmetic intensity",
+    "operational intensity",
+    "roofline",
+    "roofline model",
+    "FLOPs per byte",
+    "ridge point",
+    "memory-bound vs compute-bound",
+    "model FLOPs utilization",
+    "MFU"
+  ],
+  "technology": "LLM internals",
+  "subsystem": [
+    "inference",
+    "performance",
+    "hardware"
+  ],
+  "difficulty": 4,
+  "readMinutes": 14,
+  "status": "published",
+  "publishedAt": "2026-08-13",
+  "review": {
+    "passedAt": "2026-08-13",
+    "reviewer": "self-verified (author)",
+    "accuracyNotes": "Model shape: Qwen3-8B read from its published config.json (36 layers, hidden 4096, head_dim 128, 32 q / 8 kv heads, ffn 12288, vocab 151936). Hardware: A100 SXM 80GB 2,039 GB/s and 312 TFLOPS dense BF16, H100 SXM 3.35 TB/s and 989 TFLOPS dense (half the 1,979 with-sparsity number the datasheet prints first), H200 4.8 TB/s and the same 989 - all re-read from nvidia.com spec tables during this write. Ridge points 153, 295 and 206 are those two numbers divided, and the H200's lower ridge is the point the lesson makes about it. The roofline formula and the term ridge point are from Williams, Waterman and Patterson, CACM 2009. Kernel ledger: FLOPs and bytes are exact arithmetic for the listed shapes, including activation traffic, the fp32 logits, and the detail that a prefill only runs lm_head on its last token. The two key intensity identities were derived and then confirmed against the running simulation: a weight matmul reaches just under 2 x tokens / bytes_per_weight (1.00 at one BF16 token, 232 at 256, 723 at 1024), and decode attention is pinned at 2 x q_heads / (kv_heads x kv_bytes) = 4.00 at every batch size and context length, rising to 8.00 with an FP8 cache. Every number quoted in the prose was produced twice, by an independent Python implementation and by executing the lesson's script in a DOM shim: 1.22 FLOPs per byte and 0.3% of peak and 164 tokens/sec at one token; 1,840 at 64 and 2,096 at 256, the 14% that four times the batch buys; 83% and 94.5% attention shares; 18,319 at 256 sequences of 512 tokens; 100 vs 164 tokens/sec on A100 vs H100, which is 1.64x, the bandwidth ratio, against 3.17x the FLOPs; 305 and 536 tokens/sec at FP8 and INT4 weights; the flat 19,609 tokens/sec at all three weight dtypes once the matmuls are compute-bound; 122 FLOPs per byte for a 128-token prefill on an A100, below that card's ridge of 153; and 9.7% of a 4,096-token prefill spent in the elementwise kernels at 0.55 FLOPs per byte. Disclosed simplifications, all stated in the caption or the closing section: 80% of quoted bandwidth and 75% of quoted dense tensor-core rate, kernels summed as if serialised with no overlap and no fusion, prefill attention modelled as a tiled kernel that reads K and V once (an understatement of its traffic), and no dequantisation cost charged to INT4 - which the prose calls out explicitly, because it is the reason low-precision weights can be slower than neutral at large batch. The simulation also flags, rather than hides, batches whose KV cache could not fit on the selected card: 256 sequences at 8k context need 288 GiB, and the lesson says so. The roofline chart plots unadjusted hardware peaks, and the caption states that a dot on the roof is a ceiling rather than a measurement."
+  },
+  "tier": "pro",
+  "summary": "Arithmetic intensity is the FLOPs a kernel performs divided by the bytes it moves from memory, and comparing it against the hardware's own ratio of peak FLOP/s to peak bandwidth - the ridge point, 295 on an H100 - tells you which of the two the kernel is waiting on; a transformer layer contains kernels spread over three orders of magnitude of intensity, and which ones dominate changes with batch size, context length and dtype.",
+  "misconception": "That memory-bound and compute-bound are labels attached to operations, so attention is 'the memory-bound one' and matmuls are 'the compute-bound ones'. Intensity is a property of a specific execution, not of an operation: the same weight matmul runs at 1 FLOP per byte with one token in the batch and 700 with a thousand, which is the entire reason batching works. Two consequences people miss. Batching moves the weight matmuls along the roofline but cannot move attention over the KV cache at all, because each sequence's cache is read by exactly its own query, so a big batch at long context is still memory-bound and the throughput gain stops arriving. And the ridge point has been rising with each GPU generation - 153 on an A100, 295 on an H100 - so upgrading hardware makes more of your kernels memory-bound, not fewer.",
+  "edges": [
+    {
+      "slug": "llm-kv-cache",
+      "kind": "next",
+      "note": "The largest single application of this argument: the cache is what decode spends its bandwidth on."
+    },
+    {
+      "slug": "llm-flash-attention",
+      "kind": "next",
+      "note": "A kernel that adds FLOPs and gets faster, which only makes sense in these terms."
+    },
+    {
+      "slug": "llm-quantization",
+      "kind": "next",
+      "note": "Fewer bytes per weight is an intensity change, which is why it helps at batch 1 and stops helping at batch 1000."
+    },
+    {
+      "slug": "llm-grouped-query-attention",
+      "kind": "mentions",
+      "note": "GQA multiplies the attention kernel's intensity by the group size; it is the only lever that moves that point."
+    },
+    {
+      "slug": "llm-continuous-batching",
+      "kind": "mentions",
+      "note": "The scheduler decides how many tokens ride in one pass, which is the same as deciding the intensity."
+    },
+    {
+      "slug": "llm-chunked-prefill",
+      "kind": "next",
+      "note": "Mixing a compute-bound chunk with bandwidth-bound decodes is a roofline argument made into a scheduling policy."
+    },
+    {
+      "slug": "k8s-cpu-limits-throttling",
+      "kind": "contrasts-with",
+      "note": "The same shape of mistake in another stack: a utilisation number that says busy while the thing you care about is stalled."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://news.ycombinator.com/item?id=41312335",
+      "source": "hackernews",
+      "signal": "144 points, 36 comments",
+      "weight": 144,
+      "note": "'GPU utilization can be a misleading metric' — the front-page thread about the exact instrument that hides this problem.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=30957012",
+      "source": "hackernews",
+      "signal": "65 points, 2 comments",
+      "weight": 65,
+      "note": "'Transformer Inference Arithmetic' — the write-up people are repeatedly sent to, submitted five separate times, which is a sign the arithmetic is not common knowledge.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=35926597",
+      "source": "hackernews",
+      "signal": "47 points, 4 comments",
+      "weight": 47,
+      "note": "The same piece back on the front page a year later, still novel to the audience.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/79254007/why-does-running-llama-3-1-70b-model-underutilises-the-gpu",
+      "source": "stackoverflow",
+      "signal": "0 votes, 1,919 views, 2 answers, accepted answer",
+      "weight": 1919,
+      "note": "The misconception as a question title: the GPU looks underused, and the asker assumes something is misconfigured.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/78951743/only-4-tokens-per-second-why-running-llama-3-1-8b-instruct-in-nvidia-v100-so-sl",
+      "source": "stackoverflow",
+      "signal": "1 vote, 692 views, 0 answers, unanswered",
+      "weight": 692,
+      "note": "A datacentre GPU producing four tokens a second, with no answer — the bandwidth arithmetic would have predicted it in one line.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/issues/9953",
+      "source": "github",
+      "signal": "2 comments, closed",
+      "weight": 2,
+      "note": "'Low GPU utilization and memory bandwidth utilization' filed against vLLM: even people reading bandwidth counters are unsure what number they should be seeing.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/ggml-org/llama.cpp/issues/24438",
+      "source": "github",
+      "signal": "3 comments, open",
+      "weight": 3,
+      "note": "A backend measured at '~40% of memory bandwidth' — the roofline used correctly as the yardstick, which is what this lesson teaches.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://dl.acm.org/doi/10.1145/1498765.1498785",
+      "source": "other",
+      "signal": "primary source: Williams, Waterman, Patterson, Roofline (CACM 2009)",
+      "note": "The original model: attainable performance is min(peak FLOP/s, peak bandwidth x operational intensity).",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://docs.nvidia.com/deeplearning/performance/dl-performance-gpu-background/index.html",
+      "source": "docs",
+      "signal": "official NVIDIA GPU performance background guide",
+      "note": "NVIDIA's own statement of the arithmetic-intensity test and the ops:byte ratio of its GPUs, aimed at exactly this audience.",
+      "capturedAt": "2026-08-13"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "symptoms": [
+    "gpu utilization 100% but slow",
+    "why is my GPU underutilized llm",
+    "only 4 tokens per second",
+    "memory bound vs compute bound",
+    "how to calculate arithmetic intensity",
+    "increasing batch size does not increase throughput",
+    "what is model flops utilization",
+    "quantization did not speed up my model",
+    "faster gpu same tokens per second",
+    "DCGM_FI_PROF_PIPE_TENSOR_ACTIVE low"
+  ]
+}

@@ -1,0 +1,162 @@
+{
+  "slug": "rag-ann-recall-hnsw",
+  "title": "ANN Recall and the HNSW Graph",
+  "aliases": [
+    "HNSW",
+    "hierarchical navigable small world",
+    "approximate nearest neighbour",
+    "ANN recall",
+    "ef_search",
+    "efSearch",
+    "efConstruction",
+    "vector index recall",
+    "hnsw.ef_search",
+    "IVFFlat probes"
+  ],
+  "technology": "RAG",
+  "subsystem": [
+    "retrieval",
+    "indexing"
+  ],
+  "difficulty": 4,
+  "readMinutes": 15,
+  "status": "published",
+  "tier": "pro",
+  "summary": "An HNSW index answers a nearest-neighbour query by walking a graph greedily from a single entry point, keeping a candidate list of fixed size ef, and stopping when nothing in that list has an unvisited neighbour closer than its worst member — so whether the true nearest chunk is found depends on whether the walk ever reached a node linked to it, and nothing in the response says when it did not.",
+  "misconception": "That the vector index returns the top-k nearest chunks and any bad result is the embedding model's fault. Every production vector index is approximate by construction: pgvector's hnsw.ef_search defaults to 40 and FAISS's efSearch defaults to 16, so a query for the top 100 can legitimately return 40 rows, or 4 rows once a filter matching 10% of the table is applied afterwards. Recall below 1.0 is not an error condition — there is no exception, no warning field and no partial-results flag — so a chunk that is genuinely the closest vector in the corpus can be missing from the candidate list before any ranking, reranking or fusion has run.",
+  "symptoms": [
+    "vector search misses a document that is obviously the closest",
+    "pgvector returns fewer rows than the LIMIT I asked for",
+    "recall got worse after I added an HNSW index",
+    "why do I get different results after creating a vector index",
+    "what value should hnsw.ef_search be",
+    "hnsw recall too low",
+    "adding a WHERE clause returns almost no rows from pgvector",
+    "faiss returns the wrong nearest neighbors",
+    "increasing M did not improve recall",
+    "exact search finds the row but the index does not",
+    "how do I measure the recall of my vector index",
+    "results change between identical runs of the same query"
+  ],
+  "edges": [
+    {
+      "slug": "rag-vector-retrieval",
+      "kind": "prerequisite",
+      "note": "What the index is storing and why a chunk becomes one vector at all."
+    },
+    {
+      "slug": "rag-reranking",
+      "kind": "next",
+      "note": "The reranker's candidate window starts from this list, so index recall is the ceiling on everything downstream."
+    },
+    {
+      "slug": "rag-evaluation-recall-at-k",
+      "kind": "next",
+      "note": "Index recall and retrieval recall are different numbers measured against different ground truths, and confusing them hides this failure."
+    },
+    {
+      "slug": "rag-hybrid-retrieval-fusion",
+      "kind": "contrasts-with",
+      "note": "The lexical half of a hybrid search is exact and the dense half is approximate, so fusion is combining one complete list with one lossy one."
+    },
+    {
+      "slug": "rag-cosine-similarity-relevance",
+      "kind": "mentions",
+      "note": "A scoring failure and a graph-reachability failure look identical from the application's point of view."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://news.ycombinator.com/item?id=45887466",
+      "source": "hackernews",
+      "signal": "224 points, 44 comments",
+      "weight": 224,
+      "note": "'Scaling HNSWs' — the most-discussed recent HNSW thread; the operational behaviour of the index is a live topic, not settled knowledge.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=42496465",
+      "source": "hackernews",
+      "signal": "138 points, 64 comments",
+      "weight": 138,
+      "note": "'Why HNSW is not the answer and disk-based alternatives might be more practical' — 64 comments arguing about a recall/latency trade most callers do not know they are making.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=47512891",
+      "source": "hackernews",
+      "signal": "90 points, 5 comments",
+      "weight": 90,
+      "note": "A DuckDB extension for prefiltered HNSW using ACORN-1: filtering after the graph scan is a serious enough problem to build an index for.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=41426318",
+      "source": "hackernews",
+      "signal": "77 points, 11 comments",
+      "weight": 77,
+      "note": "'Understanding Pgvector's HNSW Index Storage in Postgres' — people reach for the storage layout because the query behaviour surprised them.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/pgvector/pgvector/issues/244",
+      "source": "github",
+      "signal": "12 comments, 4 reactions",
+      "weight": 12,
+      "note": "'HNSW + dead tuples: recall loss/usability issues' — recall silently degrading as the table is updated, filed against the index itself.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/facebookresearch/faiss/issues/600",
+      "source": "github",
+      "signal": "11 comments, 0 reactions",
+      "weight": 11,
+      "note": "'Search returns low recall even with small data' — the assumption that a small corpus makes the index exact, met with the graph's actual behaviour.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/milvus-io/milvus/issues/51821",
+      "source": "github",
+      "signal": "7 comments, 0 reactions",
+      "weight": 7,
+      "note": "'Extremely low recall rate for HNSW search with parameters {M=32, efConstruction=256}' — build parameters raised, recall still bad, because the parameter that governs search is a different one.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://stackoverflow.com/questions/78454701/where-are-hnsw-and-ivfflat-indexes-for-pgvector-extension-of-postgres-created-an",
+      "source": "stackoverflow",
+      "signal": "4 votes, 348 views, 0 answers",
+      "weight": 348,
+      "note": "Unanswered question about where pgvector's HNSW and IVFFlat indexes live — the structure is opaque to the people depending on it.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://arxiv.org/abs/1603.09320",
+      "source": "other",
+      "signal": "primary source: Malkov & Yashunin, HNSW — PDF read directly",
+      "note": "Algorithms 1-5 read verbatim: level l = floor(-ln(unif(0,1)) * mL) with mL = 1/ln(M); K-NN-SEARCH descends the upper layers with ef = 1 and searches layer 0 with the caller's ef; SEARCH-LAYER terminates when the nearest candidate is further than the furthest kept result. The paper states 'a reasonable range of M is from 5 to 48'.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/pgvector/pgvector/blob/master/README.md",
+      "source": "docs",
+      "signal": "primary source: pgvector README, read directly",
+      "note": "'By default, pgvector performs exact nearest neighbor search'; an index 'trades some recall for speed'; m = 16 and ef_construction = 64 by default; 'Results are limited by the size of the dynamic candidate list (hnsw.ef_search), which is 40 by default'; and with a filter matching 10% of rows at that default 'only 4 rows will match on average'.",
+      "capturedAt": "2026-08-13"
+    },
+    {
+      "url": "https://github.com/facebookresearch/faiss/blob/main/faiss/impl/HNSW.h",
+      "source": "docs",
+      "signal": "primary source: FAISS HNSW.h and HNSW.cpp, read directly",
+      "note": "efConstruction = 40, efSearch = 16 and HNSW(int M = 32) as shipped defaults; set_default_probas is called with levelMult = 1.0 / log(M), and level 0 is allocated M * 2 neighbour slots — the paper's mL and Mmax0 in production code.",
+      "capturedAt": "2026-08-13"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-13",
+  "review": {
+    "passedAt": "2026-08-13",
+    "reviewer": "self-verified (author)",
+    "accuracyNotes": "Self-verified by the author. No independent quality gate ran on this lesson, so what follows is a record of what was checked rather than a second opinion. VERIFIED AGAINST PRIMARY SOURCES. The algorithm is transcribed from the Malkov & Yashunin PDF (arXiv 1603.09320v4), read directly rather than from any description of it: algorithm 1's level draw l = floor(-ln(unif(0,1)) * mL); algorithm 2's termination test, quoted in the lesson in the paper's own terms ('all elements in W are evaluated'); algorithm 3 and algorithm 4, the latter implemented without extendCandidates and without keepPrunedConnections; algorithm 5's two-phase search, and the paper's stated reason for pinning the descent at ef = 1, 'to avoid introduction of additional parameters'. Also quoted from the paper: mL = 1/ln(M) as the simple optimal choice, 'a reasonable range of M is from 5 to 48', larger M favouring high recall and high dimensional data with memory proportional to M, and the claim that the neighbour-selection heuristic 'significantly increases performance at high recall and in case of highly clustered data'. Every pgvector sentence was read from the project README on 2026-08-13: exact search by default, m = 16 and ef_construction = 64, the FAQ entry 'Why are there less results for a query after adding an HNSW index?' with its answer that results are limited by hnsw.ef_search 'which is 40 by default', the post-filter arithmetic ('If a condition matches 10% of rows, with HNSW and the default hnsw.ef_search of 40, only 4 rows will match on average'), iterative scans with strict_order versus relaxed_order where relaxed 'provides better recall', SET LOCAL hnsw.ef_search = 100, and the Monitoring recipe of comparing an index scan against SET LOCAL enable_indexscan = off. FAISS's efConstruction = 40, efSearch = 16 and HNSW(int M = 32) were read from faiss/impl/HNSW.h on main, and set_default_probas being called with levelMult = 1.0 / log(M) with M * 2 slots at level 0 from HNSW.cpp. The all-MiniLM-L6-v2 width of 384 is that model's own published dimension. Issue #244's title is quoted verbatim from GitHub. WHAT IS SIMULATED VERSUS SYNTHETIC. The 300 corpus vectors and 12 query vectors are synthetic — drawn from a seeded linear congruential generator, either isotropic Gaussian or around 12 cluster centres — and the lesson's caption says so plainly. Distance is Euclidean, not cosine; the graph algorithm is metric-agnostic and this is stated. Everything computed on top of those vectors is real: real level draws, real algorithm 3/4 neighbour selection with real link shrinking at 2M and M, a real algorithm 5 search, and recall measured against a genuine brute-force scan of all 300 vectors recomputed on every render. Absolute recall numbers are properties of this corpus and would differ on another; the effects are not. WHAT THE SIMULATION REPRODUCES. The paper's own qualitative findings emerge rather than being asserted: the neighbour heuristic beats simple selection on clustered data (0.900 against 0.608 at the default settings) and the two are within 0.01 of each other on uniform data (0.775 against 0.783); recall at fixed ef falls as dimension rises; and the nearest-to-hundredth distance ratio climbs monotonically from 0.140 at d = 2 to 0.948 at d = 384, which is the mechanism behind that fall. The lesson explicitly flags that recall across the dimension sweep is not monotonic (0.875 at 64, 0.900 at 128) and attributes the wobble to sampling noise from twelve queries rather than pretending a clean curve. It also reproduces pgvector's documented 'less results' behaviour from first principles: at ef = 1 a query for ten rows returns one. EXECUTION CHECK. Every number quoted in the prose was read from this page's own script running in a DOM harness, not estimated: 0.900 mean recall@10 at the defaults, 79 of 300 distance comparisons there, 99 at ef = 20 for 0.992, 204 at ef = 64 for 1.000, the level histogram 264/34/2 with mL = 0.481 and entry point 109, one row returned at ef = 1, 2 rows at a 10% filter and 1 at 5%, and the ratio sweep 0.140/0.587/0.771/0.856/0.893/0.924/0.948. All 31,500 reachable combinations of the seven controls were executed against that harness; none threw, and no readout or rendered panel contained NaN, Infinity or undefined. EVIDENCE. Hacker News point and comment counts come from the HN Algolia API, GitHub issue comment and reaction counts from the GitHub search API, and the Stack Overflow figures from the Stack Exchange API, all read on 2026-08-13. No count on this record was estimated or carried over from another page."
+  }
+}

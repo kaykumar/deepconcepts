@@ -1,0 +1,170 @@
+{
+  "slug": "sec-mutual-tls",
+  "title": "mTLS Tells You Which CA Signed the Caller, Not Which Caller It Is",
+  "aliases": [
+    "mutual TLS",
+    "mTLS",
+    "ssl_verify_client",
+    "ssl_client_certificate",
+    "ssl_verify_depth",
+    "$ssl_client_verify",
+    "$ssl_client_s_dn",
+    "$ssl_client_i_dn",
+    "optional_no_ca",
+    "No required SSL certificate was sent",
+    "client SSL certificate verify error",
+    "RequireAndVerifyClientCert",
+    "RequireAnyClientCert",
+    "certificate_required alert",
+    "id-kp-clientAuth",
+    "X509_V_ERR_INVALID_PURPOSE",
+    "X509_V_ERR_CERT_CHAIN_TOO_LONG",
+    "check_purpose_ssl_client",
+    "post_handshake_auth",
+    "SPIFFE ID",
+    "URI subjectAltName"
+  ],
+  "technology": "Security",
+  "subsystem": [
+    "security",
+    "transport",
+    "pki"
+  ],
+  "difficulty": 4,
+  "readMinutes": 16,
+  "status": "published",
+  "tier": "pro",
+  "summary": "A mutual-TLS handshake proves the peer holds the private key for a certificate that chains to some trust anchor in the server's trust file and carries the client-authentication purpose; it never compares that certificate's subject or subjectAltName against the identity the route expects, so every certificate the trust file admits is interchangeable until application code says otherwise.",
+  "misconception": "That switching on mutual TLS authenticates the calling service. It authenticates the issuer. RFC 8446 §4.4.2.4 states that detailed certificate validation is out of scope for TLS, and there is no client-side equivalent of the server-name check RFC 9525 defines — nothing in the handshake compares the client certificate against an expected identity. With nginx's ssl_verify_client on and one internal CA in ssl_client_certificate, every workload in the fleet presents a certificate that verifies, so any of them can call any route as any other. Widen the trust file from the issuing CA to the root, or paste in /etc/ssl/certs/ca-certificates.crt, and the set of peers that pass the handshake grows without a line of application code changing. The check most teams then write — $ssl_client_verify == \"SUCCESS\" — is true of every one of them and therefore rejects nobody.",
+  "symptoms": [
+    "mTLS handshake fails only from one client",
+    "400 No required SSL certificate was sent",
+    "client SSL certificate verify error: (25:unsupported certificate purpose)",
+    "any client certificate from our CA is accepted",
+    "how do I restrict mTLS to specific client certificates",
+    "$ssl_client_verify is SUCCESS but it is the wrong service",
+    "ssl_verify_client optional vs optional_no_ca",
+    "certificate chain too long client certificate nginx",
+    "our mTLS broke after the certificate was renewed",
+    "Let's Encrypt certificate no longer works for client authentication",
+    "should I check the client certificate CN in my application",
+    "remote error: tls: bad certificate",
+    "how do I get the SAN out of a client certificate in nginx",
+    "does mTLS replace authorization"
+  ],
+  "edges": [
+    {
+      "slug": "sec-tls-chain-validation",
+      "kind": "prerequisite",
+      "note": "The same path-validation algorithm, run by the client against the server. This lesson runs it in the other direction and shows what it still does not decide."
+    },
+    {
+      "slug": "sec-certificate-pinning",
+      "kind": "contrasts-with",
+      "note": "Two ways of narrowing trust from opposite ends of the connection: the server picking which issuers may authenticate a client, the client picking which key may terminate its connection."
+    },
+    {
+      "slug": "sec-jwt-validation",
+      "kind": "contrasts-with",
+      "note": "The same split between 'the signature verifies' and 'this principal may do this', in a token instead of a certificate."
+    },
+    {
+      "slug": "sec-token-revocation",
+      "kind": "mentions",
+      "note": "A stolen client key has exactly the freshness problem a stolen bearer token does, and the same weak revocation story."
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://news.ycombinator.com/item?id=38109575",
+      "source": "hackernews",
+      "signal": "84 points, 20 comments",
+      "weight": 8420,
+      "note": "'When mTLS Is Done Wrong', from GitHub's own engineering blog — the failure mode is common enough that a large platform team wrote a post about it.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=44018400",
+      "source": "hackernews",
+      "signal": "61 points, 54 comments",
+      "weight": 6154,
+      "note": "'Ending TLS Client Authentication Certificate Support in 2026'. Fifty-four comments of people discovering that their client-authentication setup depended on an extension a public CA was about to stop issuing.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=25380003",
+      "source": "hackernews",
+      "signal": "12 points, 22 comments",
+      "weight": 1222,
+      "note": "'In Defense of Mutual TLS' — more comments than points, and most of the argument is about whether mTLS is authentication or authorization.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=37175575",
+      "source": "hackernews",
+      "signal": "9 points, 1 comment",
+      "weight": 901,
+      "note": "'mTLS: When certificate authentication is done wrong'. A second write-up of the same class of mistake, two months before the GitHub one.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/istio/istio/issues/42114",
+      "source": "github",
+      "signal": "41 comments, 3 reactions, open from 2022-11-22",
+      "weight": 4103,
+      "note": "Istio removed the common name from workload certificates and users' authorization rules broke, because they had been matching on CN rather than on the URI subjectAltName that carries the identity.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/caddyserver/caddy/issues/3585",
+      "source": "github",
+      "signal": "20 comments",
+      "weight": 2000,
+      "note": "'request: additional tls client certificate placeholders' — twenty comments of people trying to reach fields of the client certificate their server had already accepted, in order to decide whether to allow the request.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://news.ycombinator.com/item?id=7511347",
+      "source": "hackernews",
+      "signal": "35 points, 11 comments",
+      "weight": 3511,
+      "note": "Mutual authentication failing for one class of client key, which is what most mTLS debugging actually is: a handshake that works everywhere except from one caller.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://www.rfc-editor.org/rfc/rfc8446.txt",
+      "source": "docs",
+      "signal": "primary source: RFC 8446, The Transport Layer Security (TLS) Protocol Version 1.3",
+      "note": "§4.3.2, §4.4.2 and §4.4.2.4 are the CertificateRequest, the mandatory empty Certificate message, and the sentence that leaves validation and the whole notion of client identity to the application.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://nginx.org/en/docs/http/ngx_http_ssl_module.html",
+      "source": "docs",
+      "signal": "primary source: nginx ngx_http_ssl_module reference",
+      "note": "ssl_verify_client, ssl_client_certificate, ssl_verify_depth (default 1) and the $ssl_client_* variables are the exact controls the simulation exposes.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://github.com/openssl/openssl/blob/master/crypto/x509/v3_purp.c",
+      "source": "github",
+      "signal": "primary source: OpenSSL crypto/x509/v3_purp.c",
+      "note": "check_purpose_ssl_client and the xku_reject macro are why a certificate with an extendedKeyUsage that omits id-kp-clientAuth is refused, and why one with no extendedKeyUsage at all is not.",
+      "capturedAt": "2026-08-20"
+    },
+    {
+      "url": "https://letsencrypt.org/2025/05/14/ending-tls-client-authentication/",
+      "source": "docs",
+      "signal": "primary source: Let's Encrypt, Ending TLS Client Authentication Certificate Support in 2026",
+      "note": "The dated schedule that removed id-kp-clientAuth from publicly-trusted certificates, and the reason it happened.",
+      "capturedAt": "2026-08-20"
+    }
+  ],
+  "discoveredAt": "2026-08-13",
+  "publishedAt": "2026-08-20",
+  "review": {
+    "passedAt": "2026-08-20",
+    "reviewer": "review-lesson",
+    "accuracyNotes": "Primary sources fetched and read directly; every quotation checked word for word against the source text. RFC 8446 (downloaded in full from rfc-editor.org): 4.4.2.4 'In general, detailed certificate validation procedures are out of scope for TLS' is verbatim, as is 'if some aspect of the certificate chain was unacceptable (e.g., it was not signed by a known, trusted CA), the server MAY at its discretion either continue the handshake (considering the client unauthenticated) or abort the handshake'; 4.4.2.3's 'at least one of the certificates in the certificate chain SHOULD be issued by one of the listed CAs' is verbatim and correctly attributed; 4.2.4 confirms certificate_authorities is advisory; the extension table confirms post_handshake_auth is a ClientHello extension. CORRECTED: the lesson attributed a fragmentation warning to RFC 8446 section 11 and quoted it as 'can be large enough to require fragmentation at the record layer'. Neither is right. The sentence is in Appendix C.3, Implementation Pitfalls, and reads 'In particular, the Certificate and CertificateRequest handshake messages can be large enough to require fragmentation' - no 'at the record layer'. Rewritten to the real wording and the real location, and paired with nginx's own sentence. CORRECTED: the post-handshake-authentication paragraph cited 4.6.2 for a prohibition that lives in 4.2.6 ('Servers MUST NOT send a post-handshake CertificateRequest to clients which do not offer this extension'); both are now cited for what each actually says. RFC 9525: 1.3's 'Do not include or check strings that look like domain names in the subject's Common Name' is verbatim. STRENGTHENED: the lesson asserted there is no client-side counterpart to server-name verification; RFC 9525 1.4.2 says so itself, listing 'client or end-user identities' as out of scope, and that citation is now in the text rather than left as an assertion. nginx ngx_http_ssl_module reference: ssl_verify_depth default is 1; ssl_client_certificate carries 'The list of certificates will be sent to clients. If this is not desired, the ssl_trusted_certificate directive can be used'; error 495 is 'an error has occurred during the client certificate verification' and 496 is 'a client has not presented the required certificate'; and the published $ssl_client_* variable list contains no subjectAltName variable, confirming the lesson's claim that reading a SAN means passing $ssl_client_escaped_cert upstream. OpenSSL SSL_CTX_set_verify(3): 'set a limit on the number of certificates between the end-entity and trust-anchor certificates. Neither the end-entity nor the trust-anchor certificates count against depth' and 'The default depth limit is 100' are both verbatim. OpenSSL crypto/x509/v3_purp.c on master: xku_reject is '(((x)->ex_flags & EXFLAG_XKUSAGE) != 0 && ((x)->ex_xkusage & (usage)) == 0)', which does test the extension-present flag first, so a certificate with no extendedKeyUsage at all is not rejected - the lesson's claim is exactly right. Let's Encrypt's ending-TLS-client-authentication post: 'February 11, 2026: the default classic ACME profile will no longer contain the Client Authentication EKU' and 'July 8, 2026: the tlsclient ACME profile will no longer be available', prompted by 'Google Chrome's root program requirements, which impose a June 2026 deadline to split TLS Client and Server Authentication into separate PKIs' - all three of the lesson's claims confirmed. Envoy's tls common.proto reference: 'Subject Alternative Names are easily spoofable and verifying only them is insecure, therefore this option must be used together with trusted_ca' is verbatim. CORRECTED, simulation: the panel's summary line ended 'mTLS is switched on and configured correctly for all of them' at EVERY setting, including ssl_verify_client off, where no CertificateRequest is sent at all, and including the two optional modes. It is an aria-live region, so it was read out as well as displayed. The sentence is now chosen by mode. CORRECTED, quiz: the feedback for the self-signed-certificate option told the reader to reproduce it 'in the panel with the URI check on', where row C7 is in fact refused with a 403, because $ssl_client_verify is not SUCCESS under optional_no_ca. It only reaches /transfer with the handler checking nothing; the feedback now says that and names the row. CORRECTED, accessibility: the peer table declared role=table with role=row children whose cells carried no role at all, which is invalid ARIA; the four spans now carry role=cell. VERIFIED by replaying the simulation in Node at the exact settings the prose names: 8 of 11 refused with a 400 and 2 of the 3 that get through not being the payments service at the defaults; the hero going 2, 4, 5 across the three trust files; no movement when the handler starts checking $ssl_client_verify; row C3 flipping between 400 and a completed handshake as ssl_verify_depth moves 1 to 2 under the root; row C4 rejected for purpose; and, on the OS bundle, six peers reaching /transfer of which five should not, falling to 2 on a CN allowlist, 2 on the SPIFFE URI check and 1 once the issuer is pinned. SWEPT all 240 combinations of mode, trust file, depth and handler check: zero throws, zero NaN/negative/undefined, always 11 rows, the impostor and refused counts always equal to the row colours they claim to summarise, no grammar disagreement, and the summary never says mTLS is on when it is off. NOTED for whoever edits this next: the all-clear branch of the summary is unreachable by construction, because row C9 - the payments service's own key replayed from another host - passes every check at every setting, which is the boundary the lesson is built around. DELIBERATELY SIMPLIFIED and stated in the caption: revocation and certificate lifetimes are not simulated; nginx's mapping of its 495 and 496 error codes onto a 400 response body is asserted rather than sourced from the directive reference, which documents only the codes themselves; and row C3's outcome is scored on whether its handshake completes, not on whether it reaches /transfer, since /transfer is not its route."
+  }
+}

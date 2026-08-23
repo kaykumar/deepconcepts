@@ -1,0 +1,942 @@
+<section>
+  <p class="dc-lede">
+    [[postgres-mvcc-vacuum|<code>VACUUM</code>]] removing a dead row and the
+    space becoming available to the next <code>INSERT</code> are two different
+    events, and they can be four
+    minutes apart. In between, the map that inserters consult still says the
+    table is full, so every row that arrives extends the file instead.
+  </p>
+
+  <p>
+    The free space map — FSM from here on — is a second file next to your table.
+    A table stored in <code>base/16384/16401</code> has its map in
+    <code>base/16384/16401_fsm</code>, and Postgres calls that file a
+    <em>fork</em> of the relation. The map holds exactly one byte per heap page.
+    That byte is not a pointer and not a byte count: it is the page's free space
+    divided by 32 and rounded down, which gives 256 possible values for an
+    8&nbsp;kB page.
+  </p>
+
+  <p>
+    Everything that makes this lesson surprising follows from two facts about
+    that byte. It is written by <code>VACUUM</code> at one moment and read by an
+    inserting backend at another, and those two moments are further apart than
+    anyone expects. And it describes <em>one page</em>, so free space that is
+    spread thinly is not free space at all — a row needs a single page that
+    fits it, and the total across the table is never consulted.
+  </p>
+
+  <p>
+    The panel below runs one autovacuum pass over an 8&nbsp;GB table while
+    5,000 rows a second keep arriving, then keeps running for the same length of
+    time again. The slider that carries the lesson is
+    <b>maintenance_work_mem</b>, and it moves the answer in the direction you
+    will not predict. Start by just reading the decision log at the defaults.
+  </p>
+
+  <div class="dc-sim" id="dc-fsm">
+    <div class="dc-controls">
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">table size<b data-out="size">8 GB</b></span>
+          <input type="range" min="1" max="32" value="8" step="1" data-in="size">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">rows dead when vacuum starts<b data-out="dead">20%</b></span>
+          <input type="range" min="5" max="60" value="20" step="5" data-in="dead">
+        </label>
+      </div>
+      <div class="dc-stack">
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">maintenance_work_mem<b data-out="mwm">64 MB</b></span>
+          <input type="range" min="0" max="6" value="2" step="1" data-in="mwm">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">row width<b data-out="row">200 B</b></span>
+          <input type="range" min="100" max="2400" value="200" step="100" data-in="row">
+        </label>
+        <label class="dc-ctl">
+          <span class="dc-ctl-label">new rows are wider by<b data-out="widen">0%</b></span>
+          <input type="range" min="0" max="50" value="0" step="1" data-in="widen">
+        </label>
+      </div>
+      <div class="dc-toggles">
+        <label class="dc-toggle"><input type="checkbox" data-in="idx" checked> <span>the table has indexes</span></label>
+        <label class="dc-toggle"><input type="checkbox" data-in="cancel"> <span>vacuum is cancelled half way</span></label>
+        <button type="button" class="dc-act" data-in="reset">Back to the defaults</button>
+      </div>
+    </div>
+
+    <p class="dc-help">
+      The vacuum scans at 4,500 pages per second. That is what the defaults
+      allow when a page has to be read from disk and is then dirtied:
+      <code>autovacuum_vacuum_cost_delay</code> is 2&nbsp;ms and
+      <code>autovacuum_vacuum_cost_limit</code> is <code>-1</code>, which means
+      "use <code>vacuum_cost_limit</code>", which is 200 — so 100,000 cost units
+      a second, divided by the 22 a page costs
+      (<code>vacuum_cost_page_miss</code> 2 plus
+      <code>vacuum_cost_page_dirty</code> 20) — see [[postgres-autovacuum-tuning|autovacuum tuning]]
+      for that arithmetic. A row's stored size is its data plus a 24-byte tuple
+      header, and <code>fillfactor</code> is left at its default of 100.
+    </p>
+
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="grew">—</b><span>file grew while vacuuming</span></div>
+      <div class="dc-readout"><b data-out="freed">—</b><span>space the vacuum freed</span></div>
+      <div class="dc-readout"><b data-out="recorded">—</b><span>pg_freespace reports</span></div>
+      <div class="dc-readout"><b data-out="usable">—</b><span>a new row can use</span></div>
+      <div class="dc-readout"><b data-out="firstad">—</b><span>first advertisement</span></div>
+      <div class="dc-readout"><b data-out="cycles">—</b><span>index-vacuum cycles</span></div>
+      <div class="dc-readout"><b data-out="declined">—</b><span>pages listed but declined</span></div>
+    </div>
+
+    <figure class="dc-panel">
+      <figcaption>File size, from the start of the vacuum to the same length of time after it</figcaption>
+      <div class="dc-bars" data-out="bars" role="img" aria-label="file size over the run"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--hot"></span> the map is advertising nothing a new row can use ·
+        <span class="dc-swatch dc-swatch--calm"></span> the map has usable space in it
+      </p>
+    </figure>
+
+    <figure class="dc-panel">
+      <figcaption>Heap pages the vacuum finished with, grouped by the free space the map records for them</figcaption>
+      <div class="dc-bars dc-bars--hist" data-out="hist" role="img" aria-label="pages by recorded free space"></div>
+      <div class="dc-axis" data-out="axis"></div>
+      <p class="dc-caption">
+        <span class="dc-swatch dc-swatch--calm"></span> the category is high enough for the incoming row ·
+        <span class="dc-swatch dc-swatch--hot"></span> listed in the map, declined by the search
+      </p>
+    </figure>
+
+    <div class="dc-log" data-out="log" aria-live="polite"></div>
+
+    <p class="dc-caption">
+      The page arithmetic, the 32-byte categories, the rounding in both
+      directions and the schedule on which the upper levels are refreshed are
+      all the real ones, taken from <code>freespace.c</code>,
+      <code>bufpage.c</code>, <code>hio.c</code> and <code>vacuumlazy.c</code> in
+      PostgreSQL&nbsp;18. Three things are modelled rather than measured. Dead
+      row ids are charged a flat 6 bytes each, which is what PostgreSQL 16 and
+      earlier did exactly; 17 and later pack them into a radix tree that is
+      usually several times denser, so a real server does <em>fewer</em>
+      index-vacuum cycles than this at the same setting. The index scan inside a
+      cycle is charged no time at all, which makes the model optimistic — a real
+      cycle also stops the heap scan for as long as the index takes. And dead
+      rows are spread across pages by the binomial distribution rather than by a
+      real workload.
+    </p>
+  </div>
+
+  <p>
+    At the defaults the log says something that should not be possible. The
+    vacuum frees 1.53&nbsp;GB. The file grows by 256&nbsp;MB while it does so.
+    Not before it, not after it — <em>during</em> it, while the thing whose job
+    is to reclaim space is running and succeeding.
+  </p>
+
+  <p>
+    Now drag <b>maintenance_work_mem</b> down from 64&nbsp;MB to 16&nbsp;MB. The
+    growth falls from 256&nbsp;MB to 95&nbsp;MB. Lowering the memory setting
+    that every tuning guide tells you to raise made the table grow less. Drag it
+    up to 512&nbsp;MB and nothing changes at all — 256&nbsp;MB again. The
+    setting is not acting as a memory dial here. It is acting as a schedule.
+  </p>
+
+<style>
+  .dc-stack { display: flex; flex-direction: column; gap: 0.9rem; }
+  .dc-act {
+    font: 500 0.7rem/1.2 var(--mono);
+    letter-spacing: 0.04em;
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    color: var(--ink);
+    padding: 0.5rem 0.7rem;
+    border-radius: 2px;
+    cursor: pointer;
+    text-align: left;
+    align-self: flex-start;
+    margin-top: 0.4rem;
+  }
+  .dc-act:hover { border-color: var(--ink); }
+  .dc-bars--hist { height: 104px; align-items: flex-end; gap: 3px; }
+  .dc-axis {
+    display: flex;
+    justify-content: space-between;
+    font: 500 0.6rem/1 var(--mono);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-top: 0.45rem;
+  }
+  .dc-log {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--rule);
+    font: 400 0.78rem/1.55 var(--mono);
+  }
+  .dc-log-row {
+    display: grid;
+    grid-template-columns: 8rem 1fr;
+    gap: 0.9rem;
+    padding: 0.45rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .dc-log-tag {
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-size: 0.64rem;
+    padding-top: 0.25rem;
+  }
+  .dc-log-row[data-kind="good"] .dc-log-tag { color: var(--calm); }
+  .dc-log-row[data-kind="bad"] .dc-log-tag { color: var(--hot); }
+  .dc-log-row[data-kind="warn"] .dc-log-tag { color: var(--warm); }
+  .dc-log-row[data-kind="flat"] .dc-log-tag { color: var(--muted); }
+  .dc-log b { font-weight: 600; }
+  .dc-code {
+    border: 1px solid var(--rule);
+    background: var(--surface);
+    border-radius: 2px;
+    padding: 0.85rem 0.95rem;
+    overflow-x: auto;
+    font-size: 0.78rem;
+    line-height: 1.6;
+  }
+  .dc-code code {
+    background: none;
+    border: 0;
+    padding: 0;
+    font-size: 1em;
+    white-space: pre;
+  }
+  @media (max-width: 640px) {
+    .dc-log-row { grid-template-columns: 1fr; gap: 0.2rem; }
+  }
+</style>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-fsm");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+
+  // --- constants, all from PostgreSQL 18 -----------------------------------
+  var BLCKSZ = 8192;
+  var PAGE_HDR = 24;                                  // SizeOfPageHeaderData
+  var LP = 4;                                         // sizeof(ItemIdData)
+  var MaxHeapTupleSize = BLCKSZ - PAGE_HDR - LP;      // 8164
+  var FSM_CAT_STEP = BLCKSZ / 256;                    // 32
+  var SCAN_PPS = 4500;                                // pages/s at the default cost limit
+  var INS_RPS = 5000;                                 // concurrent inserts, rows/s
+  var FSM_EVERY = (8 * 1024 * 1024 * 1024) / BLCKSZ;  // VACUUM_FSM_EVERY_PAGES
+  var TID = 6;                                        // bytes charged per dead tuple id
+  var SAMPLES = 120;
+  var MWM = [16, 32, 64, 128, 256, 512, 1024];
+
+  var out = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+    out[n.getAttribute("data-out")] = n;
+  });
+  var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+
+  function maxalign(n) { return Math.ceil(n / 8) * 8; }
+  function catOf(a) {
+    if (a >= MaxHeapTupleSize) return 255;
+    return Math.min(254, Math.floor(a / FSM_CAT_STEP));
+  }
+  function catAvail(c) { return c === 255 ? MaxHeapTupleSize : c * FSM_CAT_STEP; }
+  function catNeed(n) {
+    if (n === 0) return 1;
+    return Math.min(255, Math.ceil(n / FSM_CAT_STEP));
+  }
+
+  function num(v) {
+    return Math.round(v).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  }
+  function size(b) {
+    if (b >= 1073741824) return (b / 1073741824).toFixed(2) + " GB";
+    if (b >= 1048576) return (b / 1048576).toFixed(0) + " MB";
+    return num(b / 1024) + " kB";
+  }
+
+  // Dead rows land on pages independently, so the count per page is binomial.
+  function binom(n, p) {
+    var arr = [], c = 1, k;
+    for (k = 0; k <= n; k++) {
+      arr.push(c * Math.pow(p, k) * Math.pow(1 - p, n - k));
+      c = c * (n - k) / (k + 1);
+    }
+    return arr;
+  }
+
+  function simulate(cfg) {
+    var oldLen = maxalign(24 + cfg.rowBytes);
+    var newLen = maxalign(24 + Math.round(cfg.rowBytes * (1 + cfg.widen / 100)));
+    var R = Math.floor((BLCKSZ - PAGE_HDR) / (oldLen + LP));
+    var perNewPage = Math.max(1, Math.floor((BLCKSZ - PAGE_HDR) / (newLen + LP)));
+    var pages = Math.round(cfg.tableGB * 1073741824 / BLCKSZ);
+    var rows = pages * R;
+    var dead = Math.round(rows * cfg.dead / 100);
+    var minCat = catNeed(newLen);
+
+    // What one page looks like after vacuum, for each number k of dead rows.
+    var pmf = binom(R, cfg.dead / 100);
+    var bucket = [], k;
+    for (k = 0; k <= R; k++) {
+      // A wholly empty page has its line pointer array truncated away.
+      var nLP = k === R ? 0 : R;
+      var exact = BLCKSZ - PAGE_HDR - nLP * LP - (R - k) * oldLen;
+      var avail = Math.max(0, exact - LP);         // PageGetHeapFreeSpace
+      var cat = catOf(avail);
+      var fits = 0;
+      while ((fits + 1) * newLen + Math.max(0, fits + 1 - k) * LP <= avail) fits++;
+      var ok = cat >= minCat;
+      bucket.push({
+        k: k, pages: 0, share: pmf[k], avail: avail, cat: cat,
+        recorded: catAvail(cat), ok: ok, fits: ok ? fits : 0, rawFits: fits
+      });
+    }
+
+    var stopAt = cfg.cancelled ? Math.floor(pages / 2) : pages;
+    var scanFrac = stopAt / pages;
+    // With indexes, the FSM's upper levels are refreshed after each index pass,
+    // and a pass happens when the dead-tid store fills. Without indexes, every
+    // VACUUM_FSM_EVERY_PAGES blocks.
+    var perCycle = cfg.indexes
+      ? Math.max(1, Math.floor(Math.floor(cfg.mwmMB * 1048576 / TID) /
+          Math.max(0.01, R * cfg.dead / 100)))
+      : FSM_EVERY;
+    for (k = 0; k <= R; k++) bucket[k].pages = Math.round(pages * scanFrac * bucket[k].share);
+
+    var ads = [], b;
+    for (b = perCycle; b < stopAt; b += perCycle) ads.push(b);
+    if (stopAt === pages) ads.push(pages);   // the final FreeSpaceMapVacuumRange
+    var cycles = cfg.indexes ? ads.length : 0;
+
+    var vacSecs = Math.max(1, Math.round(stopAt / SCAN_PPS));
+    var winSecs = vacSecs * 2;
+    var dt = winSecs / SAMPLES;
+
+    var filePages = pages, slots = 0, reused = 0, appended = 0, adIdx = 0, tail = 0;
+    var firstAd = -1, firstUseful = -1, grewInVac = 0;
+    var samples = [], events = [], s, i;
+
+    for (s = 1; s <= SAMPLES; s++) {
+      var t = s * dt;
+      var scanned = t >= vacSecs ? stopAt : Math.min(stopAt, Math.round(t * SCAN_PPS));
+      while (adIdx < ads.length && ads[adIdx] <= scanned) {
+        var from = adIdx === 0 ? 0 : ads[adIdx - 1], to = ads[adIdx];
+        var share = (to - from) / Math.max(1, stopAt);
+        var gained = 0, rec = 0, decl = 0;
+        for (i = 0; i < bucket.length; i++) {
+          gained += bucket[i].pages * share * bucket[i].fits;
+          rec += bucket[i].pages * share * bucket[i].recorded;
+          if (!bucket[i].ok) decl += bucket[i].pages * share;
+        }
+        slots += gained;
+        if (firstAd < 0) firstAd = Math.round(to / SCAN_PPS);
+        if (firstUseful < 0 && gained >= 1) firstUseful = Math.round(to / SCAN_PPS);
+        events.push({ t: Math.round(to / SCAN_PPS), from: from, to: to, slots: gained, rec: rec, decl: decl });
+        adIdx++;
+      }
+      var want = Math.round(INS_RPS * dt);
+      var take = Math.min(want, Math.floor(slots));
+      slots -= take; reused += take; want -= take;
+      if (want > 0) {
+        appended += want; tail += want;
+        var np = Math.floor(tail / perNewPage);
+        tail -= np * perNewPage;
+        filePages += np;
+      }
+      if (t <= vacSecs) grewInVac = filePages - pages;
+      samples.push({ t: Math.round(t), pages: filePages, live: slots > 0, vac: t <= vacSecs });
+    }
+
+    var recordedTotal = 0, usable = 0, raw = 0, declPages = 0, declBytes = 0, freed = 0;
+    for (i = 0; i < bucket.length; i++) {
+      recordedTotal += bucket[i].pages * bucket[i].recorded;
+      usable += bucket[i].pages * bucket[i].fits * newLen;
+      raw += bucket[i].pages * bucket[i].rawFits * newLen;
+      freed += bucket[i].pages * bucket[i].k * oldLen;
+      if (!bucket[i].ok) {
+        declPages += bucket[i].pages;
+        declBytes += bucket[i].pages * bucket[i].recorded;
+      }
+    }
+
+    return {
+      R: R, perNewPage: perNewPage, oldLen: oldLen, newLen: newLen, pages: pages,
+      rows: rows, dead: dead, minCat: minCat, vacSecs: vacSecs, winSecs: winSecs,
+      bucket: bucket, ads: ads, cycles: cycles, perCycle: perCycle, events: events,
+      samples: samples, firstAd: firstAd, firstUseful: firstUseful,
+      filePages: filePages, grew: filePages - pages, grewInVac: grewInVac, scanFrac: scanFrac, stopAt: stopAt,
+      reused: reused, appended: appended, recordedTotal: recordedTotal,
+      usable: usable, raw: raw, declPages: declPages, declBytes: declBytes, freed: freed
+    };
+  }
+
+  function buildLog(m, cfg) {
+    var log = [];
+
+    log.push({
+      kind: "flat", tag: "the table",
+      text: num(m.pages) + " pages holding " + num(m.rows) + " rows of " + num(m.oldLen) +
+        " stored bytes each, <b>" + m.R + " to a page</b>. " + num(m.dead) +
+        " of them are dead when the vacuum starts." +
+        (cfg.cancelled ? " The vacuum is cancelled at block " + num(m.stopAt) +
+          ", so every number below covers the half of the table it reached." : "")
+    });
+
+    log.push({
+      kind: "good", tag: "record",
+      text: "the vacuum scans " + num(m.stopAt) + " pages in <b>" + num(m.vacSecs) +
+        " s</b> and writes each page's new free space into the bottom level of the map " +
+        "as it passes. " + size(m.freed) + " of dead rows removed; the map now records <b>" +
+        size(m.recordedTotal) + "</b> across those " + num(m.stopAt) +
+        " map bytes, which is more than was freed because it also counts the slack every page already had."
+    });
+
+    if (m.events.length === 0) {
+      log.push({
+        kind: "bad", tag: "advertise",
+        text: "<b>never</b>. The vacuum was cancelled at block " + num(Math.floor(m.pages / 2)) +
+          ", before the first cycle ended, so <code>FreeSpaceMapVacuumRange</code> was not reached. " +
+          "Every byte it freed is written at the bottom of the map and invisible to the search, " +
+          "which starts at the root. The next vacuum will fix it; until then this table has no free space at all."
+      });
+    } else {
+      var e0 = m.events[0];
+      log.push({
+        kind: m.events.length > 1 ? "good" : "bad", tag: "advertise",
+        text: "<code>FreeSpaceMapVacuumRange</code> runs <b>" + num(m.events.length) +
+          (m.events.length === 1 ? " time</b>" : " times</b>") + ": " +
+          m.events.map(function (e) { return "t=" + num(e.t) + "s"; }).join(", ") +
+          ". The first one, at <b>t=" + num(e0.t) + "s</b>, covers blocks 0–" + num(e0.to) +
+          " and pushes " + size(e0.rec) + " of recorded space up into the root. " +
+          (cfg.indexes
+            ? "With indexes present, a refresh happens only when an index-vacuum cycle ends — " +
+              num(cfg.mwmMB) + " MB of maintenance_work_mem holds " +
+              num(Math.floor(cfg.mwmMB * 1048576 / TID)) + " dead row ids, which is " +
+              num(m.perCycle) + " pages' worth at this dead-row rate."
+            : "With no indexes there is no index pass, so the refresh happens every " +
+              num(FSM_EVERY) + " blocks (8 GB) and once at the end.")
+      });
+    }
+
+    var blind = m.firstUseful < 0 ? m.vacSecs : m.firstUseful;
+    log.push({
+      kind: m.grewInVac > 0 ? "bad" : "good", tag: "blind period",
+      text: "for the first <b>" + num(blind) + " s</b> of the run, " +
+        "<code>GetPageWithFreeSpace</code> descends from a root that has not been told about any of it " +
+        "and returns <code>InvalidBlockNumber</code>. " + num(m.appended) +
+        " rows had nowhere to go and extended the relation: the file grew <b>" +
+        size(m.grewInVac * BLCKSZ) + "</b> while the vacuum was running, and " +
+        size(m.grew * BLCKSZ) + " across the whole window. " + num(m.reused) +
+        " rows landed in reclaimed space once the map caught up."
+    });
+
+    var pct = m.recordedTotal > 0 ? Math.round(100 * m.declBytes / m.recordedTotal) : 0;
+    log.push({
+      kind: m.declPages > m.pages / 20 ? "warn" : "flat", tag: "declined",
+      text: "an incoming " + num(m.newLen) + "-byte row asks for category <b>" + m.minCat +
+        "</b>, which is " + num(m.minCat * FSM_CAT_STEP) + " bytes rounded up. " +
+        num(m.declPages) + " pages hold less than that and are skipped by the search — " +
+        size(m.declBytes) + " of recorded free space, " + pct +
+        "% of the total, that this row can never use no matter how long you wait." +
+        (m.raw > m.usable
+          ? " <b>" + size(m.raw - m.usable) + "</b> of that would in fact have held the row: the page has the room, " +
+            "and the category is one step too low to say so."
+          : "")
+    });
+
+    log.push({
+      kind: "flat", tag: "truncate",
+      text: "the file ends at <b>" + size(m.filePages * BLCKSZ) + "</b> and stays there. " +
+        "Truncation needs a wholly empty tail of pages, and " +
+        (m.bucket[m.R] && m.bucket[m.R].pages > 0
+          ? num(m.bucket[m.R].pages) + " pages did empty completely, but they are scattered through the middle of the file, not at its end."
+          : "not one page in this run emptied completely.") +
+        " Nothing here returns a byte to the operating system."
+    });
+
+    return log;
+  }
+
+  function render() {
+    var cfg = {
+      tableGB: +input("size").value,
+      dead: +input("dead").value,
+      mwmMB: MWM[+input("mwm").value],
+      rowBytes: +input("row").value,
+      widen: +input("widen").value,
+      indexes: input("idx").checked,
+      cancelled: input("cancel").checked
+    };
+
+    out.size.textContent = cfg.tableGB + " GB";
+    out.dead.textContent = cfg.dead + "%";
+    out.mwm.textContent = cfg.mwmMB + " MB";
+    out.row.textContent = cfg.rowBytes + " B";
+    out.widen.textContent = cfg.widen + "%";
+
+    var m = simulate(cfg);
+
+    out.grew.textContent = size(m.grewInVac * BLCKSZ);
+    out.freed.textContent = size(m.freed);
+    out.recorded.textContent = size(m.recordedTotal);
+    out.usable.textContent = size(m.usable);
+    out.usable.parentNode.dataset.state = m.usable < m.freed * 0.75 ? "warn" : "";
+    out.firstad.textContent = m.firstUseful < 0 ? "never" : num(m.firstUseful) + " s";
+    out.cycles.textContent = cfg.indexes ? num(m.cycles) : "n/a";
+    out.declined.textContent = num(m.declPages);
+    out.declined.parentNode.dataset.state = m.declPages > m.pages / 20 ? "warn" : "";
+
+    var maxPages = m.pages;
+    m.samples.forEach(function (s) { if (s.pages > maxPages) maxPages = s.pages; });
+    var floorPages = m.pages * 0.98;
+    out.bars.innerHTML = m.samples.map(function (s) {
+      var h = ((s.pages - floorPages) / (maxPages - floorPages)) * 100;
+      return '<div class="dc-bar" data-kind="' + (s.live ? "" : "max") +
+        '" style="height:' + Math.max(2, Math.min(100, h)) + '%"></div>';
+    }).join("");
+    out.bars.setAttribute(
+      "aria-label",
+      "The file starts at " + size(m.pages * BLCKSZ) + " and ends at " +
+      size(m.filePages * BLCKSZ) + "; it grew " + size(m.grewInVac * BLCKSZ) +
+      " during the vacuum itself."
+    );
+
+    var maxBucket = 1;
+    m.bucket.forEach(function (b) { if (b.pages > maxBucket) maxBucket = b.pages; });
+    out.hist.innerHTML = m.bucket.map(function (b) {
+      return '<div class="dc-bar" data-kind="' + (b.ok ? "" : "max") +
+        '" style="height:' + Math.max(1, (b.pages / maxBucket) * 100) + '%" title="' +
+        b.k + ' dead rows freed, ' + b.avail + ' bytes free, category ' + b.cat + '"></div>';
+    }).join("");
+    out.hist.setAttribute(
+      "aria-label",
+      num(m.declPages) + " of " + num(m.pages) +
+      " pages are recorded in the map at a category below the " + m.minCat +
+      " an incoming row asks for, so the search skips them."
+    );
+    out.axis.innerHTML =
+      '<span>0 dead rows freed · category ' + m.bucket[0].cat + '</span>' +
+      '<span>' + m.R + ' · category ' + m.bucket[m.R].cat + '</span>';
+
+    out.log.innerHTML = buildLog(m, cfg).map(function (l) {
+      return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
+        '<span class="dc-log-tag">' + l.tag + '</span><span>' + l.text + '</span></div>';
+    }).join("");
+  }
+
+  var queued = false;
+  function schedule() {
+    if (queued) return;
+    queued = true;
+    window.requestAnimationFrame(function () { queued = false; render(); });
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
+    n.addEventListener("input", schedule);
+    n.addEventListener("change", schedule);
+  });
+  input("reset").addEventListener("click", function () {
+    input("size").value = "8";
+    input("dead").value = "20";
+    input("mwm").value = "2";
+    input("row").value = "200";
+    input("widen").value = "0";
+    input("idx").checked = true;
+    input("cancel").checked = false;
+    render();
+  });
+
+  render();
+})();
+</script>
+</section>
+<!--PAYWALL-->
+
+<section>
+  <h2>One byte, and what it can say</h2>
+
+  <p>
+    The map cannot store a byte count, because a byte count of an 8&nbsp;kB page
+    needs 13 bits and the whole design depends on one byte per page. So
+    <code>freespace.c</code> divides the page into 256 categories of 32 bytes
+    each — <code>FSM_CAT_STEP</code> is <code>BLCKSZ / 256</code> — and stores
+    the category. Category 40 means "somewhere between 1,280 and 1,311 bytes
+    free".
+  </p>
+
+  <p>
+    Both conversions round, and they round in opposite directions on purpose.
+    Recording a page rounds <em>down</em>: <code>fsm_space_avail_to_cat</code>
+    is <code>avail / FSM_CAT_STEP</code>, so a page with 2,076 bytes free is
+    recorded as category 64, which claims only 2,048. Asking for space rounds
+    <em>up</em>: <code>fsm_space_needed_to_cat</code> is
+    <code>(needed + FSM_CAT_STEP - 1) / FSM_CAT_STEP</code>, so a request for
+    2,064 bytes asks for category 65. Between the two, up to 62 bytes of every
+    page's free space is invisible to the search. The top category is special:
+    255 means "at least <code>MaxHeapTupleSize</code>", which is 8,164 bytes —
+    an empty page — and is reserved so that a request for exactly that size can
+    still be satisfied.
+  </p>
+
+  <p>
+    The number recorded is not the page's empty bytes either. It is
+    <code>PageGetHeapFreeSpace</code>, which takes the gap between
+    <code>pd_lower</code> and <code>pd_upper</code> and subtracts four more for
+    the line pointer a new tuple will need. It also returns zero — flatly zero,
+    whatever the page actually holds — when the page already has
+    <code>MaxHeapTuplesPerPage</code> line pointers, which is 291 with the
+    default 8&nbsp;kB block, and none of them are free. That is the one case
+    where a nearly empty page is honestly reported as full, and narrow rows plus
+    a heavy delete workload is how you reach it.
+  </p>
+
+  <p>
+    Set <b>row width</b> to 2,000 bytes and <b>rows dead when vacuum starts</b>
+    to 25%, and leave everything else alone. Four rows fit on a page, so the
+    largest group — 442,368 pages, 42% of the table — comes out of the vacuum
+    with exactly one 2,024-byte hole in it. That page has 2,076 bytes free and
+    is recorded as category 64, meaning "at least 2,048". An incoming
+    2,024-byte row asks for category 64, gets it, and fits. The map is working.
+  </p>
+
+  <p>
+    Now drag <b>new rows are wider by</b> from 0% to 2%. The row is 2,040 bytes
+    of data and 2,064 stored, so it asks for category 65. Every one of those
+    442,368 pages is recorded at category 64 and is skipped, even though each
+    one has 2,076 bytes free and the row needs 2,064. <b>A new row can use</b>
+    falls from 1.98&nbsp;GB to 653&nbsp;MB, and across the window the file grows
+    5.08&nbsp;GB instead of 2.44&nbsp;GB. The decision log states the loss
+    exactly: 874&nbsp;MB of recorded free space skipped, 43% of the total, and
+    871&nbsp;MB of it would have held the row. A two percent change in row width
+    doubled the growth, and nothing about the dead rows, the vacuum or the
+    settings changed at all.
+  </p>
+
+  <p>
+    This is the part people mean when they say bloat "came back". It did not
+    come back. The space was always there, sitting in the file, listed in the
+    map, and 32 bytes short of being offered to anyone.
+  </p>
+</section>
+
+<section>
+  <h2>Why the space is invisible for minutes at a time</h2>
+
+  <p>
+    The map is a tree, not an array, and the tree is what makes a search cheap:
+    to learn that no page in a 500&nbsp;GB table has 2&nbsp;kB free you read one
+    byte. Each FSM page holds a binary tree in an array, where a leaf is one
+    heap page's category and every non-leaf node holds the larger of its two
+    children, so the page's root node is the maximum over everything below it. A
+    bottom-level FSM page covers 4,069 heap pages, its parent covers 4,069
+    bottom pages, and one more level above that addresses the whole 2<sup>32</sup>-block
+    maximum relation size. The tree is always exactly three levels, and the root
+    page is always physical block 0 of the <code>_fsm</code> fork.
+  </p>
+
+  <p>
+    <code>GetPageWithFreeSpace</code> starts at that root and walks down, taking
+    any child whose value is at least the category it wants. This is the whole
+    trick and it is also the whole trap: <b>a value that has not reached the
+    upper levels does not exist as far as the search is concerned.</b>
+  </p>
+
+  <p>
+    <code>VACUUM</code> calls <code>RecordPageWithFreeSpace</code> for each page
+    it has finished with. That writes the byte on the bottom-level FSM page and
+    fixes up the parent nodes <em>within that one page</em>, and stops. It does
+    not touch the level above. The comment in <code>freespace.c</code> says so
+    without softening it: if the new value is higher than the old one, "the
+    space might not become visible to searchers until the next
+    <code>FreeSpaceMapVacuum</code> call, which updates the upper level pages."
+  </p>
+
+  <p>
+    So when does that call happen? <code>vacuumlazy.c</code> has exactly three
+    answers, and none of them is "continuously":
+  </p>
+
+  <ul>
+    <li>After every index-vacuuming cycle — that is, every time the store of
+      dead row ids fills up, forcing a pass over each index and a second pass
+      over the heap. The size of that store is
+      <code>maintenance_work_mem</code>.</li>
+    <li>On a table with <b>no indexes at all</b>, every
+      <code>VACUUM_FSM_EVERY_PAGES</code> blocks, a constant defined as
+      8&nbsp;GB worth.</li>
+    <li>Once at the very end, covering everything not yet propagated.</li>
+  </ul>
+
+  <p>
+    That is why the memory slider behaves backwards. More memory means the dead
+    row ids fit in one store, which means one index pass, which means the upper
+    levels are refreshed exactly once — when the vacuum finishes. Less memory
+    means more cycles, and every cycle is also a moment when the space freed so
+    far becomes findable. At 16&nbsp;MB the model does three cycles and the
+    first advertisement lands at t=89&nbsp;s; at 64&nbsp;MB it does one and the
+    first advertisement is at t=233&nbsp;s, when the scan ends.
+  </p>
+
+  <p>
+    <b>Do not take this as advice to lower it.</b> Each extra cycle is a
+    complete scan of every index on the table, which is usually the most
+    expensive thing a vacuum does, and the simulation charges nothing for it.
+    Trading one index pass for three to make free space visible two minutes
+    earlier is almost always a bad deal. The point of the slider is diagnostic,
+    not prescriptive: it shows you that the thing deciding whether your table
+    grows during a vacuum is a refresh schedule you did not know existed, and
+    that the schedule is a function of table size, dead-row count and a memory
+    setting, in that order.
+  </p>
+
+  <p>
+    The lever that actually helps is the length of the vacuum. Turn the
+    <b>table size</b> slider up to 32&nbsp;GB: the vacuum now takes 932&nbsp;s
+    and the first advertisement is at 355&nbsp;s. Turn it down to 1&nbsp;GB and
+    the whole vacuum finishes in 29&nbsp;s, so the blind window is 29&nbsp;s.
+    Nothing about the mechanism changed; the table just spends less time in it.
+    That is the storage argument for
+    [[postgres-table-partitioning|partitioning a large table]] and for
+    [[postgres-autovacuum-tuning|vacuuming it often enough that each pass is
+    short]], stated in a currency you can measure.
+  </p>
+
+  <p>
+    Now tick <b>vacuum is cancelled half way</b>. The first advertisement reads
+    <b>never</b>. The vacuum reached block 524,288, freed 784&nbsp;MB, wrote
+    every byte of it into the bottom level of the map, and was killed before any
+    of it reached the root. Nothing in the system will fix that until another
+    vacuum runs the table to a cycle boundary. This is the exact shape of the
+    failure people report as "autovacuum keeps running and the table keeps
+    growing": a backend that blocks on a lock an autovacuum worker holds
+    signals it to cancel, and it raises
+    <code>ERROR: canceling autovacuum task</code> and starts again from block
+    zero next time. Two carve-outs matter. A worker running to prevent
+    transaction-id wraparound is never cancelled this way —
+    <code>proc.c</code> checks <code>PROC_VACUUM_FOR_WRAPAROUND</code> before
+    signalling. And the restart is not a full redo: pages the killed pass
+    already marked all-visible in the
+    [[postgres-index-only-scans|visibility map]] are skipped, so each attempt
+    gets further. On a table that is churning fast enough, it still may not
+    reach a cycle boundary before something cancels it again.
+  </p>
+</section>
+
+<section>
+  <h2>The three places the map is deliberately not told</h2>
+
+  <p>
+    Two of the mechanisms around the FSM withhold information on purpose, and
+    one of them is the reason [[postgres-hot-updates|Heap-Only Tuple updates]]
+    work at all.
+  </p>
+
+  <p>
+    <b>On-access pruning never records anything.</b> When an ordinary
+    <code>SELECT</code> or <code>UPDATE</code> touches a page that is full or
+    nearly full, <code>heap_page_prune_opt</code> may remove superseded row
+    versions right there, without vacuum and without touching any index. It then
+    does not tell the map, and <code>pruneheap.c</code> explains why in as many
+    words: "We avoid reuse of any free space created on the page by unrelated
+    UPDATEs/INSERTs by opting to not update the FSM at this point. The free
+    space should be reused by UPDATEs to <em>this</em> page." Space freed by
+    pruning is being held back for the next HOT update on that page. If an
+    <code>INSERT</code> could grab it, the next update to a row on that page
+    would have to go to a different page and write a new entry into every index
+    on the table. The map's silence here is the feature.
+  </p>
+
+  <p>
+    <b>A backend does not ask the map most of the time.</b>
+    <code>RelationGetBufferForTuple</code> in <code>hio.c</code> first tries
+    <code>RelationGetTargetBlock</code>, a single block number cached per
+    relation in the backend's relcache entry — <code>rd_targblock</code> — which
+    is wherever that backend last successfully inserted. Only when there is no cached
+    block does it call <code>GetPageWithFreeSpace</code>; when the cached page
+    turns out to be too small it calls
+    <code>RecordAndGetPageWithFreeSpace</code>, which corrects the map entry for
+    that page and searches in the same descent. Either way, when the FSM comes
+    back empty-handed it tries the very last block of the relation before giving
+    up and extending.
+    This is why a bulk load packs pages sequentially instead of scattering rows
+    across every hole in the table, and it is also why two backends inserting at
+    once do not fight over the same page: each FSM page carries an
+    <code>fp_next_slot</code> hint so consecutive searches hand out different
+    pages.
+  </p>
+
+  <p>
+    <b>Nothing about the map is written to the write-ahead log.</b> The FSM
+    README is explicit that it "is not explicitly WAL-logged" and relies on
+    self-correction instead: writes use <code>MarkBufferDirtyHint</code> rather
+    than <code>MarkBufferDirty</code>, reads use <code>RBM_ZERO_ON_ERROR</code>
+    so a checksum failure silently zeroes the page rather than raising an error,
+    and every search that lands on a page with less space than its parent
+    promised repairs the parent before retrying. After a crash the map can be
+    wrong in both directions, and the system is designed to shrug. A map that
+    says too little costs you a relation extension; a map that says too much
+    costs you a retry.
+  </p>
+
+  <p>
+    Indexes have an FSM fork too, and it means something different there. For a
+    B-tree the map tracks <em>entirely unused pages</em>, not free space inside
+    pages, which is why <code>pg_freespace</code> on an index returns values that
+    are only meaningfully zero-or-not. That single fact is the mechanical reason
+    [[postgres-index-bloat|a B-tree index never shrinks]]: a leaf page that is
+    5% full is not in the index's free space map at all, because the map has no
+    way to describe it.
+  </p>
+
+  <p>
+    And the boundary that no setting crosses: none of this returns disk. A
+    perfectly maintained map, refreshed on every cycle, with every category
+    accurate, describes free space <em>inside a file that is still exactly as
+    large as it ever was</em>. <code>VACUUM</code> truncates only a wholly empty
+    tail of pages. Watch the last line of the decision log at any setting: in an
+    update-heavy run no page in the middle ever empties completely, and the ones
+    that do are scattered. Getting the bytes back to the operating system is a
+    rewrite, with the lock that implies — that is
+    [[postgres-vacuum-full-alternatives|VACUUM FULL and pg_repack]], and it is a
+    different decision from anything here.
+  </p>
+</section>
+
+<section>
+  <h2>Checking it on a real system</h2>
+
+  <p>
+    The map is directly readable. <code>CREATE EXTENSION pg_freespacemap;</code>
+    gives you <code>pg_freespace</code>, which reports the recorded value —
+    always a multiple of 32 — for every block:
+  </p>
+
+  <pre class="dc-code"><code>SELECT count(*)                        AS pages,
+       pg_size_pretty(sum(avail))      AS recorded_free,
+       count(*) FILTER (WHERE avail = 0)      AS pages_with_nothing,
+       count(*) FILTER (WHERE avail &gt;= 300)   AS pages_that_fit_a_300b_row
+FROM pg_freespace('orders');</code></pre>
+
+  <p>
+    Replace 300 with the stored width of the rows you are actually inserting:
+    the data plus a 24-byte header, rounded up to a multiple of 8. The gap
+    between <code>recorded_free</code> and
+    <code>pages_that_fit_a_300b_row</code> is the whole second half of this
+    lesson made concrete. If the first number is large and the second is a small
+    fraction of your page count, your free space is real and stranded, and no
+    amount of extra vacuuming will change it.
+  </p>
+
+  <p>
+    For the distribution rather than the totals, bucket it:
+  </p>
+
+  <pre class="dc-code"><code>SELECT width_bucket(avail, 0, 8192, 16) * 512 AS free_bytes_at_least,
+       count(*)
+FROM pg_freespace('orders')
+GROUP BY 1 ORDER BY 1;</code></pre>
+
+  <p>
+    A healthy table under steady churn has a broad spread. A table whose reuse
+    has failed has a tall spike in one low bucket — thousands of pages each
+    holding one row's worth of hole, all of them just under what the next row
+    asks for.
+  </p>
+
+  <p>
+    To catch the blind period itself, watch a running vacuum rather than the map.
+    <code>pg_stat_progress_vacuum</code> has a
+    <code>heap_blks_scanned</code> column and, crucially,
+    <code>index_vacuum_count</code>:
+  </p>
+
+  <pre class="dc-code"><code>SELECT p.pid, p.relid::regclass, p.phase,
+       p.heap_blks_scanned, p.heap_blks_total,
+       p.index_vacuum_count,
+       now() - a.xact_start AS running_for
+FROM pg_stat_progress_vacuum p JOIN pg_stat_activity a USING (pid);</code></pre>
+
+  <p>
+    <code>index_vacuum_count</code> is the number of refreshes that have already
+    happened. If it reads 0 on a vacuum that has been running for an hour, then
+    every byte that vacuum has freed in that hour is unfindable, and it will stay
+    unfindable until the number becomes 1. That is the single most useful column
+    on that view and almost nobody reads it that way.
+  </p>
+
+  <p>
+    Two more checks worth having. <code>pgstattuple</code> gives you the real
+    per-page truth rather than the map's rounded version —
+    <code>SELECT * FROM pgstattuple('orders');</code> returns
+    <code>free_space</code> and <code>free_percent</code> computed by actually
+    reading every page, so a large gap between that and
+    <code>sum(avail)</code> from <code>pg_freespace</code> means the map is
+    stale rather than the space missing. And the size of the fork itself is
+    <code>pg_relation_size('orders', 'fsm')</code>, which for a table of
+    <var>N</var> pages is about <var>N</var>/4,069 bottom pages plus the two
+    levels above: an 8&nbsp;GB table carries a map of roughly 2&nbsp;MB.
+  </p>
+
+  <p>
+    One last thing to unlearn. If you find advice about
+    <code>max_fsm_pages</code> and <code>max_fsm_relations</code>, it is
+    describing PostgreSQL 8.3 or earlier, where the map was a fixed-size shared
+    memory area that genuinely could overflow and genuinely did cause the
+    unbounded bloat those articles describe. PostgreSQL 8.4 replaced it with the
+    per-relation fork this lesson is about, and both settings were deleted. A
+    modern server cannot run out of free space map. It can only fail to tell you
+    about the space in time.
+  </p>
+
+  <div class="dc-quiz" id="dc-fsm-quiz">
+    <p class="dc-quiz-q">
+      An autovacuum on a 400&nbsp;GB table has been running for two hours.
+      <code>pg_stat_progress_vacuum</code> shows <code>phase</code> as
+      <code>scanning heap</code>, <code>heap_blks_scanned</code> at 60% and
+      <code>index_vacuum_count</code> at 0. The table has grown 3&nbsp;GB since
+      the vacuum started. What is happening?
+    </p>
+    <div class="dc-quiz-opts">
+      <button type="button" data-choice="slow">Vacuum is too slow — raise autovacuum_vacuum_cost_limit</button>
+      <button type="button" data-choice="horizon">An old transaction is pinning the removable cutoff, so nothing is being freed</button>
+      <button type="button" data-choice="fsm" data-correct="1">Space is being freed but not yet advertised — the upper levels of the FSM have not been refreshed once</button>
+      <button type="button" data-choice="full">The free space map is full and needs a rebuild</button>
+    </div>
+    <p class="dc-quiz-feedback" data-out="feedback" aria-live="polite"></p>
+  </div>
+
+  <p>
+    Next: the other reason a page has no room when you need it, which is that
+    the page was born full — [[postgres-hot-updates|fillfactor and HOT
+    updates]]. And when the map is healthy and the file is still four times the
+    size of its contents, [[postgres-vacuum-full-alternatives|the rewrite
+    options and what they really lock]].
+  </p>
+</section>
+
+<script>
+(function () {
+  var root = document.getElementById("dc-fsm-quiz");
+  if (!root || root.dataset.ready) return;
+  root.dataset.ready = "1";
+  var feedback = root.querySelector('[data-out="feedback"]');
+  var answers = {
+    slow: "A faster vacuum would help eventually, but it would not change the shape of this. The refresh of the FSM's upper levels happens at the end of an index-vacuum cycle and at the end of the scan, so a faster scan just moves the single refresh earlier. It does not make the space visible while the scan runs.",
+    horizon: "Possible, but the growth is the wrong evidence for it. A pinned cutoff shows up as a large 'dead but not yet removable' count in VACUUM VERBOSE, and it would leave the FSM with nothing to record. Check the cutoff, but index_vacuum_count = 0 already explains the growth on its own.",
+    fsm: "Right. RecordPageWithFreeSpace has written every freed page at the bottom level of the map, but GetPageWithFreeSpace searches from the root, and the root is refreshed only by FreeSpaceMapVacuumRange — which has not run once. Every insert in those two hours extended the file.",
+    full: "The free space map has had no fixed size since PostgreSQL 8.4. max_fsm_pages was removed then; the map is a per-relation fork that grows with the table and cannot overflow."
+  };
+  Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(root.querySelectorAll("button"), function (o) { o.dataset.state = ""; });
+      b.dataset.state = b.hasAttribute("data-correct") ? "right" : "wrong";
+      feedback.textContent = answers[b.getAttribute("data-choice")];
+    });
+  });
+})();
+</script>
