@@ -83,7 +83,7 @@ export default function RootLayout({
             <Link href="/" className="wordmark">
               Deep<span>Concepts</span>
             </Link>
-            <SearchBox />
+            <SearchBox placeholder={CORPUS.site.search.short} />
             <nav className="nav">
               <Link href="/concepts">Concepts</Link>
               <Link href="/graph">Reading order</Link>

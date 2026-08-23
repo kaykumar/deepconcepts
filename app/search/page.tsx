@@ -6,7 +6,7 @@ import { Rungs } from "@/components/LessonBody.tsx";
 export const metadata: Metadata = {
   robots: { index: false, follow: false },
   title: "Search",
-  description: "Find a concept by the symptom, not by its name.",
+  description: `${CORPUS.site.search.title}.`,
 };
 
 import { CORPUS } from "@/lib/corpus.ts";
@@ -28,13 +28,10 @@ export default async function SearchPage({
     <div className="shell" style={{ paddingTop: "3.5rem", maxWidth: "62rem" }}>
       <p className="eyebrow">Search</p>
       <h1 style={{ fontSize: "clamp(1.8rem, 4vw, 2.6rem)", margin: "0 0 1rem", maxWidth: "22ch" }}>
-        Find it by the symptom
+        {CORPUS.site.search.title}
       </h1>
       <p style={{ color: "var(--muted)", maxWidth: "60ch" }}>
-        You do not need the name of the mechanism. Describe what you are seeing —
-        the error string, the log line, the thing that is slow — and this searches{" "}
-        {total} concepts by the misconceptions and symptoms they were written to
-        answer.
+        {CORPUS.site.search.intro.replace("{n}", String(total))}
       </p>
 
       <form action="/search" method="get" style={{ margin: "2rem 0 1rem" }}>
@@ -42,7 +39,7 @@ export default async function SearchPage({
           type="search"
           name="q"
           defaultValue={query}
-          placeholder="Describe the symptom…"
+          placeholder={CORPUS.site.search.short}
           aria-label="Search concepts"
           className="search-field"
           autoFocus

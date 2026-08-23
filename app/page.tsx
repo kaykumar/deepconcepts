@@ -73,7 +73,7 @@ export default function Home() {
         <h1>{CORPUS.site.heroTitle}</h1>
         <p className="landing-lede">{CORPUS.site.heroLede}</p>
 
-        <SearchBox hero placeholder="Describe the symptom — the error, the log line, the slow thing" />
+        <SearchBox hero placeholder={CORPUS.site.search.long} />
 
         <div className="landing-try">
           <span>Try</span>

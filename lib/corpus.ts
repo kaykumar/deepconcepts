@@ -45,6 +45,14 @@ export interface CorpusConfig {
     gaId?: string;
     /** The three "what a lesson is" pillars on the landing page. */
     pillars: { title: string; body: string }[];
+    /** Search voice: masthead placeholder, hero placeholder, /search heading and intro ({n} = concept count). */
+    search: { short: string; long: string; title: string; intro: string };
+    /** About-page copy. The free/author tail sections are shared across corpora. */
+    about: {
+      title: string;
+      lede: string;
+      sections: { h: string; ps?: string[]; list?: { lead: string; body: string }[] }[];
+    };
   };
   subjects: Subject[];
   /** Subject for a stub whose slug matches no prefix. */
