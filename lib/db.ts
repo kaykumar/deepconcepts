@@ -63,6 +63,18 @@ export async function migrate(): Promise<void> {
       created_at timestamptz not null default now(),
       primary key (user_id, slug)
     );
+    -- Per-lesson feedback from signed-in readers. Read with SQL for now;
+    -- nothing on the site displays it. One row per reader per lesson,
+    -- revisable, so the latest opinion wins.
+    create table if not exists feedback (
+      user_id    bigint not null references users(id) on delete cascade,
+      slug       text not null,
+      helpful    boolean,
+      body       text not null default '',
+      created_at timestamptz not null default now(),
+      updated_at timestamptz not null default now(),
+      primary key (user_id, slug)
+    );
   `);
 }
 
@@ -181,4 +193,33 @@ export async function bookmarkSlugs(userId: number): Promise<Set<string>> {
     [userId],
   );
   return new Set(r.rows.map((x) => x.slug));
+}
+
+// --- feedback ---------------------------------------------------------------
+
+export interface Feedback {
+  helpful: boolean | null;
+  body: string;
+}
+
+export async function upsertFeedback(
+  userId: number,
+  slug: string,
+  f: Feedback,
+): Promise<void> {
+  await pool().query(
+    `insert into feedback (user_id, slug, helpful, body)
+     values ($1, $2, $3, $4)
+     on conflict (user_id, slug) do update
+       set helpful = excluded.helpful, body = excluded.body, updated_at = now()`,
+    [userId, slug, f.helpful, f.body],
+  );
+}
+
+export async function getFeedback(userId: number, slug: string): Promise<Feedback | null> {
+  const r = await pool().query(
+    `select helpful, body from feedback where user_id = $1 and slug = $2`,
+    [userId, slug],
+  );
+  return r.rows[0] ? { helpful: r.rows[0].helpful, body: r.rows[0].body } : null;
 }

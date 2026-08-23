@@ -8,8 +8,8 @@ import { resolveLinks, splitAtPaywall } from "@/lib/content/markup.ts";
 import LessonBody, { Rungs } from "@/components/LessonBody.tsx";
 import ReadNudge from "@/components/ReadNudge.tsx";
 import { authEnabled, currentUserId, PROVIDERS } from "@/lib/auth.ts";
-import { bookmarkSlugs, readSlugs } from "@/lib/db.ts";
-import { toggleBookmark, toggleRead } from "@/app/actions.ts";
+import { bookmarkSlugs, getFeedback, readSlugs, type Feedback } from "@/lib/db.ts";
+import { submitFeedback, toggleBookmark, toggleRead } from "@/app/actions.ts";
 
 type Params = { params: Promise<{ slug: string }> };
 
@@ -64,9 +64,9 @@ export default async function ConceptPage({ params }: Params) {
   // Account state. Both sets are empty for a signed-out reader, so nothing
   // below needs to branch on whether accounts are even configured.
   const uid = await currentUserId();
-  const [done, saved] = uid
-    ? await Promise.all([readSlugs(uid), bookmarkSlugs(uid)])
-    : [new Set<string>(), new Set<string>()];
+  const [done, saved, feedback] = uid
+    ? await Promise.all([readSlugs(uid), bookmarkSlugs(uid), getFeedback(uid, slug)])
+    : [new Set<string>(), new Set<string>(), null];
 
   // Structured data. LearningResource is the accurate type — these are not
   // news articles — and `isAccessibleForFree` plus the paywall marker is
@@ -152,6 +152,8 @@ export default async function ConceptPage({ params }: Params) {
           </form>
         </div>
       ) : null}
+
+      {uid && lesson ? <FeedbackForm slug={slug} existing={feedback} /> : null}
 
       <Surroundings concept={concept} done={done} />
 
@@ -240,6 +242,44 @@ function Stub({ concept }: { concept: ConceptIndexEntry }) {
         </p>
       </section>
     </div>
+  );
+}
+
+function FeedbackForm({ slug, existing }: { slug: string; existing: Feedback | null }) {
+  return (
+    <section className="feedback">
+      <p className="eyebrow" style={{ marginBottom: "0.6rem" }}>
+        {existing ? "Your feedback — recorded, edit any time" : "Was this lesson useful?"}
+      </p>
+      <form action={submitFeedback} className="feedback-form">
+        <input type="hidden" name="slug" value={slug} />
+        <div className="feedback-choice" role="radiogroup" aria-label="Was this lesson useful?">
+          <label>
+            <input type="radio" name="helpful" value="yes" defaultChecked={existing?.helpful === true} />
+            <span>Yes</span>
+          </label>
+          <label>
+            <input type="radio" name="helpful" value="no" defaultChecked={existing?.helpful === false} />
+            <span>No</span>
+          </label>
+        </div>
+        <textarea
+          name="body"
+          rows={3}
+          maxLength={4000}
+          placeholder="What was wrong, missing, or unclear? A sentence is plenty."
+          defaultValue={existing?.body ?? ""}
+          aria-label="Feedback"
+        />
+        <button className="button button--ghost" type="submit">
+          {existing ? "Update feedback" : "Send feedback"}
+        </button>
+      </form>
+      <p className="feedback-note">
+        Goes straight to the author, nowhere else. If the lesson is wrong, this
+        is how it gets fixed.
+      </p>
+    </section>
   );
 }
 

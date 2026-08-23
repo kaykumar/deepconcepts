@@ -14,6 +14,7 @@ import {
   removeBookmark,
   setWantsEmail,
   unmarkRead,
+  upsertFeedback,
 } from "@/lib/db.ts";
 
 const SLUG = /^[a-z0-9-]+$/;
@@ -60,4 +61,16 @@ export async function setEmailOptIn(form: FormData) {
   if (!uid) return;
   await setWantsEmail(uid, form.get("wants") === "1");
   revalidatePath("/me");
+}
+
+export async function submitFeedback(form: FormData) {
+  const uid = await currentUserId();
+  const slug = slugOf(form);
+  if (!uid || !slug) return;
+  const h = form.get("helpful");
+  const helpful = h === "yes" ? true : h === "no" ? false : null;
+  const body = String(form.get("body") ?? "").trim().slice(0, 4000);
+  if (helpful === null && body === "") return;
+  await upsertFeedback(uid, slug, { helpful, body });
+  revalidatePath(`/c/${slug}`);
 }
