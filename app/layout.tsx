@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { SITE } from "@/lib/site.ts";
 import { Newsreader, IBM_Plex_Mono } from "next/font/google";
 import Link from "next/link";
+import Script from "next/script";
 import SearchBox from "@/components/SearchBox.tsx";
 import "./globals.css";
 
@@ -31,6 +32,9 @@ const mono = IBM_Plex_Mono({
  */
 export const SITE_URL =
   process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000";
+
+/** Google Analytics measurement id. Empty string disables the tag entirely. */
+const GA_ID = process.env.NEXT_PUBLIC_GA_ID ?? "G-MRMD027BDD";
 
 const DESCRIPTION =
   "AI amplifies whatever understanding you bring to it. Interactive simulations of the mechanisms engineers get wrong in production — Spark shuffle, Kafka rebalancing, Postgres MVCC, agent security — so what you bring is deep. Free to read.";
@@ -116,6 +120,20 @@ export default function RootLayout({
             </a>
           </span>
         </footer>
+        {GA_ID ? (
+          <>
+            <Script
+              src={`https://www.googletagmanager.com/gtag/js?id=${GA_ID}`}
+              strategy="afterInteractive"
+            />
+            <Script id="ga" strategy="afterInteractive">
+              {`window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', '${GA_ID}');`}
+            </Script>
+          </>
+        ) : null}
       </body>
     </html>
   );
