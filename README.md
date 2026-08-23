@@ -32,8 +32,8 @@ npm run content:build     # validate the corpus and build the graph index
 npm run dev               # http://localhost:3000
 ```
 
-Nothing else is required: no database, no accounts, no native modules. The
-only runtime dependencies are Next, React and React DOM. Node 22.12 or newer.
+Nothing else is required to read: no database, no accounts. Runtime
+dependencies are Next, React, Auth.js and `pg`. Node 22.12 or newer.
 
 | Command | What it does |
 | --- | --- |
@@ -125,8 +125,13 @@ only by name, which defeats the point.
 
 ## Free, all of it
 
-Every lesson is served whole to every reader. There is no account system and
-no paywall. The `<!--PAYWALL-->` marker is still written into lesson files
+Every lesson is served whole to every reader, signed in or not. There is no
+paywall. Accounts are optional and exist only to remember what a reader has
+read and saved: sign in with Google or LinkedIn (Auth.js, JWT sessions), a
+`users` / `identities` / `progress` / `bookmarks` schema in Postgres that
+`instrumentation.ts` migrates at startup, and a dismissable nudge after the
+third lesson. With no `DATABASE_URL` the whole feature is absent — see
+`.env.example`. The `<!--PAYWALL-->` marker is still written into lesson files
 because the build uses it as a structural check (the simulation script has to
 sit above it, and nothing above it may drive an element below it), but the
 page joins both halves before sending them.
@@ -157,6 +162,8 @@ app/                  Next.js App Router — pages and the search route
 components/           Hero simulation, lesson runtime, concept cards
 lib/content/          Schema, [[link]] markup, corpus loader, graph and search
 lib/site.ts           Site name, author and profile links
+lib/auth.ts           Sign in with Google / LinkedIn (optional)
+lib/db.ts             Postgres: users, progress, bookmarks (optional)
 instrumentation.ts    Warms the search index before the first request
 content/              The corpus — concepts and lessons
 scripts/              Content build, queue, replay harness, smoke test

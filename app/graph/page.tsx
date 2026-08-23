@@ -2,6 +2,8 @@ import Link from "next/link";
 import type { Metadata } from "next";
 import { getCorpus, type ConceptIndexEntry } from "@/lib/content/store.ts";
 import { Rungs } from "@/components/LessonBody.tsx";
+import { currentUserId } from "@/lib/auth.ts";
+import { readSlugs } from "@/lib/db.ts";
 
 export const metadata: Metadata = {
   title: "Reading order",
@@ -64,6 +66,12 @@ export default async function GraphPage({
   const corpus = getCorpus();
   const memo = new Map<string, number>();
 
+  const uid = await currentUserId();
+  const done = uid ? await readSlugs(uid) : new Set<string>();
+
+  const written = (c: ConceptIndexEntry) =>
+    c.hasLesson && c.status === "published";
+
   const technologies = [...new Set(corpus.all.map((c) => c.technology))].sort();
   const raw = q.tech;
   const picked =
@@ -86,8 +94,6 @@ export default async function GraphPage({
   }
   const depths = [...byDepth.keys()].sort((a, b) => a - b);
 
-  const written = (c: ConceptIndexEntry) =>
-    c.hasLesson && c.status === "published";
 
   return (
     <div className="shell" style={{ paddingTop: "3.5rem" }}>
@@ -105,6 +111,9 @@ export default async function GraphPage({
         {picked
           ? `Each step assumes everything above it. ${inScope.length} concepts in ${picked}.`
           : `These ${inScope.length} concepts assume nothing — any of them is a place to start. Pick a system for the full path through it.`}
+        {uid && picked
+          ? ` You have read ${inScope.filter((c) => done.has(c.slug)).length} of the ${inScope.filter(written).length} written.`
+          : null}
       </p>
 
       <nav className="path-tabs" aria-label="Choose a system">
@@ -174,10 +183,16 @@ export default async function GraphPage({
                     .filter(Boolean)
                     .slice(0, 3);
                   return (
-                    <li key={c.slug} className="path-item" data-written={written(c) ? "1" : undefined}>
+                    <li
+                      key={c.slug}
+                      className="path-item"
+                      data-written={written(c) ? "1" : undefined}
+                      data-read={done.has(c.slug) ? "1" : undefined}
+                    >
                       <Link href={`/c/${c.slug}`} className="path-title">
                         {c.title}
                       </Link>
+                      {done.has(c.slug) ? <span className="read-mark">read</span> : null}
 
                       <p className="path-why">
                         {written(c)

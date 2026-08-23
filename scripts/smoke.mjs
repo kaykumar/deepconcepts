@@ -53,10 +53,16 @@ check("an unknown slug 404s", missing.status === 404, `got ${missing.status}`);
 const stub = await get("/c/spark-broadcast-join");
 check("a queued concept still has a page", stub.status === 200, `got ${stub.status}`);
 
-for (const gone of ["/signin", "/join", "/account", "/api/progress"]) {
+for (const gone of ["/signin", "/join", "/account"]) {
   const r = await get(gone);
   check(`${gone} is gone`, r.status === 404, `got ${r.status}`);
 }
+
+// Accounts are optional. Whatever the server's configuration, a signed-out
+// reader must still get every lesson whole, and never a wall.
+const me = await get("/me");
+check("/me answers for a signed-out reader", me.status === 200 || me.status === 307, `got ${me.status}`);
+check("no wall text on a lesson", !/sign in to (read|continue)/i.test(anon.body));
 
 const search = await get("/api/search?q=job%20stuck");
 check("search API answers", search.status === 200 && search.body.includes('"hits"'));

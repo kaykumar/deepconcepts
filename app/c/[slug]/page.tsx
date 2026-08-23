@@ -6,6 +6,10 @@ import type { Metadata } from "next";
 import { getCorpus, previewsFor, readLesson, type ConceptIndexEntry } from "@/lib/content/store.ts";
 import { resolveLinks, splitAtPaywall } from "@/lib/content/markup.ts";
 import LessonBody, { Rungs } from "@/components/LessonBody.tsx";
+import ReadNudge from "@/components/ReadNudge.tsx";
+import { authEnabled, currentUserId, PROVIDERS } from "@/lib/auth.ts";
+import { bookmarkSlugs, readSlugs } from "@/lib/db.ts";
+import { toggleBookmark, toggleRead } from "@/app/actions.ts";
 
 type Params = { params: Promise<{ slug: string }> };
 
@@ -56,6 +60,13 @@ export default async function ConceptPage({ params }: Params) {
   const readable =
     concept.status === "published" || process.env.NODE_ENV !== "production";
   const lesson = concept.hasLesson && readable ? readLesson(slug) : null;
+
+  // Account state. Both sets are empty for a signed-out reader, so nothing
+  // below needs to branch on whether accounts are even configured.
+  const uid = await currentUserId();
+  const [done, saved] = uid
+    ? await Promise.all([readSlugs(uid), bookmarkSlugs(uid)])
+    : [new Set<string>(), new Set<string>()];
 
   // Structured data. LearningResource is the accurate type — these are not
   // news articles — and `isAccessibleForFree` plus the paywall marker is
@@ -111,6 +122,8 @@ export default async function ConceptPage({ params }: Params) {
             ) : (
               <span className="tag tag--hot">not written yet</span>
             )}
+            {done.has(slug) ? <span className="tag tag--calm">read</span> : null}
+            {saved.has(slug) ? <span className="tag">saved</span> : null}
           </div>
         </header>
 
@@ -121,10 +134,30 @@ export default async function ConceptPage({ params }: Params) {
         )}
       </article>
 
-      <Surroundings concept={concept} />
+      {uid && lesson ? (
+        <div className="reader-actions">
+          <form action={toggleRead}>
+            <input type="hidden" name="slug" value={slug} />
+            <input type="hidden" name="state" value={done.has(slug) ? "read" : "unread"} />
+            <button className="button button--ghost" type="submit">
+              {done.has(slug) ? "✓ Read — mark unread" : "Mark as read"}
+            </button>
+          </form>
+          <form action={toggleBookmark}>
+            <input type="hidden" name="slug" value={slug} />
+            <input type="hidden" name="state" value={saved.has(slug) ? "saved" : "unsaved"} />
+            <button className="button button--ghost" type="submit">
+              {saved.has(slug) ? "★ Saved — remove" : "☆ Save for later"}
+            </button>
+          </form>
+        </div>
+      ) : null}
+
+      <Surroundings concept={concept} done={done} />
 
       {concept.evidence.length > 0 ? <Evidence concept={concept} /> : null}
 
+      {authEnabled && !uid && lesson ? <ReadNudge slug={slug} providers={PROVIDERS} /> : null}
     </div>
   );
 }
@@ -210,7 +243,7 @@ function Stub({ concept }: { concept: ConceptIndexEntry }) {
   );
 }
 
-function Surroundings({ concept }: { concept: ConceptIndexEntry }) {
+function Surroundings({ concept, done }: { concept: ConceptIndexEntry; done: Set<string> }) {
   const corpus = getCorpus();
   const groups: { title: string; note: string; items: { slug: string; note?: string }[] }[] = [
     {
@@ -277,6 +310,7 @@ function Surroundings({ concept }: { concept: ConceptIndexEntry }) {
                   >
                     {target.title}
                   </Link>
+                  {done.has(item.slug) ? <span className="read-mark">read</span> : null}
                   {item.note ? (
                     <p
                       style={{

@@ -4,6 +4,7 @@ import { Newsreader, IBM_Plex_Mono } from "next/font/google";
 import Link from "next/link";
 import Script from "next/script";
 import SearchBox from "@/components/SearchBox.tsx";
+import AccountMenu from "@/components/AccountMenu.tsx";
 import "./globals.css";
 
 /*
@@ -92,6 +93,7 @@ export default function RootLayout({
               <a href={SITE.linkedin} rel="me noopener" target="_blank">
                 LinkedIn
               </a>
+              <AccountMenu />
             </nav>
           </div>
         </header>

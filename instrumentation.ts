@@ -11,4 +11,12 @@ export async function register() {
   const t = performance.now();
   getSearchIndex();
   console.log(`search index warm in ${Math.round(performance.now() - t)}ms`);
+
+  const { dbConfigured, migrate } = await import("./lib/db.ts");
+  if (dbConfigured) {
+    await migrate();
+    console.log("database schema up to date");
+  } else {
+    console.log("no DATABASE_URL — running without accounts");
+  }
 }
