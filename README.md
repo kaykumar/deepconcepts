@@ -32,11 +32,8 @@ npm run content:build     # validate the corpus and build the graph index
 npm run dev               # http://localhost:3000
 ```
 
-Nothing else is required. Membership uses Node's built-in SQLite at
-`data/deepconcepts.db` — no database server, no native modules. Stripe is
-optional; without keys the site runs in local billing mode and `/account`
-offers a clearly-labelled switch that grants access so gating can be tested.
-That switch refuses to work when `NODE_ENV=production`.
+Nothing else is required: no database, no accounts, no native modules. The
+only runtime dependencies are Next, React and React DOM. Node 22.12 or newer.
 
 | Command | What it does |
 | --- | --- |
@@ -45,7 +42,7 @@ That switch refuses to work when `NODE_ENV=production`.
 | `npm run content:check` | Validate only, no writes — use in CI |
 | `npm run queue` | What to write next, ranked by inbound demand |
 | `npm run build` | Content build + production build |
-| `npm run db:reset` | Drop local accounts and progress |
+| `npm run smoke` | Fetch real pages from a running server and assert every lesson is served whole |
 
 ## Adding a lesson
 
@@ -126,22 +123,21 @@ Search is in the masthead on every page (press `/` to focus) and at `/search`.
 **When adding a lesson, fill in `symptoms`.** A concept without it is findable
 only by name, which defeats the point.
 
-## Membership
+## Free, all of it
 
-Free accounts read `tier: "free"` lessons in full and the preview of everything
-else. The preview boundary is the `<!--PAYWALL-->` marker, and the gated half is
-**never sent to a non-subscriber's browser** — it is cut server-side, not hidden
-with CSS.
+Every lesson is served whole to every reader. There is no account system and
+no paywall. The `<!--PAYWALL-->` marker is still written into lesson files
+because the build uses it as a structural check (the simulation script has to
+sit above it, and nothing above it may drive an element below it), but the
+page joins both halves before sending them.
 
-For real payments set `STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID` and
-`STRIPE_WEBHOOK_SECRET` (see `.env.example`). Checkout and the billing portal
-are hosted by Stripe; subscription state is applied from the webhook, so a
-reader who closes the tab after paying still gets access. Webhook signatures are
-verified and event ids are recorded, so redelivery is a no-op.
+## Deploying
 
-```bash
-stripe listen --forward-to localhost:3000/api/stripe/webhook
-```
+A plain Node process: `npm run build` then `npm start`, honouring `PORT`. Set
+`NEXT_PUBLIC_SITE_URL` to the public origin **before building** — canonicals,
+Open Graph, robots and the sitemap are baked in at build time. The search
+index (~2s) is built at startup by `instrumentation.ts`, so keep one process
+alive rather than scaling to zero.
 
 ## Design
 
