@@ -153,18 +153,12 @@ is legible before it is read.
 ## Layout
 
 ```
-app/                  Next.js App Router — pages, server actions, API routes
+app/                  Next.js App Router — pages and the search route
 components/           Hero simulation, lesson runtime, concept cards
-lib/content/          Schema, [[link]] markup, corpus loader and graph builder
-lib/db.ts             SQLite membership store (node:sqlite)
-lib/auth.ts           Sessions, scrypt passwords
-lib/billing.ts        Stripe over fetch, optional
+lib/content/          Schema, [[link]] markup, corpus loader, graph and search
+lib/site.ts           Site name, author and profile links
+instrumentation.ts    Warms the search index before the first request
 content/              The corpus — concepts and lessons
-scripts/              Content build, queue, db reset
-.claude/skills/       The three pipeline agents
+scripts/              Content build, queue, replay harness, smoke test
+.claude/skills/       The pipeline agents
 ```
-
-## Moving off SQLite
-
-`lib/db.ts` is the only file that touches the database and the schema avoids
-SQLite-specific types. Swapping in Postgres is a driver change in that one file.
