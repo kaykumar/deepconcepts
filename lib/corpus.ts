@@ -35,10 +35,16 @@ export interface CorpusConfig {
     description: string;
     /** Small line above the landing headline. */
     heroEyebrow: string;
+    /** Landing headline. */
+    heroTitle: string;
+    /** Landing lede paragraph, plain text. */
+    heroLede: string;
     /** First line of the footer. */
     footer: string;
     /** Google Analytics measurement id; empty disables the tag. */
     gaId?: string;
+    /** The three "what a lesson is" pillars on the landing page. */
+    pillars: { title: string; body: string }[];
   };
   subjects: Subject[];
   /** Subject for a stub whose slug matches no prefix. */

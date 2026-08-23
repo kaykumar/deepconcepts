@@ -70,13 +70,8 @@ export default function Home() {
     <div className="shell">
       <section className="landing-hero">
         <p className="eyebrow">{CORPUS.site.heroEyebrow}</p>
-        <h1>Understand the mechanism. Then hand it to AI.</h1>
-        <p className="landing-lede">
-          AI is a sword: decisive in a ninja&rsquo;s hands, a danger to an
-          amateur&rsquo;s — the blade is the same. What differs is what the hand
-          already knows. Every lesson here is a <strong>working model</strong> of
-          a real system you can operate, so that what you bring to AI is deep.
-        </p>
+        <h1>{CORPUS.site.heroTitle}</h1>
+        <p className="landing-lede">{CORPUS.site.heroLede}</p>
 
         <SearchBox hero placeholder="Describe the symptom — the error, the log line, the slow thing" />
 
@@ -153,30 +148,12 @@ export default function Home() {
       <section style={{ marginTop: "5rem" }}>
         <p className="eyebrow">What a lesson is</p>
         <div className="pillars">
-          <div>
-            <h3>A mechanism you operate</h3>
-            <p>
-              Not a diagram of the thing — the thing. Move a parameter and watch
-              the system react, including into the states where the usual advice
-              stops working.
-            </p>
-          </div>
-          <div>
-            <h3>Built around one wrong belief</h3>
-            <p>
-              Every lesson names the specific misconception it exists to delete.
-              The expensive bugs are not in what engineers find hard; they are
-              in what engineers are sure they already understand.
-            </p>
-          </div>
-          <div>
-            <h3>Checked against the source</h3>
-            <p>
-              Claims are verified against the project&rsquo;s code, RFCs and
-              papers, and every number in the prose is produced by the
-              simulation on the page. Lessons that turn out wrong come down.
-            </p>
-          </div>
+          {CORPUS.site.pillars.map((p) => (
+            <div key={p.title}>
+              <h3>{p.title}</h3>
+              <p>{p.body}</p>
+            </div>
+          ))}
         </div>
       </section>
 
