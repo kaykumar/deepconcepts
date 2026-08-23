@@ -19,7 +19,14 @@ interface Hit {
  * concept names, so results lead with the misconception — that is the line
  * that tells a reader "yes, this is my problem".
  */
-export default function SearchBox() {
+export default function SearchBox({
+  hero = false,
+  placeholder = "Describe the symptom…",
+}: {
+  /** Large, centred variant for the landing page. */
+  hero?: boolean;
+  placeholder?: string;
+}) {
   const [q, setQ] = useState("");
   const [hits, setHits] = useState<Hit[]>([]);
   const [open, setOpen] = useState(false);
@@ -97,12 +104,13 @@ export default function SearchBox() {
   }
 
   return (
-    <div className="searchbox" ref={box}>
+    <div className={hero ? "searchbox searchbox--hero" : "searchbox"} ref={box}>
       <input
         ref={input}
         type="search"
         value={q}
-        placeholder="Describe the symptom…"
+        placeholder={placeholder}
+        autoFocus={hero}
         aria-label="Search concepts by symptom or name"
         autoComplete="off"
         onChange={(e) => setQ(e.target.value)}
