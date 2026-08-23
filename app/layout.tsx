@@ -87,12 +87,6 @@ export default function RootLayout({
               <Link href="/concepts">Concepts</Link>
               <Link href="/graph">Reading order</Link>
               <Link href="/about">About</Link>
-              <a href={SITE.github} rel="me noopener" target="_blank">
-                GitHub
-              </a>
-              <a href={SITE.linkedin} rel="me noopener" target="_blank">
-                LinkedIn
-              </a>
               <AccountMenu />
             </nav>
           </div>
