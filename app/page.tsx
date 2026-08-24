@@ -53,12 +53,10 @@ function topicsOf(all: ConceptIndexEntry[]): Topic[] {
 
 export default function Home() {
   const corpus = getCorpus();
-  // A subject with nothing published is a dead end, not a facet — except in a
-  // brand-new corpus where nothing is published yet; then the queued tiles ARE
-  // the site, and hiding them would render a blank page.
-  const anyPublished = corpus.published.length > 0;
+  // A subject with nothing published is a dead end in a mature corpus, but in
+  // one being built out the queued tiles ARE the site. The corpus decides.
   const topics = topicsOf(corpus.all).filter((t) =>
-    anyPublished ? t.published > 0 : t.total > 0,
+    CORPUS.showQueuedSubjects ? t.total > 0 : t.published > 0,
   );
   const published = corpus.published.length;
   // corpus.published is alphabetical; newest first needs the date.

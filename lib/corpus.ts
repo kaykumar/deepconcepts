@@ -61,6 +61,12 @@ export interface CorpusConfig {
   try: string[];
   /** Slug of the lesson demoed on the landing page, when the corpus has one wired. */
   demoLesson?: string;
+  /**
+   * Show landing tiles for subjects with only queued concepts. On while a
+   * corpus is being built out (the queue IS the site); off once mature, where
+   * an empty subject tile is a dead end.
+   */
+  showQueuedSubjects?: boolean;
 }
 
 export const CORPUS_ID = process.env.CORPUS ?? "engineering";
