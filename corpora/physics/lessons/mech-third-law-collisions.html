@@ -388,10 +388,16 @@
     if (kg < 1) return sep(snap(kg * 1000).toFixed(0)) + " g";
     return sep(snap(kg).toFixed(0)) + " kg";
   }
+  // Unit branch and printed digits both come from the display-rounded value:
+  // promote to the larger unit exactly when the smaller unit's display would
+  // round past its ceiling (999.95 kN -> "1,000.0 kN" is promoted to
+  // "1.00 MN"; 999.95 N to "1.0 kN"; 0.9995 N to "1.0 N"). Branching on the
+  // raw float instead lets a true 1 MN that float-lands at 999,999.99999999 N
+  // print "1,000.0 kN" — one true value, two strings (PHYSICS-CASE-LAW).
   function fmtForce(N) { // N: newtons, magnitude >= 0
-    if (N >= 1e6) return snap(N / 1e6).toFixed(2) + " MN";
-    if (N >= 1e3) return sep(snap(N / 1e3).toFixed(1)) + " kN";
-    if (N >= 1) return snap(N).toFixed(1) + " N";
+    if (snap(N / 1e6) >= 0.99995) return snap(N / 1e6).toFixed(2) + " MN";
+    if (snap(N / 1e3) >= 0.99995) return sep(snap(N / 1e3).toFixed(1)) + " kN";
+    if (snap(N) >= 0.9995) return snap(N).toFixed(1) + " N";
     return snap(N).toFixed(3) + " N"; // includes exact zero -> "0.000 N"
   }
   // Shared ladder for velocities (m/s) and accelerations (m/s^2): base unit
@@ -402,23 +408,25 @@
   function fmtLadder(x, base) {
     var scales = [[base, 1], ["m" + base, 1e-3], ["µ" + base, 1e-6], ["n" + base, 1e-9]];
     if (x === 0) return "0.00 " + base;
-    if (x >= 0.01) return snap(x).toFixed(2) + " " + base;
+    if (snap(x) >= 0.01) return sep(snap(x).toFixed(2)) + " " + base;
     for (var i = 1; i < scales.length; i++) {
-      if (x / scales[i][1] >= 0.9995) return snap(x / scales[i][1]).toFixed(2) + " " + scales[i][0];
+      if (snap(x / scales[i][1]) >= 0.9995) return snap(x / scales[i][1]).toFixed(2) + " " + scales[i][0];
     }
     return snap(x / 1e-9).toFixed(3) + " n" + base;
   }
   function fmtDv(x) { return fmtLadder(x, "m/s"); }
   function fmtAcc(a) { // a: m/s^2, magnitude; append g only when it rounds to >= 0.1 g
     var s = fmtLadder(a, "m/s²");
-    if (a >= 0.98) s += " = " + snap(a / G).toFixed(1) + " g";
+    if (snap(a) >= 0.98) s += " = " + snap(a / G).toFixed(1) + " g";
     return s;
   }
+  // Same display-rounded promotion as fmtForce: 999.95 kJ -> "1.00 MJ",
+  // 999.995 J -> "1.0 kJ", 9.995 mJ -> "0.01 J".
   function fmtEnergy(E) { // E: joules, magnitude
     if (E === 0) return "0.0 kJ";
-    if (E >= 1e6) return snap(E / 1e6).toFixed(2) + " MJ";
-    if (E >= 1e3) return sep(snap(E / 1e3).toFixed(1)) + " kJ";
-    if (E >= 0.01) return snap(E).toFixed(2) + " J";
+    if (snap(E / 1e6) >= 0.99995) return snap(E / 1e6).toFixed(2) + " MJ";
+    if (snap(E / 1e3) >= 0.999995) return sep(snap(E / 1e3).toFixed(1)) + " kJ";
+    if (snap(E) >= 0.009995) return snap(E).toFixed(2) + " J";
     return snap(E * 1000).toFixed(2) + " mJ";
   }
   function fmtMom(p, dec) { return sep(snap(Math.abs(p)).toFixed(dec)); } // kg·m/s
@@ -428,7 +436,7 @@
     return (0).toFixed(dec);
   }
   function fmtRatio(r) {
-    if (r >= 99.95) return sep(String(Math.round(r))) + "×";
+    if (snap(r) >= 99.95) return sep(String(Math.round(r))) + "×";
     return snap(r).toFixed(1) + "×";
   }
   function speedPhrase(v) { // v: signed m/s, forward positive
