@@ -87,6 +87,33 @@ against a feather"), or cite the side you take. And review must open the
 evidence URLs: the defect was visible only by comparing prose against the
 lesson's own citation.
 
+## mech-third-law-collisions — the formatter branched on one value and rounded another (review round 1)
+
+The writer fixed "1000.00 nm/s" dust in the velocity ladder with a 0.9995
+promotion threshold — structurally sound; the reviewer's sweep proved
+sub-units can never print "1000.00" there. But the sibling formatters kept
+the same defect class: `fmtForce` chose its unit branch on the raw float
+(`if (N >= 1e6) … MN`) and then printed `snap(N/1e3).toFixed(1)`. A state
+whose force is algebraically exactly 1 MN can float-land at
+999,999.99999999 N, miss the MN branch, and have snap-plus-toFixed round it
+back up — both heroes read **"1,000.0 kN"**. Reachable, from a numeric scan
+of all 72.65M slider states for boundary bands, then driving the real
+`render()` at the hits: truck 1,000 kg at 30 m/s, car 2,000 kg at 30 m/s,
+e 0.25, dt 0.05 prints "1,000.0 kN"; truck 5,000 kg at 20 m/s, car
+4,000 kg at 30 m/s, e 0.80 prints "1,000.0 kJ" at every contact time. The
+same true value printed two different strings at different states
+("1.00 MN" elsewhere) — the exact promise the sim's own snap() comment
+made ("one true value always prints one string"). A uniform sweep grid
+never landed on the bands; only solving for the boundary states found them.
+
+**Rule:** the unit branch and the printed digits must be computed from one
+value rounded the way the display rounds — promote when the *display*
+value rounds past the boundary (the ladder's 0.9995 fix, generalised), not
+when the raw float clears it. And a "no dust at unit boundaries" check
+must construct the boundary states — solve for slider settings whose true
+value lies within half a printed digit of each formatter's thresholds and
+drive those — because no affordable uniform grid will land on them.
+
 ## thermo-heat-vs-temperature — readMinutes claimed 8 for a 15-minute page
 
 Every physics figure on the page survived a 66-check document-order replay
