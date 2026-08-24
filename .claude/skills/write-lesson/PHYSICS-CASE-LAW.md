@@ -67,3 +67,22 @@ gravity-in-orbit confusion the FCI probes, on the page meant to remove it.
 force-inventory treatment as the sim: list the forces on each body, then
 say what follows. An example that contradicts the law being taught is a
 defect of the same severity as a wrong readout.
+
+## mech-heavier-falls-faster — a vivid ratio asserted on the disputed side of its own source
+
+The lesson cited NASA's Apollo 15 hammer-feather page as evidence and — 
+correctly — left the feather's mass unstated, because NASA and NSSDC figures
+disagree and a real falcon feather's plausible mass (~1–2 g) is far from the
+0.03 kg in the record. Then one sentence quietly took a side anyway: "A
+thousand-fold mass ratio, and the vacuum never noticed it." Against the
+cited page's own 1.32 kg / 0.03 kg, the ratio is 44:1 — the vivid number was
+off by ~23× relative to the only citable figure. Caught by fetching the
+evidence URL and dividing; no simulation check could have seen it.
+
+**Rule:** a flagged source discrepancy quarantines every number it touches —
+including derived ones like ratios, not just the disputed figure itself. If
+the mass is too disputed to print, so is the mass ratio. Write the sentence
+so it is true under every reading of the sources ("kilograms of hammer
+against a feather"), or cite the side you take. And review must open the
+evidence URLs: the defect was visible only by comparing prose against the
+lesson's own citation.

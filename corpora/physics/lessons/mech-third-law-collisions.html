@@ -370,20 +370,29 @@
   var G = 9.8; // m/s^2, only used to express accelerations in g
 
   // ---- formatting ---------------------------------------------------------
+  // Every toFixed goes through snap() first. The same displayed quantity can
+  // be reached by algebraically identical float routes that sit a few ulps
+  // apart; when the true value lies exactly on a rounding boundary (e.g.
+  // 162.75 kN, reachable because the control grid is all small rationals),
+  // unsnapped toFixed can print either neighbour. Snapping to a 1e-8 grid
+  // merges the float twins so one true value always prints one string; the
+  // 14,400-state sweep cross-checks an independent computation route under
+  // the same convention.
+  function snap(x) { return Math.round(x * 1e8) / 1e8; }
   function sep(s) {
     var p = String(s).split(".");
     p[0] = p[0].replace(/\B(?=(\d{3})+(?!\d))/g, ",");
     return p.join(".");
   }
   function fmtMass(kg) {
-    if (kg < 1) return sep((kg * 1000).toFixed(0)) + " g";
-    return sep(kg.toFixed(0)) + " kg";
+    if (kg < 1) return sep(snap(kg * 1000).toFixed(0)) + " g";
+    return sep(snap(kg).toFixed(0)) + " kg";
   }
   function fmtForce(N) { // N: newtons, magnitude >= 0
-    if (N >= 1e6) return (N / 1e6).toFixed(2) + " MN";
-    if (N >= 1e3) return sep((N / 1e3).toFixed(1)) + " kN";
-    if (N >= 1) return N.toFixed(1) + " N";
-    return N.toFixed(3) + " N"; // includes exact zero -> "0.000 N"
+    if (N >= 1e6) return snap(N / 1e6).toFixed(2) + " MN";
+    if (N >= 1e3) return sep(snap(N / 1e3).toFixed(1)) + " kN";
+    if (N >= 1) return snap(N).toFixed(1) + " N";
+    return snap(N).toFixed(3) + " N"; // includes exact zero -> "0.000 N"
   }
   // Shared ladder for velocities (m/s) and accelerations (m/s^2): base unit
   // down to 0.01, then the largest sub-unit that reads >= 1. A truck nudged
@@ -393,26 +402,26 @@
   function fmtLadder(x, base) {
     var scales = [[base, 1], ["m" + base, 1e-3], ["µ" + base, 1e-6], ["n" + base, 1e-9]];
     if (x === 0) return "0.00 " + base;
-    if (x >= 0.01) return x.toFixed(2) + " " + base;
+    if (x >= 0.01) return snap(x).toFixed(2) + " " + base;
     for (var i = 1; i < scales.length; i++) {
-      if (x / scales[i][1] >= 0.9995) return (x / scales[i][1]).toFixed(2) + " " + scales[i][0];
+      if (x / scales[i][1] >= 0.9995) return snap(x / scales[i][1]).toFixed(2) + " " + scales[i][0];
     }
-    return (x / 1e-9).toFixed(3) + " n" + base;
+    return snap(x / 1e-9).toFixed(3) + " n" + base;
   }
   function fmtDv(x) { return fmtLadder(x, "m/s"); }
   function fmtAcc(a) { // a: m/s^2, magnitude; append g only when it rounds to >= 0.1 g
     var s = fmtLadder(a, "m/s²");
-    if (a >= 0.98) s += " = " + (a / G).toFixed(1) + " g";
+    if (a >= 0.98) s += " = " + snap(a / G).toFixed(1) + " g";
     return s;
   }
   function fmtEnergy(E) { // E: joules, magnitude
     if (E === 0) return "0.0 kJ";
-    if (E >= 1e6) return (E / 1e6).toFixed(2) + " MJ";
-    if (E >= 1e3) return sep((E / 1e3).toFixed(1)) + " kJ";
-    if (E >= 0.01) return E.toFixed(2) + " J";
-    return (E * 1000).toFixed(2) + " mJ";
+    if (E >= 1e6) return snap(E / 1e6).toFixed(2) + " MJ";
+    if (E >= 1e3) return sep(snap(E / 1e3).toFixed(1)) + " kJ";
+    if (E >= 0.01) return snap(E).toFixed(2) + " J";
+    return snap(E * 1000).toFixed(2) + " mJ";
   }
-  function fmtMom(p, dec) { return sep(Math.abs(p).toFixed(dec)); } // kg·m/s
+  function fmtMom(p, dec) { return sep(snap(Math.abs(p)).toFixed(dec)); } // kg·m/s
   function signedMom(p, dec) {
     if (p > 0) return "+" + fmtMom(p, dec);
     if (p < 0) return "-" + fmtMom(p, dec);
@@ -420,7 +429,7 @@
   }
   function fmtRatio(r) {
     if (r >= 99.95) return sep(String(Math.round(r))) + "×";
-    return r.toFixed(1) + "×";
+    return snap(r).toFixed(1) + "×";
   }
   function speedPhrase(v) { // v: signed m/s, forward positive
     if (Math.abs(v) < 1e-9) return "at rest";
