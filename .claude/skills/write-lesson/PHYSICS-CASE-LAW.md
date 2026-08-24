@@ -86,3 +86,21 @@ so it is true under every reading of the sources ("kilograms of hammer
 against a feather"), or cite the side you take. And review must open the
 evidence URLs: the defect was visible only by comparing prose against the
 lesson's own citation.
+
+## thermo-heat-vs-temperature — readMinutes claimed 8 for a 15-minute page
+
+Every physics figure on the page survived a 66-check document-order replay
+and a 12,120-state sweep untouched — the record's metadata was the defect.
+The writer set `readMinutes: 8` on 2,305 words of prose (script and style
+stripped) plus roughly twenty instructed control manipulations. The corpus's
+one published calibration point (mech-force-and-motion: 1,500 words, 10
+minutes) puts this page near 15; an independent estimate (200 wpm reading
+plus ~8 s per instructed interaction) lands at 14. Eight was not a rounding
+of anything measurable. Corrected to 14 at publication.
+
+**Rule:** readMinutes is a measured quantity like any other readout: strip
+markup, count words, divide by the corpus's demonstrated effective rate
+(~150 wpm including interaction time), and round. The reviewer recomputes
+it the same way and treats a large shortfall as a defect — an interactive
+lesson billed at half its real length breaks the reader's trust before the
+first slider moves.
