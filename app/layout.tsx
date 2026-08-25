@@ -6,6 +6,7 @@ import Link from "next/link";
 import Script from "next/script";
 import SearchBox from "@/components/SearchBox.tsx";
 import AccountMenu from "@/components/AccountMenu.tsx";
+import SimControlFill from "@/components/SimControlFill.tsx";
 import "./globals.css";
 
 /*
@@ -93,6 +94,7 @@ export default function RootLayout({
           </div>
         </header>
 
+        <SimControlFill />
         <main>{children}</main>
 
         <footer className="footer shell">

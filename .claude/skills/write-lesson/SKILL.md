@@ -115,7 +115,12 @@ hover card showing that concept's summary and misconception.
 ## The instrument kit
 
 The generic simulation chrome lives in `app/globals.css`. Use these classes —
-do not restyle them. Consistency across lessons is what lets a reader understand
+do not restyle them. The primitives render as bench-instrument controls
+globally (range = fader with filled track and LED value chip, checkbox = DIP
+switch, radio = selector key with indicator lamp, select = flat selector):
+plain `<input>`/`<select>` markup gets all of it for free, so never add
+per-lesson control CSS. The track fill uses a `--p` property set by app
+chrome — a sim must never read or depend on it. Consistency across lessons is what lets a reader understand
 a new simulation before reading its caption.
 
 | Class | What it is |
