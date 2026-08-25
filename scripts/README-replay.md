@@ -79,6 +79,14 @@ the harness reported "0 problems" having tested nothing.
    but each radio now also exists with a live `.checked`, so
    `forEach(r => { if (r.checked) … })` works.
 
+4. **`:checked` was parsed and then ignored**, and **`.value` does not select a
+   radio.** Together these made a radio-driven sim report one option for every
+   setting — silently, with no warning, sweeping green. `collect()` now honours
+   `:checked`, and `set()` routes a radio write through its group so the
+   selection actually changes. Drive a radio group by EITHER the group name or
+   any member's `data-in`; both work, and `s.state` reports the group's
+   selection rather than the member's own option.
+
 If a sweep comes back suspiciously clean, drive one control to both extremes and
 assert the readout *changed*. A control that cannot move is the failure this
 harness is worst at seeing.

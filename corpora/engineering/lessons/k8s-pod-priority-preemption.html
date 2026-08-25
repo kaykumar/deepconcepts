@@ -216,6 +216,7 @@
     out[n.getAttribute("data-out")] = n;
   });
   var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
+  function plural(n, one, many) { return n + " " + (Math.round(n) === 1 ? one : many); }
 
   // HighestUserDefinablePriority is 1000000000; SystemCriticalPriority is twice that.
   var PRIOS = [
@@ -299,7 +300,10 @@
   function selectVictimsOnNode(node, p, log) {
     var cands = node.pods.filter(function (x) { return x.prio < p.prio; });
     if (!cands.length) {
-      log.push({ kind: "reject", text: node.name + ": No preemption victims found for incoming pod. Every pod here is at priority " + Math.min.apply(null, node.pods.length ? node.pods.map(function (x) { return x.prio; }) : [0]) + " or above, and a victim must have strictly lower priority than the preemptor." });
+      log.push({ kind: "reject", text: node.name + ": No preemption victims found for incoming pod. " +
+        (node.pods.length
+          ? "Every pod here is at priority " + Math.min.apply(null, node.pods.map(function (x) { return x.prio; })) + " or above, and a victim must have strictly lower priority than the preemptor."
+          : "This node is empty, so there is nothing to preempt — it simply is not big enough.") });
       return null;
     }
     var freedAll = 0;
@@ -335,6 +339,12 @@
     var built = build(p);
     var nodes = built.nodes;
     var log = [];
+
+    if (built.unplaced) {
+      log.push({ kind: "reject", text: plural(built.unplaced, "pod", "pods") +
+        " could not be placed at all — the cluster is full before the incoming pod is even considered. " +
+        "Preemption reasons only about the pods that are running." });
+    }
 
     var totalPreemptible = 0, bestNodePreemptible = 0;
     nodes.forEach(function (n) {
@@ -502,8 +512,8 @@
     out["nodes-view"].innerHTML = html;
     out["nodes-view"].setAttribute(
       "aria-label",
-      p.nodes + " nodes; incoming pod " + p.pcpu + "m at priority " + p.prio + "; outcome " +
-      r.outcome + "; " + r.victims.length + " pods killed; " + (r.totalPreemptible / 1000).toFixed(1) +
+      plural(p.nodes, "node", "nodes") + "; incoming pod " + p.pcpu + "m at priority " + p.prio + "; outcome " +
+      r.outcome + "; " + plural(r.victims.length, "pod killed", "pods killed") + "; " + (r.totalPreemptible / 1000).toFixed(1) +
       " CPU of preemptible work cluster-wide but only " + (r.bestNodePreemptible / 1000).toFixed(1) +
       " CPU reachable on any one node"
     );
@@ -597,8 +607,7 @@ preemption: 0/5 nodes are available: 5 Preemption is not helpful for scheduling.
     <code>isPreemptionAllowed</code> is strict inequality:
   </p>
 
-  <pre class="dc-k8p-code"><code>return corev1helpers.PodPriority(victim.GetPod()) &lt; corev1helpers.PodPriority(preemptor) &amp;&amp;
-    pl.IsEligiblePod(nodeInfo, victim, preemptor)</code></pre>
+  <pre class="dc-k8p-code"><code>return corev1helpers.PodPriority(victim.GetPod()) &lt; corev1helpers.PodPriority(preemptor) &amp;&amp; pl.IsEligiblePod(nodeInfo, victim, preemptor)</code></pre>
 
   <p>
     Equal priority is not enough. A cluster where every workload shares one

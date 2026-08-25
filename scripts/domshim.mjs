@@ -57,7 +57,7 @@ function walk(node, out) {
 }
 function collect(root, sel) {
   const all = walk(root, []).slice(1);
-  const m = sel.match(/^\[([a-z-]+)\]$/);
+  const m = sel.match(/^\[([a-z-]+)\](:checked)?$/);
   // tag[attr="value"] and an optional :checked, which is how a lesson reads
   // the selected member of a radio group.
   const eq = sel.match(/^([a-z]+)?\[([a-z-]+)="([^"]*)"\](:checked)?$/i);
@@ -70,9 +70,16 @@ function collect(root, sel) {
       String(e.className).split(/\s+/).includes(cls[2]) &&
       (!cls[1] || e.tagName === cls[1].toUpperCase()));
   } else if (m) {
-    list = all.filter((e) => e.attrs[m[1]] !== undefined || (m[1].startsWith("data-") && e.dataset[camel(m[1].slice(5))] !== undefined));
+    list = all.filter((e) =>
+      (e.attrs[m[1]] !== undefined || (m[1].startsWith("data-") && e.dataset[camel(m[1].slice(5))] !== undefined)) &&
+      (!m[2] || e.checked === true));
   } else if (eq) {
-    list = all.filter((e) => e.attrs[eq[2]] === eq[3]);
+    // :checked was parsed and then ignored. That was harmless while individual
+    // radios did not exist, because the selector matched nothing and the lesson
+    // threw. Once they do exist it silently returns the FIRST radio forever —
+    // the sim reports one option for every setting and a sweep comes back green.
+    // Honour it.
+    list = all.filter((e) => e.attrs[eq[2]] === eq[3] && (!eq[4] || e.checked === true));
   } else {
     list = all;
   }

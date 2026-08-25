@@ -244,6 +244,7 @@
 
   function blocksFor(t) { return Math.ceil(t / BLOCK); }
   function num(n) { return Math.round(n).toLocaleString("en-US"); }
+  function pl(n, one, many) { return num(n) + " " + (n === 1 ? one : many); }
   function secs(s) { return s >= 100 ? Math.round(s) + " s" : s.toFixed(1) + " s"; }
   function bytes(b) { return (b / GiB).toFixed(2) + " GiB"; }
 
@@ -479,8 +480,9 @@
         "admission stopped because the cache had no free block on " + num(s.cap.kv) + " of " +
         num(s.steps) + " passes, against " + num(s.cap.slots) + " where the slot cap was reached. " +
         "The batch peaked at <b>" + s.maxBatch + "</b> with <code>--max-num-seqs</code> at " +
-        s.maxSeqs + ", so " + Math.max(0, s.maxSeqs - s.maxBatch) + " of those slots were never " +
-        "contended for. Raising the number cannot help; it is not the binding constraint." });
+        s.maxSeqs + ", so " +
+        pl(Math.max(0, s.maxSeqs - s.maxBatch), "of those slots was", "of those slots were") +
+        " never contended for. Raising the number cannot help; it is not the binding constraint." });
     }
 
     if (s.alloc === "reserve") {
@@ -495,12 +497,13 @@
 
     if (s.preemptions > 0) {
       rows.push({ kind: "blocked", tag: "preempted", text:
-        "<b>" + num(s.preemptions) + " preemptions</b>. Each one freed the newest running sequence's " +
+        "<b>" + pl(s.preemptions, "preemption", "preemptions") + "</b>. Each one freed the newest running sequence's " +
         "blocks and set its <code>num_computed_tokens</code> back to 0, so <b>" + num(s.recomputed) +
         " prompt tokens</b> had to be prefilled a second time — " +
         (100 * s.recomputed / Math.max(s.totalPrompt, 1)).toFixed(0) + "% on top of the " +
         num(s.totalPrompt) + " tokens of prompt this workload contains. And a pass that preempts " +
-        "admits nobody, so the queue behind it stopped moving " + num(s.cap.preempt) + " times." });
+        "admits nobody, so the queue behind it stopped moving " +
+        pl(s.cap.preempt, "time", "times") + "." });
     } else if (s.alloc === "ondemand") {
       rows.push({ kind: "ok", tag: "preempted", text:
         "no preemptions: every sequence that was admitted kept its cache until it finished. " +
@@ -557,8 +560,8 @@
 
     out.lanes.innerHTML = lanes(s);
     out.lanes.setAttribute("aria-label",
-      "Twenty requests over " + secs(s.seconds) + ". " + num(s.preemptions) +
-      " preemptions happened in this run.");
+      "Twenty requests over " + secs(s.seconds) + ". " +
+      pl(s.preemptions, "preemption", "preemptions") + " happened in this run.");
 
     out.log.innerHTML = log(s, other).map(function (l) {
       return '<div class="dc-log-row" data-kind="' + l.kind + '">' +
@@ -579,6 +582,15 @@
 
 <section>
   <h2>What the scheduler does on one step</h2>
+
+  <p>
+    Put the panel back where the defaults had it before reading on: unit of
+    scheduling on <b>the pass</b>, allocation on <b>allocate blocks as tokens
+    appear</b>, <code>--max-num-seqs</code> at <b>256</b>, pool <b>16 GiB</b>,
+    spread <b>16&times;</b>, declared <code>max_tokens</code> <b>4&times;
+    used</b>. The previous section left it on static batching to make its point,
+    and every figure below is a continuous-batching one.
+  </p>
 
   <p>
     vLLM's V1 scheduler makes the whole decision in one function,
@@ -755,7 +767,10 @@ self.waiting.prepend_request(request)</code></pre>
   </p>
 
   <p>
-    Switch <b>KV cache allocation</b> to <b>reserve up front</b> and watch two
+    Put the <b>KV cache pool</b> back to <b>16 GiB</b> and
+    <code>--max-num-seqs</code> to <b>256</b> — the pool walk above left you at
+    64 GiB — then switch <b>KV cache allocation</b> to <b>reserve up front</b>
+    and watch two
     readouts move together. At the default 4× declared <code>max_tokens</code>,
     the largest batch drops from 83 to 55, throughput from 2,911 to 2,521, and
     "held cache that holds a token" falls from 100% to 53%. Nearly half the pool
@@ -801,9 +816,10 @@ self.waiting.prepend_request(request)</code></pre>
 
   <p>
     Set <b>output-length spread</b> to <b>1×</b>, so all 256 requests generate
-    exactly 256 tokens each, with <code>--max-num-seqs</code> at <b>64</b> and
-    the pool at 16 GiB — settings where nothing preempts, so the only thing
-    being measured is idle slots. Hold the allocator fixed and flip only the
+    exactly 256 tokens each, with <code>--max-num-seqs</code> at <b>64</b>, the
+    pool at 16 GiB and declared <code>max_tokens</code> back at <b>4× used</b> —
+    the list above left it at 8× — settings where nothing preempts, so the only
+    thing being measured is idle slots. Hold the allocator fixed and flip only the
     unit of scheduling. Reserving up front: 2,854 tokens/s per-request against
     2,902 per-pass. On demand: 3,301 against 3,356. Both comparisons are a
     <b>1.7%</b> improvement. The famous multiple has
@@ -836,8 +852,10 @@ self.waiting.prepend_request(request)</code></pre>
 
   <p>
     There is a second boundary in the simulation, and it is the one that costs
-    people production incidents. Take the pool to 2 GiB and
-    <code>--max-num-seqs</code> to 512. Throughput 987 tokens/s, 68 preemptions,
+    people production incidents. Put the unit of scheduling back on <b>the
+    pass</b> and allocation back on <b>allocate blocks as tokens appear</b> —
+    the paragraph above left both on the static-batching setting — then take the
+    pool to 2 GiB and <code>--max-num-seqs</code> to 512. Throughput 987 tokens/s, 68 preemptions,
     99,981 prompt tokens recomputed — against 350,309 tokens of prompt in the
     whole workload, so 29% of all prefill work was done twice. The lanes turn
     magenta. Nothing in that configuration is an error; every knob is within its

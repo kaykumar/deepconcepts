@@ -491,6 +491,10 @@
     return r ? r.value : "heur";
   }
   function f(x, n) { return x.toFixed(n === undefined ? 3 : n); }
+  // "1 blocks" is the obvious half; the half no regex finds is the VERB
+  // ("1 of the true top 1 WERE never visited"). Both take this helper.
+  function plural(n, one, many) { return n + " " + (Math.abs(n) === 1 ? one : many); }
+  function verb(n, one, many) { return Math.abs(n) === 1 ? one : many; }
 
   var cache = {};
   function corpusAndGraph(d, clustered, M, heur) {
@@ -574,31 +578,32 @@
 
     var stop = res.trace[res.trace.length - 1];
     log.push({ kind: "info", tag: "layer 0", text:
-      "for query 10, ef = " + ef + ": " + stop.hops + " nodes expanded, " + stop.visited +
-      " distinct nodes measured, <b>" + res.dc + "</b> distance comparisons against a corpus of " +
+      "for query 10, ef = " + ef + ": " + plural(stop.hops, "node", "nodes") + " expanded, " + stop.visited +
+      " distinct " + (stop.visited === 1 ? "node" : "nodes") + " measured, <b>" + res.dc + "</b> distance comparisons against a corpus of " +
       N + " (the readout above is the mean across all twelve queries). " +
       "The walk stopped because the nearest unexplored candidate was further from the query " +
-      "than the worst of the " + res.W.length + " results it was already holding." });
+      "than the worst of the " + plural(res.W.length, "result", "results") + " it was already holding." });
 
     if (ef < k) {
       log.push({ kind: "blocked", tag: "ef < k", text:
-        "the candidate list holds <b>" + ef + "</b> nodes and you asked for <b>" + k +
-        "</b> rows. The result set cannot be larger than the candidate list, so this query returns at " +
-        "most " + ef + " rows however much data you have. No error is raised." });
+        "the candidate list holds <b>" + ef + "</b> " + (ef === 1 ? "node" : "nodes") +
+        " and you asked for <b>" + k + "</b> " + (k === 1 ? "row" : "rows") +
+        ". The result set cannot be larger than the candidate list, so this query returns at " +
+        "most " + plural(ef, "row", "rows") + " however much data you have. No error is raised." });
     }
 
     if (pct < 100) {
       log.push({ kind: filtered > 0 ? "blocked" : "warn", tag: "post-filter", text:
         "your WHERE clause matches " + pct + "% of chunks and is applied <b>after</b> the graph scan. " +
-        "Of the " + res.W.length + " candidates the walk produced, <b>" + kept.length +
+        "Of the " + plural(res.W.length, "candidate", "candidates") + " the walk produced, <b>" + kept.length +
         "</b> survived the predicate" + (filtered > 0 ? ", including " + filtered + " of the true top " + k +
-        " that were found and then discarded" : "") + ". The graph never knew about the column." });
+        " that " + verb(filtered, "was", "were") + " found and then discarded" : "") + ". The graph never knew about the column." });
     }
 
     if (unseen > 0) {
       var worst = missed.filter(function (r) { return r.kind === "unseen"; })[0];
       log.push({ kind: "blocked", tag: "unreachable", text:
-        unseen + " of the true top " + k + " were <b>never visited</b> — the closest is true rank <b>" +
+        unseen + " of the true top " + k + " " + verb(unseen, "was", "were") + " <b>never visited</b> — the closest is true rank <b>" +
         worst.rank + "</b> (chunk " + worst.id + ", distance " + f(worst.d, 4) +
         "). It is not a layer-0 neighbour of anything the walk touched, so it was never measured at all. " +
         (worst.rank === 1 ? "That is the single nearest vector in the corpus, and the query returned without it."
@@ -606,7 +611,7 @@
     }
     if (evicted > 0) {
       log.push({ kind: "warn", tag: "evicted", text:
-        evicted + " of the true top " + k + " were found and then pushed out of the candidate list when it " +
+        evicted + " of the true top " + k + " " + verb(evicted, "was", "were") + " found and then pushed out of the candidate list when it " +
         "hit its limit of " + ef + ". This is the part of recall that raising ef_search fixes directly." });
     }
     if (unseen === 0 && evicted === 0 && filtered === 0) {
@@ -758,13 +763,16 @@
     <code>ef = 64</code> recall is 1.000 and it is comparing against 204 of 300
     — the index is now reading 68% of the corpus to avoid reading 100% of it.
     <b>Perfect recall from an approximate index costs about as much as not
-    having the index.</b> That is the trade in its final form, and there is no
-    setting that escapes it; there is only a place on the curve you have chosen,
-    knowingly or otherwise.
+    having the index.</b> That is the trade in its final form, and the only
+    settings that escape it are the ones where the distances were never
+    concentrated in the first place — which is the next section, and not your
+    corpus. On the corpus you have there is only a place on the curve you have
+    chosen, knowingly or otherwise.
   </p>
 
   <p>
-    One more structural fact worth having in mind. Open the layers readout: 264
+    One more structural fact worth having in mind. Read the log's
+    <code>graph</code> line: 264
     of the 300 nodes exist only in layer 0, 34 reach layer 1, and 2 reach layer
     2. That distribution is not tuned — it falls out of
     <code>l = floor(-ln(unif(0,1)) &middot; mL)</code> with
@@ -781,7 +789,9 @@
   <h2>Dimension is why your test corpus lied to you</h2>
 
   <p>
-    Set <b>embedding dimensions</b> to 2 and leave everything else alone: recall
+    Put <b>ef_search</b> back to <b>10</b> first — the last section walked it to
+    64, and every number here is at the default ef. Then set
+    <b>embedding dimensions</b> to 2: recall
     is <b>1.000</b>. Set it to 384 — the width of
     <code>all-MiniLM-L6-v2</code>, still the most common embedding model in
     tutorials — and the same graph, the same M, the same ef gives <b>0.800</b>.
@@ -823,7 +833,9 @@
   </p>
 
   <p>
-    <b>Where the build-time fix helps, and where it does not.</b> Switch
+    <b>Where the build-time fix helps, and where it does not.</b> Set
+    <b>embedding dimensions</b> back to <b>128</b> — the paragraph above walked
+    it to 384 — and leave ef_search at 10. Now switch
     <b>how build time picks each node's links</b> to <em>simple</em>. Recall
     falls from 0.90 to 0.61 on the clustered corpus, because taking a node's M
     closest neighbours as its links means a node inside a tight topic cluster
@@ -845,7 +857,9 @@
   <h2>The filter is applied after the walk, not during it</h2>
 
   <p>
-    Set <b>WHERE clause matches</b> to 10%. Rows returned drops from 10 to
+    Re-tick <b>clustered corpus</b> and put the link rule back to the paper's
+    heuristic — the last section left both switched — then set
+    <b>WHERE clause matches</b> to 10%. Rows returned drops from 10 to
     <b>2</b>, and at 5% it drops to 1 — without ef changing at all, and without
     recall changing at all, because recall is measured before the predicate
     runs.

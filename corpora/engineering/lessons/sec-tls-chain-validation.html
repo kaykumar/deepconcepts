@@ -374,6 +374,22 @@
     return { verdict: "connected", at: null, log: log, soft: soft };
   }
 
+  // Every divergent state needs its own words. The strongest sentence — that
+  // the far end may not be who you dialled — is only true when the chain or the
+  // name went unverified; asserting it where both verified contradicts the
+  // `proves` readout in the very same state.
+  function unproven(s, c) {
+    if (!c.datesc && s.dates !== "ok")
+      return "a certificate outside its validity window was accepted, because nothing looked";
+    if (!c.revc && s.rev === "revoked")
+      return "this certificate was revoked yesterday for key compromise, and nothing asked";
+    if (c.revc && s.rev === "down" && !c.hardfail)
+      return "the revocation responder never answered and this client proceeded anyway";
+    if (!c.revc && s.rev === "down")
+      return "revocation went unchecked, and the responder is unreachable in any case";
+    return "a check a conforming client runs did not run here";
+  }
+
   function render() {
     var s = state();
     var c = checks(false);
@@ -395,6 +411,7 @@
       : "nothing about who answered";
 
     var divergent = mine.verdict === "connected" && ideal.verdict === "refused";
+    var authenticated = chainOk && nameOk;
     out.verdict.parentNode.dataset.state = divergent ? "" : "ok";
 
     out.log.innerHTML = mine.log.map(function (l) {
@@ -402,12 +419,15 @@
         l.tag + "</span><span>" + l.text + "</span></div>";
     }).join("");
 
-    if (divergent) {
+    if (divergent && !authenticated) {
       out.effect.dataset.kind = "bad";
       out.effect.innerHTML = "Connected, and it should not have been. The traffic is encrypted with a key only this connection's two ends hold — and one of those ends is whatever answered, not necessarily " + HOSTS[s.asked] + ". Encryption without authentication protects you from being read, not from talking to the wrong party.";
-    } else if (mine.soft && mine.verdict === "connected") {
+    } else if (divergent && mine.soft) {
       out.effect.dataset.kind = "warn";
       out.effect.innerHTML = "Connected. Every check that could be answered was answered, and one could not: the revocation status is unknown and this client chose to proceed. That is the ordinary default almost everywhere, and it is worth naming rather than assuming.";
+    } else if (divergent) {
+      out.effect.dataset.kind = "warn";
+      out.effect.innerHTML = "Connected, where a conforming client would have refused. The chain verified and the name matched, so you did reach <b>" + HOSTS[s.asked] + "</b> — what is unproven is whether this is a certificate it should still be using: " + unproven(s, c) + ".";
     } else if (mine.verdict === "connected") {
       out.effect.dataset.kind = "ok";
       out.effect.innerHTML = "Connected, correctly. Count the grey rows: those are the checks that would not have caught anything today, which is a different statement from the checks you do not need.";
@@ -444,6 +464,14 @@
 
 <section>
   <h2>Why hostname matching is a separate layer</h2>
+
+  <p>
+    Reset the panel before reading on: the preview left it on <b>SAN
+    api.other.test</b> with the hostname check switched on, and the four
+    sections below assume a legitimate certificate. Put <b>names in the
+    leaf</b> back to <b>SAN dNSName: api.example.test</b>, and press
+    <b>library defaults, no hostname supplied</b>.
+  </p>
 
   <p>
     Because it is specified in a different document, by different people, for a
@@ -522,10 +550,10 @@
 
   <p>
     One more that is not a matching rule but lands in the same bug report:
-    wildcards are a blast radius. RFC 9525 §7.1 notes a wildcard certificate
-    "automatically vouches for any single-label hostnames within their domain",
-    which is convenient and also means the private key on your least-maintained
-    host speaks for every sibling.
+    wildcards are a blast radius. RFC 9525 §7.1: "Wildcard certificates
+    automatically vouch for any single-label hostnames within their domain, but
+    not multiple levels of domains." Convenient, and it also means the private
+    key on your least-maintained host speaks for every sibling.
   </p>
 </section>
 
@@ -534,8 +562,9 @@
 
   <p>
     RFC 5280 §6.1.3 (a)(3) requires the client to establish that, at the current
-    time, the certificate is not revoked — "by obtaining the appropriate CRL, by
-    status information, or by out-of-band mechanisms". A <b>certificate
+    time, the certificate is not revoked — "by obtaining the appropriate CRL
+    (Section 6.3), by status information, or by out-of-band mechanisms". A
+    <b>certificate
     revocation list</b> (CRL) is a signed list of revoked serial numbers the
     client downloads; <b>OCSP</b>, the Online Certificate Status Protocol, is a
     per-certificate query to a responder run by the certificate authority.
@@ -553,9 +582,11 @@
   </p>
 
   <p>
-    Set the panel to <b>revoked</b>, turn revocation checking on, and leave
-    fail-closed off. It is correctly refused. Now set the responder to
-    <b>no answer</b>: the client proceeds. The gap between those two rows is the
+    Put the names back to <b>SAN dNSName: api.example.test</b> so the hostname
+    check has nothing to say, set the responder to <b>revoked</b>, turn
+    revocation checking on, and leave fail-closed off. It is correctly refused,
+    at <b>revocation</b>. Now set the responder to <b>no answer</b>: the client
+    proceeds. The gap between those two rows is the
     whole reason revocation is treated as advisory in practice, and it is why
     the industry's real answer has been to shorten certificate
     lifetimes instead — the same move, and for the same reason, as

@@ -86,9 +86,20 @@ export function open(path, simId, opts = {}) {
   const inputs = Object.fromEntries(root.children.filter(c => c.dataset.in !== undefined).map(c => [c.dataset.in, c]));
   const outs = Object.fromEntries(root.children.filter(c => c.dataset.out !== undefined).map(c => [c.dataset.out, c]));
 
+  // A radio member's own .value is its option, not the group's selection.
+  // Both the state snapshot and the revert check must read the group.
+  const groupOf = (el) => (el.attrs && el.attrs.type === "radio")
+    ? root.children.find((c) => c.tagName === "SELECT" && c.attrs && c.attrs.name === el.attrs.name)
+    : null;
+  const readControl = (el) => {
+    const g = groupOf(el);
+    if (g) return g.value;
+    return (el.tagName === "SELECT" || el.value !== "") ? el.value : el.checked;
+  };
+
   const state = {};
   for (const [k, el] of Object.entries(inputs)) {
-    state[k] = (el.tagName === "SELECT" || el.value !== "") ? el.value : el.checked;
+    state[k] = readControl(el);
   }
 
   let fails = 0, checks = 0;
@@ -96,7 +107,16 @@ export function open(path, simId, opts = {}) {
     for (const [k, v] of Object.entries(mut)) {
       if (!(k in inputs)) throw new Error("no control " + k);
       state[k] = v;
-      if (typeof v === "boolean") inputs[k].checked = v; else inputs[k].value = String(v);
+      const el = inputs[k];
+      // Writing .value on a member of a radio group changes its value
+      // attribute, not the selection — and it reads back what you wrote, so no
+      // revert warning fires and the sim keeps its old selection forever.
+      // Route through the group element (the collapsed select carrying the
+      // shared name), whose value drives every member's live .checked.
+      const group = groupOf(el);
+      if (group && typeof v !== "boolean") group.value = String(v);
+      else if (typeof v === "boolean") el.checked = v;
+      else el.value = String(v);
     }
     render();
     // A handler can rewrite the very control we just wrote — "touching the
@@ -105,7 +125,7 @@ export function open(path, simId, opts = {}) {
     // driver never actually reached, and it passes. Catch it here.
     for (const [k, v] of Object.entries(mut)) {
       const el = inputs[k];
-      const now = typeof v === "boolean" ? el.checked : el.value;
+      const now = typeof v === "boolean" && !groupOf(el) ? el.checked : readControl(el);
       if (String(now) !== String(v)) {
         console.log(`  WARNING   control "${k}" set to "${v}" reads "${now}" after render — ` +
           `the sim reverted it; assertions below are not testing what you think`);
