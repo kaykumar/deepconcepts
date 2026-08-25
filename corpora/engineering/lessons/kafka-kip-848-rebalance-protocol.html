@@ -198,6 +198,8 @@
   var SYNC_MS = 20;        // leader computes the assignment + SyncGroup round trip
   var REJOIN_MS = 20;      // the cooperative second round, already in the coordinator path
 
+  function pl(n, one, many) { return n === 1 ? one : many; }
+
   function fmt(ms) {
     if (ms >= 10000) return (ms / 1000).toFixed(1) + "s";
     if (ms >= 1000) return (ms / 1000).toFixed(2) + "s";
@@ -356,9 +358,9 @@
             fenced.push(m);
             cur[m].forEach(function (x) { markDark(x, ackAt, Infinity); });
             if (ackAt + hbInt + FAST_POLL > fenceHorizon) fenceHorizon = ackAt + hbInt + FAST_POLL;
-            log.push({ kind: "fence", text: "member-" + m + " entered UNREVOKED_PARTITIONS at " + fmt(hb) + " and did not transition within its rebalance timeout (" + fmt(p.maxPollMs) + "): “Member fenced from the group because it failed to transition from epoch”. It loses all " + cur[m].length + " of its partitions, not just the " + giveUp.length + " it owed, and must rejoin at epoch 0." });
+            log.push({ kind: "fence", text: "member-" + m + " entered UNREVOKED_PARTITIONS at " + fmt(hb) + " and did not transition within its rebalance timeout (" + fmt(p.maxPollMs) + "): “Member fenced from the group because it failed to transition from epoch”. It loses " + pl(cur[m].length, "its only partition", "all " + cur[m].length + " of its partitions") + (cur[m].length === giveUp.length ? ", which happens to be exactly what it owed" : ", not just the " + giveUp.length + " it owed") + ", and must rejoin at epoch 0." });
           } else {
-            log.push({ kind: "revoke", text: "member-" + m + " is told at " + fmt(hb) + " to give up " + giveUp.length + " partition" + (giveUp.length === 1 ? "" : "s") + ". It stays at its old epoch in UNREVOKED_PARTITIONS and acknowledges at " + fmt(ackAt) + ", one poll gap later. Its other " + (cur[m].length - giveUp.length) + " partitions are never interrupted." });
+            log.push({ kind: "revoke", text: "member-" + m + " is told at " + fmt(hb) + " to give up " + giveUp.length + " partition" + (giveUp.length === 1 ? "" : "s") + ". It stays at its old epoch in UNREVOKED_PARTITIONS and acknowledges at " + fmt(ackAt) + ", one poll gap later. " + (cur[m].length - giveUp.length === 0 ? "It was holding nothing else, so nothing else is interrupted." : pl(cur[m].length - giveUp.length, "Its other partition is never interrupted.", "Its other " + (cur[m].length - giveUp.length) + " partitions are never interrupted.")) });
           }
           giveUp.forEach(function (x) { releaseAt[x] = ackAt; });
         } else if (tgt[m].length > cur[m].length) {
@@ -386,7 +388,7 @@
         log.push({ kind: "quiet", text: untouched.length + " member" + (untouched.length === 1 ? " neither gains nor gives up a partition. It stays" : "s neither gain nor give up a partition. They stay") + " in STABLE and receive no assignment in the heartbeat response at all. Under the classic protocol " + (untouched.length === 1 ? "it" : "they") + " would still have had to rejoin and block." });
       }
       if (gainers.length) {
-        log.push({ kind: "gain", text: gainers.length + " member" + (gainers.length === 1 ? "" : "s") + " only gain. They jump straight to the target epoch — UNRELEASED_PARTITIONS if what they are owed is still held elsewhere — and keep fetching everything they already have while they wait." });
+        log.push({ kind: "gain", text: gainers.length + " member" + pl(gainers.length, " only gains. It jumps", "s only gain. They jump") + " straight to the target epoch — UNRELEASED_PARTITIONS if what " + pl(gainers.length, "it is", "they are") + " owed is still held elsewhere — and " + pl(gainers.length, "keeps", "keep") + " fetching everything " + pl(gainers.length, "it already has", "they already have") + " while " + pl(gainers.length, "it waits", "they wait") + "." });
       }
       horizon = Math.max(Math.max(maxT, hbInt) + FAST_POLL, fenceHorizon);
       for (var pp = 0; pp < P; pp++) {
@@ -682,7 +684,9 @@ if (!future.isDone()) {
   <p>
     Put those three together and the group has no synchronisation point. There is
     no moment when all seven consumers are stopped, because there is no message
-    every consumer has to send before any consumer can proceed. The default run
+    every consumer has to send before any consumer can proceed. Put <b>rebalance
+    protocol</b> on <code>group.protocol=consumer</code> and leave everything else
+    where it started: the run
     settles in 5.10 s and the 21 partitions that were not moving were never
     touched.
   </p>
@@ -723,9 +727,12 @@ if (!future.isDone()) {
 
   <p>
     <b>A consumer that owes a partition and cannot produce it gets fenced, and
-    loses everything.</b> Set <b>partitions</b> to 21 — which makes the quotas come
+    loses everything.</b> Switch <b>what happened at t=0</b> back to
+    <code>a seventh consumer starts up</code> first: with the last consumer
+    leaving, nobody owes a partition and nothing can be fenced. Then set
+    <b>partitions</b> to 21 — which makes the quotas come
     out so that consumer-0 is one of the members that must hand a partition over —
-    and then push <b>consumer-0 time back to poll()</b> to 400 s, past the 300 s
+    and push <b>consumer-0 time back to poll()</b> to 400 s, past the 300 s
     <code>max.poll.interval.ms</code>. The log prints the real coordinator
     behaviour: a member in <code>UNREVOKED_PARTITIONS</code> has a timer set to its
     own rebalance timeout, which the client fills in from its
@@ -748,16 +755,19 @@ if (!future.isDone()) {
   </p>
 
   <p>
-    <b>The new protocol reacts more slowly to a healthy change.</b> Drag
+    <b>The new protocol reacts more slowly to a healthy change.</b> Put
+    <b>partitions</b> back to 24 and drag
     <b>consumer-0 time back to poll()</b> down to 0 — every consumer instantly
     responsive. Classic eager now reports 24.4 partition-seconds with a worst
     partition of 2.0 s; KIP-848 reports 5.6 with a worst partition of <b>2.5 s</b>.
     Lower total, longer worst case. The reason is that
     <code>group.consumer.heartbeat.interval.ms</code> defaults to 5000 ms where the
     classic <code>heartbeat.interval.ms</code> defaults to 3000 ms, so a member
-    learns about the change up to two seconds later. Drag
+    learns about the change up to two seconds later. Put <b>consumer-0 time back
+    to poll()</b> back to 90 s and switch <b>what happened at t=0</b> to
+    <code>the last consumer shuts down cleanly</code> again, then drag
     <b>group.consumer.heartbeat.interval.ms</b> to 15 s, the maximum the broker
-    will accept, and the "last consumer shuts down" case goes from 98.5 to
+    will accept: that case goes from 98.5 to
     <b>115.2</b> partition-seconds. This interval is set by the broker, not the
     client: the client sends whatever it likes and the coordinator replies with the
     interval it must use, clamped between

@@ -235,6 +235,8 @@
     return m + ":" + (s < 10 ? "0" : "") + s;
   }
 
+  function pl(n, one, many) { return n === 1 ? one : many; }
+
   // Compress [0,1,2,5] into "p0-p2, p5" so the log stays readable.
   function parts(list) {
     if (!list.length) return "nothing";
@@ -345,8 +347,10 @@
       say(t, "preparing", "wait",
         "<b>PreparingRebalance</b> — " + reason +
         ". Rebalance timeout is <b>" + fmtMs(rt) + "</b>: the largest " +
-        "<code>max.poll.interval.ms</code> among the " + group.length +
-        " members. Every one of them must send <code>JoinGroup</code> before " +
+        "<code>max.poll.interval.ms</code> among the " + group.length + " " +
+        pl(group.length, "member", "members") + ". " +
+        pl(group.length, "It", "Every one of them") +
+        " must send <code>JoinGroup</code> before " +
         clock(joinDeadline) + " or be removed.");
     }
 
@@ -385,7 +389,8 @@
           c.id + " has <code>group.instance.id</code> set, so " +
           "<code>maybeLeaveGroup</code> sends nothing — it only leaves for a " +
           "dynamic member. " + c.id + " stops heartbeating instead. Its " +
-          parts(c.owned) + " stay assigned to it, unconsumed, until the " +
+          parts(c.owned) + " " + pl(c.owned.length, "stays", "stay") +
+          " assigned to it, unconsumed, until the " +
           "coordinator gives up after <code>session.timeout.ms</code> = " +
           fmtMs(cfg.session) + ".");
       } else {
@@ -452,10 +457,11 @@
           });
           say(t, "evicted", "revoke",
             "rebalance timeout of " + fmtMs(cfg.maxpoll) + " expired. " +
-            "<code>completeClassicGroupJoin</code> removed the dynamic members that " +
+            "<code>completeClassicGroupJoin</code> removed the dynamic " +
+            pl(dyn.length, "member", "members") + " that " +
             "never sent <code>JoinGroup</code>: <b>" +
             dyn.map(function (m) { return m.id; }).join(", ") +
-            "</b>. The group proceeds without them.");
+            "</b>. The group proceeds without " + pl(dyn.length, "it", "them") + ".");
         }
         var stuck = group.filter(function (m) { return !m.hasJoined; });
         if (stuck.length) {
@@ -514,8 +520,9 @@
       state = "STABLE";
       var took = t - rebalStart;
       say(t, "stable", "stable",
-        "<b>Stabilized group generation " + gen + "</b> with " + group.length +
-        " members. The join phase took " + fmtMs(took) + ". Assignment: " +
+        "<b>Stabilized group generation " + gen + "</b> with " + group.length + " " +
+        pl(group.length, "member", "members") +
+        ". The join phase took " + fmtMs(took) + ". Assignment: " +
         summary(res.map) + (res.moving.length
           ? ". <b>" + parts(res.moving) + "</b> " +
             (res.moving.length === 1 ? "is" : "are") +
@@ -586,8 +593,9 @@
           say(t, "join", "join",
             c.id + " sent <code>JoinGroup</code> holding <b>" + parts(c.owned) +
             "</b>. Cooperative protocol: nothing left the subscription, so nothing is " +
-            "revoked, and <code>poll()</code> keeps returning records for those " +
-            "partitions while the rebalance runs.");
+            "revoked, and <code>poll()</code> keeps returning records for " +
+            pl(c.owned.length, "that partition", "those partitions") +
+            " while the rebalance runs.");
         }
         c.needsRejoin = false;
         c.hasJoined = true;
@@ -767,7 +775,8 @@
     out.lanes.setAttribute(
       "aria-label",
       "Ten minutes of a consumer group holding twelve partitions. " + m.rebalances +
-      " rebalances, longest stall " + (m.worst ? fmtMs(m.worst) : "none") +
+      " " + pl(m.rebalances, "rebalance", "rebalances") +
+      ", longest stall " + (m.worst ? fmtMs(m.worst) : "none") +
       ", " + (m.lost * 100).toFixed(1) + " percent of throughput lost. " +
       "c1 takes " + fmtMs(batch) + " per batch against a poll interval of " +
       fmtMs(cfg.maxpoll) + "."
@@ -817,7 +826,9 @@
     out.grid.setAttribute(
       "aria-label",
       "At " + clock(cursorSec * 1000) + ", " +
-      (unowned.length ? unowned.length + " of 12 partitions are owned by nobody: " + parts(unowned)
+      (unowned.length
+        ? unowned.length + " of 12 partitions " + pl(unowned.length, "is", "are") +
+          " owned by nobody: " + parts(unowned)
         : "all 12 partitions have an owner") + "."
     );
 
@@ -920,9 +931,12 @@
 
   <p>
     That interval is also how quickly a member finds out a rebalance has started,
-    because it learns from the heartbeat response. Drag
-    <code>heartbeat.interval.ms</code> from 3 seconds to 15 on an otherwise
-    healthy group and the longest outage goes from about five seconds to about
+    because it learns from the heartbeat response. The previous section left c1
+    slow and its batches small. Put <b>ms per record — c1</b> back to 8 and
+    <code>max.poll.records</code> back to 500, because this one is about a group
+    with nothing wrong with it. Now drag
+    <code>heartbeat.interval.ms</code> from 3 seconds to 15 and the longest
+    outage goes from about five seconds to about
     seventeen — nothing failed, the members simply took longer to notice they
     had been asked to rejoin. The documentation says as much: the value <q>can be
     adjusted even lower to control the expected time for normal rebalances.</q>
@@ -960,7 +974,9 @@ maybeLeaveGroup(DEFAULT, "consumer poll timeout has expired.");</code></pre>
   <p>
     How fast the cycle turns is set by how long a batch runs, so build a fast one:
     untick <b>deploy at 2:00 and 6:00</b> so nothing else can trigger anything,
-    then set <code>max.poll.records</code> to 200, <b>ms per record — c1</b> to
+    put <code>heartbeat.interval.ms</code> back to 3 seconds so the members
+    notice promptly again, then set <code>max.poll.records</code> to 200,
+    <b>ms per record — c1</b> to
     200, and <code>max.poll.interval.ms</code> down to 30 seconds. c1's batch
     takes 40 seconds against a 30-second deadline: it overruns by ten seconds,
     every time, forever. <b>26 rebalances in ten minutes</b>, on a group nobody
@@ -994,7 +1010,8 @@ maybeLeaveGroup(DEFAULT, "consumer poll timeout has expired.");</code></pre>
   <h2>The cooperative assignor changes the price, not the trigger</h2>
 
   <p>
-    Leave the 26-rebalance storm running and switch the assignor to
+    Put <code>max.poll.records</code> back to 200 to restart the 26-rebalance
+    storm, then switch the assignor to
     <b>CooperativeStickyAssignor</b>. The count goes <em>up</em>, to 35, because
     the cooperative protocol needs two rebalances wherever a partition changes
     hands. Throughput lost falls from 3.7% to 2.7%. The poll timeout neither
@@ -1044,10 +1061,14 @@ maybeLeaveGroup(DEFAULT, "consumer poll timeout has expired.");</code></pre>
 
   <p>
     Where it does pay, it pays enormously, and the size of the payment is the
-    length of the slowest member's batch. Turn the deploy back on, set <b>ms per
-    record — c1</b> to 500, and compare: eager loses 46% of throughput with a
+    length of the slowest member's batch. Take the panel back to its defaults —
+    deploy on, <code>max.poll.records</code> 500,
+    <code>max.poll.interval.ms</code> 5 minutes,
+    <code>heartbeat.interval.ms</code> 3 seconds — then set <b>ms per
+    record — c1</b> to 500 and compare: eager loses 46% of throughput with a
     third of all partition-time unconsumed, cooperative loses 12% with under 4%.
-    On a healthy group with four-second batches the same comparison is a wash —
+    On a healthy group — <b>ms per record — c1</b> back to 8, so a batch takes
+    four seconds — the same comparison is a wash —
     0.5% against 0.9%, and cooperative is slightly worse, because two rounds take
     longer than one. Cooperative rebalancing is not free; it is insurance against
     a member that takes a long time to reach a poll boundary.
@@ -1102,7 +1123,10 @@ maybeLeaveGroup(DEFAULT, "consumer poll timeout has expired.");</code></pre>
 
   <p>
     Put the 26-rebalance storm back — deploy off, <code>max.poll.records</code>
-    200, c1 at 200 ms, <code>max.poll.interval.ms</code> 30 seconds — and tick
+    200, c1 at 200 ms, <code>max.poll.interval.ms</code> 30 seconds, the eager
+    assignor — and untick <b>group.instance.id set</b> so you can watch the
+    box do its work. The count reads 26, with 4.9% of partition-time not
+    consumed. Now tick
     the box. The rebalance count halves, to 13, which looks like a win until you
     read the line beside it: partition-time not consumed goes from 4.9% to 9.0%.
     You bought half the rebalances by paying for them in dead partitions. Static

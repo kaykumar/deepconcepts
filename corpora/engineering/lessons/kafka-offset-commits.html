@@ -402,6 +402,7 @@
   // --- rendering ---------------------------------------------------------------
 
   function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;"); }
+  function pl(n, one, many) { return Math.abs(n) === 1 ? one : many; }
 
   var W = 1000, H = 300, PL = 66, PR = 16, PT = 14, PB = 32;
   function chart(sim, T, ev, worst) {
@@ -507,17 +508,21 @@
     if (worst.lost > 0 && worst.dup > 0) {
       return { kind: "bad", label: "neither at-most-once nor at-least-once",
         note: "Depending on when the process dies this configuration can skip up to <b>" +
-          worst.lost + "</b> records or replay up to <b>" + worst.dup +
+          worst.lost + "</b> " + pl(worst.lost, "record", "records") +
+          " or replay up to <b>" + worst.dup +
           "</b>. It gives no guarantee at all." };
     }
     if (worst.lost > 0) {
       return { kind: "bad", label: "at-most-once",
-        note: "Up to <b>" + worst.lost + "</b> records are skipped and never processed. " +
-          "Nothing retries them, nothing logs them, and lag reads zero." };
+        note: "Up to <b>" + worst.lost + "</b> " +
+          pl(worst.lost, "record is", "records are") + " skipped and never processed. " +
+          "Nothing retries " + pl(worst.lost, "it", "them") + ", nothing logs " +
+          pl(worst.lost, "it", "them") + ", and lag reads zero." };
     }
     if (worst.dup > 0) {
       return { kind: "warn", label: "at-least-once",
-        note: "Up to <b>" + worst.dup + "</b> records are processed a second time. " +
+        note: "Up to <b>" + worst.dup + "</b> " +
+          pl(worst.dup, "record is", "records are") + " processed a second time. " +
           "Nothing is lost. Whether that is a bug depends entirely on whether your " +
           "handler is idempotent." };
     }
@@ -549,15 +554,21 @@
     if (before.length > shown.length) {
       rows.push({ kind: "note", tag: "earlier",
         text: "<em>" + (before.length - shown.length) +
-          " earlier poll and commit events omitted.</em>" });
+          " earlier poll and commit " +
+          pl(before.length - shown.length, "event", "events") + " omitted.</em>" });
     }
     shown.forEach(function (e) {
       var ms = Math.round(e.t) + " ms";
       if (e.kind === "poll") {
         rows.push({ kind: "note", tag: ms,
-          text: "<b>poll()</b> returned offsets <b>" + e.p.first + "–" + e.p.last +
-            "</b>. Position is now <b>" + e.p.pos +
-            "</b> — the javadoc's phrase is that these records are &ldquo;considered " +
+          text: "<b>poll()</b> returned " +
+            (e.p.first === e.p.last
+              ? "offset <b>" + e.p.first + "</b>"
+              : "offsets <b>" + e.p.first + "–" + e.p.last + "</b>") +
+            ". Position is now <b>" + e.p.pos +
+            "</b> — the javadoc's phrase is that " +
+            (e.p.first === e.p.last ? "this record is" : "these records are") +
+            " &ldquo;considered " +
             "consumed after they were returned to the user in poll&rdquo;." });
       } else {
         var dfr = durableAt(sim, e.c.ack);
@@ -567,9 +578,13 @@
           text: "<b>OffsetCommit(orders-3 &rarr; " + e.c.off + ")</b> acknowledged. " +
             esc(e.c.why) + ". Durable work reaches " + dfr + ", so this commit is " +
             (ahead > 0
-              ? "<b>" + ahead + " records ahead of the work</b> — those records are now unreachable if the process dies."
+              ? "<b>" + ahead + " " + pl(ahead, "record", "records") + " ahead of the work</b> — " +
+                pl(ahead, "that record is", "those records are") +
+                " now unreachable if the process dies."
               : ahead < 0
-                ? "<b>" + (-ahead) + " records behind the work</b> — those records will be replayed if the process dies."
+                ? "<b>" + (-ahead) + " " + pl(ahead, "record", "records") + " behind the work</b> — " +
+                  pl(ahead, "that record", "those records") +
+                  " will be replayed if the process dies."
                 : "<b>exactly level with the work</b>.") });
       }
     });
@@ -582,11 +597,14 @@
     rows.push({ kind: "restart", tag: "restart",
       text: "The replacement member is assigned <code>orders-3</code>, fetches the committed " +
         "offset <b>" + ev.committed + "</b> and seeks there. It re-reads <b>" + ev.reread +
-        "</b> records. Of those, <b>" + ev.dup + "</b> had already had their effect applied and " +
+        "</b> " + pl(ev.reread, "record", "records") + ". Of " +
+        pl(ev.reread, "that one", "those") + ", <b>" + ev.dup + "</b> had already had " +
+        pl(ev.dup, "its", "their") + " effect applied and " +
         "will have it applied again" +
         (ev.lost > 0
-          ? ", and <b>" + ev.lost + "</b> records below " + ev.committed +
-            " were never processed by anyone and never will be."
+          ? ", and <b>" + ev.lost + "</b> " + pl(ev.lost, "record", "records") +
+            " below " + ev.committed + " " + pl(ev.lost, "was", "were") +
+            " never processed by anyone and never will be."
           : ", and nothing was skipped.") });
 
     return rows.map(function (r) {
@@ -632,13 +650,16 @@
     out.chart.innerHTML = chart(sim, T, ev, worst);
     out.chart.setAttribute("aria-label",
       "At the crash the committed offset is " + ev.committed + " and the position is " +
-      ev.position + ". " + ev.dup + " records are processed twice and " + ev.lost +
-      " are never processed. Over every possible crash instant this configuration " +
-      "can lose " + worst.lost + " records and duplicate " + worst.dup + ".");
+      ev.position + ". " + ev.dup + " " + pl(ev.dup, "record is", "records are") +
+      " processed twice and " + ev.lost + " " + pl(ev.lost, "is", "are") +
+      " never processed. Over every possible crash instant this configuration " +
+      "can lose " + worst.lost + " " + pl(worst.lost, "record", "records") +
+      " and duplicate " + worst.dup + ".");
 
     out.strip.innerHTML = strip(sim, ev);
     out.strip.setAttribute("aria-label",
-      ev.once + " records processed exactly once, " + ev.dup + " duplicated, " +
+      ev.once + " " + pl(ev.once, "record", "records") + " processed exactly once, " +
+      ev.dup + " duplicated, " +
       ev.lost + " lost, " + ev.pend + " read but unfinished.");
     out.stripcap.textContent = "Records around the crash — committed offset " +
       ev.committed + ", position " + ev.position;
@@ -763,7 +784,10 @@ public void maybeAutoCommitOffsetsAsync(long now) {
   <h2>Where auto-commit really does lose records</h2>
 
   <p>
-    Tick <b>hand each batch to a worker pool and poll again immediately</b>,
+    The section above left <b>max.poll.records</b> at 25 and
+    <b>auto.commit.interval.ms</b> at 100; put them back to 5 and 5000, so that
+    a batch is five records again.
+    Then tick <b>hand each batch to a worker pool and poll again immediately</b>,
     leave the strategy on auto-commit, and drag the crash to just after the
     commit mark at 5.0 s. The lost counter jumps to ten. The band under the
     lines turns from amber to magenta, because the committed offset is now
@@ -887,7 +911,9 @@ public void maybeAutoCommitOffsetsAsync(long now) {
   <h2>Exactly-once, and the three words that limit it</h2>
 
   <p>
-    Switch the strategy to the transactional producer. Both counters go to zero
+    Put <b>max.poll.records</b> back to 5 — the section above raised it to 25 —
+    and switch the strategy to the transactional producer. Both
+    counters go to zero
     at every crash instant, and the worst case reads <code>0 lost / 0 dup</code>.
     That is real, and it is the only setting in the simulation that achieves it.
   </p>
