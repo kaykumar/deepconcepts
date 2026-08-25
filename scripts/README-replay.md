@@ -54,6 +54,35 @@ of running the tool, not a sign the tool is wrong.
 Verified working on the lessons it was built against. Not yet general across all
 99 — treat a throw as "extend the shim", not "skip the check".
 
+## Two silent false passes it used to produce (fixed 2026-08-25)
+
+A crash is a gift — you see it and fix it. These three failures were silent:
+the harness reported "0 problems" having tested nothing.
+
+1. **`listeners[0]` was assumed to be the renderer.** It is, if the sim binds a
+   delegated handler to its root. If it binds a per-control handler first — and
+   that handler resets a sibling (`syncWork(true)` on an algorithm change,
+   `rule.value = "manual"` on a slider touch) — then every `set()` wiped a
+   control before rendering. `open()` now prefers the listener bound to the sim
+   root, warns when there is none, and takes `{renderIndex: n}` to override.
+   `s.listeners` is exposed so you can look.
+2. **A sim could revert the control you just wrote** and every later assertion
+   would pass against a state you never reached. `set()` now re-reads each
+   control after `render()` and warns when it does not hold the written value.
+   If you see that warning, nothing below it is testing what you think.
+3. **`domshim.mjs` dropped elements it did not recognise.** It kept only
+   class / `data-in` / `data-out` / `data-slot` / `data-tok`, so controls keyed
+   by anything else (`data-key`, `data-event`) did not exist: the sim's selector
+   returned nothing, the control was inert, and a sweep ran one degenerate
+   configuration N times and called it clean. It now keeps any element carrying
+   any `data-*` attribute. Radio groups still collapse to one settable element,
+   but each radio now also exists with a live `.checked`, so
+   `forEach(r => { if (r.checked) … })` works.
+
+If a sweep comes back suspiciously clean, drive one control to both extremes and
+assert the readout *changed*. A control that cannot move is the failure this
+harness is worst at seeing.
+
 ## What it does not catch
 
 Layout, real rendering, CSS, and anything requiring actual browser event

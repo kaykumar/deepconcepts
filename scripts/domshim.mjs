@@ -43,6 +43,7 @@ class El {
     };
   }
   setAttribute(k, v) { this.attrs[k] = String(v); }
+  removeAttribute(k) { delete this.attrs[k]; }
   getAttribute(k) { return this.attrs[k]; }
   addEventListener() {}
   querySelectorAll(sel) { return collect(this, sel); }
@@ -141,12 +142,36 @@ export function buildRoot(html, simId) {
       const v = attr("value");
       e.options.push(v);
       if (/\bchecked\b/.test(raw) || !e.value) e.value = v;
+      // Also keep the individual radio. A sim that loops
+      // `forEach(r => { if (r.checked) pos = r.value })` reads .checked on each
+      // input, not `:checked` on the group; without these the loop is a silent
+      // no-op and every readout freezes at the fallback branch — a false pass,
+      // not a throw. .checked is a live view of the group's value.
+      const one = new El("input");
+      one.attrs.type = "radio"; one.attrs.name = g; one.attrs.value = v;
+      one.value = v;
+      applyCommon(one, raw, attr);
+      // A radio may carry its own data-in (distinct from the group name);
+      // preserve it so the lesson can address the individual button.
+      if (din !== undefined && din !== g) { one.attrs["data-in"] = din; one.dataset.in = din; }
+      Object.defineProperty(one, "checked", {
+        get() { return e.value === v; },
+        set(on) { if (on) e.value = v; },
+        enumerable: true, configurable: true,
+      });
+      root.appendChild(one);
       continue;
     }
     const cls = attr("class");
     const dslot = attr("data-slot"), dtok = attr("data-tok");
+    // Any data-* attribute is enough to keep an element. Naming the few we knew
+    // about dropped controls keyed by anything else (data-key, data-event), and
+    // that failure is SILENT: the sim's selector returns nothing, the control is
+    // inert, and a sweep runs one degenerate configuration N times and reports
+    // clean. A throw is a gift; this was the dangerous mode.
+    const anyData = /\sdata-[a-z0-9-]+\s*=/i.test(raw);
     if (din === undefined && dout === undefined && cls === undefined &&
-        dslot === undefined && dtok === undefined) continue;
+        dslot === undefined && dtok === undefined && !anyData) continue;
     const e = new El(tag);
     if (din !== undefined) { e.attrs["data-in"] = din; e.dataset.in = din; }
     if (dout !== undefined) { e.attrs["data-out"] = dout; e.dataset.out = dout; }

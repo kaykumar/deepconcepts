@@ -29,7 +29,7 @@ function runTimersInline() {
   };
 }
 
-export function open(path, simId) {
+export function open(path, simId, opts = {}) {
   const restoreTimers = runTimersInline();
   const { html, scripts } = loadLesson(path);
   // Cut at the next top-level .dc-sim / .dc-quiz container, so a lesson with
@@ -47,10 +47,25 @@ export function open(path, simId) {
   const listeners = [];
   const proto = Object.getPrototypeOf(root);
   const orig = proto.addEventListener;
-  proto.addEventListener = function (ev, f) { listeners.push(f); };
+  proto.addEventListener = function (ev, f) { listeners.push({ el: this, ev, fn: f }); };
   new Function("document", src)(doc);
   proto.addEventListener = orig;
-  const render = listeners[0];
+  // The render function is the DELEGATED handler bound to the sim root.
+  // Taking listeners[0] by position was wrong whenever a sim registered a
+  // per-control handler first: one such handler resets a sibling control on
+  // every event, so every set() silently wiped it and the lesson's central
+  // slider was "verified" at its default in every swept state. Three auditors
+  // hit this independently on three different lessons. Prefer the root
+  // listener; if there is none, keep the old behaviour but say so out loud.
+  const onRoot = listeners.filter((l) => l.el === root);
+  if (!onRoot.length && listeners.length > 1 && opts.renderIndex === undefined) {
+    console.log(`  WARNING   no listener bound to #${simId}; falling back to the first of ` +
+      `${listeners.length} per-control handlers, which may not be the renderer. ` +
+      `Inspect s.listeners and pass {renderIndex: n} if a set() warns about a reverted control.`);
+  }
+  const render = opts.renderIndex !== undefined
+    ? listeners[opts.renderIndex].fn
+    : (onRoot[0] ?? listeners[0]).fn;
   const inputs = Object.fromEntries(root.children.filter(c => c.dataset.in !== undefined).map(c => [c.dataset.in, c]));
   const outs = Object.fromEntries(root.children.filter(c => c.dataset.out !== undefined).map(c => [c.dataset.out, c]));
 
@@ -67,6 +82,18 @@ export function open(path, simId) {
       if (typeof v === "boolean") inputs[k].checked = v; else inputs[k].value = String(v);
     }
     render();
+    // A handler can rewrite the very control we just wrote — "touching the
+    // slider means you own it" reverting a mode select, an algorithm change
+    // resetting a work factor. Every assertion after that tests a state the
+    // driver never actually reached, and it passes. Catch it here.
+    for (const [k, v] of Object.entries(mut)) {
+      const el = inputs[k];
+      const now = typeof v === "boolean" ? el.checked : el.value;
+      if (String(now) !== String(v)) {
+        console.log(`  WARNING   control "${k}" set to "${v}" reads "${now}" after render — ` +
+          `the sim reverted it; assertions below are not testing what you think`);
+      }
+    }
     const r = Object.fromEntries(Object.entries(outs).map(([k, e]) => [k, e.textContent]));
     for (const [k, e] of Object.entries(outs)) {
       const al = e.attrs && e.attrs["aria-label"];
@@ -95,7 +122,7 @@ export function open(path, simId) {
   // root/outs are exposed so a replay can substring-assert a decision log or
   // read an aria-label that lives on an element the readout map does not cover.
   return {
-    set, step, state, root, outs,
+    set, step, state, root, outs, listeners,
     done: () => { restoreTimers(); return { fails, checks }; },
   };
 }
