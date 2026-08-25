@@ -58,14 +58,31 @@ export function open(path, simId, opts = {}) {
   // hit this independently on three different lessons. Prefer the root
   // listener; if there is none, keep the old behaviour but say so out loud.
   const onRoot = listeners.filter((l) => l.el === root);
-  if (!onRoot.length && listeners.length > 1 && opts.renderIndex === undefined) {
-    console.log(`  WARNING   no listener bound to #${simId}; falling back to the first of ` +
-      `${listeners.length} per-control handlers, which may not be the renderer. ` +
-      `Inspect s.listeners and pass {renderIndex: n} if a set() warns about a reverted control.`);
+  let render;
+  if (opts.renderIndex !== undefined) {
+    render = listeners[opts.renderIndex].fn;
+  } else if (onRoot.length) {
+    render = onRoot[0].fn;
+  } else {
+    // No delegated handler. The house pattern binds ONE render function to
+    // every control in a loop, so the most-repeated function REFERENCE is the
+    // renderer. Position is not: several lessons bind a preset button's click
+    // handler first, and driving through that applied a preset on every set().
+    const counts = new Map();
+    for (const l of listeners) counts.set(l.fn, (counts.get(l.fn) || 0) + 1);
+    let best = null, bestN = 0;
+    for (const [fn, n] of counts) if (n > bestN) { best = fn; bestN = n; }
+    if (bestN > 1) {
+      render = best;
+    } else {
+      render = listeners[0].fn;
+      if (listeners.length > 1) {
+        console.log(`  WARNING   #${simId} binds ${listeners.length} handlers, none to the root ` +
+          `and none repeated, so the renderer cannot be identified by shape. Falling back to the ` +
+          `first. Inspect s.listeners and pass {renderIndex: n} if a set() warns about a revert.`);
+      }
+    }
   }
-  const render = opts.renderIndex !== undefined
-    ? listeners[opts.renderIndex].fn
-    : (onRoot[0] ?? listeners[0]).fn;
   const inputs = Object.fromEntries(root.children.filter(c => c.dataset.in !== undefined).map(c => [c.dataset.in, c]));
   const outs = Object.fromEntries(root.children.filter(c => c.dataset.out !== undefined).map(c => [c.dataset.out, c]));
 
