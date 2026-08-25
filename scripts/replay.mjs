@@ -125,7 +125,11 @@ export function open(path, simId, opts = {}) {
     // driver never actually reached, and it passes. Catch it here.
     for (const [k, v] of Object.entries(mut)) {
       const el = inputs[k];
-      const now = typeof v === "boolean" && !groupOf(el) ? el.checked : readControl(el);
+      // A boolean write means "select/tick this element", so read back .checked
+      // — for a radio member that is the live getter over its group. Comparing
+      // the group's selected VALUE against `true` can never match, and warned
+      // on every radio write.
+      const now = typeof v === "boolean" ? el.checked : readControl(el);
       if (String(now) !== String(v)) {
         console.log(`  WARNING   control "${k}" set to "${v}" reads "${now}" after render — ` +
           `the sim reverted it; assertions below are not testing what you think`);
@@ -160,6 +164,15 @@ export function open(path, simId, opts = {}) {
   // read an aria-label that lives on an element the readout map does not cover.
   return {
     set, step, state, root, outs, listeners,
-    done: () => { restoreTimers(); return { fails, checks }; },
+    done: () => {
+      restoreTimers();
+      // A driver whose step() calls all pass `{}` as their expectation reports
+      // {fails: 0, checks: 0} and reads as a clean run. It verified nothing.
+      if (checks === 0) {
+        console.log(`  WARNING   #${simId} replay made 0 assertions — this is not a pass. ` +
+          `step(label, controls, expected) needs an expected map to check anything.`);
+      }
+      return { fails, checks };
+    },
   };
 }

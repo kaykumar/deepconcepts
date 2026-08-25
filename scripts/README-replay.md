@@ -87,6 +87,11 @@ the harness reported "0 problems" having tested nothing.
    any member's `data-in`; both work, and `s.state` reports the group's
    selection rather than the member's own option.
 
+5. **A replay that asserts nothing reported `{fails: 0, checks: 0}`** and read
+   as a clean run. Two shipped drivers passed `{}` as every expectation and
+   verified nothing at all. `done()` now says so out loud. **Zero checks is not
+   a pass.**
+
 If a sweep comes back suspiciously clean, drive one control to both extremes and
 assert the readout *changed*. A control that cannot move is the failure this
 harness is worst at seeing.
