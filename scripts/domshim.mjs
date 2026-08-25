@@ -8,7 +8,25 @@ class El {
     this.style = {}; this._text = ""; this.className = "";
     this.value = ""; this.checked = false; this.options = []; this.parentNode = null;
   }
-  get textContent() { return this._text; }
+  // Aggregates over descendants, as a real DOM does. The getter used to return
+  // only this element's own text, so a decision log built the normal way —
+  // logEl.textContent = ""; then appendChild(row) per line — read back as the
+  // empty string at EVERY control setting. A sweep asserting "the log is never
+  // empty", or scanning log lines for "1 requests", was reading a constant "",
+  // finding nothing, and reporting clean. Decision logs are this corpus's
+  // strongest teaching pattern and they were invisible to the harness.
+  //
+  // Children are joined with a space and the result is whitespace-normalised,
+  // which the DOM does not do (it concatenates bare). That is deliberate: rows
+  // a reader sees as separate lines must not glue into "STOPPEDsurface" and
+  // break an assertion, or manufacture a plural match that is not on screen.
+  // It also makes this path agree with the innerHTML setter below, so a lesson
+  // gets the same text whichever way it builds its log.
+  get textContent() {
+    if (!this.children.length) return this._text;
+    const kids = this.children.map((c) => c.textContent).filter(Boolean).join(" ");
+    return `${this._text} ${kids}`.replace(/\s+/g, " ").trim();
+  }
   set textContent(v) { this._text = String(v); this.children = []; }
   // Lessons build charts and decision logs by assigning innerHTML. Keeping the
   // raw markup AND a tag-stripped textContent lets a replay assert log lines.
