@@ -142,6 +142,7 @@
     var r = root.querySelector('input[name="' + name + '"]:checked');
     return r ? r.value : "";
   };
+  function pl(c, one, many) { return c === 1 ? one : many; }
 
   // --- Spark's hash, transcribed from Murmur3_x86_32.hashUnsafeBytes ---------
   // Keys below are ASCII, so one char is one byte and Platform.getByte agrees.
@@ -273,10 +274,11 @@
       log.push({
         kind: "cost", tag: "repartition",
         text: "<b>RoundRobinPartitioning(" + n + ")</b>: each input task picks a random start and " +
-          "deals rows out one at a time, ignoring their contents. All " + n + " partitions get about " +
+          "deals rows out one at a time, ignoring their contents. All " + n + " " + pl(n, "partition gets", "partitions get") + " about " +
           fmt(TOTAL / n) + " rows — perfectly flat. Cost: all <b>" + fmt(TOTAL) +
           " rows crossed the network</b>. Key " + hottest.key + " is now scattered over " +
-          Math.min(n, hottest.rows) + " partitions, which is exactly what a join is about to undo."
+          Math.min(n, hottest.rows) + " " + pl(Math.min(n, hottest.rows), "partition", "partitions") +
+          ", which is exactly what a join is about to undo."
       });
     } else if (op === "hash") {
       layout = hashLayout(keys, n);
@@ -305,10 +307,11 @@
       } else {
         log.push({
           kind: "plain", tag: "coalesce",
-          text: "merged " + INPUT_PARTS + " partitions into <b>" + target +
+          text: "merged " + INPUT_PARTS + " " + pl(INPUT_PARTS, "partition", "partitions") +
+            " into <b>" + target +
             "</b> with <b>0 rows over the network</b>. Sizes add: each task now reads about " +
-            fmt(TOTAL / target) + " rows. The scan upstream also drops to " + target +
-            " tasks — coalesce narrows the whole stage, not just this step."
+            fmt(TOTAL / target) + " rows. The scan upstream also drops to " + target + " " +
+            pl(target, "task", "tasks") + " — coalesce narrows the whole stage, not just this step."
         });
       }
     }
@@ -336,7 +339,7 @@
         log.push({
           kind: "bad", tag: "join",
           text: "the dimension side has no layout, so it is shuffled to HashPartitioning(customer_id, <b>" +
-            sp + "</b>). Your side has " + mine + " partitions, and <b>" + mine +
+            sp + "</b>). Your side has " + mine + " " + pl(mine, "partition", "partitions") + ", and <b>" + mine +
             " &lt; spark.sql.shuffle.partitions (" + sp + ")</b>, so it is not a candidate. " +
             "Your side is shuffled <b>a second time</b>, to " + sp + ". You paid for two shuffles " +
             "and got the layout you would have had for free."
@@ -399,12 +402,13 @@
                : "Rows per partition entering the next stage";
     out["bars-a"].setAttribute(
       "aria-label",
-      m.preN + " partitions, biggest holds " + fmt(Math.max.apply(null, m.pre)) +
-        " rows against a median of " + fmt(preMed)
+      m.preN + " " + pl(m.preN, "partition", "partitions") + ", biggest holds " +
+        fmt(Math.max.apply(null, m.pre)) + " rows against a median of " + fmt(preMed)
     );
     out["bars-b"].setAttribute(
       "aria-label",
-      m.n + " partitions, biggest holds " + fmt(m.big) + " rows against a median of " + fmt(m.med)
+      m.n + " " + pl(m.n, "partition", "partitions") + ", biggest holds " + fmt(m.big) +
+        " rows against a median of " + fmt(m.med)
     );
 
     out.biggest.textContent = fmt(m.big);
@@ -713,6 +717,8 @@ maxSplitBytes = min(maxPartitionBytes, max(openCostInBytes, bytesPerCore))</code
   });
   var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
 
+  function pl(c, one, many) { return c === 1 ? one : many; }
+
   var MB = 1024 * 1024;
   var OPEN_COST = 4 * MB; // spark.sql.files.openCostInBytes default
 
@@ -770,7 +776,7 @@ maxSplitBytes = min(maxPartitionBytes, max(openCostInBytes, bytesPerCore))</code
         "against directory names before any file is opened. <b>" + days + " of 30</b> directories " +
         "are listed" + (days === 30 ? " — every one, so the filter saved nothing" :
         "; the other " + (30 - days) + " are never opened, listed or counted") + ". " +
-        fileCount + " files, " + mb(fileBytes) + " each."
+        fileCount + " " + pl(fileCount, "file", "files") + ", " + mb(fileBytes) + " each."
     });
 
     if (countryFilter) {
@@ -841,8 +847,9 @@ maxSplitBytes = min(maxPartitionBytes, max(openCostInBytes, bytesPerCore))</code
     }).join("");
     out["scan-bars"].setAttribute(
       "aria-label",
-      m.tasks.length + " scan tasks reading " + mb(m.dataBytes) + " from " + m.fileCount +
-        " files, split size " + mb(m.maxSplitBytes)
+      m.tasks.length + " scan " + pl(m.tasks.length, "task", "tasks") + " reading " +
+        mb(m.dataBytes) + " from " + m.fileCount + " " + pl(m.fileCount, "file", "files") +
+        ", split size " + mb(m.maxSplitBytes)
     );
 
     out["scan-log"].innerHTML = m.log.map(function (l) {

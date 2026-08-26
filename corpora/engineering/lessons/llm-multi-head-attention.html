@@ -328,7 +328,9 @@
       rDemo: rDemo,
       idle: Math.max(0, h - order.length),
       rows: rows, grids: grids,
-      mean: cfg.jobs.length ? total / cfg.jobs.length : 1
+      // null, not 1: "no job was asked" and "every job scored perfectly" are
+      // different states, and the chart and its aria must not render them alike.
+      mean: cfg.jobs.length ? total / cfg.jobs.length : null
     };
   }
 
@@ -374,21 +376,30 @@
     var sweep = HEADS.map(function (_, i) {
       return run({ hIdx: i, ctxIdx: cfg.ctxIdx, pin: cfg.pin, jobs: cfg.jobs }).mean;
     });
-    var worst = Math.min.apply(null, sweep);
-    out.bars.innerHTML = sweep.map(function (v, i) {
-      return '<div class="dc-bar"' +
-        (i === cfg.hIdx ? ' data-now="1"' : "") +
-        (v === worst && v < 0.999 ? ' data-kind="max"' : "") +
-        ' style="height:' + (v * 100).toFixed(1) + '%"' +
-        ' title="' + HEADS[i] + (HEADS[i] === 1 ? " head: " : " heads: ") +
-        v.toFixed(3) + '"></div>';
-    }).join("");
+    var none = sweep[0] === null;
+    var worst = none ? null : Math.min.apply(null, sweep);
+    out.bars.innerHTML = none
+      ? HEADS.map(function (_, i) {
+          return '<div class="dc-bar"' + (i === cfg.hIdx ? ' data-now="1"' : "") +
+            ' style="height:1%" title="' + HEADS[i] +
+            (HEADS[i] === 1 ? " head: " : " heads: ") + 'nothing to score"></div>';
+        }).join("")
+      : sweep.map(function (v, i) {
+          return '<div class="dc-bar"' +
+            (i === cfg.hIdx ? ' data-now="1"' : "") +
+            (v === worst && v < 0.999 ? ' data-kind="max"' : "") +
+            ' style="height:' + (v * 100).toFixed(1) + '%"' +
+            ' title="' + HEADS[i] + (HEADS[i] === 1 ? " head: " : " heads: ") +
+            v.toFixed(3) + '"></div>';
+        }).join("");
     out.bars.setAttribute(
       "aria-label",
-      "Mean job agreement by head count: " +
-        HEADS.map(function (h, i) {
-          return h + (h === 1 ? " head " : " heads ") + sweep[i].toFixed(2);
-        }).join(", ")
+      none
+        ? "No jobs are selected, so there is nothing to score at any head count."
+        : "Mean job agreement by head count: " +
+          HEADS.map(function (h, i) {
+            return h + (h === 1 ? " head " : " heads ") + sweep[i].toFixed(3);
+          }).join(", ")
     );
     out.ticks.innerHTML = HEADS.map(function (h, i) {
       return "<span" + (i === cfg.hIdx ? ' data-now="1"' : "") + ">" + h + "</span>";
@@ -432,6 +443,8 @@
     } else if (r.dHead < N) {
       says = "Every job has its own head now, and the scores are still falling. head_dim is " + r.dHead +
         " over " + N + " tokens, so each head's score matrix is rank " + r.rDemo + ". Notice which jobs survive it and which do not.";
+    } else if (cfg.pin) {
+      says = "Every job has a head to itself and enough rank to do it exactly. With head_dim pinned, every head is 128-dimensional however many there are, so the rank ceiling that produced the right-hand fall is gone — and the weight count is moving instead, because d_model is now head_dim times the head count.";
     } else {
       says = "Every job has a head to itself and enough rank to do it exactly. The cost readouts have not moved since one head.";
     }

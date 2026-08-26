@@ -247,9 +247,12 @@
     return String(Math.round(v));
   }
   function clock(s) {
-    if (s < 90) return Math.round(s) + " s";
-    if (s < 5400) return (s / 60).toFixed(0) + " min";
-    if (s < 172800) return (s / 3600).toFixed(1) + " h";
+    // Branch on the value as it will be PRINTED, so one true duration always
+    // prints one string. Branching on the raw float let 89.7 s print "89 s"
+    // while 90.0 s printed "2 min" — a 33% jump across one second.
+    if (Math.round(s) < 60) return Math.round(s) + " s";
+    if (+(s / 60).toFixed(1) < 60) return (s / 60).toFixed(1) + " min";
+    if (+(s / 3600).toFixed(1) < 48) return (s / 3600).toFixed(1) + " h";
     return (s / 86400).toFixed(1) + " d";
   }
 
@@ -533,24 +536,28 @@
         '<span class="dc-stage-name">' + s.name + "</span>" +
         '<span class="dc-stage-track"><span class="dc-stage-fill" style="width:' +
         Math.max(0, (s.tin / maxIn) * 100) + '%"></span></span>' +
-        '<span class="dc-stage-num">' + n(s.calls) + " calls</span>" +
+        '<span class="dc-stage-num">' + n(s.calls) + (s.calls === 1 ? " call" : " calls") + "</span>" +
         '<span class="dc-stage-num">' + tok(s.tin) + " in</span></div>";
     }).join("");
     out.stages.setAttribute(
       "aria-label",
       "prompt tokens by stage: " + m.stages.map(function (s) {
-        return s.name + " " + n(s.calls) + " calls, " + tok(s.tin) + " tokens";
+        return s.name + " " + n(s.calls) + (s.calls === 1 ? " call, " : " calls, ") + tok(s.tin) + " tokens";
       }).join("; ")
     );
 
     var levels = Object.keys(m.r.byLevel).length;
+    // Each row prints its count immediately before its label, so the label has
+    // to agree with it — "1 merge calls needed" is the same defect as "1 blocks".
+    var mergeCalls = m.r.reDescribed + m.r.relSumm;
+    var lbl = function (v, one, many) { return v === 1 ? one : many; };
     var facts = [
-      ["text units", n(m.r.units), m.r.unitsPerDoc + " per document"],
-      ["entity mentions", n(m.r.mentions), "one description each"],
-      ["distinct entities", n(m.r.entities), (m.r.mentions ? (m.r.mentions / Math.max(1, m.r.entities)).toFixed(1) : "0") + " mentions per entity"],
-      ["merge calls needed", n(m.r.reDescribed + m.r.relSumm), "entities and relationships described twice or more"],
-      ["distinct relationships", n(m.r.rels), "the edge list Leiden clusters"],
-      ["communities", n(m.r.communities), "across " + levels + (levels === 1 ? " level" : " levels")]
+      ["text unit" + lbl(m.r.units, "", "s"), n(m.r.units), m.r.unitsPerDoc + " per document"],
+      ["entity mention" + lbl(m.r.mentions, "", "s"), n(m.r.mentions), "one description each"],
+      ["distinct entit" + lbl(m.r.entities, "y", "ies"), n(m.r.entities), (m.r.mentions ? (m.r.mentions / Math.max(1, m.r.entities)).toFixed(1) : "0") + " mentions per entity"],
+      ["merge call" + lbl(mergeCalls, "", "s") + " needed", n(mergeCalls), "entities and relationships described twice or more"],
+      ["distinct relationship" + lbl(m.r.rels, "", "s"), n(m.r.rels), "the edge list Leiden clusters"],
+      ["communit" + lbl(m.r.communities, "y", "ies"), n(m.r.communities), "across " + levels + (levels === 1 ? " level" : " levels")]
     ];
     out.facts.innerHTML = facts.map(function (f) {
       return '<div class="dc-fact"><b>' + f[1] + "</b>" + f[0] + "<br>" + f[2] + "</div>";

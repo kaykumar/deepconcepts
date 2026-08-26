@@ -388,7 +388,9 @@
       el.step.parentNode.dataset.state = "";
       el.pfchunk.parentNode.dataset.state = "";
     } else {
-      el.seats.parentNode.dataset.state = "";
+      // A config that seats zero sequences is a failure, not a quiet success:
+      // "refused by vLLM" and "starts and seats nobody" both need a warn state.
+      el.seats.parentNode.dataset.state = here.seats === 0 ? "warn" : "";
       el.seats.textContent = num(here.seats);
       el.gain.textContent = here.gain === null ? "—" : here.gain.toFixed(2) + "x";
       el.gain.parentNode.dataset.state = here.gain !== null && here.gain < 1.2 ? "warn" : "";
@@ -456,9 +458,10 @@
         kind = "blocked"; tag = "refused";
         body = "<b>TP " + r3.n + "</b> will not start: <code>" + r3.bad + "</code>";
       } else {
+        var empty = r3.seats === 0;
         var weak2 = r3.gain !== null && r3.gain < 1.2;
-        kind = weak2 ? "warn" : "ok";
-        tag = weak2 ? "flat" : "shards";
+        kind = empty ? "blocked" : (weak2 ? "warn" : "ok");
+        tag = empty ? "no room" : (weak2 ? "flat" : "shards");
         var repl = r3.sh.kvpg * r3.n > cfg.kv;
         body = "<b>TP " + r3.n + "</b>: " + Mo.q + " query heads / " + r3.n + " = " +
           r3.sh.qpg + " per GPU. " + cfg.kv + " KV heads // " + r3.n + " = " +
@@ -469,7 +472,9 @@
           (r3.sh.weights / 1e9).toFixed(2) + " GB, pool " +
           pl(r3.sh.poolTokens, "token", "tokens") + ", <b>" + num(r3.seats) + "</b> " +
           (r3.seats === 1 ? "sequence" : "sequences") + " at " + num(cfg.ctx) +
-          (r3.gain === null ? "" : ", " + r3.gain.toFixed(2) + "x the size below") + ".";
+          (r3.gain === null ? "" : ", " + r3.gain.toFixed(2) + "x the size below") + "." +
+          (empty ? " The engine starts, and then holds nobody: one sequence at this " +
+                   "context does not fit in the pool this shard count leaves." : "");
       }
       out.push('<div class="dc-log-row" data-kind="' + kind + '"' +
         (r3.n === cfg.tp ? ' data-here="1"' : "") + '><div class="dc-log-tag">' +
