@@ -106,7 +106,11 @@
 
   <p>
     Now move <b>corpus documents</b> from 20 to 4,000 with the question left
-    alone. The call count climbs the whole way. The question never entered the
+    alone. The call count climbs with it, from 4 calls at 20 documents to 142 at
+    4,000. It does not climb smoothly: at roughly a quarter of the steps it drops
+    back, by as much as five calls, as the community tree reshapes under the new
+    document count. The trend is the finding, not any single step. The question
+    never entered the
     calculation: batching happens in <code>build_community_context</code>, which
     receives the report list and the token budget and nothing else. There is no
     similarity step, no top-<em>k</em>, no filter — the reports are
@@ -209,8 +213,10 @@
     return String(Math.round(v));
   }
   function clock(s) {
-    if (s < 90) return Math.round(s) + " s";
-    if (s < 5400) return (s / 60).toFixed(1) + " min";
+    // Branch on the value as it will be PRINTED, so one true duration always
+    // prints one string. 89.7 s must not print "90 s" while 90.0 s prints "1.5 min".
+    if (Math.round(s) < 60) return Math.round(s) + " s";
+    if (+(s / 60).toFixed(1) < 60) return (s / 60).toFixed(1) + " min";
     return (s / 3600).toFixed(1) + " h";
   }
 
@@ -296,14 +302,18 @@
       kind: "note", tag: "roll-up",
       text: "level " + level + " requested. <b>" + n(entities) + "</b> entities from <b>" +
         n(units) + "</b> text units roll up to <b>" + n(covering.length) +
-        "</b> distinct communities — every entity covered exactly once. " +
+        "</b> distinct " + (covering.length === 1 ? "community" : "communities") +
+        " — every entity covered exactly once. " +
         (level === 0
           ? "Level 0 is the root partition: few reports, but each summarises hundreds of entities into the same 2,000-token cap."
           : (function () {
               var shallow = covering.filter(function (c) { return c.level < level; }).length;
               return shallow
-                ? "That includes " + n(shallow) + " communities shallower than level " + level +
-                  " that were never split, because they were already under max_cluster_size."
+                ? "That includes " + n(shallow) +
+                  (Math.round(shallow) === 1
+                    ? " community shallower than level " + level + " that was never split,"
+                    : " communities shallower than level " + level + " that were never split,") +
+                  " because they were already under max_cluster_size."
                 : "Every one of them sits at level " + level + " exactly; nothing shallower survived as a leaf.";
             })())
     });
@@ -378,9 +388,10 @@
           n(selected.length) + "</b> of " + n(covering.length) + " kept. " +
           (ratingCalls > staticCalls
             ? "Reading every report without pruning would have taken <b>" + n(staticCalls) +
-              "</b> map calls, so selection spent " + (ratingCalls / Math.max(1, staticCalls)).toFixed(1) +
+              "</b> map call" + (staticCalls === 1 ? "" : "s") + ", so selection spent " + (ratingCalls / Math.max(1, staticCalls)).toFixed(1) +
               "× the budget it was meant to save. The walk pays a call per community at every level on the way down."
-            : "Reading every report would have taken " + n(staticCalls) + " map calls, so this is a real saving.") +
+            : "Reading every report would have taken " + n(staticCalls) + " map call" +
+              (staticCalls === 1 ? "" : "s") + ", so this is a real saving.") +
           (fellBack ? " The level fallback above is included in that count." : "")
       });
       if (!selected.length) {
@@ -402,7 +413,7 @@
     if (mapCalls) {
       log.push({
         kind: "cost", tag: "batching",
-        text: n(order.length) + " reports totalling <b>" + tok(reportTokenTotal) +
+        text: n(order.length) + (order.length === 1 ? " report" : " reports") + " totalling <b>" + tok(reportTokenTotal) +
           "</b> tokens are shuffled with a fixed seed and packed greedily into batches of " +
           n(ctx) + " tokens. That is <b>" + n(mapCalls) + (mapCalls === 1 ? " map call" : " map calls") +
           "</b>. No similarity, no top-k, no filter — " +
@@ -433,7 +444,7 @@
         text: "the map stage produced <b>" + n(pts.length) + "</b> scored points. The reduce step sorts them and packs until " +
           n(REDUCE_BUDGET) + " tokens, keeping <b>" + n(kept) + "</b> and dropping the rest. " +
           n(mapCalls - Object.keys(keptBatches).length) + " of " + n(mapCalls) +
-          " map calls contributed nothing to the final answer."
+          " map call" + (mapCalls === 1 ? "" : "s") + " contributed nothing to the final answer."
       });
     }
 
@@ -484,12 +495,14 @@
         "<span>level " + L + "</span>" +
         '<span class="dc-hier-track"><span class="dc-hier-fill" style="width:' +
         Math.max(1, (m.byLevel[L] / maxLevelCount) * 100) + '%"></span></span>' +
-        '<span class="dc-hier-num">' + n(m.byLevel[L]) + " communities</span></div>";
+        '<span class="dc-hier-num">' + n(m.byLevel[L]) +
+        (m.byLevel[L] === 1 ? " community" : " communities") + "</span></div>";
     }
     rows += '<div class="dc-hier-row" data-kind="read"><span>rolled up</span>' +
       '<span class="dc-hier-track"><span class="dc-hier-fill" style="width:' +
       Math.max(1, Math.min(100, (m.covering / maxLevelCount) * 100)) + '%"></span></span>' +
-      '<span class="dc-hier-num">' + n(m.covering) + " reports read</span></div>";
+      '<span class="dc-hier-num">' + n(m.covering) +
+      (m.covering === 1 ? " report" : " reports") + " read</span></div>";
     out.hier.innerHTML = rows;
 
     var shown = m.batches.slice(0, 120);
@@ -501,7 +514,7 @@
     }).join("") || '<div class="dc-bar" style="height:2%"></div>';
     out.bars.setAttribute(
       "aria-label",
-      m.batches.length + " map batches" + (m.batches.length > 120 ? ", first 120 shown" : "") +
+      m.batches.length + (m.batches.length === 1 ? " map batch" : " map batches") + (m.batches.length > 120 ? ", first 120 shown" : "") +
       "; each bar is one model call filling the " + n(m.ctx) + " token context window"
     );
 
@@ -547,8 +560,11 @@
 
   <p>
     Now try <code>max_cluster_size</code>, and watch the thing that does
-    <em>not</em> happen. Take it from 5 to 40 and the report count falls by more
-    than half — but the token total and the call count barely move. Report length
+    <em>not</em> happen. Set <code>--community-level</code> back to 2 — the CLI
+    default, and the paragraph above walked the slider across its range — then
+    take max_cluster_size from 5 to 40. The report count falls by nearly half,
+    from <b>275</b> to <b>154</b>, while the token total and the call count do
+    not move at all. Report length
     tracks community size, so coarser communities mean fewer, longer reports and
     roughly the same number of bytes. The parameter that looks like a cost knob
     is not one, and the parameter documented as a clustering knob
@@ -640,7 +656,8 @@
   </p>
 
   <p>
-    Raise <code>dynamic_search_threshold</code> to 4 or 5 on the needle question
+    Put the question back on <b>"Who is Ada Okafor?"</b>, with dynamic selection
+    still on, then raise <code>dynamic_search_threshold</code> to 5
     and you find the other edge. When nothing at level 0 clears the bar and the
     queue empties with no relevant community found, the algorithm does not give
     up — it enqueues <em>every</em> community at the next level and rates them

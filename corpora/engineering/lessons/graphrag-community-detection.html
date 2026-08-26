@@ -442,6 +442,9 @@
   }
 
   function n(v) { return Math.round(v).toLocaleString("en-US"); }
+  // Leiden at high resolution with a small graph really does settle on one
+  // community, and the readouts said "1 communities detected".
+  function plural(v, one, many) { return n(v) + " " + (Math.round(v) === 1 ? one : many); }
 
   // --- the run --------------------------------------------------------------
 
@@ -548,7 +551,8 @@
       kind: "note", tag: "partition",
       text: "resolution <b>" + gamma.toFixed(2) + "</b> over " + n(nodes.length) +
         " entities and " + n(edgeCount) + " relationships settles at <b>" + n(l0.length) +
-        "</b> communities, modularity <b>" + q.toFixed(3) +
+        "</b> " + (Math.round(l0.length) === 1 ? "community" : "communities") +
+        ", modularity <b>" + q.toFixed(3) +
         "</b> (scored at resolution 1 so the numbers stay comparable). " +
         (gamma < 0.9
           ? "Below 1.0 the size penalty is weaker, so merging two groups into one community still raises the score."
@@ -578,10 +582,12 @@
     var over = rows.filter(function (r) { return r.size > maxCluster; }).length;
     log.push({
       kind: "cost", tag: "split",
-      text: "<b>" + n(over) + "</b> of " + n(l0.length) + " communities exceed max_cluster_size <b>" +
+      text: "<b>" + n(over) + "</b> of " + plural(l0.length, "community", "communities") +
+        (Math.round(over) === 1 ? " exceeds" : " exceed") + " max_cluster_size <b>" +
         maxCluster + "</b> and are re-partitioned. The tree ends up <b>" + depth +
         (depth === 1 ? "</b> level deep" : "</b> levels deep") + " holding <b>" + n(all.length) +
-        "</b> communities in total — that is <b>" + n(all.length) +
+        "</b> " + (Math.round(all.length) === 1 ? "community" : "communities") +
+        " in total — that is <b>" + n(all.length) +
         "</b> model calls to write reports, one per community per level. " +
         (stuck.length
           ? "But " + n(stuck.length) + " oversized " + (stuck.length === 1 ? "community" : "communities") +
@@ -662,7 +668,7 @@
     }).join("");
     out.mtx.setAttribute(
       "aria-label",
-      m.l0.length + " communities detected; " + m.recovered + " of " + m.planted +
+      plural(m.l0.length, "community", "communities") + " detected; " + m.recovered + " of " + m.planted +
       " planted groups were recovered as a community of their own"
     );
 
@@ -674,7 +680,8 @@
     }).join("") || '<div class="dc-bar" style="height:2%"></div>';
     out.bars.setAttribute(
       "aria-label",
-      m.l0.length + " communities sized " + m.rows.map(function (r) { return r.size; }).join(", ") +
+      plural(m.l0.length, "community", "communities") + " sized " +
+      m.rows.map(function (r) { return r.size; }).join(", ") +
       "; those over " + m.maxCluster + " entities are re-partitioned into a deeper level"
     );
 
@@ -734,9 +741,10 @@
     links, <em>even when the modules are unambiguous</em>. Their example is two
     cliques joined by a single edge, which modularity merges. In the simulation
     the audit trio is exactly that construction: three entities, three
-    relationships between them, one relationship out. At 105 relationships the
-    bound is about 14, and 3 is far below it, so the trio disappears into a
-    larger community and never gets a report of its own. On a real corpus with
+    relationships between them, one relationship out. Push <b>spurious
+    cross-topic relationships</b> to 45 and the graph reaches 134 links, where
+    the bound is about <b>16</b>: the trio is absorbed into a community of
+    <b>14</b> entities and gets no report of its own at any level. On a real corpus with
     200,000 relationships the bound is around 630 internal links — which means
     every genuinely small, tightly-knit group in your data is invisible to the
     clustering at every level of the hierarchy.
@@ -746,7 +754,9 @@
     The second is that <b>the resolution that suits your corpus is not the
     resolution you get</b>. Sweep the slider in the simulation and the recovered
     count peaks below 1.0 for this graph; a different corpus would peak above
-    it. GraphRAG calls <code>gn.hierarchical_leiden(...)</code> with
+    it. GraphRAG calls <code>hierarchical_leiden(...)</code> — vendored into the
+    package at <code>graphrag/graphs/hierarchical_leiden.py</code> rather than
+    imported from graspologic — with
     <code>resolution=1.0</code> written inline, alongside
     <code>randomness=0.001</code>, <code>use_modularity=True</code> and
     <code>iterations=1</code>. None of these are exposed through

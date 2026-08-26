@@ -604,7 +604,8 @@
     var observed = e.kind === "overflow"
       ? "the bottleneck buffer was full (<b>" + pk(e.q) + " pkts</b> queued = " + ms(e.qms) +
         " of standing delay) and a packet was tail-dropped"
-      : "a packet was lost while the buffer still had room (" + pk(e.q) + " pkts, " + ms(e.qms) +
+      : "a packet was lost while the buffer still had room (" + pk(e.q) +
+        (Math.round(e.q) === 1 ? " pkt, " : " pkts, ") + ms(e.qms) +
         "). Nothing overflowed, so <b>this was not congestion</b> — but a drop is the only signal the " +
         "sender has, and it cannot tell the difference";
     var reaction;
@@ -633,7 +634,8 @@
       });
       if (m.drops >= 1) {
         rows.push({ kind: "bbr", tag: "loss", html:
-          "<b>" + pk(m.drops) + " packets were dropped and the window never moved.</b> BBR derives cwnd from " +
+          "<b>" + pk(m.drops) + (Math.round(m.drops) === 1 ? " packet was" : " packets were") +
+          " dropped and the window never moved.</b> BBR derives cwnd from " +
           "BtlBw &times; RTprop, and the drop rate is not a term in it. Throughput held at " + rate(m.thr) +
           ". Whatever else shares this bottleneck absorbs the queue and the retransmissions — this is the " +
           "fairness complaint against this version of the algorithm, and why later revisions added a loss response." });
@@ -647,8 +649,10 @@
 
     if (m.marks > 0) {
       rows.push({ kind: "ecn", tag: "aqm", html:
-        "CoDel signalled <b>" + pk(m.marks) + " times</b> in 40 s and " + pk(m.drops) +
-        " packets were dropped. The queue is now held near the " + TARGET + " ms target instead of near the buffer " +
+        "CoDel signalled <b>" + pk(m.marks) +
+        (Math.round(m.marks) === 1 ? " time</b>" : " times</b>") + " in 40 s and " + pk(m.drops) +
+        (Math.round(m.drops) === 1 ? " packet was" : " packets were") +
+        " dropped. The queue is now held near the " + TARGET + " ms target instead of near the buffer " +
         "size, so the buffer slider no longer controls your latency." });
     }
     if (!evs.length) {
@@ -893,7 +897,7 @@
   <p>
     The second: shrinking the buffer is not a free fix. Select <b>Reno</b>, set
     the path to 100 Mbps and 20 ms, and walk the buffer down. At 6 ms Reno
-    holds 96% utilisation while CUBIC on the same path holds 100%; at the 2 ms
+    holds 96% utilisation while CUBIC on the same path holds 99.9%; at the 2 ms
     minimum Reno is down to 81% and even CUBIC manages only 92%. When a
     decrease takes the window below the BDP the
     link idles until the window climbs back, and that gives you the buffer you
@@ -911,8 +915,10 @@
     The real fix is not a buffer size, because there is no size that is right
     for both 10 Mbps and 10 Gbps, both 2 ms and 300 ms. It is to make the queue
     signal congestion by <em>time</em> rather than by overflowing. Tick <b>AQM
-    at the bottleneck</b> and drag the buffer across its whole range: the
-    measured RTT stops responding to it entirely. CoDel watches how long
+    at the bottleneck</b> and drag the buffer across its whole range: past the
+    first few milliseconds the measured RTT stops responding to it at all —
+    24 ms at every buffer from 8 ms to 500 ms, against 391 ms at the top of the
+    range with AQM off. CoDel watches how long
     packets have been sitting — RFC 8289 sets its default target sojourn time
     at 5 ms and its interval at 100 ms — and signals once the standing queue
     exceeds the target for longer than the interval, at a rate that increases
@@ -978,8 +984,14 @@
   </p>
 
   <p>
+    Put <b>Propagation RTT</b> back to <b>80 ms</b> first — the bullet above left
+    it at 20 ms, and the window ceiling below is a receive window divided by a
+    round-trip time, so the RTT is the whole answer.
+  </p>
+
+  <p>
     And BBR does not repeal arithmetic. Set the receive window to 64 KB with
-    BBR selected on a 10 Gbps path: 6.2 Mbps, against CUBIC's 6.55 on the same
+    BBR selected on a 10 Gbps path: 6.23 Mbps, against CUBIC's 6.55 on the same
     path, and 0.06% of the link. A model of the path is no help at all when the
     binding constraint is a promise the receiver made.
   </p>

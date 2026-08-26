@@ -237,6 +237,7 @@
   var input = function (name) { return root.querySelector('[data-in="' + name + '"]'); };
 
   function mib(v) { return Math.round(v) + " MiB"; }
+  function plural(n, one, many) { return n + " " + (Math.round(n) === 1 ? one : many); }
   function clock(s) {
     var m = Math.floor(s / 60);
     var r = s - m * 60;
@@ -536,7 +537,7 @@
     var p = m.peak, d = p.detail, c = m.c, r = [];
     if (c.rt === "python") {
       r.push(row("gunicorn master", mib(PY_MASTER), "PID 1 — forks the workers, holds almost nothing"));
-      r.push(row(d.workers + " worker processes", mib(d.native - PY_MASTER),
+      r.push(row(plural(d.workers, "worker process", "worker processes"), mib(d.native - PY_MASTER),
         "interpreter and imports, " + mib(PY_WORKER_PRIVATE) + " of private pages each"));
       r.push(row("live data across workers", mib(d.heap),
         "each worker holds its own copy of its share — no shared heap"));
@@ -594,7 +595,7 @@
     out.live.textContent = mib(c.live);
     out.xmx.textContent = mib(c.xmx) + (c.rt === "jvm-xmx" ? "" : " (unused)");
     out.thr.textContent = c.rt === "python"
-      ? Math.max(1, Math.min(32, Math.round(c.thr / 6))) + " workers"
+      ? plural(Math.max(1, Math.min(32, Math.round(c.thr / 6))), "worker", "workers")
       : c.thr;
     out.io.textContent = c.io + " MiB/s";
 
@@ -604,7 +605,7 @@
     var head = c.lim - m.peak.charge;
     out.head.textContent = (head >= 0 ? "" : "−") + mib(Math.abs(head));
     out.first.textContent = m.firstKill < 0 ? "never" : clock(m.firstKill);
-    out.qosout.textContent = m.q.name.slice(0, 4) + " · " + m.q.adj;
+    out.qosout.textContent = m.q.name + " · " + String(m.q.adj).replace("-", "−");
 
     out.head.parentNode.dataset.state = head < 0 ? "warn" : "";
     out.peak.parentNode.dataset.state = m.peak.charge > c.lim * 0.9 ? "warn" : "";
@@ -614,11 +615,13 @@
     out.bars.setAttribute("aria-label",
       "Memory charge over five minutes against a " + mib(c.lim) + " limit. " +
       (m.oomKills
-        ? m.oomKills + " OOM kills, first at " + clock(m.firstKill) + ", " + m.restarts + " container restarts."
+        ? plural(m.oomKills, "OOM kill", "OOM kills") + ", first at " + clock(m.firstKill) + ", " +
+          plural(m.restarts, "container restart", "container restarts") + "."
         : "No OOM kills; peak charge " + mib(m.peak.charge) + ".") +
-      (m.javaOoms ? " " + m.javaOoms + " Java heap OutOfMemoryErrors, which did not kill the container." : ""));
+      (m.javaOoms ? " " + plural(m.javaOoms, "Java heap OutOfMemoryError", "Java heap OutOfMemoryErrors") +
+        ", which did not kill the container." : ""));
     out.cap.textContent = "memory.current against memory.max — one bar per second, " +
-      (m.oomKills ? m.restarts + " restarts" : "no kills");
+      (m.oomKills ? plural(m.restarts, "restart", "restarts") : "no kills");
 
     out.ledger.innerHTML = ledger(m);
     out.ledgercap.textContent = "What was charged at " + clock(m.peak.t) + ", the worst second of the run";
@@ -821,6 +824,13 @@
   <h2>Who dies, and what survives</h2>
 
   <p>
+    Put the panel back to its defaults first — <b>live data the app holds</b> to
+    <b>320 MiB</b> and the runtime to <b>JVM, <code>-Xmx</code> set by hand</b> —
+    the last section left both moved, and the kill counts below are measured
+    from the defaults.
+  </p>
+
+  <p>
     Select <b>Python, gunicorn</b>, set <b>threads / workers</b> to 96 — which
     is 16 gunicorn workers — and untick <code>memory.oom.group</code>. The
     kernel kills a process 26 times over the five minutes and
@@ -904,6 +914,13 @@
   <h2>Where each fix stops working</h2>
 
   <p>
+    Put the runtime back to <b>JVM, <code>-Xmx</code> set by hand</b> and
+    <b>threads / workers</b> back to <b>48</b> before this section; the last one
+    left the container running gunicorn with 96 workers, and every fix below is
+    measured from the panel as it loads.
+  </p>
+
+  <p>
     <b>Raise the limit.</b> At the defaults, 1216 MiB is enough and the kills
     stop. This works and is usually right, and it has two boundaries. The first
     is the one above: if the runtime sizes itself from the limit, the limit is
@@ -957,6 +974,13 @@
     <code>active_file</code>, so file pages that are recently touched and
     perfectly droppable are counted as used, and the kubelet can start evicting
     pods to reclaim memory the kernel would have handed back for free.
+  </p>
+
+  <p>
+    Put <b>file reads &rarr; page cache</b> back to <b>0 MiB/s</b> and
+    <b>resources.requests.memory</b> back to <b>512 MiB</b> before this one; the
+    two bullets above left both moved, and with the cache still filling there is
+    no headroom left for the numbers below to show.
   </p>
 
   <p>

@@ -409,6 +409,9 @@
     return r ? r.value : "rrf";
   }
   function f(x, n) { return x.toFixed(n); }
+  // "the top 1 candidates" is the depth slider at its floor. Naming the
+  // single case "the top candidate" reads better than "the top 1 candidate".
+  function topN(d) { return d === 1 ? "the top candidate" : "the top " + d + " candidates"; }
 
   function compute() {
     var qk = input("query").value;
@@ -523,12 +526,12 @@
       var seen = fused.slice(0, depth).filter(function (x) { return x.id === Q.gold; }).length > 0;
       log.push({ kind: seen && gFin === 1 ? "ok" : (seen ? "warn" : "blocked"), tag: "rescore",
         text: seen
-          ? "the joint scorer read the top " + Math.min(depth, fused.length) +
-            " candidates term by term rather than as pooled averages, and moved <b>" + Q.gold +
+          ? "the joint scorer read " + topN(Math.min(depth, fused.length)) +
+            " term by term rather than as pooled averages, and moved <b>" + Q.gold +
             "</b> to rank " + gFin + " at " + f(reranked[gFin - 1].s, 3) + ". It reordered what it was given; " +
             "it retrieved nothing."
-          : "<b>" + Q.gold + "</b> was not in the top " + Math.min(depth, fused.length) +
-            " candidates, so the joint scorer never saw it. A reranker is a precision instrument and this is a recall failure." });
+          : "<b>" + Q.gold + "</b> was not in " + topN(Math.min(depth, fused.length)) +
+            ", so the joint scorer never saw it. A reranker is a precision instrument and this is a recall failure." });
     }
 
     var t1 = finalList[0];
@@ -818,8 +821,11 @@
   <p>
     <b>Where it fails.</b> Set the query back to the paraphrase, with re-scoring
     on and depth at 10. The answer is rank 2, at 0.996, behind
-    <code>faq#refund</code> at 1.000. Every configuration in this panel leaves it
-    at rank 2. The FAQ entry restates the user's question in the user's own
+    <code>faq#refund</code> at 1.000. Nothing in this panel puts it first:
+    switch the fusion rule, move k, move the weight, widen the window, turn the
+    joint scorer off — the FAQ entry stays ahead of it in every configuration
+    that retrieves the answer at all.
+    The FAQ entry restates the user's question in the user's own
     words, so it is the closest match by lexical overlap, by pooled cosine and by
     term-level alignment simultaneously — all three measure resemblance, and it
     resembles the query more than the answer does. Only a scorer trained on

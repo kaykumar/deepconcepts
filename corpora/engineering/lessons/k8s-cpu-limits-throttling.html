@@ -423,6 +423,7 @@
     return 1 + Math.floor(((sh - 2) * 9999) / 262142);
   }
   function ms(v) { return (v >= 10 ? Math.round(v) : Math.round(v * 10) / 10) + " ms"; }
+  function plural(n, one, many) { return n + " " + (Math.round(n) === 1 ? one : many); }
 
   function cgroup(m) {
     var p = m.p;
@@ -506,7 +507,7 @@
           kind: "ok", tag: "ran",
           text: head + "consumed <b>" + ms(x.consumed) + "</b>" +
             (p.enforce ? " of " + ms(x.quota) : " with no quota in force") +
-            ". Peak " + x.peak + (x.peak === 1 ? " runnable thread" : " runnable threads") +
+            ". Peak " + plural(x.peak, "runnable thread", "runnable threads") +
             ", so the pool drained at no more than " + x.peak + " ms per ms" +
             (p.enforce ? " and never reached zero." : ".")
         });
@@ -514,7 +515,7 @@
         rows.push({
           kind: "starved", tag: "starved",
           text: head + "stalled after consuming only <b>" + ms(x.consumed) + "</b> of " +
-            ms(x.quota) + ". " + x.peak + " run queues wanted a " + SLICE_MS +
+            ms(x.quota) + ". " + plural(x.peak, "run queue wanted", "run queues wanted") + " a " + SLICE_MS +
             " ms slice from a " + ms(x.quota) + " pool, which does not hold that many; <b>" + ms(x.stranded) +
             "</b> sat unused on CPUs that had gone idle" +
             (p.oldKernel ? " and <b>expired</b> at the period boundary." : ", stranded but not lost.") +
@@ -525,12 +526,12 @@
       } else {
         rows.push({
           kind: x.deadTicks > 0 ? "dead" : "stall", tag: x.deadTicks > 0 ? "throttled" : "brushed",
-          text: head + (x.arrivals ? x.arrivals + " requests arrived. " : "") +
-            "Peak <b>" + x.peak + " runnable threads</b> burned quota at " +
+          text: head + (x.arrivals ? plural(x.arrivals, "request", "requests") + " arrived. " : "") +
+            "Peak <b>" + plural(x.peak, "runnable thread", "runnable threads") + "</b> burned quota at " +
             x.peak + " ms per ms; the pool was empty at <b>t+" + x.emptyAt + " ms</b>. " +
             (x.deadTicks > 0
               ? "Every run queue was dequeued for the remaining <b>" + x.deadTicks +
-                " ms</b> of the period, with " + x.frozen + " requests frozen mid-flight."
+                " ms</b> of the period, with " + plural(x.frozen, "request", "requests") + " frozen mid-flight."
               : x.stallTicks + " ms of the period ran with some run queues stalled, but never all of them at once.") +
             " Consumed " + ms(x.consumed) + " of " + ms(x.quota) +
             (x.consumed > x.quota + 0.5
@@ -592,7 +593,7 @@
       "aria-label",
       "Quota burn-down over the first " + WINDOW_MS + " milliseconds. " +
       m.nrThrottled + " of " + m.nrPeriods + " periods contained a stall; the longest was " +
-      m.maxStall + " milliseconds."
+      plural(m.maxStall, "millisecond", "milliseconds") + "."
     );
     out.finecap.textContent =
       "Quota left in the pool — 1 ms per bar, first " + WINDOW_MS + " ms of " + TOTAL_MS + " ms";
@@ -742,6 +743,12 @@
   </p>
 
   <p>
+    Put <b>resources.limits.cpu</b> back to <b>1200m</b> before the next three
+    fixes — the bullet above left it at 1800m, where nothing throttles and none
+    of the comparisons below are visible.
+  </p>
+
+  <p>
     <b>Move to a bigger node.</b> Raise <b>node cores</b> from 16 to 64 with
     threads at 16. Every readout is byte-identical. The quota belongs to the
     cgroup, not to the machine, and the pod already had more CPUs than it had
@@ -787,6 +794,12 @@
   </p>
 
   <p>
+    Put <b>node cores</b> back to <b>16</b> before this one — the bullet above
+    walked it down to 2, and the figures here are all measured against the
+    16-core baseline.
+  </p>
+
+  <p>
     <b>Shorten the period.</b> Drag <code>cpu.cfs_period_us</code> down to
     10000. The longest stall collapses from 83 ms to 5 ms, which is exactly what
     it should do: the longest you can be stopped is bounded by the period. But
@@ -828,6 +841,11 @@
   </p>
 
   <p>
+    Put <b>resources.limits.cpu</b> back to <b>1200m</b> before this one; the
+    paragraph above left it at 800m.
+  </p>
+
+  <p>
     <b>Remove the limit.</b> Uncheck the enforcement box: throttling goes to
     zero and both p50 and p99 collapse to 12 ms, the actual service time. There
     are two ways to get here and they are not the same lever — omitting
@@ -842,6 +860,12 @@
     stalls predictably" to "my pod's bad day is now everyone's bad day," and it
     arrives during the incident rather than before it. That trade is a judgement
     call about your blast radius, not a fact.
+  </p>
+
+  <p>
+    Re-tick <b>enforce the limit (--cpu-cfs-quota)</b> before this last one —
+    the bullet above left it off, and with nothing enforced there is no
+    throttling to remove.
   </p>
 
   <p>
@@ -867,6 +891,15 @@
 
 <section>
   <h2>The kernel bug, and why it is probably not your bug</h2>
+
+  <p>
+    Everything below assumes the rest of the panel is where it loaded — <b>node
+    cores</b> at <b>16</b> and <b>enforce the limit (--cpu-cfs-quota)</b>
+    ticked. The last section ends with both of those restored; check them
+    anyway, because with enforcement off every readout in this section is zero
+    at every setting. The three controls this section moves it names as they
+    come.
+  </p>
 
   <p>
     The bug needs a small quota and a lot of threads, so set the limit to
