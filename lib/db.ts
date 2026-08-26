@@ -66,6 +66,10 @@ export async function migrate(): Promise<void> {
     -- Per-lesson feedback from signed-in readers. Read with SQL for now;
     -- nothing on the site displays it. One row per reader per lesson,
     -- revisable, so the latest opinion wins.
+    -- Role is authorised by ADMIN_EMAILS, not by hand-editing this column:
+    -- the database is internal-only on Railway, so a role only settable by SQL
+    -- would be a role nobody could ever grant themselves. See adminEmails().
+    alter table users add column if not exists role text not null default 'reader';
     create table if not exists feedback (
       user_id    bigint not null references users(id) on delete cascade,
       slug       text not null,
@@ -76,6 +80,17 @@ export async function migrate(): Promise<void> {
       primary key (user_id, slug)
     );
   `);
+  // Apply ADMIN_EMAILS on every boot, so granting the role is a deploy rather
+  // than a sign-out-and-back-in. Without this an account that already exists
+  // keeps 'reader' until its owner happens to re-authenticate, which for the
+  // one person who needs the page is exactly the wrong moment to discover it.
+  const admins = [...adminEmails()];
+  await pool().query(
+    `update users
+        set role = case when email = any($1::text[]) then 'admin' else 'reader' end
+      where role is distinct from (case when email = any($1::text[]) then 'admin' else 'reader' end)`,
+    [admins],
+  );
 }
 
 export interface User {
@@ -127,6 +142,14 @@ export async function upsertUser(u: {
        where id = $1`,
       [id, u.name ?? null, u.image ?? null],
     );
+    // ADMIN_EMAILS is the single source of truth, in both directions: an
+    // address removed from it loses the role at that person's next sign-in.
+    // Storing the outcome anyway means the page can authorise from the row it
+    // already loads, and a leaked env var alone is not a session.
+    await client.query(`update users set role = $2 where id = $1 and role <> $2`, [
+      id,
+      adminEmails().has(u.email.toLowerCase()) ? "admin" : "reader",
+    ]);
     await client.query("commit");
     return id;
   } catch (e) {
@@ -222,4 +245,90 @@ export async function getFeedback(userId: number, slug: string): Promise<Feedbac
     [userId, slug],
   );
   return r.rows[0] ? { helpful: r.rows[0].helpful, body: r.rows[0].body } : null;
+}
+
+
+/** Addresses granted the admin role at sign-in, lower-cased. */
+export function adminEmails(): Set<string> {
+  return new Set(
+    (process.env.ADMIN_EMAILS ?? "")
+      .split(",")
+      .map((e) => e.trim().toLowerCase())
+      .filter(Boolean),
+  );
+}
+
+export async function isAdmin(userId: number): Promise<boolean> {
+  const r = await pool().query<{ role: string }>(`select role from users where id = $1`, [userId]);
+  return r.rows[0]?.role === "admin";
+}
+
+export interface AdminStats {
+  totals: { users: number; optedIn: number; admins: number; first: string | null; newest: string | null };
+  byProvider: { provider: string; users: number }[];
+  daily: { day: string; signups: number }[];
+  engaged: { read: number; bookmarked: number; gaveFeedback: number };
+  recent: {
+    id: number; email: string; name: string | null; role: string;
+    createdAt: string; lastSeen: string; wantsEmail: boolean;
+    lessonsRead: number; bookmarks: number;
+  }[];
+  feedback: { email: string; slug: string; helpful: boolean | null; body: string; updatedAt: string }[];
+}
+
+/**
+ * Everything the admin page shows, in one round trip per question.
+ *
+ * `daily` is generated from a date series rather than from the rows, so a day
+ * with no signups is a zero in the chart instead of a missing bar — the shape
+ * of "nobody joined for a week" is the point of looking.
+ */
+export async function adminStats(): Promise<AdminStats> {
+  const db = pool();
+  const [totals, byProvider, daily, engaged, recent, feedback] = await Promise.all([
+    db.query(`select count(*)::int users,
+                     count(*) filter (where wants_email)::int opted_in,
+                     count(*) filter (where role = 'admin')::int admins,
+                     min(created_at) first, max(created_at) newest
+                from users`),
+    db.query(`select provider, count(distinct user_id)::int users
+                from identities group by provider order by users desc`),
+    db.query(`select to_char(d, 'YYYY-MM-DD') day,
+                     (select count(*)::int from users u
+                       where u.created_at >= d and u.created_at < d + interval '1 day') signups
+                from generate_series(current_date - interval '29 days', current_date, interval '1 day') d
+               order by d`),
+    db.query(`select (select count(distinct user_id)::int from progress)  read,
+                     (select count(distinct user_id)::int from bookmarks) bookmarked,
+                     (select count(distinct user_id)::int from feedback)  gave_feedback`),
+    db.query(`select u.id, u.email, u.name, u.role, u.created_at, u.last_seen, u.wants_email,
+                     (select count(*)::int from progress  p where p.user_id = u.id) lessons_read,
+                     (select count(*)::int from bookmarks b where b.user_id = u.id) bookmarks
+                from users u order by u.created_at desc limit 50`),
+    db.query(`select u.email, f.slug, f.helpful, f.body, f.updated_at
+                from feedback f join users u on u.id = f.user_id
+               order by f.updated_at desc limit 25`),
+  ]);
+  const t = totals.rows[0] ?? {};
+  const e = engaged.rows[0] ?? {};
+  return {
+    totals: {
+      users: t.users ?? 0, optedIn: t.opted_in ?? 0, admins: t.admins ?? 0,
+      first: t.first ? new Date(t.first).toISOString() : null,
+      newest: t.newest ? new Date(t.newest).toISOString() : null,
+    },
+    byProvider: byProvider.rows.map((r) => ({ provider: r.provider, users: r.users })),
+    daily: daily.rows.map((r) => ({ day: r.day, signups: r.signups })),
+    engaged: { read: e.read ?? 0, bookmarked: e.bookmarked ?? 0, gaveFeedback: e.gave_feedback ?? 0 },
+    recent: recent.rows.map((r) => ({
+      id: Number(r.id), email: r.email, name: r.name, role: r.role,
+      createdAt: new Date(r.created_at).toISOString(),
+      lastSeen: new Date(r.last_seen).toISOString(),
+      wantsEmail: r.wants_email, lessonsRead: r.lessons_read, bookmarks: r.bookmarks,
+    })),
+    feedback: feedback.rows.map((r) => ({
+      email: r.email, slug: r.slug, helpful: r.helpful, body: r.body,
+      updatedAt: new Date(r.updated_at).toISOString(),
+    })),
+  };
 }

@@ -8,6 +8,11 @@ export default function robots(): MetadataRoute.Robots {
       allow: "/",
       disallow: [
         "/api/",
+        // The admin page 404s for everyone without the role, so this is belt
+        // and braces — but a disallow keeps the path out of crawl logs too.
+        "/admin",
+        // A reader's own page is theirs; nothing there is public.
+        "/me",
         // Free-text queries are an unbounded URL space; every one would be a
         // thin duplicate of /concepts.
         "/search",
