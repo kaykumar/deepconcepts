@@ -301,7 +301,9 @@
     if (t.alg === "none") {
       add("signature", "gap", "Third segment is empty. With <b>alg: none</b> there is nothing to verify, and a verifier taking instructions from the header reports success. The claims below are simply whatever the presenter typed.");
     } else if (t.alg === "HS256") {
-      add("signature", "gap", "The header asked for HMAC-SHA256, so the RSA <b>public</b> key held for this issuer was used as the HMAC secret. That key is published at the issuer's jwks_uri, so the MAC verifies. Cryptographically correct, and worth nothing.");
+      add("signature", "gap", t.key === "jku"
+        ? "The header asked for HMAC-SHA256, and the key came from the <b>jku</b> the token itself supplied — so the presenter chose both the algorithm and the secret. The MAC verifies against a value the presenter picked. Two independent gaps, and either one alone is enough."
+        : "The header asked for HMAC-SHA256, so the RSA <b>public</b> key held for this issuer was used as the HMAC secret. That key is published at the issuer's jwks_uri, so the MAC verifies. Cryptographically correct, and worth nothing.");
     } else {
       add("signature", "pass", "RSA-SHA256 verifies against <b>2026-05-a</b>. Established: these bytes were signed by that key and are unaltered. Not established: who this token is for.");
     }
@@ -432,6 +434,16 @@
   <h2>Why the header cannot be trusted, even though it is signed</h2>
 
   <p>
+    Note where the preview left the panel, because nothing resets between
+    sections: the token is on <b>alg: none</b> with the algorithm list switched
+    on, and everything else is still the <b>jwt.verify(token, key)</b> preset —
+    key hint <b>kid 2026-05-a</b>, <code>iss</code> <b>/tenant-a</b>,
+    <code>aud</code> <b>the billing API</b>, <code>exp</code> <b>9 minutes from
+    now</b>, and no other check running. Each instruction below names the
+    controls it needs; anything it does not name can stay where it is.
+  </p>
+
+  <p>
     The usual objection is that the JOSE header is inside the signed input, so
     tampering with it should break the signature. That is true and it does not
     help. To check a signature at all, the verifier must first decide which
@@ -551,10 +563,13 @@
     present, it MUST reject the token. RFC 8725 §3.9 completes the rule for the
     common case — if one issuer serves more than one relying party, the token
     MUST carry <code>aud</code> and the recipient MUST reject it when the
-    audience is absent or not associated with it. In the panel, the
-    <b>absent</b> option is the one people find surprising: a missing
-    <code>aud</code> is not a pass, it is a token that names no recipient and
-    therefore names no one.
+    audience is absent or not associated with it. To watch that in the panel,
+    put the key hint back to <b>kid 2026-05-a</b> and the algorithm back to
+    <b>RS256</b> — the last section left both elsewhere, and a token that dies
+    at key resolution never reaches the audience row — then turn the audience
+    check on. Now the <b>absent</b> option is the one people find surprising: a
+    missing <code>aud</code> is not a pass, it is a token that names no
+    recipient and therefore names no one.
   </p>
 
   <p>
@@ -573,10 +588,12 @@
   <p>
     <code>iss</code> deserves the same suspicion. Multi-tenant providers issue
     tokens per tenant from the same infrastructure; some serve them from the
-    same key. Select <b>/tenant-b</b> and turn the issuer check off, and a
-    signature from your own provider carries someone else's tenant into your
-    API. This is also the check that people quietly weaken first, usually by
-    accepting a list of issuers during a migration and never trimming it back.
+    same key. Set the token back to <b>RS256</b> with <b>kid 2026-05-a</b> and
+    <code>aud</code> <b>the billing API</b>, then select <b>/tenant-b</b> with
+    the issuer check off. A signature from your own provider now carries someone
+    else's tenant into your API. This is also the check that people quietly
+    weaken first, usually by accepting a list of issuers during a migration and
+    never trimming it back.
   </p>
 </section>
 

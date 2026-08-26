@@ -164,6 +164,15 @@
   var DAY = 86400;
   // Every count that meets a noun goes through this. "1 days" is content.
   function plural(n, one, many) { return n + " " + (n === 1 ? one : many); }
+  // One duration formatter for every place a max-age meets a noun. Branch on the
+  // value the display will round to, not on the raw seconds: otherwise a policy
+  // reads "0 days" in one readout and "5 minutes" in the one beside it.
+  function dur(sec) {
+    sec = Math.max(0, sec);
+    if (Math.round(sec / DAY) >= 1) return plural(Math.round(sec / DAY), "day", "days");
+    if (Math.round(sec / 60) >= 1) return plural(Math.round(sec / 60), "minute", "minutes");
+    return plural(Math.round(sec), "second", "seconds");
+  }
   var SITE = "example.test";
   var EVIL = "uxdhbpahpdsf." + SITE;
 
@@ -187,8 +196,10 @@
       if (ttl <= 0) {
         add("store", "bad",
           "The entry for " + SITE + " was noted " + plural(cfg.days, "day", "days") + " ago with max-age=" + maxAge +
-          " s, so it expired " + plural(Math.ceil(-ttl / DAY), "day", "days") +
-          " ago. §8.1.1: the UA MUST evict all expired Known HSTS Hosts.");
+          " s, so it " + (ttl === 0
+            ? "expired at this exact moment"
+            : "expired " + plural(Math.ceil(-ttl / DAY), "day", "days") + " ago") +
+          ". §8.1.1: the UA MUST evict all expired Known HSTS Hosts.");
       }
     } else if (visited && maxAge === 0) {
       add("store", "none", "max-age=0 has been served all along, so no policy was ever noted for " + SITE + ".");
@@ -311,13 +322,13 @@
         add("policy", "ok",
           "Strict-Transport-Security: max-age=" + ma + (cfg.inc ? "; includeSubDomains" : "") +
           " — §11.2: each receipt updates the expiry. The clock restarts at " +
-          plural(Math.round(ma / DAY), "day", "days") + " from now, not from the first visit.");
+          dur(ma) + " from now, not from the first visit.");
       } else {
         store.push({ host: host, ttl: ma, inc: cfg.inc, src: "noted just now" });
         add("policy", "ok",
           "Strict-Transport-Security: max-age=" + ma + (cfg.inc ? "; includeSubDomains" : "") +
           " — §8.1.1: the UA notes " + host + " as a Known HSTS Host for " +
-          plural(Math.round(ma / DAY), "day", "days") + ".");
+          dur(ma) + ".");
       }
     }
 
@@ -365,11 +376,12 @@
       add("intent", "none",
         "You are withdrawing HSTS from " + SITE + " and serving max-age=0 over HTTPS.");
       if (navigate(SITE, "https", false, false, false)) receiveHeader(SITE, 0);
-      add("tail", maxAge > 0 || cfg.preload ? "warn" : "ok",
-        "That removed the policy from this browser, because this browser came and asked. Every client that does " +
-        "not return keeps enforcing the old max-age=" + maxAge + " s until it runs out — up to " +
-        plural(Math.round(maxAge / DAY), "more day", "more days") +
-        ". You cannot reach them. They have to come to you.");
+      add("tail", maxAge > 0 || cfg.preload ? "warn" : "ok", maxAge === 0
+        ? "There is no tail to wait out: the slider says the max-age you have been serving is already 0, so no client is holding an entry for " + SITE + " and there is nothing for this response to withdraw."
+        : "That removed the policy from this browser, because this browser came and asked. Every client that does " +
+          "not return keeps enforcing the old max-age=" + maxAge + " s until it runs out — up to " +
+          dur(maxAge) + " more" +
+          ". You cannot reach them. They have to come to you.");
       outcome = cfg.preload ? "stillon" : (maxAge > 0 ? "tail" : "clean");
       stopped = "—";
     }
@@ -377,16 +389,14 @@
     var rollbackDays;
     if (cfg.preload) rollbackDays = "months, by browser release";
     else if (maxAge === 0) rollbackDays = "nothing to undo";
-    else rollbackDays = "up to " + plural(Math.round(maxAge / DAY), "day", "days");
+    else rollbackDays = "up to " + dur(maxAge);
 
     var pre = store.filter(function (e) { return e.host === SITE && e.ttl > 0 && e.src.indexOf("preload") >= 0; })[0];
     var m2 = match(SITE);
     var expiry;
     if (pre) expiry = "never — preloaded";
     else if (!m2) expiry = "no policy";
-    else if (m2.entry.ttl >= DAY) expiry = plural(Math.round(m2.entry.ttl / DAY), "day", "days");
-    else if (m2.entry.ttl >= 60) expiry = plural(Math.round(m2.entry.ttl / 60), "minute", "minutes");
-    else expiry = plural(Math.max(0, Math.round(m2.entry.ttl)), "second", "seconds");
+    else expiry = dur(m2.entry.ttl);
 
     var verdict;
     if (outcome === "intercepted") verdict = "attacker read the traffic";
@@ -625,9 +635,12 @@
     executing on a morning when there is no attacker. You did not misconfigure
     anything. Nothing has failed except the certificate. The RFC is explicit that
     this is the deal: <q>If a web application issues an HSTS Policy, then it is
-    implicitly opting into the no user recourse approach.</q> HSTS converts every
-    certificate problem from a degraded experience into a total outage, and it
-    does so for the exact duration you chose in your header.
+    implicitly opting into the "no user recourse" approach, whereby all
+    certificate errors or warnings cause a connection termination, with no
+    chance to "fool" users into making the wrong decision and compromising
+    themselves.</q> HSTS converts every certificate problem from a degraded
+    experience into a total outage, and it does so for the exact duration you
+    chose in your header.
   </p>
 
   <p>

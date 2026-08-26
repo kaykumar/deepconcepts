@@ -106,11 +106,16 @@
     Two things fall out of that slider that no diagram tells you. First, the
     residual window under local validation is not "about a minute" or "quite
     short" — it is a number between zero and the full access token lifetime,
-    averaging half of it, and at 60 minutes it is 30 minutes of a disabled
-    account working normally. Second, switch to <b>refresh token copied</b> with
-    rotation on: the detection does not happen when the copy is used. It happens
-    when the <em>legitimate</em> client next refreshes, which is up to one
-    access token lifetime later. Rotation's detection latency and your residual
+    averaging half of it, and at the hour it is 29 minutes 43 seconds of a
+    disabled account working normally. The top two positions read the same, and that is
+    the point rather than a stuck readout: the disabling lands at 30:17, and the
+    token in hand at that moment expires at the hour under both settings. The
+    residual is a property of where the event falls in a particular token's
+    life, not of the lifetime alone. Second, switch to <b>refresh token
+    copied</b> with rotation on: the detection does not happen when the copy is
+    used. It happens when the <em>legitimate</em> client next refreshes, which
+    is up to one access token lifetime later. Rotation's detection latency and
+    your residual
     window are the same parameter wearing two hats.
   </p>
 
@@ -189,11 +194,14 @@
   var input = function (n) { return root.querySelector('[data-in="' + n + '"]'); };
   var event = "logout";
 
+  // Every count that meets a noun goes through this. "1 requests" is content.
+  function plural(n, one, many) { return n + " " + (n === 1 ? one : many); }
+
   function fmt(s) {
     if (s === Infinity) return "unbounded";
     if (s < 60) return s + " s";
     var m = Math.floor(s / 60), r = s % 60;
-    if (m >= 60) return Math.floor(m / 60) + " h " + (m % 60 ? (m % 60) + " min" : "");
+    if (m >= 60) return Math.floor(m / 60) + " h" + (m % 60 ? " " + (m % 60) + " min" : "");
     return m + " min" + (r ? " " + r + " s" : "");
   }
 
@@ -301,7 +309,9 @@
         add(expiry, "ok", "Now the client refreshes, the refresh fails with <b>invalid_grant</b>, and the session ends. Revocation took effect at the first moment the client had to come back and ask.");
       } else {
         add(E + res, "ok", "Requests start failing " + fmt(res) + " after the event, at " + (rs === "denylist" ? "the moment the revocation reaches this resource server" : rs === "introspect" ? "the next request, when introspection returns <b>active: false</b>" : "the moment the cached <b>active: true</b> answer expires") + ".");
-        add(E + res, "gap", fmt(res) + " is still " + Math.floor(res / REQ) + " requests served after the user was supposed to have lost access.");
+        var servedAfter = Math.floor(res / REQ);
+        add(E + res, "gap", fmt(res) + " is still " + plural(servedAfter, "request", "requests") +
+          " served after the user was supposed to have lost access.");
       }
     }
 
@@ -337,9 +347,11 @@
     out.atlv.textContent = fmt(L);
     out.eventnote.innerHTML = EVENTS[event];
     out.residual.textContent = fmt(m.res);
-    out.served.textContent = m.res === Infinity ? "every one of them" : Math.floor(m.res / REQ);
+    out.served.textContent = m.res === Infinity
+      ? "every one of them"
+      : Math.floor(m.res / REQ).toLocaleString("en-US");
     out.stopped.innerHTML = m.stopped;
-    out.cost.textContent = m.calls;
+    out.cost.textContent = m.calls.toLocaleString("en-US");
 
     var hero = out.residual.parentNode;
     hero.dataset.state = m.res === Infinity ? "bad" : m.res <= 60 ? "ok" : "bad";
@@ -348,6 +360,18 @@
     out.lane1.innerHTML = L2[0];
     out.lane2.innerHTML = L2[1];
     out.ticks.innerHTML = "<span>0</span><span>15 min</span><span>30 min</span><span>45 min</span><span>60 min</span>";
+
+    // Both lanes are role="img": the accessible name has to say what this
+    // configuration currently shows, not what kind of picture it is.
+    out.lane1.setAttribute("aria-label",
+      plural(Math.ceil(HOUR / m.L), "access token", "access tokens") + " across the hour, each lasting " + fmt(m.L) +
+      "; the event falls at 30 minutes 17 seconds");
+    out.lane2.setAttribute("aria-label", m.res === Infinity
+      ? "the residual window never closes: requests keep succeeding to the end of the hour and beyond"
+      : m.res === 0
+        ? "no residual window: the first request after the event already fails"
+        : "the residual window runs " + fmt(m.res) + " from the event, " +
+          plural(Math.floor(m.res / REQ), "request", "requests") + " served after it");
 
     out.log.innerHTML = m.log.map(function (r) {
       var mm = Math.floor(r.t / 60), ss = r.t % 60;
@@ -563,8 +587,9 @@
     <li>
       <b>A network round trip in the request path.</b> One per API request, to a
       service you do not own, with its own latency and its own outages. Set the
-      panel to introspection and read the cost figure: 1,200 calls an hour for
-      one user at twenty requests a minute.
+      panel to introspection and read the cost figure: 1,204 back-channel calls
+      an hour for one user at twenty requests a minute — 1,200 of them
+      introspection, one per request, plus the four token refreshes.
     </li>
     <li>
       <b>Authentication on that call.</b> RFC 7662 §4 requires the introspection
@@ -577,8 +602,9 @@
       <b>The cache that undoes it.</b> The obvious fix for the round trip is to
       cache the answer, and the cache lifetime <em>is</em> the residual window
       again. Set the panel to introspection cached for 60 seconds and watch the
-      hero number move from 3 seconds to 60. This is not a bad trade — a 60
-      second window is far better than a 15 minute one — but it is the same
+      hero number move from <b>3 s</b> to <b>1 min</b>. This is not a bad
+      trade — a 60 second window is far better than a 15 minute one — but it is
+      the same
       trade, made in a different place, and it should be a deliberate number
       rather than a default.
     </li>

@@ -223,6 +223,7 @@
     return h + " h" + (m ? " " + m + " min" : "");
   }
   function num(n) { return n.toLocaleString("en-US"); }
+  function plural(n, one, many) { return num(n) + " " + (n === 1 ? one : many); }
 
   function model(leadMin, retMin, ttlMin, lifeMin, mode) {
     var removeA = leadMin + retMin;   // minute key A leaves the key set
@@ -336,6 +337,25 @@
     out.laneB.innerHTML = L[1];
     out.laneS.innerHTML = L[2];
     out.ticks.innerHTML = "<span>0 h</span><span>12 h</span><span>24 h</span><span>36 h</span><span>48 h</span>";
+
+    // The three lanes and the bar chart are role="img": their accessible name
+    // has to say what they currently show, not what kind of thing they are.
+    var offA = Math.min(m.removeA, MIN) / 60;
+    out.laneA.setAttribute("aria-label", offA === 0
+      ? "key A is not in the key set at any point in the 48 hour window"
+      : "key A is published from hour 0 to hour " + offA + " of 48");
+    out.laneB.setAttribute("aria-label",
+      "key B is published from hour 0 onward, for the whole 48 hours");
+    out.laneS.setAttribute("aria-label", leadMin === 0
+      ? "key B signs from hour 0; key A never signs in this window"
+      : "key A signs for the first " + plural(leadMin / 60, "hour", "hours") +
+        ", then key B signs for the rest");
+    var hoursHit = m.perHour.filter(function (v) { return v > 0; }).length;
+    out.bars.setAttribute("aria-label", m.failed === 0
+      ? "no rejections in any of the 48 hours"
+      : plural(m.failed, "rejected validation", "rejected validations") +
+        " across 48 hours, concentrated in " +
+        (hoursHit === 1 ? "a single hour" : num(hoursHit) + " of them"));
 
     var max = Math.max.apply(null, m.perHour) || 1;
     out.bars.innerHTML = m.perHour.map(function (v) {
@@ -585,11 +605,15 @@
 
   <p>
     Two things to check before you trust the schedule. First, that your key set
-    is served with cache headers you chose. OpenID Connect Core §10.2.1 says
-    the <code>jwks_uri</code> response SHOULD carry a
-    <code>Cache-Control</code> header with a <code>max-age</code> directive, and
-    if the document has none an intermediate proxy will invent one — at which
-    point the cache you have to beat is no longer the one in the library. Second, that
+    is served with cache headers you chose — and note that nothing requires them
+    of a signing key set. OpenID Connect Core §10.1.1, the entire specification
+    of signing-key rotation, says nothing about caching at all; the document's
+    one <code>Cache-Control</code> SHOULD sits in §10.2.1, which is about
+    rotating <em>encryption</em> keys, so that the encrypting party can cache the
+    recipient's key set. Your signing <code>jwks_uri</code> is uncovered on both
+    counts: no directive is mandated, and if the document carries none an
+    intermediate proxy will invent one — at which point the cache you have to
+    beat is not the one in the library, and you cannot see it. Second, that
     the token header's key id is actually present and matches the key set's
     entries — the identifier is a hint the verifier looks up, and a signer that
     omits it forces every verifier to try every key, which works right up until
