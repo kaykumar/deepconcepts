@@ -61,6 +61,7 @@ class El {
     };
   }
   setAttribute(k, v) { this.attrs[k] = String(v); }
+  hasAttribute(k) { return this.attrs[k] !== undefined; }
   removeAttribute(k) { delete this.attrs[k]; }
   getAttribute(k) { return this.attrs[k]; }
   addEventListener() {}
@@ -82,8 +83,19 @@ function collect(root, sel) {
   // ".cls" and "tag.cls", which is how a lesson picks up a row of controls it
   // did not give data-in names to.
   const cls = sel.match(/^([a-z]+)?\.([A-Za-z0-9_-]+)$/);
+  // A bare tag selector — querySelectorAll("button"), ("tr"), ("option").
+  // Without this it fell through to "return every element in the sim", so a
+  // lesson binding one handler per button bound one per NODE, and the handler
+  // closed over a <span> that has none of the button's data-* attributes.
+  // The sim then read undefined and rendered "undefined" — while a browser
+  // would have been perfectly fine. A harness that manufactures a defect the
+  // page does not have costs exactly as much trust as one that hides a real
+  // one.
+  const tagOnly = sel.match(/^([a-z]+)$/i);
   let list;
-  if (cls) {
+  if (tagOnly) {
+    list = all.filter((e) => e.tagName === tagOnly[1].toUpperCase());
+  } else if (cls) {
     list = all.filter((e) =>
       String(e.className).split(/\s+/).includes(cls[2]) &&
       (!cls[1] || e.tagName === cls[1].toUpperCase()));
@@ -203,6 +215,14 @@ export function buildRoot(html, simId) {
     applyCommon(e, raw, attr);
     if (tag === "input") {
       const type = attr("type");
+      // Record the type. Every El carries a boolean `checked` field, so a
+      // sweeper that detects checkboxes with `typeof el.checked === "boolean"`
+      // classifies RANGE inputs as booleans too: it writes true/false to a
+      // slider, the slider never moves off its default, and the sweep reports
+      // a clean grid having explored one column of it. Sixth silent false pass
+      // of this shape. With the type recorded, a driver can ask what the
+      // control IS instead of guessing from a field that is always present.
+      if (type !== undefined) e.attrs.type = type;
       if (type === "checkbox") e.checked = /\bchecked\b/.test(raw);
       else e.value = attr("value") ?? "";
       e.min = attr("min"); e.max = attr("max"); e.step = attr("step");
