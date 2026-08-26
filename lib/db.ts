@@ -293,9 +293,13 @@ export async function adminStats(): Promise<AdminStats> {
                 from users`),
     db.query(`select provider, count(distinct user_id)::int users
                 from identities group by provider order by users desc`),
-    db.query(`select to_char(d, 'YYYY-MM-DD') day,
+    // "as day" is not optional: DAY is a keyword Postgres reads as an interval
+    // qualifier, so a bare alias is a syntax error (42601) at that token. Every
+    // other alias here happens to be safe; this one was shipped untested and
+    // took the whole page down with it.
+    db.query(`select to_char(d, 'YYYY-MM-DD') as day,
                      (select count(*)::int from users u
-                       where u.created_at >= d and u.created_at < d + interval '1 day') signups
+                       where u.created_at >= d and u.created_at < d + interval '1 day') as signups
                 from generate_series(current_date - interval '29 days', current_date, interval '1 day') d
                order by d`),
     db.query(`select (select count(distinct user_id)::int from progress)  read,
