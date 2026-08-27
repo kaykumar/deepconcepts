@@ -137,6 +137,9 @@ a new simulation before reading its caption.
 | `.dc-grid` / `.dc-cell` | Matrix / heat grid |
 | `.dc-caption` | Explanatory line under a figure |
 | `.dc-swatch` + `--hot`/`--warm`/`--calm`/`--split`/`--merged` | Legend swatch |
+| `.dc-stage` + `.dc-marks` | A figure the reader can drag on; `.dc-marks` is the overlay |
+| `.dc-playhead`, `.dc-tick` | Where the cursor points, and the moments worth stepping to |
+| `.dc-transport` + `.dc-transport-now` | Step between events; the readout says which one |
 | `.dc-quiz`, `.dc-quiz-q`, `.dc-quiz-opts`, `.dc-quiz-feedback` | Self-check |
 | `.dc-lede` | Opening paragraph |
 
@@ -172,6 +175,22 @@ reasoning.
 
 **Include the case where the fix fails.** Every mechanism has a boundary. Make
 the reader able to reach it.
+
+**A stage never owns state.** If a figure answers a click or a drag, it must
+write to a `[data-in]` control that already exists and then re-render — never
+hold the value itself. One value then stays reachable four ways: by pointer,
+by the labelled control, by keyboard, and by `scripts/replay.mjs`, which
+cannot dispatch a pointer event and would otherwise be unable to verify the
+lesson at all. Direct manipulation is a second hand on the same dial, never
+the only hand. Pointer paths still need a real browser or jsdom to test: the
+shim will report a clean replay while never having moved the figure.
+
+**Never put a count of the simulation's own events in the prose.** "step
+between the eight moments" is true at the defaults and false as soon as the
+reader touches a control — the same carry-over defect as any other quoted
+figure. Name the readout that says it instead. (CASE-LAW:
+kafka-consumer-rebalancing, where the count moves 17 to 18 on four different
+single-control changes.)
 
 **A quiz's feedback must be reproducible in the simulation it points at.**
 "try it with X on" is a factual claim about the instrument, checked by nobody

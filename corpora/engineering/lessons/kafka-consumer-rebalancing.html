@@ -85,7 +85,27 @@
 
     <figure class="dc-panel">
       <figcaption>Ten minutes of the group — one lane per consumer</figcaption>
-      <div class="dc-lanes" data-out="lanes" role="img" aria-label="timeline of consumer activity"></div>
+      <div class="dc-stage">
+        <div class="dc-lanes" data-out="lanes" role="img" aria-label="timeline of consumer activity"></div>
+        <div class="dc-marks" data-out="marks" aria-hidden="true"></div>
+      </div>
+      <div class="dc-transport">
+        <button type="button" data-step="first" aria-label="Jump to the first event">&#9198;</button>
+        <button type="button" data-step="prev" aria-label="Previous event">&#9664;</button>
+        <button type="button" data-step="next" aria-label="Next event">&#9654;</button>
+        <button type="button" data-step="last" aria-label="Jump to the last event">&#9197;</button>
+        <span class="dc-transport-now" data-out="now" aria-live="polite">&mdash;</span>
+      </div>
+      <p class="dc-help">
+        Drag anywhere on the timeline to move the cursor, or use the transport
+        above to step between the moments where something actually happens.
+        How many of those there are depends on the settings — the readout
+        beside the buttons says which one you are standing on. Everything the
+        cursor drives is also on the
+        <b>inspect the group at</b> slider below, which is the one to use if
+        you want a particular second.
+      </p>
+
       <p class="dc-caption">
         <span class="dc-swatch dc-swatch--calm"></span> consuming ·
         <span class="dc-swatch dc-swatch--warm"></span> still inside your processing code, past <code>max.poll.interval.ms</code> ·
@@ -848,7 +868,116 @@
 
     var row = out.log.children[nowIdx];
     if (row) out.log.scrollTop = Math.max(0, row.offsetTop - 60);
+
+    // Mark where the cursor points, and mark every moment worth stepping to,
+    // so the reader can see that "next event" has somewhere to go before they
+    // press it. A transport whose targets are invisible is a guessing game.
+    // Two things, deliberately not the same list. Ticks are drawn at each
+    // event's real millisecond. Stepping moves between DISTINCT CURSOR
+    // SECONDS, because the cursor is integer seconds and several events can
+    // share one: stepping by raw event time meant "previous" resolved to a
+    // second the cursor was already on, setCursor saw no change, and the
+    // button did nothing at all.
+    eventTimes = m.log.map(function (l) { return l.t; });
+    eventSecs = [];
+    for (var ei = 0; ei < eventTimes.length; ei++) {
+      var sec = Math.ceil(eventTimes[ei] / 1000);
+      if (eventSecs[eventSecs.length - 1] !== sec) eventSecs.push(sec);
+    }
+    var marks = '<div class="dc-playhead" style="left:' +
+      ((cursorSec / MAXSEC) * 100).toFixed(3) + '%"></div>';
+    for (var mi = 0; mi < eventTimes.length; mi++) {
+      marks += '<div class="dc-tick" style="left:' +
+        ((eventTimes[mi] / HORIZON) * 100).toFixed(3) + '%"></div>';
+    }
+    out.marks.innerHTML = marks;
+
+    // Branch on the position rather than on a count, so there is no sentence
+    // in which "event 0 of 12" or "the first of 1 events" can be reached.
+    out.now.textContent = !eventTimes.length
+      ? clock(cursorSec * 1000) + " \u00b7 no events"
+      : nowIdx < 0
+        ? clock(cursorSec * 1000) + " \u00b7 before the first event"
+        : clock(cursorSec * 1000) + " \u00b7 event " + (nowIdx + 1) + " of " + eventTimes.length;
+
+    // Disabled state asks the same question the click will ask — "is there a
+    // moment beyond this one" — so a button is never enabled into a no-op.
+    var atSec = cursorSec;
+    var haveEv = eventSecs.length > 0;
+    stepBtn.first.disabled = !haveEv || atSec === eventSecs[0];
+    stepBtn.prev.disabled = !haveEv || atSec <= eventSecs[0];
+    stepBtn.next.disabled = !haveEv || atSec >= eventSecs[eventSecs.length - 1];
+    stepBtn.last.disabled = !haveEv || atSec === eventSecs[eventSecs.length - 1];
   }
+
+  // --- the timeline as a control -------------------------------------------
+  // The stage does NOT own the cursor. Dragging writes the same
+  // [data-in="cursor"] the slider writes and then re-renders, so one value
+  // stays reachable four ways: by drag, by slider, by keyboard, and by
+  // scripts/replay.mjs — which cannot dispatch a pointer event and would
+  // otherwise be unable to verify this lesson at all. The pointer is a faster
+  // hand on the dial, never the only hand.
+  var stage = root.querySelector(".dc-stage");
+  var cursorIn = input("cursor");
+  var MAXSEC = +cursorIn.getAttribute("max") || 600;
+  var eventTimes = [];   // every event's millisecond, for drawing ticks
+  var eventSecs = [];    // distinct cursor seconds, for stepping
+  var stepBtn = {};
+  Array.prototype.forEach.call(root.querySelectorAll("[data-step]"), function (b) {
+    stepBtn[b.getAttribute("data-step")] = b;
+  });
+
+  function setCursor(sec) {
+    var v = Math.max(0, Math.min(MAXSEC, Math.round(sec)));
+    if (+cursorIn.value === v) return;
+    cursorIn.value = String(v);
+    render();
+  }
+
+  if (stage && stage.addEventListener) {
+    var dragging = false;
+    var seek = function (ev) {
+      var r = stage.getBoundingClientRect();
+      if (!r.width) return;
+      setCursor(((ev.clientX - r.left) / r.width) * MAXSEC);
+    };
+    stage.addEventListener("pointerdown", function (ev) {
+      dragging = true;
+      if (stage.setPointerCapture) stage.setPointerCapture(ev.pointerId);
+      seek(ev);
+      ev.preventDefault();
+    });
+    stage.addEventListener("pointermove", function (ev) { if (dragging) seek(ev); });
+    stage.addEventListener("pointerup", function () { dragging = false; });
+    stage.addEventListener("pointercancel", function () { dragging = false; });
+  }
+
+  // Stepping lands ONE SECOND past the event, never exactly on it: the log
+  // marks an entry current when l.t <= now, so landing on the boundary of a
+  // 250 ms tick can leave the reader looking at the state just before the
+  // thing they asked to see.
+  function stepTo(which) {
+    if (!eventSecs.length) return;
+    var now = +cursorIn.value;
+    var t;
+    if (which === "first") t = eventSecs[0];
+    else if (which === "last") t = eventSecs[eventSecs.length - 1];
+    else if (which === "next") {
+      for (var i = 0; i < eventSecs.length; i++) {
+        if (eventSecs[i] > now) { t = eventSecs[i]; break; }
+      }
+    } else {
+      for (var j = eventSecs.length - 1; j >= 0; j--) {
+        if (eventSecs[j] < now) { t = eventSecs[j]; break; }
+      }
+    }
+    if (t === undefined) return;
+    setCursor(t);
+  }
+
+  Array.prototype.forEach.call(root.querySelectorAll("[data-step]"), function (b) {
+    b.addEventListener("click", function () { stepTo(b.getAttribute("data-step")); });
+  });
 
   Array.prototype.forEach.call(root.querySelectorAll("input"), function (n) {
     n.addEventListener("input", render);
