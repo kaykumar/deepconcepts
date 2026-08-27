@@ -107,7 +107,14 @@
 
     <figure class="dc-panel">
       <figcaption>Attention weights — row = the position asking, column = the position answering</figcaption>
-      <div class="dc-attn-heat" data-out="heat" role="img" aria-label="Attention weight matrix"></div>
+      <div class="dc-attn-heat dc-pick" data-out="heat" role="img" aria-label="Attention weight matrix"></div>
+      <p class="dc-help">
+        Click any row of the matrix to inspect it. That is the same control as
+        the <b>inspect row</b> slider, so use whichever you prefer — and note
+        that in decode the row is pinned to the last position, because that is
+        the only query a decode step computes.
+      </p>
+
       <p class="dc-caption">
         <span class="dc-swatch dc-swatch--calm"></span> weight on a position the
         query is allowed to see, darker meaning more weight ·
@@ -444,7 +451,7 @@
     html += '<th class="dc-attn-hsum">Σ</th></tr></thead><tbody>';
     for (i = 0; i < n; i++) {
       var cached = st.phase === "decode" && i < n - 1;
-      html += '<tr data-sel="' + (i === row ? "1" : "0") + '"><th scope="row">' + i + " " + st.seq[i] + "</th>";
+      html += '<tr data-pick="' + i + '" data-sel="' + (i === row ? "1" : "0") + '"><th scope="row">' + i + " " + st.seq[i] + "</th>";
       var sum = 0;
       for (j = 0; j < n; j++) {
         var legal = maskActive ? j <= i : true;
@@ -597,6 +604,26 @@
         '<span class="dc-attn-log-tag">' + l.tag + "</span><span>" + l.text + "</span></div>";
     }).join("");
   }
+
+  // Click a row of the matrix to inspect it, instead of hunting for its index
+  // on the slider. The click writes the same [data-in="row"] the slider writes
+  // and re-renders: the pick surface owns no state, so the slider stays the
+  // keyboard and screen-reader path and scripts/replay.mjs — which cannot
+  // dispatch a click — still drives this lesson exactly as before.
+  out.heat.addEventListener("click", function (ev) {
+    var el = ev.target;
+    while (el && el !== out.heat && !el.getAttribute("data-pick")) el = el.parentNode;
+    if (!el || el === out.heat) return;
+    var rowIn = root.querySelector('[data-in="row"]');
+    var want = el.getAttribute("data-pick");
+    // The matrix draws every position, but `row` is clamped to the sequence
+    // length: clicking a row that the current n does not reach must not write
+    // a value the slider cannot hold.
+    if (+want > +rowIn.getAttribute("max")) return;
+    if (rowIn.value === want) return;
+    rowIn.value = want;
+    render();
+  });
 
   Array.prototype.forEach.call(root.querySelectorAll("input, select"), function (n) {
     n.addEventListener("input", render);

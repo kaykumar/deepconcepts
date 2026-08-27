@@ -113,7 +113,13 @@
 
     <figure class="dc-panel">
       <figcaption>Capacity across the whole rollout, pass by pass</figcaption>
-      <div class="dc-dep-chart" data-out="chart" role="img" aria-label="available replicas and serving pods over the rollout"></div>
+      <div class="dc-dep-chart dc-stage" data-out="chart" role="img" aria-label="available replicas and serving pods over the rollout"></div>
+      <p class="dc-help">
+        Drag across the chart to scrub through the rollout — each column is one
+        controller pass, and the <b>controller pass</b> slider holds the same
+        value if you want to step with the arrow keys.
+      </p>
+
       <p class="dc-caption">
         Upper lane: <code>.status.availableReplicas</code>, which is what the
         controller reads. Lower lane: Pods that would answer a request. The thin
@@ -426,6 +432,35 @@
           l.kind + '</span><span>' + l.text + "</span></div>";
       });
       out.log.innerHTML = logHtml;
+    }
+
+    // Scrub the rollout by dragging the chart. Each column is one controller
+    // pass and only a couple of pixels wide, so dragging beats aiming at one.
+    // As everywhere else in the kit, the stage owns nothing: it writes the
+    // same [data-in="tick"] the slider writes and re-renders, which keeps the
+    // slider as the keyboard path and keeps scripts/replay.mjs able to drive
+    // this lesson without dispatching a pointer event.
+    var tickIn = root.querySelector('[data-in="tick"]');
+    if (out.chart && out.chart.addEventListener) {
+      var scrubbing = false;
+      var scrub = function (ev) {
+        var box = out.chart.getBoundingClientRect();
+        if (!box.width) return;
+        var frac = (ev.clientX - box.left) / box.width;
+        var t = Math.max(0, Math.min(MAXTICK, Math.round(frac * MAXTICK)));
+        if (+tickIn.value === t) return;
+        tickIn.value = String(t);
+        render();
+      };
+      out.chart.addEventListener("pointerdown", function (ev) {
+        scrubbing = true;
+        if (out.chart.setPointerCapture) out.chart.setPointerCapture(ev.pointerId);
+        scrub(ev);
+        ev.preventDefault();
+      });
+      out.chart.addEventListener("pointermove", function (ev) { if (scrubbing) scrub(ev); });
+      out.chart.addEventListener("pointerup", function () { scrubbing = false; });
+      out.chart.addEventListener("pointercancel", function () { scrubbing = false; });
     }
 
     Array.prototype.forEach.call(root.querySelectorAll("input"), function (el) {
