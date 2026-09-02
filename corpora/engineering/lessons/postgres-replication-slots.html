@@ -459,6 +459,14 @@
   <h2>Why the checkpoint is not the thing that is broken</h2>
 
   <p>
+    The free preview left <b>hours since the consumer stopped</b> at 72. Put it
+    back to 12 before reading on; the rest of the panel is at its defaults —
+    8&nbsp;MB/s of WAL, <code>max_slot_wal_keep_size</code> at <code>-1</code>, a
+    500&nbsp;GB volume, 3,000 transactions per second, and a physical standby
+    with <code>hot_standby_feedback</code> off.
+  </p>
+
+  <p>
     Every five minutes the checkpointer works out the oldest WAL segment anything
     still needs and deletes or recycles everything before it. Four things can
     hold that position back: a slot's <code>restart_lsn</code>,
@@ -501,7 +509,7 @@
   <p>
     Set <b>WAL generated</b> to 64&nbsp;MB/s, which is a heavy but perfectly
     ordinary write load, and the arithmetic stops being comfortable: 5.3&nbsp;TB a
-    day. A 500&nbsp;GB WAL volume fills in 2.2&nbsp;hours. There is no monitoring
+    day. A 500&nbsp;GB WAL volume fills in 2.3&nbsp;hours. There is no monitoring
     interval that turns that into a business-hours problem, which is the argument
     for the cap.
   </p>
@@ -572,6 +580,15 @@
   <h2>The half nobody expects: the vacuum horizon</h2>
 
   <p>
+    First undo the cap. Put <b>max_slot_wal_keep_size</b> back to
+    <code>-1</code> and the hours slider back to 12 — the cap you set in the
+    last section invalidated the slot at t=3.6&nbsp;h, and an invalidated slot
+    holds no horizon at all. That is worth noticing on its own: the setting that
+    protects the disk also, silently, ends the vacuum problem, because it ends
+    the slot.
+  </p>
+
+  <p>
     Set <b>what the slot is for</b> to "physical standby,
     hot_standby_feedback on" and read the <b>rows vacuum may not remove</b>
     readout. It says: every table, every database.
@@ -620,8 +637,12 @@
   </p>
 
   <p>
-    Set the transaction rate to 8,000 and drag the hours slider. At 7&nbsp;hours
-    the horizon is 201&nbsp;million transaction ids old, past
+    Switch the slot to <b>physical standby, hot_standby_feedback on</b> — this
+    is the middle case, and the panel has been on the first one since the top of
+    this section, where the horizon readout reads <b>not held</b> because a
+    physical slot without feedback holds no transaction id at all. Now set the
+    transaction rate to 8,000 and drag the hours slider to 7. The horizon is
+    201&nbsp;million transaction ids old, past
     <code>autovacuum_freeze_max_age</code>, and the problem changes category:
     Postgres begins launching anti-wraparound autovacuums that also cannot
     advance <code>relfrozenxid</code>, because the rows they need to freeze are
