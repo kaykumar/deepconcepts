@@ -680,6 +680,15 @@
   <h2>The rule that makes waiting contagious</h2>
 
   <p>
+    The free preview left <b>query already running on the table</b> at
+    0&nbsp;s. Put it back to 300&nbsp;s before reading on, and check the rest of
+    the panel is at its defaults: <code>VACUUM FULL</code> selected, 200 row
+    writes per second, <code>--wait-timeout</code> 60&nbsp;s, a 50&nbsp;GB
+    relation that is 60% dead space with 35% of it indexes, 120&nbsp;GB free
+    disk, and both checkboxes clear.
+  </p>
+
+  <p>
     Postgres grants a table-level lock only if the mode being asked for
     conflicts with nothing. "Nothing" has two parts, and the second is the one
     that surprises people. From <code>lock.c</code> in the server source:
@@ -787,7 +796,8 @@ if (lockMethodTable-&gt;conflictTab[lockmode] &amp; lock-&gt;waitMask)
 
   <p>
     <b>First, both exclusive windows queue like any other.</b> Set the strategy
-    to pg_repack and leave the running query at 300&nbsp;s. The longest stall is
+    to pg_repack and set <b>query already running on the table</b> back to
+    300&nbsp;s. The longest stall is
     <b>61 s</b>, not two seconds: 60 of them are pg_repack waiting for the setup
     lock with the whole table stopped behind it, and it ends only because
     <code>--wait-timeout</code> expires and pg_repack cancels the query.
@@ -844,8 +854,9 @@ if (lockMethodTable-&gt;conflictTab[lockmode] &amp; lock-&gt;waitMask)
     instead of capturing them with a trigger — and does the whole thing inside
     the server as a background worker. Writers pay nothing extra, and because it
     holds only <code>ACCESS SHARE</code> during the copy, autovacuum on the table
-    keeps running. Set the strategy to pg_squeeze with the defaults and the
-    longest stall is <b>120 ms</b>.
+    keeps running. Set the strategy to pg_squeeze and put <b>row writes per
+    second</b> back to 200 and <b>free disk on the volume</b> back to
+    120&nbsp;GB. The longest stall is <b>120 ms</b>.
   </p>
 
   <p>
@@ -880,8 +891,8 @@ if (lockMethodTable-&gt;conflictTab[lockmode] &amp; lock-&gt;waitMask)
 
   <p>
     <b><code>REINDEX CONCURRENTLY</code></b> is the strategy people skip, and
-    the panel shows why they should not. Select it: the longest stall is
-    <b>zero</b>. It holds <code>SHARE UPDATE EXCLUSIVE</code> at session level
+    the panel shows why they should not. Select it: the longest stall reads
+    <b>none</b>. It holds <code>SHARE UPDATE EXCLUSIVE</code> at session level
     for the whole rebuild and never takes <code>ACCESS EXCLUSIVE</code> on the
     table. It does wait for transactions that might be using the index, several times
     over the rebuild — the documented procedure waits around each of the two
@@ -906,8 +917,10 @@ if (lockMethodTable-&gt;conflictTab[lockmode] &amp; lock-&gt;waitMask)
     <b><code>VACUUM FULL</code></b> has a boundary people meet by accident. It
     is not resumable. Cancel it at minute ten of eleven and the new copy is
     discarded and the old file is untouched — you paid the entire outage and
-    reclaimed nothing. The panel models this in the out-of-disk case: drag free
-    disk to 15&nbsp;GB and the run ends with <code>ERROR: could not extend
+    reclaimed nothing. The panel models this in the out-of-disk case: select
+    <code>VACUUM FULL</code> again, put the running query back at 300&nbsp;s and
+    drag <b>free disk on the volume</b> down to 15&nbsp;GB. The run
+    ends with <code>ERROR: could not extend
     file</code> after holding the table for <b>14 minutes</b> — five waiting
     for the lock and nine writing a copy it then throws away — and returns
     <b>zero bytes</b>. There is no partial credit and no way to run it "for a
