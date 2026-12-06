@@ -1,0 +1,821 @@
+<style>
+  /* The clock: Mosca's rule as a timeline. Lanes use the kit's .dc-gantt;
+     everything below only adds what the kit has no primitive for. */
+  .dc-pq-because { color: var(--muted); min-height: 3.1em; margin: 0.9rem 0 0; }
+  .dc-pq-clock .dc-readout--hero[data-state="safe"] b { color: var(--calm); }
+  .dc-pq-tl { position: relative; margin: 1.6rem 0 0.4rem; padding-top: 1.4rem; }
+  .dc-pq-row { display: grid; grid-template-columns: 11rem 1fr; align-items: center; gap: 0.9rem; height: 2.1rem; }
+  .dc-pq-row > span { font-size: 0.82rem; color: var(--muted); text-align: right; }
+  .dc-pq-tl .dc-lane { height: 14px; background: transparent; overflow: visible; }
+  .dc-pq-tl .dc-slice { border-right: 0; transition: left .25s, width .25s; }
+  .dc-pq-tl .dc-slice[data-kind="work"] { background: var(--ink); opacity: 0.35; }
+  .dc-pq-plot { position: absolute; top: 0; bottom: 1.5rem; left: 11.9rem; right: 0; }
+  .dc-pq-qline { position: absolute; top: 0; bottom: 0; border-left: 2px dashed var(--ink); transition: left .25s; }
+  .dc-pq-qline b { position: absolute; top: 0; left: 6px; font: 600 0.78rem/1 var(--mono); white-space: nowrap; }
+  .dc-pq-qline[data-flip="1"] b { left: auto; right: 8px; }
+  .dc-pq-axis { position: relative; margin-left: 11.9rem; height: 1.5rem; border-top: 1px solid var(--rule); font: 0.72rem/1 var(--mono); color: var(--muted); }
+  .dc-pq-axis i { position: absolute; top: 0.35rem; transform: translateX(-50%); font-style: normal; }
+  .dc-pq-presets { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.6rem; }
+  .dc-pq-presets button { font: 0.78rem/1.4 var(--mono); background: var(--surface); color: var(--ink); border: 1px solid var(--rule); border-radius: 2px; padding: 0.15rem 0.5rem; cursor: pointer; }
+  .dc-pq-presets button:hover { border-color: var(--ink); }
+  .dc-pq-swatch-work { background: var(--ink); opacity: 0.35; }
+
+  /* Where it breaks */
+  .dc-pq-jobs { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin: 1.2rem 0; }
+  .dc-pq-job { border-left: 3px solid var(--muted); padding: 0.1rem 0 0.1rem 0.9rem; }
+  .dc-pq-job[data-kind="max"] { border-left-color: var(--hot); }
+  .dc-pq-job h3 { font-size: 1.02rem; margin: 0 0 0.25rem; }
+  .dc-pq-job p { font-size: 0.94rem; color: var(--muted); margin: 0; }
+  .dc-pq-bar { display: flex; gap: 2px; height: 14px; margin: 1.2rem 0 0.5rem; }
+  .dc-pq-bar .dc-slice { position: static; flex: 0 0 auto; transition: flex-grow .35s; }
+  .dc-pq-place { border-top: 1px solid var(--rule); }
+  .dc-pq-place:last-of-type { border-bottom: 1px solid var(--rule); }
+  .dc-pq-place summary { display: grid; grid-template-columns: 1fr auto auto; gap: 1rem; align-items: center; padding: 0.8rem 0.25rem; cursor: pointer; list-style: none; }
+  .dc-pq-place summary::-webkit-details-marker { display: none; }
+  .dc-pq-uses { display: block; font: 0.76rem/1.4 var(--mono); color: var(--muted); }
+  .dc-pq-when { font-size: 0.8rem; color: var(--muted); white-space: nowrap; }
+  .dc-pq-status { display: inline-flex; align-items: center; gap: 0.45rem; font-size: 0.86rem; font-weight: 500; white-space: nowrap; min-width: 11rem; }
+  .dc-pq-status::before { content: ""; width: 0.62rem; height: 0.62rem; border-radius: 50%; background: var(--calm); }
+  .dc-pq-status[data-kind="max"]::before { background: var(--hot); }
+  .dc-pq-status[data-kind="spill"]::before { background: var(--warm); }
+  .dc-pq-more { display: grid; grid-template-columns: 1fr 1fr; gap: 1.2rem; padding: 0 0.25rem 1rem; font-size: 0.94rem; }
+  .dc-pq-more h4 { font: 600 0.72rem/1.2 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin: 0 0 0.3rem; }
+  .dc-pq-more p { margin: 0; }
+
+  /* How to fix it */
+  .dc-pq-steps { list-style: none; padding: 0; margin: 1.4rem 0 0; counter-reset: dcpq; display: grid; gap: 1.3rem; }
+  .dc-pq-steps > li { counter-increment: dcpq; display: grid; grid-template-columns: 2.6rem 1fr; gap: 0.3rem 0.9rem; }
+  .dc-pq-steps > li::before { content: counter(dcpq); grid-row: span 3; width: 2rem; height: 2rem; border-radius: 50%; border: 2px solid var(--ink); display: grid; place-items: center; font-weight: 600; }
+  .dc-pq-steps > li > * { grid-column: 2; }
+  .dc-pq-steps h3 { font-size: 1.08rem; margin: 0.2rem 0 0; }
+  .dc-pq-steps p { margin: 0; }
+  .dc-pq-steps button { justify-self: start; margin-top: 0.3rem; border: 0; background: none; padding: 0; color: var(--ink); text-decoration: underline; cursor: pointer; font-size: 0.86rem; }
+  .dc-pq-table { width: 100%; border-collapse: collapse; margin-top: 1.8rem; font-size: 0.92rem; }
+  .dc-pq-table th { text-align: left; font: 600 0.72rem/1.2 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); padding: 0 0.75rem 0.5rem 0; border-bottom: 1px solid var(--rule); }
+  .dc-pq-table td { padding: 0.75rem 0.75rem 0.75rem 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+
+  /* The concepts */
+  .dc-pq-term { color: inherit; text-decoration: underline dotted; text-underline-offset: 3px; }
+  .dc-pq-term:hover { text-decoration-style: solid; }
+  .dc-pq-group { font-size: 1.2rem; margin: 2.4rem 0 0.2rem; }
+  .dc-pq-concept { display: grid; grid-template-columns: 12rem 1fr; gap: 0.4rem 1.6rem; padding: 1.3rem 0.6rem; border-top: 1px solid var(--rule); scroll-margin-top: 5rem; transition: background .6s; }
+  .dc-pq-concept:target { background: var(--surface); }
+  .dc-pq-concept h4 { font-size: 1.02rem; margin: 0; line-height: 1.35; }
+  .dc-pq-concept h4 small { display: block; font-weight: 400; font-size: 0.8rem; color: var(--muted); margin-top: 0.15rem; }
+  .dc-pq-concept > div > p:last-child { margin-bottom: 0; }
+  .dc-pq-breaks { border-left: 3px solid var(--hot); padding-left: 0.75rem; }
+  .dc-pq-fixes { border-left: 3px solid var(--calm); padding-left: 0.75rem; }
+  .dc-pq-demo dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.5rem 1rem; margin: 0; }
+  .dc-pq-demo dt { color: var(--muted); }
+  .dc-pq-demo dd { margin: 0; font-variant-numeric: tabular-nums; }
+  .dc-pq-demo input[type="number"] { font: 0.9rem var(--mono); width: 6rem; padding: 0.2rem 0.4rem; border: 1px solid var(--rule); border-radius: 2px; background: var(--surface); color: var(--ink); }
+  .dc-pq-demo .dc-pq-hint { font-size: 0.8rem; color: var(--muted); }
+  .dc-pq-demo button[data-in] { margin-top: 0.9rem; border: 1px solid var(--ink); background: var(--ink); color: var(--surface); border-radius: 2px; padding: 0.35rem 0.9rem; font-size: 0.88rem; cursor: pointer; }
+  .dc-pq-attack { margin: 0.8rem 0 0; color: var(--muted); }
+  .dc-pq-attack strong { color: var(--hot); }
+
+  @media (max-width: 720px) {
+    .dc-pq-row { grid-template-columns: 6rem 1fr; gap: 0.6rem; }
+    .dc-pq-row > span { font-size: 0.74rem; line-height: 1.2; }
+    .dc-pq-plot { left: 6.6rem; }
+    .dc-pq-axis { margin-left: 6.6rem; }
+    .dc-pq-jobs, .dc-pq-more, .dc-pq-concept { grid-template-columns: 1fr; }
+    .dc-pq-place summary { grid-template-columns: 1fr auto; }
+    .dc-pq-when { display: none; }
+    .dc-pq-status { min-width: 0; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .dc-pq-tl .dc-slice, .dc-pq-qline, .dc-pq-bar .dc-slice, .dc-pq-concept { transition: none; }
+  }
+</style>
+
+<section>
+  <p class="dc-lede">
+    A large enough <a class="dc-pq-term" href="#dc-pq-c-shor">quantum computer</a>
+    will break <a class="dc-pq-term" href="#dc-pq-c-rsa">RSA</a>,
+    <a class="dc-pq-term" href="#dc-pq-c-ecc">elliptic-curve cryptography</a> and
+    <a class="dc-pq-term" href="#dc-pq-c-dh">Diffie-Hellman</a>: the
+    <a class="dc-pq-term" href="#dc-pq-c-public-key">public-key</a> math behind
+    nearly every secure connection, <a class="dc-pq-term" href="#dc-pq-c-pki">certificate</a>
+    and software update. Attackers do not need to wait for it. They can
+    <a class="dc-pq-term" href="#dc-pq-c-hndl">record encrypted traffic now and decrypt it later</a>.
+  </p>
+
+  <p>
+    So the date that matters is not the day the machine arrives. It is the day
+    your migration finishes, plus however long the data you send until then has
+    to stay secret. If that lands after the machine, the traffic you are sending
+    today is already lost; it just has not been read yet. This is usually called
+    <b>Mosca's rule</b>, after the cryptographer Michele Mosca: if the years your
+    data must stay secret, plus the years your migration takes, add up to more
+    than the years until a quantum computer exists, you are already late.
+  </p>
+
+  <p>
+    The panel starts at <b>10 years</b> of secrecy, a <b>6-year</b> migration and
+    a quantum computer in <b>2035</b>. Each lane is one batch of data. Teal
+    is time it must stay secret and still is; magenta is time it must stay secret
+    but can be read. Drag the dashed line, or use the third slider, to move the
+    machine.
+  </p>
+
+  <div class="dc-sim dc-pq-clock" id="dc-pq-clock">
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero" data-out="hero"><b data-out="verdict">—</b><span data-out="herolabel">window in which data that must still be secret is readable</span></div>
+      <div class="dc-readout"><b data-out="startby">—</b><span>latest year you could have started</span></div>
+      <div class="dc-readout"><b data-out="finishby">—</b><span>latest safe finish</span></div>
+    </div>
+    <p class="dc-pq-because" data-out="because" aria-live="polite"></p>
+
+    <div class="dc-pq-tl dc-stage" data-out="stage" tabindex="-1">
+      <div class="dc-pq-plot dc-marks"><div class="dc-pq-qline" data-out="qline"><b data-out="qlabel"></b></div></div>
+      <div class="dc-gantt" data-out="chart" role="img" aria-label="timeline">
+        <div class="dc-pq-row"><span>Your migration</span><div class="dc-lane"><div class="dc-slice" data-kind="work" data-out="mig"></div></div></div>
+        <div class="dc-pq-row"><span>Data sent today</span><div class="dc-lane"><div class="dc-slice" data-out="a1"></div><div class="dc-slice" data-kind="max" data-out="a2"></div></div></div>
+        <div class="dc-pq-row"><span>Data sent when you finish</span><div class="dc-lane"><div class="dc-slice" data-out="b1"></div><div class="dc-slice" data-kind="max" data-out="b2"></div></div></div>
+      </div>
+      <div class="dc-pq-axis" data-out="axis" aria-hidden="true"></div>
+    </div>
+    <p class="dc-caption">
+      <span class="dc-swatch dc-pq-swatch-work"></span> migration in progress &middot;
+      <span class="dc-swatch dc-swatch--calm"></span> must stay secret, still is &middot;
+      <span class="dc-swatch dc-swatch--hot"></span> must stay secret, but readable
+    </p>
+
+    <div class="dc-controls" style="margin-top:1.4rem">
+      <div class="dc-ctl">
+        <label class="dc-ctl-label" for="dc-pq-x">How long your data must stay secret <b data-out="xv">10 years</b></label>
+        <input type="range" id="dc-pq-x" data-in="x" min="1" max="40" step="1" value="10">
+        <div class="dc-pq-presets" role="group" aria-label="Examples of how long data must stay secret">
+          <button type="button" data-x="1">Sessions · 1</button><button type="button" data-x="7">Payments · 7</button><button type="button" data-x="15">Contracts · 15</button><button type="button" data-x="30">Health records · 30</button>
+        </div>
+      </div>
+      <div class="dc-ctl">
+        <label class="dc-ctl-label" for="dc-pq-y">How long your migration takes <b data-out="yv">6 years</b></label>
+        <input type="range" id="dc-pq-y" data-in="y" min="1" max="15" step="1" value="6">
+      </div>
+      <div class="dc-ctl">
+        <label class="dc-ctl-label" for="dc-pq-q">When a quantum computer arrives <b data-out="qv">2035</b></label>
+        <input type="range" id="dc-pq-q" data-in="q" min="2029" max="2050" step="1" value="2035">
+      </div>
+    </div>
+    <p class="dc-help">
+      Nobody knows the third number. NIST's transition plan (IR 8547, final in
+      October 2026) deprecates RSA, elliptic-curve and Diffie-Hellman algorithms at
+      every key size after 2030 and disallows them after 2035, and NIST has said a
+      more aggressive timeline is coming. See <a class="dc-pq-term" href="#dc-pq-c-shor">what it takes</a>, and
+      <a class="dc-pq-term" href="#dc-pq-changed">what changed in late 2026</a>.
+    </p>
+  </div>
+
+  <p>
+    At the starting values the verdict is <b>exposed for 7 years</b>, and the
+    latest year you could have started is <b>2019</b>. Those two numbers are the
+    same fact: the exposure window always equals how many years ago you should
+    have started. Now set the machine to <b>2045</b>, ten years later, and leave
+    the other two sliders where they are. The verdict turns to
+    <b>safe, with 3 years to spare</b>, and the latest start becomes 2029.
+  </p>
+
+  <p>
+    Keep the machine at 2045 and the migration at 6 years, and press
+    <b>Health records</b> (30 years). Exposed again, for 17 years. Data sent
+    today must stay secret until 2056, eleven years past the machine. Push the
+    machine to <b>2050</b>, the end of the slider: still exposed, for 12 years.
+    With 30-year secrets there is no position of the third slider that saves
+    you. Drop the migration to <b>1 year</b> and the answer is the same, because
+    the data you already sent is already lost.
+  </p>
+
+  <p>
+    The boundary runs the other way too. Press <b>Sessions</b> (1 year), keep the
+    machine at 2050 and the migration at 1 year: safe, with 22 years to spare.
+    Data that only matters for a year is not what the clock is about. Data that
+    matters for decades is, and most organizations hold more of it than they
+    think.
+  </p>
+
+  <script>
+  (function () {
+    var root = document.getElementById("dc-pq-clock");
+    if (!root || root.dataset.ready) return;
+    root.dataset.ready = "1";
+
+    var NOW = 2026;
+    var END = 2060;
+    var out = {};
+    Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+      out[n.getAttribute("data-out")] = n;
+    });
+    function el(name) { return root.querySelector('[data-in="' + name + '"]'); }
+    function yrs(n) { return n + (n === 1 ? " year" : " years"); }
+    function pct(year) {
+      return ((Math.min(Math.max(year, NOW), END) - NOW) / (END - NOW)) * 100;
+    }
+    function place(node, from, to) {
+      node.style.left = pct(from) + "%";
+      node.style.width = Math.max(0, pct(to) - pct(from)) + "%";
+    }
+    // One batch of data that must stay secret from `start` for `x` years,
+    // split at the year the machine arrives.
+    function span(secretEl, readEl, start, x, q) {
+      var end = start + x;
+      place(secretEl, start, Math.min(end, Math.max(q, start)));
+      place(readEl, Math.max(q, start), Math.max(end, q));
+    }
+
+    function render() {
+      var x = +el("x").value, y = +el("y").value, q = +el("q").value;
+      out.xv.textContent = yrs(x);
+      out.yv.textContent = yrs(y);
+      out.qv.textContent = String(q);
+
+      var done = NOW + y;
+      // Fit the axis to what is on screen, in 10-year steps.
+      END = Math.max(2050, Math.ceil((Math.max(done + x, q) + 2) / 10) * 10);
+      var stepYears = END - NOW > 40 ? 10 : 5;
+      var ticks = [NOW];
+      for (var t = 2030; t <= END; t += stepYears) ticks.push(t);
+      out.axis.innerHTML = ticks.map(function (t) {
+        return '<i style="left:' + pct(t) + '%">' + t + "</i>";
+      }).join("");
+
+      place(out.mig, NOW, done);
+      span(out.a1, out.a2, NOW, x, q);
+      span(out.b1, out.b2, done, x, q);
+      out.qline.style.left = pct(q) + "%";
+      out.qline.setAttribute("data-flip", pct(q) > 72 ? "1" : "0");
+      out.qlabel.textContent = "Quantum computer, " + q;
+
+      // Mosca: exposed when x + y > z. In calendar years that is done + x > q,
+      // and the overrun is exactly how many years ago you should have started.
+      var over = done + x - q;
+      var startBy = q - x - y;
+      var finishBy = q - x;
+
+      if (over > 0) {
+        out.hero.setAttribute("data-state", "exposed");
+        out.herolabel.textContent = "window in which data that must still be secret is readable";
+        out.verdict.textContent = "Exposed, " + yrs(over);
+        out.because.textContent = done >= q
+          ? "Your migration finishes in " + done + ", after a quantum computer arrives in " + q +
+            ". From " + q + " to " + (done + x) + ", data that must still be secret can be read."
+          : "Data sent until you finish in " + done + " must stay secret until " + (done + x) +
+            ", but a quantum computer reads it from " + q + ". " +
+            (q - x <= NOW
+              ? "Even data sent today must stay secret past " + q + ", so it is already at risk."
+              : "To be safe you would need to finish by " + finishBy + ".");
+      } else {
+        out.hero.setAttribute("data-state", "safe");
+        out.herolabel.textContent = "margin between the last secret expiring and the machine";
+        out.verdict.textContent = over === 0 ? "Safe, no margin" : "Safe, " + yrs(-over) + " spare";
+        out.because.textContent = "Data sent until you finish in " + done + " only needs to stay secret until " +
+          (done + x) + (over === 0 ? ", the year" : ", before") + " a quantum computer arrives in " + q + ".";
+      }
+      out.startby.textContent = startBy < NOW
+        ? startBy + " (" + yrs(NOW - startBy) + " ago)"
+        : startBy === NOW ? startBy + " (this year)" : startBy + " (in " + yrs(startBy - NOW) + ")";
+      out.finishby.textContent = finishBy <= NOW ? finishBy + " (passed)" : String(finishBy);
+
+      out.chart.setAttribute("aria-label",
+        "Timeline. Migration runs " + NOW + " to " + done + ". Data sent today must stay secret until " +
+        (NOW + x) + (NOW + x > q ? ", and is readable from " + q : ", and is safe") +
+        ". Data sent in " + done + " must stay secret until " + (done + x) +
+        (done + x > q ? ", and is readable from " + Math.max(q, done) : ", and is safe") +
+        ". Quantum computer arrives in " + q + ".");
+    }
+
+    // The stage owns nothing: dragging writes the same [data-in="q"] the
+    // slider writes, so the slider stays the keyboard path and replay can
+    // drive this without a pointer.
+    var qIn = el("q");
+    var stage = out.stage;
+    if (stage && stage.addEventListener) {
+      var dragging = false;
+      var scrub = function (ev) {
+        var box = out.qline.parentNode.getBoundingClientRect();
+        if (!box.width) return;
+        var year = Math.round(NOW + ((ev.clientX - box.left) / box.width) * (END - NOW));
+        year = Math.max(+qIn.min, Math.min(+qIn.max, year));
+        if (+qIn.value === year) return;
+        qIn.value = String(year);
+        render();
+      };
+      stage.addEventListener("pointerdown", function (ev) {
+        dragging = true;
+        if (stage.setPointerCapture) stage.setPointerCapture(ev.pointerId);
+        scrub(ev);
+        ev.preventDefault();
+      });
+      stage.addEventListener("pointermove", function (ev) { if (dragging) scrub(ev); });
+      stage.addEventListener("pointerup", function () { dragging = false; });
+      stage.addEventListener("pointercancel", function () { dragging = false; });
+    }
+
+    Array.prototype.forEach.call(root.querySelectorAll("button"), function (b) {
+      if (!b.dataset.x) return;
+      b.addEventListener("click", function () { el("x").value = b.dataset.x; render(); });
+    });
+    root.addEventListener("input", render);
+    root.addEventListener("change", render);
+    render();
+  })();
+  </script>
+</section>
+
+<section>
+  <h2>Where it breaks</h2>
+  <p>
+    <a class="dc-pq-term" href="#dc-pq-c-public-key">Public-key cryptography</a>
+    does two jobs, and the threat hits each one differently.
+  </p>
+  <div class="dc-pq-jobs">
+    <div class="dc-pq-job" data-kind="max">
+      <h3>Key exchange keeps data secret</h3>
+      <p>At risk now. <a class="dc-pq-term" href="#dc-pq-c-dh">Key exchange</a> agrees the key that encrypts a connection, so traffic recorded today is <a class="dc-pq-term" href="#dc-pq-c-hndl">decrypted once the key exchange can be broken</a>. This is why the clock above is already running.</p>
+    </div>
+    <div class="dc-pq-job">
+      <h3>Signatures prove who is who</h3>
+      <p>At risk from the day a private key can be derived from its public key. Then anyone can forge <a class="dc-pq-term" href="#dc-pq-c-signatures">signatures</a> on <a class="dc-pq-term" href="#dc-pq-c-pki">certificates</a>, software updates and logins. Recording traffic gains an attacker nothing here, but replacing signing keys takes years, so the work cannot wait for that day.</p>
+    </div>
+  </div>
+
+  <p>
+    Below are seven places those two jobs live in a typical organization. Pick
+    a stage of the migration and watch which of them are still exposed. Open a
+    row for what goes wrong there and what replaces it.
+  </p>
+
+  <div class="dc-sim" id="dc-pq-map">
+    <div class="dc-toggles" role="radiogroup" aria-label="Migration stage">
+      <label class="dc-toggle"><input type="radio" name="dc-pq-stage" value="0" data-in="stage" checked> <span>Today</span></label>
+      <label class="dc-toggle"><input type="radio" name="dc-pq-stage" value="1" data-in="stage"> <span>After hybrid key exchange</span></label>
+      <label class="dc-toggle"><input type="radio" name="dc-pq-stage" value="2" data-in="stage"> <span>After signatures and the chain are migrated too</span></label>
+    </div>
+
+    <div class="dc-pq-bar" aria-hidden="true">
+      <div class="dc-slice" data-kind="max" data-out="b0"></div>
+      <div class="dc-slice" data-kind="spill" data-out="b1"></div>
+      <div class="dc-slice" data-out="b2"></div>
+    </div>
+    <div class="dc-readouts" aria-live="polite">
+      <div class="dc-readout dc-readout--hero"><b data-out="n0">—</b><span>exposed: classical key exchange and signatures</span></div>
+      <div class="dc-readout" data-state="warn"><b data-out="n1">—</b><span>traffic protected, signatures still classical</span></div>
+      <div class="dc-readout"><b data-out="n2">—</b><span>key exchange and signatures migrated</span></div>
+    </div>
+    <p class="dc-pq-because" data-out="summary" aria-live="polite"></p>
+
+    <details class="dc-pq-place">
+      <summary><span><strong>Websites and APIs</strong><span class="dc-pq-uses">TLS: ECDHE, RSA certificates</span></span><span class="dc-pq-when">At risk: now and later</span><span class="dc-pq-status" data-out="st0"></span></summary>
+      <div class="dc-pq-more"><div><h4>What goes wrong</h4><p>Recorded HTTPS traffic can be decrypted, and server certificates can be forged.</p></div><div><h4>The fix</h4><p>Hybrid <code>X25519MLKEM768</code> in the TLS stack and load balancers, then post-quantum certificates.</p></div></div>
+    </details>
+    <details class="dc-pq-place">
+      <summary><span><strong>VPNs and site-to-site links</strong><span class="dc-pq-uses">IPsec / IKEv2: DH and ECP groups</span></span><span class="dc-pq-when">At risk: now and later</span><span class="dc-pq-status" data-out="st1"></span></summary>
+      <div class="dc-pq-more"><div><h4>What goes wrong</h4><p>Bulk traffic between offices, data centers and clouds can be recorded and decrypted later.</p></div><div><h4>The fix</h4><p>IKEv2 with an additional ML-KEM key exchange (RFC 9370), for example in strongSwan 6.0 and later.</p></div></div>
+    </details>
+    <details class="dc-pq-place">
+      <summary><span><strong>Remote access</strong><span class="dc-pq-uses">SSH: curve25519, RSA host keys</span></span><span class="dc-pq-when">At risk: now and later</span><span class="dc-pq-status" data-out="st2"></span></summary>
+      <div class="dc-pq-more"><div><h4>What goes wrong</h4><p>Admin sessions, including passwords and commands, can be decrypted; host keys can be impersonated.</p></div><div><h4>The fix</h4><p>OpenSSH 10 defaults to <code>mlkem768x25519-sha256</code> (since 10.0, April 2025); move host keys to post-quantum signatures as they ship.</p></div></div>
+    </details>
+    <details class="dc-pq-place">
+      <summary><span><strong>Certificates and PKI</strong><span class="dc-pq-uses">X.509: RSA and ECDSA signatures</span></span><span class="dc-pq-when">At risk: later</span><span class="dc-pq-status" data-out="st3"></span></summary>
+      <div class="dc-pq-more"><div><h4>What goes wrong</h4><p>Anyone can mint a trusted certificate for any domain or user. Roots issued today stay trusted for 15 years or more.</p></div><div><h4>The fix</h4><p>New ML-DSA roots and intermediates, issuance pipelines that support them, and clients that trust them.</p></div></div>
+    </details>
+    <details class="dc-pq-place">
+      <summary><span><strong>Code and firmware signing</strong><span class="dc-pq-uses">RSA and ECDSA signatures</span></span><span class="dc-pq-when">At risk: later</span><span class="dc-pq-status" data-out="st4"></span></summary>
+      <div class="dc-pq-more"><div><h4>What goes wrong</h4><p>Forged software updates install as trusted, including on devices that stay in the field for 15 years.</p></div><div><h4>The fix</h4><p>ML-DSA or hash-based signatures (SLH-DSA, LMS) in build pipelines, boot loaders and update clients.</p></div></div>
+    </details>
+    <details class="dc-pq-place">
+      <summary><span><strong>Application code and libraries</strong><span class="dc-pq-uses">rsa.GenerateKey, ECDH, JWT RS256</span></span><span class="dc-pq-when">At risk: now and later</span><span class="dc-pq-status" data-out="st5"></span></summary>
+      <div class="dc-pq-more"><div><h4>What goes wrong</h4><p>Hard-coded algorithms and outdated crypto libraries pin you to RSA and ECC wherever the code runs. Tokens signed with RS256 can be minted by anyone who can derive the key, which is the same failure as a skipped [[sec-jwt-validation|signature check]], at scale.</p></div><div><h4>The fix</h4><p>Upgrade libraries that default to hybrid, remove hard-coded choices, and make algorithms configurable.</p></div></div>
+    </details>
+    <details class="dc-pq-place">
+      <summary><span><strong>Cloud services and key management</strong><span class="dc-pq-uses">KMS, managed certificates, TLS policies</span></span><span class="dc-pq-when">At risk: now and later</span><span class="dc-pq-status" data-out="st6"></span></summary>
+      <div class="dc-pq-more"><div><h4>What goes wrong</h4><p>Keys wrapped with RSA and endpoints on classical TLS policies inherit every weakness above.</p></div><div><h4>The fix</h4><p>Post-quantum TLS policies on load balancers, ML-KEM key wrapping, ML-DSA signing keys in the key management service.</p></div></div>
+    </details>
+
+    <p class="dc-caption">
+      <span class="dc-swatch dc-swatch--hot"></span> exposed &middot;
+      <span class="dc-swatch dc-swatch--warm"></span> hybrid key exchange, classical signatures &middot;
+      <span class="dc-swatch dc-swatch--calm"></span> migrated. The stages are the order the
+      fix below takes; the status of each row is the part of it that has moved, not a
+      measurement of anyone's network.
+    </p>
+  </div>
+
+  <p>
+    On <b>Today</b>, all seven rows are exposed. Pick <b>After hybrid key
+    exchange</b>: five rows turn amber, and the two that stay magenta are the two
+    that only sign things. Certificates and firmware signing have no traffic to
+    record, so a hybrid handshake does nothing for them. They move only on the
+    last stage.
+  </p>
+
+  <p class="dc-help">
+    <a class="dc-pq-term" href="#dc-pq-c-grover">Symmetric encryption and hashing</a>
+    (AES at any standard key size, SHA-256 and stronger) are not the problem. The problem is the
+    public-key layer that sets them up and vouches for them.
+  </p>
+
+  <script>
+  (function () {
+    var root = document.getElementById("dc-pq-map");
+    if (!root || root.dataset.ready) return;
+    root.dataset.ready = "1";
+
+    var out = {};
+    Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+      out[n.getAttribute("data-out")] = n;
+    });
+    // Status of each row at each stage: 0 exposed, 1 hybrid key exchange
+    // with classical signatures, 2 migrated. Rows that only sign things have
+    // no key exchange to make hybrid, so they skip stage 1.
+    var S = [[0, 1, 2], [0, 1, 2], [0, 1, 2], [0, 0, 2], [0, 0, 2], [0, 1, 2], [0, 1, 2]];
+    var LABEL = ["Exposed", "Hybrid key exchange", "Migrated"];
+    var KIND = ["max", "spill", "calm"];
+    function stage() {
+      var picked = root.querySelector('input[name="dc-pq-stage"]:checked');
+      return picked ? +picked.value : 0;
+    }
+    function render() {
+      var s = stage();
+      var n = [0, 0, 0];
+      S.forEach(function (row, i) {
+        var k = row[s];
+        n[k]++;
+        var st = out["st" + i];
+        st.textContent = LABEL[k];
+        st.setAttribute("data-kind", KIND[k]);
+      });
+      for (var k = 0; k < 3; k++) {
+        out["n" + k].textContent = n[k] + " of " + S.length;
+        out["b" + k].style.flexGrow = String(n[k]);
+      }
+      out.summary.textContent = s === 0
+        ? "Every row runs classical key exchange and classical signatures. Traffic is being recorded, and every signature can be forged on the day the keys can be derived."
+        : s === 1
+          ? "Recorded traffic is now protected on " + n[1] + " of " + S.length + " rows. The " + n[0] +
+            " still exposed only sign things, and every amber row still presents classical certificates or host keys."
+          : "All " + S.length + " rows use hybrid key exchange and post-quantum signatures. This is the end of the migration, not a guarantee: see what changed in late 2026, below.";
+    }
+    root.addEventListener("change", render);
+    root.addEventListener("input", render);
+    render();
+  })();
+  </script>
+</section>
+
+<section>
+  <h2>How to fix it</h2>
+  <p>
+    NIST, the US National Institute of Standards and Technology, published the
+    replacements on August 13, 2024, as FIPS 203, 204 and 205. The work is finding every place the
+    old algorithms live and swapping them without breaking anything, in order of
+    risk.
+  </p>
+  <ol class="dc-pq-steps" id="dc-pq-steps">
+    <li>
+      <h3>Find it</h3>
+      <p>Build an inventory of every <a class="dc-pq-term" href="#dc-pq-c-rsa">RSA</a>, <a class="dc-pq-term" href="#dc-pq-c-ecc">ECC</a> and <a class="dc-pq-term" href="#dc-pq-c-dh">Diffie-Hellman</a> use across code, libraries, certificates, keys, server configs, live endpoints and cloud services. Rank each one by how long its data must stay secret and whether it faces the internet. Most organizations cannot list these today, and the inventory is most of the migration's length on the clock above.</p>
+    </li>
+    <li>
+      <h3>Swap key exchange first, in hybrid mode</h3>
+      <p>Turn on <a class="dc-pq-term" href="#dc-pq-c-hybrid">hybrid key exchange</a> such as <code>X25519MLKEM768</code>, which pairs a classical curve with <a class="dc-pq-term" href="#dc-pq-c-ml-kem">ML-KEM</a> so a connection stays safe if either holds. This stops <a class="dc-pq-term" href="#dc-pq-c-hndl">harvest-now-decrypt-later</a>. Chrome 131 and desktop Firefox 132 offer it by default, as do OpenSSL 3.5, OpenSSH 10 and Go 1.24, so for many services this is an upgrade and a config check, not new code. Prefer the higher ML-KEM level where you can afford the bytes: see <a class="dc-pq-term" href="#dc-pq-changed">what changed in late 2026</a>.</p>
+      <button type="button" data-goto="1">See the map after this step</button>
+    </li>
+    <li>
+      <h3>Swap signatures and upgrade the chain, without waiting</h3>
+      <p>Move <a class="dc-pq-term" href="#dc-pq-c-pki">certificates, certificate authorities</a> and code signing to <a class="dc-pq-term" href="#dc-pq-c-ml-dsa">ML-DSA</a>, and upgrade the TLS libraries, operating systems and runtimes underneath, so every link in the chain speaks the new algorithms. Start with long-lived roots and firmware that will still be in service after 2035. Find anything that [[sec-certificate-pinning|pins]] a classical key or certificate first: it will reject the new chain. The old argument for doing this second was that forged signatures only matter once the machine exists. Replacing signing keys across an ecosystem takes years, and the break date is no longer predictable enough to plan the order around.</p>
+      <button type="button" data-goto="2">See the map after this step</button>
+    </li>
+  </ol>
+
+  <table class="dc-pq-table">
+    <thead><tr><th>Replace</th><th>With</th><th>Standard</th></tr></thead>
+    <tbody>
+      <tr><td><a class="dc-pq-term" href="#dc-pq-c-rsa">RSA</a>, <a class="dc-pq-term" href="#dc-pq-c-ecc">ECDH</a> and <a class="dc-pq-term" href="#dc-pq-c-dh">Diffie-Hellman</a> key exchange</td><td><a class="dc-pq-term" href="#dc-pq-c-ml-kem">ML-KEM-768</a>, deployed as <a class="dc-pq-term" href="#dc-pq-c-hybrid">hybrid</a> <code>X25519MLKEM768</code></td><td>FIPS 203</td></tr>
+      <tr><td><a class="dc-pq-term" href="#dc-pq-c-rsa">RSA</a>, <a class="dc-pq-term" href="#dc-pq-c-ecc">ECDSA and EdDSA</a> <a class="dc-pq-term" href="#dc-pq-c-signatures">signatures</a></td><td><a class="dc-pq-term" href="#dc-pq-c-ml-dsa">ML-DSA-65</a>, or ML-DSA-87 and <a class="dc-pq-term" href="#dc-pq-c-slh-dsa">SLH-DSA</a> for long-lived roots</td><td>FIPS 204, FIPS 205</td></tr>
+      <tr><td>AES-128, AES-256, SHA-256 and stronger</td><td>Nothing: keep them</td><td>NIST PQC FAQ; see <a class="dc-pq-term" href="#dc-pq-c-grover">Grover's algorithm</a></td></tr>
+    </tbody>
+  </table>
+
+  <script>
+  (function () {
+    var steps = document.getElementById("dc-pq-steps");
+    var map = document.getElementById("dc-pq-map");
+    if (!steps || !map || steps.dataset.ready) return;
+    steps.dataset.ready = "1";
+    // A second hand on the map's own radio: it writes the control the map
+    // already owns and lets the map re-render, never holding state itself.
+    Array.prototype.forEach.call(steps.querySelectorAll("button"), function (b) {
+      b.addEventListener("click", function () {
+        var radio = map.querySelector('input[name="dc-pq-stage"][value="' + b.dataset.goto + '"]');
+        if (!radio) return;
+        radio.checked = true;
+        radio.dispatchEvent(new Event("change", { bubbles: true }));
+        var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        map.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
+      });
+    });
+  })();
+  </script>
+</section>
+
+<section id="dc-pq-changed">
+  <h2>What changed in late 2026</h2>
+  <p>
+    Four things happened in five weeks. They move the dates on this page; they
+    do not change its argument.
+  </p>
+  <p>
+    <b>October 27: NIST finalized its transition plan.</b> NIST IR 8547 now says
+    NIST will "deprecate quantum-vulnerable public-key cryptography after 2030
+    and disallow its use under NIST standards and guidelines after 2035". That
+    covers RSA, ECDSA, EdDSA and both kinds of Diffie-Hellman, at every key size;
+    the draft had spared the larger keys until 2035. US federal high-value and
+    high-impact systems "must adopt post-quantum cryptography for key
+    establishment by December 31, 2030, and for digital signatures by December 31,
+    2031". Signatures trail key exchange by one year, not a decade.
+  </p>
+  <p>
+    <b>November 30: a quantum attack on the lattices under ML-KEM and ML-DSA.</b>
+    Anthropic published <i>Galactic quasi-polynomial quantum algorithms for
+    integral and module lattices</i>. For module lattices of small rank over
+    power-of-two cyclotomic rings, which is the structure inside both standards,
+    it solves module learning with errors on a quantum computer in
+    quasi-polynomial time. It is not a practical attack. The paper says the
+    algorithms are "not practical for the parameter sets of ML-KEM and ML-DSA".
+    The Cryptography Incident Review Group (CIRG), which Anthropic briefed,
+    estimates that even 2<sup>1000</sup> quantum operations "would be far below
+    its cost for the smallest parameter sets (ML-KEM-512 and ML-DSA-44)". The
+    cost grows exponentially with the module rank, and rank is the knob the
+    larger parameter sets turn up. Anthropic reported no improvement in classical
+    attacks on lattice systems.
+  </p>
+  <p>
+    <b>December 2: a joint statement from NSA, CISA and the Office of the
+    National Cyber Director.</b> It says that "American SI companies have
+    disclosed discoveries that impact the security of some cryptography currently
+    in use", attributes them to frontier AI models, and says they "do not present
+    an immediate and widespread threat to that cryptography". It urges the
+    migration be accelerated. It names no algorithm and sets no new date.
+  </p>
+  <p>
+    <b>December 3: NIST and Cloudflare.</b> NIST said it "remains confident in
+    the security of our post-quantum cryptography standards" and "will soon
+    release a revised and more aggressive deprecation timeline". Cloudflare
+    brought its own full migration forward from 2029 to 2027. It had deliberately
+    put authentication second, because a forged signature cannot reach back into
+    a recorded conversation. Its explanation for no longer waiting:
+    "AI-accelerated research changed that, and replacing all systems across the
+    Internet could take years."
+  </p>
+  <p>
+    What that means on this page. The third slider in the first panel was always
+    a guess about one machine; the official dates are now about to move earlier,
+    and the next break may not need that machine at all, so read the panel with
+    the slider further left than feels comfortable. Hybrid key exchange is no
+    longer belt-and-braces: it is the reason a future weakness in ML-KEM would not
+    expose recorded traffic. On parameter sets, NIST still names ML-KEM-768 as
+    the default, while CIRG recommends "the highest security level each
+    application can support", which means ML-KEM-1024 and ML-DSA-87 where the
+    extra bytes are affordable. And signatures move up the queue, which is why the
+    third step above no longer says to wait.
+  </p>
+</section>
+
+<section>
+  <h2>How to check it on your own systems</h2>
+  <p>
+    The inventory in step one starts with one question per endpoint: did this
+    connection negotiate a post-quantum key exchange? Every tool below answers it
+    with a single line.
+  </p>
+  <p>
+    <b>A TLS endpoint.</b> With OpenSSL 3.5 or later, run
+    <code>openssl s_client -connect host:443 -groups X25519MLKEM768 &lt;/dev/null</code>.
+    A server that supports the hybrid prints
+    <code>Negotiated TLS1.3 group: X25519MLKEM768</code>. One that does not fails
+    the handshake, because the client offered nothing else. Drop the
+    <code>-groups</code> flag to see what a default client gets: a classical
+    result prints a <code>Peer Temp Key:</code> line naming X25519 or a NIST
+    curve instead.
+  </p>
+  <p>
+    <b>An SSH server.</b> Run <code>ssh -v host</code> and find the line
+    <code>debug1: kex: algorithm: mlkem768x25519-sha256</code>. From OpenSSH
+    10.1 on, the client warns on every connection that is not post-quantum:
+    <code>** WARNING: connection is not using a post-quantum key exchange
+    algorithm.</code> <code>ssh -Q kex</code> lists what your client can offer.
+  </p>
+  <p>
+    <b>Your own code.</b> The defaults are post-quantum; explicit configuration
+    often is not. Go 1.24 enables <code>X25519MLKEM768</code> "when
+    Config.CurvePreferences is nil", so any service that sets
+    <code>CurvePreferences</code> to a list of classical curves has opted out,
+    and <code>GODEBUG=tlsmlkem=0</code> turns it off everywhere. OpenSSL 3.5's
+    default key shares are X25519MLKEM768 and X25519, so the same check applies
+    to any explicit <code>Groups</code> or <code>-groups</code> list in a server
+    or load-balancer config. Search for both before you trust a library upgrade
+    to have done the work.
+  </p>
+  <p>
+    <b>In a browser.</b> Chrome's DevTools security panel lists the
+    connection's <i>Key exchange</i> group. Look for one with MLKEM in its name;
+    a bare <code>X25519</code> is classical.
+  </p>
+  <p>
+    <b>Certificates and signing keys.</b> <code>openssl x509 -in cert.pem -noout -text</code>
+    shows the <code>Public Key Algorithm</code> and the <code>Not After</code>
+    date. Every certificate, CA and signing key that is RSA or elliptic-curve and
+    valid past 2030 is on the list, roots and firmware keys first.
+  </p>
+</section>
+
+<section>
+  <h2>The concepts, explained</h2>
+  <p>How today's public-key cryptography works, why a quantum computer breaks it, and what replaces it. Every dotted link on this page jumps here; your browser's back button returns you to where you were.</p>
+
+  <h3 class="dc-pq-group">How today's cryptography works</h3>
+
+  <article class="dc-pq-concept" id="dc-pq-c-public-key">
+    <h4>Public-key cryptography</h4>
+    <div>
+      <p>Each party has two linked keys: a public key they hand to anyone, and a private key they never share. Anyone can use the public key to encrypt a message or check a signature, but only the private key can decrypt or sign. That is how two strangers, like your browser and a bank, can talk securely without ever meeting to agree on a password.</p>
+      <p>It works because of math that is easy in one direction and hard to reverse: multiplying two primes is easy, but splitting the product back into them is hard. A quantum computer makes the reverse direction easy.</p>
+    </div>
+  </article>
+
+  <article class="dc-pq-concept" id="dc-pq-c-rsa">
+    <h4>RSA<small>Rivest, Shamir, Adleman, 1977</small></h4>
+    <div>
+      <p><strong>Making keys.</strong> Pick two large secret primes, <i>p</i> and <i>q</i>, and multiply them to get <i>n</i>. The public key is <i>n</i> plus a small number <i>e</i>. The private key <i>d</i> is computed from <i>p</i> and <i>q</i>, and cannot be computed without them.</p>
+      <p><strong>Encrypting.</strong> Turn the message into a number <i>m</i> and compute <i>c</i> = <i>m<sup>e</sup></i> mod <i>n</i>. <strong>Decrypting.</strong> The owner computes <i>m</i> = <i>c<sup>d</sup></i> mod <i>n</i> and gets the message back.</p>
+      <div class="dc-sim dc-pq-demo" id="dc-pq-rsa">
+        <p class="dc-ctl-label">Try it with tiny numbers</p>
+        <dl>
+          <dt>Secret primes</dt><dd>p = 61, q = 53</dd>
+          <dt>Public key</dt><dd>n = 61 × 53 = 3233, e = 17</dd>
+          <dt>Private key</dt><dd>d = 2753</dd>
+          <dt><label for="dc-pq-m">Your message</label></dt><dd><input id="dc-pq-m" type="number" data-in="m" min="2" max="3232" step="1" value="65"> <span class="dc-pq-hint">any whole number from 2 to 3232</span></dd>
+          <dt>Anyone encrypts</dt><dd><span data-out="enc"></span></dd>
+          <dt>Owner decrypts</dt><dd><span data-out="dec"></span></dd>
+        </dl>
+        <button type="button" data-in="break">Break it like an attacker</button>
+        <p class="dc-pq-attack" data-out="attack" aria-live="polite"></p>
+      </div>
+      <p class="dc-pq-breaks"><strong>How it breaks.</strong> Anyone who can factor <i>n</i> back into <i>p</i> and <i>q</i> can compute <i>d</i> and decrypt everything. Here that takes 52 tries. A real 2048-bit <i>n</i> has 617 digits, and no known classical method comes close to factoring it. <a class="dc-pq-term" href="#dc-pq-c-shor">Shor's algorithm</a> on a large enough quantum computer could do it in days.</p>
+    </div>
+  </article>
+
+  <script>
+  (function () {
+    var root = document.getElementById("dc-pq-rsa");
+    if (!root || root.dataset.ready) return;
+    root.dataset.ready = "1";
+    var out = {};
+    Array.prototype.forEach.call(root.querySelectorAll("[data-out]"), function (n) {
+      out[n.getAttribute("data-out")] = n;
+    });
+    var mIn = root.querySelector('[data-in="m"]');
+    var N = 3233, E = 17, D = 2753;
+    // Square-and-multiply. Every intermediate is below 3233 squared, about
+    // 10.5 million, so plain numbers are exact; no BigInt needed.
+    function modpow(b, e, m) {
+      var r = 1; b %= m;
+      while (e > 0) { if (e & 1) r = (r * b) % m; b = (b * b) % m; e = Math.floor(e / 2); }
+      return r;
+    }
+    function message() {
+      var v = Math.floor(+mIn.value);
+      return isFinite(v) ? Math.min(3232, Math.max(2, v)) : 2;
+    }
+    function render() {
+      var m = message();
+      var c = modpow(m, E, N);
+      out.enc.textContent = m + "¹⁷ mod 3233 = " + c;
+      out.dec.textContent = c + "²⁷⁵³ mod 3233 = " + modpow(c, D, N);
+      out.attack.textContent = "";
+      return c;
+    }
+    function attack() {
+      var c = render();
+      var p = 2, tries = 1;
+      while (N % p !== 0) { p++; tries++; }
+      var q = N / p, phi = (p - 1) * (q - 1);
+      var d = 1;
+      while ((d * E) % phi !== 1) d++;
+      out.attack.innerHTML = "The attacker sees only n = 3233, e = 17 and the ciphertext " + c +
+        ". Trying divisors from 2 upward finds 3233 = " + p + " × " + q + " after " + tries +
+        " tries. That gives d = " + d + ", and " + c + "²⁷⁵³ mod 3233 = " + modpow(c, d, N) +
+        ". <strong>Message recovered.</strong>";
+    }
+    mIn.addEventListener("input", render);
+    mIn.addEventListener("change", render);
+    root.querySelector('[data-in="break"]').addEventListener("click", attack);
+    render();
+  })();
+  </script>
+
+  <article class="dc-pq-concept" id="dc-pq-c-ecc">
+    <h4>Elliptic-curve cryptography (ECC)<small>ECDH, ECDSA, X25519, Ed25519</small></h4>
+    <div>
+      <p>Instead of primes, ECC uses points on a curve such as <i>y</i>² = <i>x</i>³ + 7. There is a way to "add" points, so you can add a starting point <i>G</i> to itself <i>k</i> times. Your private key is the number <i>k</i>; your public key is the resulting point <i>k</i>·<i>G</i>.</p>
+      <p>Computing <i>k</i>·<i>G</i> is fast. Going back from the point to <i>k</i>, called the discrete logarithm problem, is hard for classical computers. Because it is so hard, a 256-bit curve key is about as strong as a 3072-bit RSA key (NIST SP 800-57), which is why ECC now dominates TLS, SSH and phones.</p>
+      <p class="dc-pq-breaks"><strong>How it breaks.</strong> <a class="dc-pq-term" href="#dc-pq-c-shor">Shor's algorithm</a> solves the discrete logarithm too. At equal classical strength, a 2017 estimate put P-256 at about 2,330 logical qubits against about 6,146 for RSA-3072, so curves are not the safer half. Those counts keep falling as circuits improve: a 2025 design factors RSA-2048 with fewer than 1,600.</p>
+    </div>
+  </article>
+
+  <article class="dc-pq-concept" id="dc-pq-c-dh">
+    <h4>Diffie-Hellman key exchange<small>DH, ECDHE: the key-exchange job</small></h4>
+    <div>
+      <p>Two parties agree on a shared secret while an eavesdropper watches every message. Each picks a private number, sends a public value derived from it, and combines what they receive with their own secret. Both arrive at the same number; the eavesdropper cannot.</p>
+      <div class="dc-pq-demo dc-sim">
+        <p class="dc-ctl-label">A worked example</p>
+        <dl>
+          <dt>Public setup</dt><dd>p = 23, g = 5</dd>
+          <dt>Alice picks secret 6</dt><dd>sends 5⁶ mod 23 = 8</dd>
+          <dt>Bob picks secret 15</dt><dd>sends 5¹⁵ mod 23 = 19</dd>
+          <dt>Alice computes</dt><dd>19⁶ mod 23 = 2</dd>
+          <dt>Bob computes</dt><dd>8¹⁵ mod 23 = 2</dd>
+        </dl>
+        <p class="dc-pq-attack">Both now hold the secret 2. The eavesdropper saw 23, 5, 8 and 19, and has to recover 6 or 15 from them: the discrete logarithm problem.</p>
+      </div>
+      <p>A TLS 1.3 handshake runs a fresh elliptic-curve Diffie-Hellman (ECDHE) to agree the AES key that encrypts the session.</p>
+      <p class="dc-pq-breaks"><strong>How it breaks.</strong> Record the exchange today; once <a class="dc-pq-term" href="#dc-pq-c-shor">Shor's algorithm</a> recovers a secret number, you get the AES key and every byte of that session. This is <a class="dc-pq-term" href="#dc-pq-c-hndl">harvest now, decrypt later</a>.</p>
+    </div>
+  </article>
+
+  <article class="dc-pq-concept" id="dc-pq-c-signatures">
+    <h4>Digital signatures<small>RSA, ECDSA, Ed25519: the identity job</small></h4>
+    <div>
+      <p>The signer runs a message through their private key to produce a signature. Anyone with the public key can check that the signature matches, which proves who sent the message and that it was not changed. Signatures protect certificates, software updates, logins and documents.</p>
+      <p class="dc-pq-breaks"><strong>How it breaks.</strong> A quantum computer derives the private key from the public key, so an attacker can sign anything as you. Past signatures were already checked, so the danger starts on the day the keys can be derived. Keys that must stay trusted for decades, such as roots and firmware keys, have to be replaced before then.</p>
+    </div>
+  </article>
+
+  <article class="dc-pq-concept" id="dc-pq-c-pki">
+    <h4>Certificates and PKI<small>public key infrastructure, certificate authorities</small></h4>
+    <div>
+      <p>A certificate is a signed statement: "this public key belongs to bank.example." A certificate authority (CA) signs it. Your browser trusts a small set of root CAs, which sign intermediate CAs, which sign server certificates. [[sec-tls-chain-validation|Checking that chain]] is how you know you reached the real site.</p>
+      <p class="dc-pq-breaks"><strong>How it breaks.</strong> Once a CA's RSA or ECDSA private key can be derived, an attacker can issue a trusted certificate for any site or user. Root certificates are commonly issued for 20 years or more (ISRG Root X1 runs 2015 to 2035), and Chrome now trusts a root for up to 15 years from key generation, so a root created today is still trusted well after RSA and ECC are disallowed in 2035.</p>
+    </div>
+  </article>
+
+  <h3 class="dc-pq-group">How a quantum computer breaks it</h3>
+
+  <article class="dc-pq-concept" id="dc-pq-c-shor">
+    <h4>Shor's algorithm<small>Peter Shor, 1994</small></h4>
+    <div>
+      <p>A quantum computer can find the repeating period of a mathematical function exponentially faster than any known classical method. Factoring a number and solving a discrete logarithm can both be rewritten as finding a period, so one algorithm breaks <a class="dc-pq-term" href="#dc-pq-c-rsa">RSA</a>, <a class="dc-pq-term" href="#dc-pq-c-ecc">ECC</a> and <a class="dc-pq-term" href="#dc-pq-c-dh">Diffie-Hellman</a> at once.</p>
+      <p>It needs a large, error-corrected machine. A 2025 estimate put breaking RSA-2048 at under a million noisy qubits running for under a week, down from 20 million noisy qubits for eight hours in 2019, both assuming a 0.1% gate error rate. Today's machines are much smaller. The open question is when, not whether.</p>
+    </div>
+  </article>
+
+  <article class="dc-pq-concept" id="dc-pq-c-grover">
+    <h4>Grover's algorithm<small>and why AES survives</small></h4>
+    <div>
+      <p>Grover's algorithm speeds up brute-force guessing, but only by a square root: on paper, a 128-bit key needs about 2<sup>64</sup> quantum steps. Those steps parallelize badly, since splitting the search across many machines gives far less than the usual speedup, and each one runs on slow error-corrected hardware.</p>
+      <p class="dc-pq-fixes"><strong>Nothing to replace.</strong> NIST's own guidance is that "AES 128 will remain secure for decades to come", and it defines its lowest post-quantum security level as the cost of searching for an AES-128 key. Symmetric encryption and hashing do not need new algorithms; only the public-key layer that sets them up does. Some compliance regimes require AES-256 anyway, which is a policy choice, not a quantum emergency.</p>
+    </div>
+  </article>
+
+  <article class="dc-pq-concept" id="dc-pq-c-hndl">
+    <h4>Harvest now, decrypt later<small>also called store now, decrypt later</small></h4>
+    <div>
+      <p>An attacker copies encrypted traffic today and stores it. Storage is cheap and nothing needs to be broken yet. When a large enough quantum computer exists, they break each recorded <a class="dc-pq-term" href="#dc-pq-c-dh">key exchange</a> and read everything inside it.</p>
+      <p>That is why key exchange is fixed first, and why your deadline depends on how long your data must stay secret. The <a class="dc-pq-term" href="#dc-pq-clock">timeline at the top</a> works this out.</p>
+    </div>
+  </article>
+
+  <h3 class="dc-pq-group">What replaces it</h3>
+
+  <article class="dc-pq-concept" id="dc-pq-c-ml-kem">
+    <h4>ML-KEM<small>FIPS 203, formerly Kyber. Replaces RSA and Diffie-Hellman key exchange.</small></h4>
+    <div>
+      <p>The Module-Lattice-based Key-Encapsulation Mechanism. It is built on a problem called module learning with errors: solve a system of linear equations where a little random noise has been added to every equation. Without the noise it is school algebra. With noise, in hundreds of dimensions, no known classical algorithm solves it efficiently. Until November 2026 the same was said of quantum algorithms; a new quantum algorithm now solves it in quasi-polynomial time for small module rank, at a cost so far beyond any machine that no deployed parameter set is in reach. See <a class="dc-pq-term" href="#dc-pq-changed">what changed</a>.</p>
+      <p>Instead of both sides contributing to the secret as in Diffie-Hellman, one side encapsulates a random secret to the other's public key. In CPU cycles it is comparable to X25519 or faster. The cost is bytes: an ML-KEM-768 public key is 1,184 bytes and its ciphertext 1,088, against 32 bytes each way for X25519.</p>
+    </div>
+  </article>
+
+  <article class="dc-pq-concept" id="dc-pq-c-ml-dsa">
+    <h4>ML-DSA<small>FIPS 204, formerly Dilithium. Replaces RSA and ECDSA signatures.</small></h4>
+    <div>
+      <p>The Module-Lattice-based Digital Signature Algorithm, from the same lattice family as ML-KEM, and the default choice for certificates and code signing. The cost is size: an ML-DSA-65 signature is 3,309 bytes and its public key 1,952 bytes, against 64 and 32 bytes for Ed25519. Certificate chains and handshakes get noticeably larger.</p>
+    </div>
+  </article>
+
+  <article class="dc-pq-concept" id="dc-pq-c-slh-dsa">
+    <h4>SLH-DSA<small>FIPS 205, formerly SPHINCS+</small></h4>
+    <div>
+      <p>The Stateless Hash-based Digital Signature Algorithm: signatures built only from hash functions, so its security rests on the most conservative assumption available. If the hash function holds, it holds. Signatures are large (about 7.9 to 50 KB) and slow to create, so it fits root CAs and firmware signing, where signatures are rare and must stay trusted for decades. Because it uses no lattices at all, the November 2026 lattice result does not touch it.</p>
+    </div>
+  </article>
+
+  <article class="dc-pq-concept" id="dc-pq-c-hybrid">
+    <h4>Hybrid key exchange<small>X25519MLKEM768</small></h4>
+    <div>
+      <p>Run a classical exchange (X25519) and a post-quantum one (ML-KEM-768) in the same handshake and combine both secrets. An attacker has to break both, so you are protected from quantum computers and from any flaw found in the newer algorithm. That second half stopped being hypothetical in November 2026: if module lattices ever do fall, a hybrid connection is still as strong as X25519, while a connection using ML-KEM alone is not. Major browsers already offer it by default, so the first step is usually upgrading and configuring servers, not writing new cryptography.</p>
+    </div>
+  </article>
+</section>
